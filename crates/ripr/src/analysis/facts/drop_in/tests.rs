@@ -131,6 +131,82 @@ fn tokio_is_verified_only_at_an_audited_locked_version() -> Result<(), String> {
     Ok(())
 }
 
+/// #16334: the audited locked release must also satisfy every manifest
+/// requirement for the crate, direct or inherited through
+/// `workspace = true`; a stale lock does not verify.
+#[test]
+fn an_audited_lock_must_satisfy_the_manifest_requirement() -> Result<(), String> {
+    let lock = "version = 3\n\n[[package]]\nname = \"tokio\"\nversion = \"1.54.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    let workspace = |requirement: &str| {
+        format!(
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[workspace]\n[workspace.dependencies]\ntokio = \"{requirement}\"\n\n[dependencies]\ntokio = {{ workspace = true, features = [\"macros\"] }}\n"
+        )
+    };
+    for (label, manifest, expected) in [
+        (
+            "req-exact",
+            manifest("[dependencies]\ntokio = \"=1.54.1\""),
+            true,
+        ),
+        (
+            "req-range",
+            manifest("[dependencies]\ntokio = \">=1.50, <1.55\""),
+            true,
+        ),
+        (
+            "req-no-version",
+            manifest("[dependencies]\ntokio = { features = [\"macros\"] }"),
+            true,
+        ),
+        (
+            "req-stale-exact",
+            manifest("[dependencies]\ntokio = \"=1.54.0\""),
+            false,
+        ),
+        (
+            "req-stale-floor",
+            manifest("[dependencies]\ntokio = { version = \"1.55\" }"),
+            false,
+        ),
+        (
+            "req-unparsable",
+            manifest("[dependencies]\ntokio = \"latest\""),
+            false,
+        ),
+        // #17169: valid TOML, invalid Cargo requirement.
+        (
+            "req-empty-pre",
+            manifest("[dependencies]\ntokio = \"=1.54.1-\""),
+            false,
+        ),
+        (
+            "req-empty-build",
+            manifest("[dependencies]\ntokio = \"=1.54.1+\""),
+            false,
+        ),
+        (
+            "req-non-string",
+            manifest("[dependencies]\ntokio = { version = 1 }"),
+            false,
+        ),
+        // Every declaration counts: a dev-dependency that excludes the lock
+        // is as stale as a normal one.
+        (
+            "req-second-table",
+            manifest("[dependencies]\ntokio = \"1\"\n\n[dev-dependencies]\ntokio = \"=1.54.0\""),
+            false,
+        ),
+        ("req-workspace", workspace("1.54"), true),
+        ("req-workspace-stale", workspace("=1.54.0"), false),
+    ] {
+        let root = temp_workspace(label, &[("Cargo.toml", &manifest), ("Cargo.lock", lock)])?;
+        let verdict = DropInManifests::new(&root).verified(Path::new(FILE), "tokio");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(verdict, expected, "{label}");
+    }
+    Ok(())
+}
+
 fn verified(label: &str, files: &[(&str, &str)], file: &str) -> Result<bool, String> {
     let root = temp_workspace(label, files)?;
     let verdict = DropInManifests::new(&root).verified(Path::new(file), KRATE);
@@ -148,7 +224,7 @@ fn a_nested_workspace_is_judged_by_its_own_lockfile() -> Result<(), String> {
             "version = 3\n\n[[package]]\nname = \"vstd\"\nversion = \"{version}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
         )
     };
-    let dependent = "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n\n[workspace]\n\n[dependencies]\nvstd = \"0\"\n";
+    let dependent = "[package]\nname = \"inner\"\nversion = \"0.1.0\"\n\n[workspace]\n\n[dependencies]\nvstd = \"=0.0.0-2026-10-25-0158\"\n";
     let audited = lock("0.0.0-2026-10-25-0158");
     let unaudited = lock("9.9.9");
     for (label, outer, inner, expected) in [

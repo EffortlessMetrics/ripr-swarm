@@ -274,6 +274,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::CheckEvidencePromotionHonesty(args) => {
             super::check_evidence_promotion_honesty(&args)
         }
+        XtaskCommand::HonestyReportRecapture(args) => super::recapture_honesty_report(&args),
         XtaskCommand::CheckTraceability => super::check_traceability(),
         XtaskCommand::CheckCapabilities => super::check_capabilities(),
         XtaskCommand::CheckWorkspaceShape => super::check_workspace_shape(),

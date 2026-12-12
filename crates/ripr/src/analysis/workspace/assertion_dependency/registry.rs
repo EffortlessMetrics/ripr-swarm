@@ -86,18 +86,26 @@ fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
 /// RIPR-SPEC-0369: whether the lockfile locks `name` exactly once, from the
 /// crates.io registry, at one of the `audited` versions. An unlocked, repeated,
 /// path, git, other-registry or unaudited-version package is not audited.
+#[cfg(test)]
 pub(crate) fn locked_at_audited_version(root: &Path, name: &str, audited: &[&str]) -> bool {
-    let Some(packages) = locked_packages(root, name) else {
-        return false;
-    };
+    locked_audited_version(root, name, audited).is_some()
+}
+
+/// The audited version [`locked_at_audited_version`] admits, so a caller can
+/// also judge it against the manifest requirements (#16334).
+pub(crate) fn locked_audited_version(root: &Path, name: &str, audited: &[&str]) -> Option<String> {
+    let packages = locked_packages(root, name)?;
     let [package] = packages.as_slice() else {
-        return false;
+        return None;
     };
-    package.get("source").and_then(toml::Value::as_str) == Some(SOURCE)
-        && package
-            .get("version")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|version| audited.contains(&version))
+    if package.get("source").and_then(toml::Value::as_str) != Some(SOURCE) {
+        return None;
+    }
+    package
+        .get("version")
+        .and_then(toml::Value::as_str)
+        .filter(|version| audited.contains(version))
+        .map(str::to_string)
 }
 
 /// The function macro, Just strategy and assertion failure path audited in

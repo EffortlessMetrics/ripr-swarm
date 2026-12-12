@@ -2029,6 +2029,47 @@ fn suggested_retry_timeout_ms_floors_doubles_caps_and_never_shrinks() {
 }
 
 #[test]
+fn complete_summary_discloses_an_automatic_timeout_extension() -> Result<(), String> {
+    let artifacts = pilot_artifacts();
+    let entries = [];
+    let extended = PilotSummaryContext {
+        timeout_ms: 270_000,
+        timeout_extension_ms: 240_000,
+        ..pilot_context(&artifacts)
+    };
+    let terminal = render_pilot_terminal(&entries, extended);
+    let md = render_pilot_summary_md(&entries, extended);
+    let json = render_pilot_summary_json(&entries, extended);
+    let label = "270000 ms (30000 default + 240000 automatic extension)";
+    assert!(
+        terminal.contains(&format!("  timeout: {label}\n")),
+        "{terminal}"
+    );
+    assert!(md.contains(&format!("- Timeout: {label}\n")), "{md}");
+    let parsed: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|err| format!("complete pilot JSON must parse: {err}\n{json}"))?;
+    assert_eq!(parsed["timeout_ms"], 270_000);
+    assert_eq!(parsed["timeout_extension_ms"], 240_000);
+
+    let explicit = PilotSummaryContext {
+        timeout_ms: 270_000,
+        timeout_extension_ms: 0,
+        ..pilot_context(&artifacts)
+    };
+    let explicit_md = render_pilot_summary_md(&entries, explicit);
+    let explicit_json = render_pilot_summary_json(&entries, explicit);
+    assert!(
+        explicit_md.contains("- Timeout: 270000 ms\n"),
+        "an explicit 270s budget keeps the plain control wording:\n{explicit_md}"
+    );
+    assert!(
+        !explicit_json.contains("timeout_extension_ms"),
+        "an explicit budget has no automatic extension to disclose:\n{explicit_json}"
+    );
+    Ok(())
+}
+
+#[test]
 fn timeout_summary_after_default_extension_names_the_default_and_caps_retry() {
     let artifacts = pilot_artifacts();
     let context = PilotSummaryContext {

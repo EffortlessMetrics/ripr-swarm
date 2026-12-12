@@ -20077,7 +20077,12 @@ Field contract:
 - `status` — `"complete"` when repo exposure and agent seam packet artifacts
   were written, or `"partial"` when the command stopped at a diagnostic summary.
 - `reason` — present for partial summaries; currently `"timeout"`.
-- `timeout_ms` — explicit pilot analysis budget. The default is `30000`.
+- `timeout_ms` — effective pilot analysis budget for the run. The default is
+  `30000`. In complete summaries, when pilot automatically extends
+  that default, this is the combined budget and additive
+  `timeout_extension_ms` records the automatic extension amount. The extension
+  field is absent when the user supplied the whole budget and from partial
+  timeout summaries.
 - `completed_phases` — present for partial summaries. It is empty until pilot
   owns more detailed phase instrumentation.
 - `root` — analyzed workspace root as supplied to `ripr pilot`.

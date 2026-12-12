@@ -17,6 +17,7 @@ pub(crate) use pre_label::{check_preflight_composition, preflight_base};
 #[cfg(test)]
 mod python_coarse_tests;
 mod repo_seam_reports;
+pub(crate) use repo_seam_reports::recapture_report as recapture_honesty_report;
 mod report_cache_schema;
 
 pub(crate) const EVIDENCE_PROMOTION_HONESTY_CORPUS: &str =

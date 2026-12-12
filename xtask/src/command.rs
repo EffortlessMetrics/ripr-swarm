@@ -186,6 +186,7 @@ pub(crate) enum XtaskCommand {
     CheckGenerated,
     CheckCommandCatalog,
     CheckEvidencePromotionHonesty(Vec<String>),
+    HonestyReportRecapture(Vec<String>),
     CheckBadgeDiffPolicy,
     CheckGeneratedClean,
     CheckVerificationContracts(Vec<String>),
@@ -424,6 +425,7 @@ impl XtaskCommand {
             "check-generation-pins" => Self::CheckGenerationPins,
             "check-fixture-contracts" => Self::CheckFixtureContracts,
             "check-evidence-promotion-honesty" => Self::CheckEvidencePromotionHonesty(rest),
+            "honesty-report-recapture" => Self::HonestyReportRecapture(rest),
             "check-traceability" | "check-spec-ids" | "check-behavior-manifest" => {
                 Self::CheckTraceability
             }
@@ -830,6 +832,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "first-run [--ripr <path>] [--out <dir>] [--install-published | --install-archive <version>]",
         "public-proof [--check] [--refresh-receipts]",
         "check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>",
+        "honesty-report-recapture <case-id>",
         "check-traceability",
         "check-spec-ids",
         "check-behavior-manifest",
@@ -2653,6 +2656,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             true,
             "Reads byte-pinned golden check.json files for pure charter members, writes a typed corpus summary envelope, and asserts semantic promotion honesty; with --pinned-external, runs exact external repo+commit+patch cases through the current ripr binary using an opt-in clone/cache path. The standalone --pre-label form checks committed report generations on the published target/PR composition.",
+        ),
+        command_entry(
+            "honesty-report-recapture <case-id>",
+            "mutating",
+            "fixtures/evidence-promotion-honesty-corpus/reports/<case report>.json",
+            false,
+            false,
+            "Regenerates one repo-seam honesty case's committed report from a scratch copy of its in-tree report_subject, with Git discovery stopped at the copy, and writes it with a repo-relative artifact.repository.root and a re-sealed content_sha256; it refuses a capture that recorded a checkout head or worktree state. The root and repository identity then do not depend on the host or checkout; producer version, input hashes and timestamps still differ per build and run (#16118, #16148).",
         ),
         command_entry(
             "check-traceability",

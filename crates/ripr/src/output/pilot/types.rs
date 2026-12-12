@@ -34,8 +34,8 @@ pub(crate) struct PilotSummaryContext<'a> {
     pub(crate) max_seams: usize,
     pub(crate) timeout_ms: u64,
     /// Automatic deadline extension granted when `--timeout-ms` was omitted
-    /// (#2424). Zero when the budget was a hard limit or this summary is
-    /// not a timeout path.
+    /// (#2424). Zero when the budget was a hard limit or the run finished
+    /// before the first deadline.
     pub(crate) timeout_extension_ms: u64,
     pub(crate) artifacts: &'a PilotArtifacts,
     pub(crate) python_first_use: Option<&'a PilotPythonFirstUse>,
