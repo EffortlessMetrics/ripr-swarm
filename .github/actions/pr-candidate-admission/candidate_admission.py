@@ -1277,19 +1277,22 @@ def self_test(
         "img/logo.png": b"\x89PNG\xff\xfe\n",
     }
     sizes_by_path = {"src/huge.rs": 5_000_000}
-    mode = {"fail": ""}
+    mode = {"fail": "", "ref": "", "missing_ref": ""}
     raw_reads: list[str] = []
 
     def fake_gh(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         assert kwargs.get("timeout"), "every read has a timeout"
         url = next(a for a in command if a.startswith("repos/"))
         calls.append(url)
-        if mode["fail"] == "timeout":
+        fails_here = not mode["ref"] or f"ref={mode['ref']}" in url
+        if mode["fail"] == "timeout" and fails_here:
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        if mode["fail"] == "error":
+        if mode["fail"] == "error" and fails_here:
             return subprocess.CompletedProcess(command, 1, b"", b"HTTP 502")
         if "/compare/" in url:
             return subprocess.CompletedProcess(command, 0, b"c" * 40 + b"\n", b"")
+        if mode["missing_ref"] and f"ref={mode['missing_ref']}" in url:
+            return subprocess.CompletedProcess(command, 1, b"", b"HTTP 404")
         path = url.split("contents/")[1].split("?")[0]
         if "--jq" not in command:
             raw_reads.append(path)
@@ -1337,7 +1340,28 @@ def self_test(
             assert gh_blob_lines("o/r", {"base": {"sha": "a" * 40}, "head": {"sha": "b" * 40}})(
                 {"filename": "src/moved.rs"}
             ) is None, failure
+            mode["ref"] = "c" * 40
+            calls.clear()
+            assert reader({"filename": "src/moved.rs", "previous_filename": "src/old.rs"}) is None
+            assert not any(f"ref={'b' * 40}" in call for call in calls), (
+                "an unavailable base already prevents a bound; never wait for the head too"
+            )
+            mode["ref"] = "b" * 40
+            calls.clear()
+            assert reader({"filename": "src/moved.rs", "previous_filename": "src/old.rs"}) is None
+            assert any(f"ref={'c' * 40}" in call for call in calls), "read a valid base first"
+            assert any(f"ref={'b' * 40}" in call for call in calls), "a failed head still refuses"
+            mode["ref"] = ""
         mode["fail"] = ""
+        for missing_ref, expected in (("c" * 40, 1), ("b" * 40, 3)):
+            mode["missing_ref"] = missing_ref
+            calls.clear()
+            assert reader({"filename": "src/moved.rs", "previous_filename": "src/old.rs"}) == expected
+            assert any(f"ref={'c' * 40}" in call for call in calls)
+            assert any(f"ref={'b' * 40}" in call for call in calls), (
+                "404 establishes zero lines, so the other side must still be read"
+            )
+        mode["missing_ref"] = ""
     finally:
         subprocess.run = real_run
     assert any(f"ref={'c' * 40}" in call for call in calls), "base read at the merge base"
@@ -1983,8 +2007,10 @@ def gh_blob_lines(
             return None
         filename = str(entry.get("filename") or "")
         before = lines_at(str(entry.get("previous_filename") or filename), base)
+        if before is None:
+            return None
         after = lines_at(filename, head)
-        return None if before is None or after is None else before + after
+        return None if after is None else before + after
 
     return count
 
