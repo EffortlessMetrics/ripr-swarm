@@ -69,3 +69,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_renamed_import_off_boundary (7)
+
+Reason:
+RIPR-SPEC-0079: use the canonical receipt filename for the printed gap ID (#16330)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_renamed_import_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

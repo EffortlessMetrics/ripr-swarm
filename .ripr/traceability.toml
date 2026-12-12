@@ -8415,6 +8415,7 @@ tests = [
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_does_not_follow_a_0_10_path_out_of_the_receipts_directory",
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_prefers_the_current_file_over_a_0_10_receipt",
   "crates/ripr/tests/cli_smoke/receipt_legacy_nested.rs::receipt_check_gap_names_the_file_it_looked_for_and_the_path_route",
+  "crates/ripr/tests/installed_python_typescript_journeys.rs::python_printed_ledger_receipts_round_trip_colliding_comparators",
   # canonical_receipt_command field rule: TypeScript preview packet emitter
   "crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_parses_as_receipt_write",
   "crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_is_not_ripr_outcome",

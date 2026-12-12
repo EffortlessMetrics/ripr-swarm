@@ -85,7 +85,7 @@ TypeScript repair packet (advisory)
   oracle: expect(discountedTotal(10000)).toBe(expected)
   edit surface: tests/pricing.test.ts
   verify: npx --no-install jest --coverage=false tests/pricing.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:f12d3569 --verify-command 'npx --no-install jest --coverage=false tests/pricing.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-f12d3569.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:f12d3569 --verify-command 'npx --no-install jest --coverage=false tests/pricing.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Af12d3569.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.

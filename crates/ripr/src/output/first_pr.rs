@@ -3,8 +3,10 @@ use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
 };
 use crate::app::agent_status::pilot_select_command;
+use crate::app::receipt::{receipt_default_path, receipt_path_in};
 use crate::domain::CommandSpec;
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
+use crate::output::path::human_path;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
 #[cfg(test)]
@@ -2741,13 +2743,18 @@ fn top_gap_from_record(
             ledger_receipt_or_path_command
                 .map(|command| (command, "gap_ledger.receipt_command_or_path"))
         });
+    let canonical_gap_id_for_receipt =
+        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
     let receipt_path = selected_receipt_path(
         record,
         ledger_command.as_ref().map(|(command, _)| command.as_str()),
     )
-    .unwrap_or_else(|| first_pr_receipt_path(&options.receipts_dir, &gap_id));
-    let canonical_gap_id_for_receipt =
-        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
+    .unwrap_or_else(|| {
+        human_path(&receipt_path_in(
+            Path::new(&options.receipts_dir),
+            &canonical_gap_id_for_receipt,
+        ))
+    });
     let (receipt_command, receipt_command_source) = match ledger_command {
         Some((command, source)) => (command, source.to_string()),
         None => (
@@ -3205,11 +3212,7 @@ fn receipt_command_out_path(command: &str) -> Option<String> {
     let is_receipt_write = words.get(1).map(|(word, _)| word.as_str()) == Some("receipt")
         && words.get(2).map(|(word, _)| word.as_str()) == Some("write");
     let gap = ripr_flag_value(&words, "--gap").filter(|gap| !gap.trim().is_empty())?;
-    is_receipt_write.then(|| {
-        crate::app::receipt::receipt_default_path(gap)
-            .to_string_lossy()
-            .replace('\\', "/")
-    })
+    is_receipt_write.then(|| human_path(&receipt_default_path(gap)))
 }
 
 /// One source of truth for where the receipt lands: the file the printed
@@ -3225,36 +3228,6 @@ fn selected_receipt_path(record: &Value, ledger_command: Option<&str>) -> Option
         .and_then(receipt_command_out_path)
         .or_else(|| string_path(record, &["receipt_path"]))
         .or_else(|| string_path(record, &["receipt", "path"]))
-}
-
-fn first_pr_receipt_path(receipts_dir: &str, gap_id: &str) -> String {
-    let directory = receipts_dir.trim_end_matches(['/', '\\']);
-    let file_name = format!("{}.targeted-test-outcome.json", slugify_gap_id(gap_id));
-    if directory.is_empty() {
-        file_name
-    } else {
-        format!("{directory}/{file_name}")
-    }
-}
-
-fn slugify_gap_id(gap_id: &str) -> String {
-    let mut slug = String::new();
-    let mut previous_dash = false;
-    for ch in gap_id.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            previous_dash = false;
-        } else if !previous_dash {
-            slug.push('-');
-            previous_dash = true;
-        }
-    }
-    let trimmed = slug.trim_matches('-');
-    if trimmed.is_empty() {
-        "gap".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 fn command_like_path(value: &Value, path: &[&str]) -> Option<String> {

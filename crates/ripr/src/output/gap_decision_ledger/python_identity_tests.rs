@@ -539,7 +539,7 @@ const EXPECTED_RECORD: &str = r#"{
       "reason": "pr_local_not_repo_scoped"
     }
   },
-  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m unittest tests.test_plain.CheckoutTests.test_same' --status not_run --out target/ripr/receipts/gap-python-src-pricing.py-calculate_discount-predicate_boundary-predicate-amount-threshold.json",
+  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m unittest tests.test_plain.CheckoutTests.test_same' --status not_run --out 'target/ripr/receipts/gap%3Apython%3Asrc%2Fpricing.py%3Acalculate_discount%3Apredicate_boundary%3Apredicate%3Aamount%3E=threshold.json'",
   "regeneration_commands": [
     "ripr check --root . --json > target/ripr/reports/after-check.json"
   ],
@@ -635,7 +635,7 @@ const EXPECTED_MIXED_RECORD: &str = r#"{
       "reason": "pr_local_not_repo_scoped"
     }
   },
-  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m pytest tests/test_mixed.v2.py::TestGood::test_same' --status not_run --out target/ripr/receipts/gap-python-src-pricing.py-calculate_discount-predicate_boundary-predicate-amount-threshold.json",
+  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m pytest tests/test_mixed.v2.py::TestGood::test_same' --status not_run --out 'target/ripr/receipts/gap%3Apython%3Asrc%2Fpricing.py%3Acalculate_discount%3Apredicate_boundary%3Apredicate%3Aamount%3E=threshold.json'",
   "regeneration_commands": [
     "ripr check --root . --json > target/ripr/reports/after-check.json"
   ],

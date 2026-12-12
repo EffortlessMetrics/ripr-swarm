@@ -7570,6 +7570,8 @@ fn first_pr_cli_writes_start_here_packet() -> Result<(), Box<dyn std::error::Err
         "HEAD",
         "--gap-ledger",
         "fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json",
+        "--receipts-dir",
+        "team's receipts",
         "--out-dir",
         &reports_arg,
     ])?;
@@ -7642,10 +7644,9 @@ fn first_pr_cli_writes_start_here_packet() -> Result<(), Box<dyn std::error::Err
     );
     let markdown = std::fs::read_to_string(&md_path)?;
     let verify = "cargo xtask fixtures boundary_gap";
-    let receipt_path =
-        "target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json";
+    let receipt_path = "team's receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json";
     let receipt = format!(
-        "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command '{verify}' --status not_run --out {receipt_path}"
+        "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command '{verify}' --status not_run --out 'team'\\''s receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json'"
     );
     let cwd = json_pointer_str(&report, "/selected/command_context/cwd")?;
     assert_eq!(

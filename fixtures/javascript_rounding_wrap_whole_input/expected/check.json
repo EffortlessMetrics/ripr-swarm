@@ -143,7 +143,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "clamp",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:9bf8297c --verify-command 'node --test tests/clamp.test.js' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-9bf8297c.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:9bf8297c --verify-command 'node --test tests/clamp.test.js' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A9bf8297c.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",

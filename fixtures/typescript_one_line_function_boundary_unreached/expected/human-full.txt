@@ -84,7 +84,7 @@ TypeScript repair packet (advisory)
   oracle: expect(f(1)).toBe(expected)
   edit surface: test/m.test.ts
   verify: npx --no-install vitest run test/m.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:755f8d22 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-755f8d22.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:755f8d22 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A755f8d22.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.

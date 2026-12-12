@@ -376,6 +376,7 @@ non-zero on any error, printing a human-readable message to stderr.
 6. `ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id <id> --json` is accepted as the legacy alias and produces the same receipt output.
 7. No surface emits `ripr outcome ...` in the `receipt_command` field; any such occurrence is a failing test.
 8. A long punctuation-containing `canonical_gap_id` writes to the bounded default path and is found again by `ripr receipt check --gap <canonical_gap_id>`.
+9. The Python and TypeScript preview ledger commands write to the canonical location. First-pr uses the same canonical filename when synthesizing a command under `--receipts-dir`. A supplied receipt command or explicit file path keeps its destination.
 
 ## Test Mapping
 
