@@ -290,3 +290,174 @@ fn given_a_value_helper_test_beside_a_cross_module_caller_test_then_the_reading_
     assert_shown_not_graded(&finding);
     Ok(())
 }
+
+const CLASS_HEAD: &str = "import unittest\n\nfrom pkg.core import total\n\n\n";
+
+fn class_tests(body: &str) -> String {
+    format!("{CLASS_HEAD}{body}")
+}
+
+#[test]
+fn given_a_helper_method_of_the_test_class_returning_the_owner_call_then_the_test_is_related_reach_only()
+-> Result<(), String> {
+    for body in [
+        // python-slugify's `get_params_from_cli` shape (#18924).
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, *argv):\n        value = list(argv)[0]\n        return total(value)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // A plain pytest class, the result bound first.
+        "class TestTotal:\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        result = self.run_total(1)\n        assert result == 11\n",
+    ] {
+        let tests = class_tests(body);
+        let finding = finding_for(&tests)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+        assert_eq!(finding.related_tests.len(), 1, "{tests}");
+        let row = &finding.related_tests[0];
+        assert_eq!(row.name, "test_total");
+        assert_eq!(row.oracle, None, "a reach-only row carries no oracle");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line == "related_test_relation: helper_owner_call (test_total)"),
+            "{:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_method_that_is_not_established_then_the_test_stays_unrelated()
+-> Result<(), String> {
+    for body in [
+        // Decorated: a staticmethod, a classmethod or any wrapper.
+        "class TestTotal(unittest.TestCase):\n    @staticmethod\n    def run_total(n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // Branches before the return.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        if n > 0:\n            return total(n)\n        return 0\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // Defined twice in the class body.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def run_total(self, n):\n        return n\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // A class attribute of the same name rebinds it.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    run_total = None\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // An instance attribute written in a setup hook shadows the method.
+        "class TestTotal(unittest.TestCase):\n    def setUp(self):\n        self.run_total = abs\n\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 1)\n",
+        // Written through the class from module level.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 1)\n\n\nTestTotal.run_total = lambda self, n: n\n",
+        // Named as a setattr or patch target.
+        "class TestTotal(unittest.TestCase):\n    def setUp(self):\n        setattr(self, \"run_total\", abs)\n\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 1)\n",
+        "from unittest import mock\n\n\nclass TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    @mock.patch(\"tests.test_core.TestTotal.run_total\")\n    def test_total(self, fake):\n        self.assertEqual(self.run_total(1), 1)\n",
+        // The test is defined in another class (a subclass may override).
+        "class Base(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n\nclass TestTotal(Base):\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // A class decorator or a metaclass may rewrite the class.
+        "@decorate\nclass TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        "class TestTotal(unittest.TestCase, metaclass=Meta):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // The class name is bound twice in the module.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n\n\nclass TestTotal(unittest.TestCase):\n    def test_other(self):\n        self.assertTrue(True)\n",
+        // The receiver is not `self`, or the helper rebinds `self`.
+        "class TestTotal(unittest.TestCase):\n    def run_total(this, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        self = other\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // The test rebinds `self`.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self = other\n        self.assertEqual(self.run_total(1), 11)\n",
+        // Called on another receiver, or only spelled in a string or comment.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(other.self.run_total(1), 11)\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        # self.run_total(1)\n        self.assertEqual(\"self.run_total(1)\", \"x\")\n",
+        // A parameter named like the owner is what the helper calls.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, total, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(abs, 1), 1)\n",
+        // The helper does not call the owner.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return n + 10\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // A generator or walrus body.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        x = yield n\n        return total(x)\n\n    def test_total(self):\n        self.assertTrue(self.run_total(1))\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return (f := total)(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        // Other attribute-write spellings: augmented, annotated, tuple
+        // target, a single-quoted name and a keyword that names it.
+        "class TestTotal(unittest.TestCase):\n    def setUp(self):\n        self.run_total += 1\n\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+        "class TestTotal(unittest.TestCase):\n    def setUp(self):\n        self.run_total: object = abs\n\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 1)\n",
+        "class TestTotal(unittest.TestCase):\n    def setUp(self):\n        self.run_total, self.other = abs, abs\n\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 1)\n",
+        "class TestTotal(unittest.TestCase):\n    def setUp(self):\n        setattr(self, 'run_total', abs)\n\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 1)\n",
+        "from unittest import mock\n\n\nclass TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        with mock.patch.multiple(TestTotal, run_total=abs):\n            self.assertEqual(self.run_total(1), 1)\n",
+        // Another class lists the class as a base and may override the helper.
+        "class Mixin:\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        assert self.run_total(1) == 11\n\n\nclass TestTotal(Mixin, unittest.TestCase):\n    def run_total(self, n):\n        return n\n",
+        // The test rebinds `self` through a tuple target, a loop target or a
+        // nested scope's parameter.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self, n = other, 1\n        self.assertEqual(self.run_total(n), 11)\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        for self in others:\n            self.assertEqual(self.run_total(1), 11)\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        check = lambda self: self.run_total(1)\n        assert check(other) == 11\n",
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        def inner(self):\n            return self.run_total(1)\n        assert inner(other) == 11\n",
+        // A lambda defers the call.
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return lambda: total(n)\n\n    def test_total(self):\n        self.assertTrue(self.run_total(1))\n",
+    ] {
+        let tests = class_tests(body);
+        let finding = finding_for(&tests)?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{tests}");
+        assert!(finding.related_tests.is_empty(), "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_module_test_calling_a_same_named_method_helper_then_only_the_class_test_relates()
+-> Result<(), String> {
+    let tests = class_tests(
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n\n\ndef test_free(self):\n    assert self.run_total(1) == 11\n",
+    );
+    let finding = finding_for(&tests)?;
+    let names: Vec<&str> = finding
+        .related_tests
+        .iter()
+        .map(|row| row.name.as_str())
+        .collect();
+    assert_eq!(names, ["test_total"], "{:?}", finding.evidence);
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_method_calling_a_method_on_self_then_a_method_owner_of_that_name_is_not_related()
+-> Result<(), String> {
+    let core = "class Calc:\n    def compute(self, n):\n        return n + 10\n";
+    let owners = extract_owners(Path::new(CORE), core);
+    let finding_with = |tests: &str| {
+        classify_change(
+            Path::new(CORE),
+            3,
+            "        return n + 10",
+            &owners,
+            &extract_tests(Path::new(TESTS), tests),
+        )
+        .ok_or_else(|| "expected a finding for the changed method line".to_string())
+    };
+    // The test class's own `compute`, called on `self` inside the helper.
+    let own = "import unittest\n\nfrom pkg.core import Calc\n\n\nclass TestCalc(unittest.TestCase):\n    def compute(self, n):\n        return n\n\n    def run_it(self):\n        return self.compute(1)\n\n    def test_it(self):\n        self.assertEqual(self.run_it(), 1)\n";
+    let finding = finding_with(own)?;
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("helper_owner_call")),
+        "{:?}",
+        finding.evidence
+    );
+    // Control: the helper calls the owner on an instance it builds.
+    let built = "import unittest\n\nfrom pkg.core import Calc\n\n\nclass TestCalc(unittest.TestCase):\n    def run_it(self):\n        return Calc().compute(1)\n\n    def test_it(self):\n        self.assertEqual(self.run_it(), 11)\n";
+    let finding = finding_with(built)?;
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "related_test_relation: helper_owner_call (test_it)"),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn given_reads_and_comparisons_of_the_helper_attribute_then_the_helper_still_relates()
+-> Result<(), String> {
+    // `==` is a comparison, not a write; a keyword-free mention is a read.
+    let tests = class_tests(
+        "class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        assert self.run_total == self.run_total\n        self.assertEqual(self.run_total(1), 11)\n        self.assertEqual(max(self.run_total(1), 0), 11)\n",
+    );
+    let finding = finding_for(&tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+    assert_eq!(finding.related_tests.len(), 1, "{tests}");
+    Ok(())
+}

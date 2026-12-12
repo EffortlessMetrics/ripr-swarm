@@ -21,6 +21,9 @@
 //! through unchanged, and nothing here establishes that. So this pass can turn a
 //! false `no_static_path` into a weak reading, never into `exposed`.
 //!
+//! A helper method of the test's own class, called as `self.<name>(...)`, is
+//! read the same way (#18924; `collect_method_value_helpers`).
+//!
 //! A helper qualifies only when it is a module-level, undecorated, synchronous
 //! `def` not named `test*`, the only binding of its name anywhere in the file,
 //! whose body (after an optional docstring) is straight-line: imports,
@@ -34,7 +37,7 @@
 //! name itself (`def run(total): return total(1)`).
 
 use super::owners_tests::test_imports;
-use super::related_tests::{contains_call_name, text_binds_name};
+use super::related_tests::{contains_call_name, is_bare_call_site, text_binds_name};
 use super::source_utils::text_for_range;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{Expr, Ranged, Stmt, StmtFunctionDef};
@@ -67,7 +70,8 @@ pub(super) fn attach_value_helpers(
         return;
     }
     let helpers = collect_value_helpers(file, source, module, module_imports);
-    if helpers.is_empty() {
+    let method_helpers = collect_method_value_helpers(file, source, module, module_imports);
+    if helpers.is_empty() && method_helpers.is_empty() {
         return;
     }
     for test in tests {
@@ -80,7 +84,218 @@ pub(super) fn attach_value_helpers(
             })
             .cloned()
             .collect();
+        for class in &method_helpers {
+            if !class.tests.contains(&test.qualified_name) {
+                continue;
+            }
+            test.value_helpers.extend(
+                class
+                    .helpers
+                    .iter()
+                    .filter(|helper| {
+                        calls_self_method(&test.body_text, &helper.name)
+                            && !text_binds_name(&test.body_text, "self")
+                            && !test_may_rebind_self(&test.body_text)
+                    })
+                    .cloned(),
+            );
+        }
     }
+}
+
+/// The value helpers one test class defines as its own methods, and the tests
+/// of that class that may call them as `self.<name>(...)`.
+struct ClassValueHelpers {
+    /// Qualified names (`Class.test_x`) of the class's own test methods whose
+    /// receiver parameter is `self`.
+    tests: Vec<String>,
+    helpers: Vec<PythonValueHelper>,
+}
+
+/// Method value helpers (#18924): a unittest-style class often wraps the
+/// owner call in a helper method and asserts on what it returns:
+///
+/// ```python
+/// class TestCli(unittest.TestCase):
+///     def get_params(self, *argv):
+///         args = parse_args([None] + list(argv))
+///         return slugify_params(args)
+///
+///     def test_defaults(self):
+///         self.assertEqual(self.get_params(), self.default_params)
+/// ```
+///
+/// A method qualifies under the rules of a module-level helper, read on the
+/// class body: undecorated, synchronous, not named `test*`, the only binding
+/// of its name in the class body, a straight-line body ending in
+/// `return <value>`, with `self` as its first parameter and never rebound.
+/// A helper that calls a method on `self` is not read (the direct-call rules
+/// would take `self.compute(` for a method owner named `compute`).
+/// The class is a module-level, undecorated class with no keyword (no
+/// `metaclass=`) whose name the module binds once. Because an instance or
+/// class attribute of the same name would shadow the method, the helper is
+/// refused when the file writes `.<name> =` anywhere, spells `<name>` at the
+/// end of a string (`setattr(self, "get_params", ...)`,
+/// `patch.object(TestCli, "get_params")`) or passes it as a keyword
+/// (`patch.multiple(TestCli, get_params=...)`). A name assembled at run time,
+/// a write from another file and a `__getattribute__` hook are not seen. A
+/// class another class in the file lists as a base is refused. Only tests defined in that same
+/// class body relate: a test run under a subclass that overrides the helper
+/// is the subclass's test, not this one. Like every value helper the relation
+/// is reach-only.
+fn collect_method_value_helpers(
+    file: &Path,
+    source: &str,
+    module: &[Stmt],
+    module_imports: &[PythonImport],
+) -> Vec<ClassValueHelpers> {
+    module
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::ClassDef(class) => Some(class),
+            _ => None,
+        })
+        .filter(|class| {
+            class.decorator_list.is_empty()
+                && class.keywords.is_empty()
+                && super::bool_oracle::count_bindings(module, class.name.as_str()) == 1
+                // A subclass may override the helper, and a test of a base
+                // that is only collected through its subclasses then runs
+                // the override.
+                && !super::owners_tests::class_is_listed_as_base(module, class.name.as_str())
+        })
+        .filter_map(|class| {
+            let methods = || {
+                class.body.iter().filter_map(|stmt| match stmt {
+                    Stmt::FunctionDef(function) if first_parameter_is_self(function) => {
+                        Some(function)
+                    }
+                    _ => None,
+                })
+            };
+            let helpers: Vec<PythonValueHelper> = methods()
+                .filter(|function| {
+                    let name = function.name.as_str();
+                    !name.starts_with("test")
+                        && function.decorator_list.is_empty()
+                        && super::bool_oracle::count_bindings(&class.body, name) == 1
+                        && straight_line_return(&function.body)
+                        && !attribute_may_be_replaced(source, name)
+                })
+                .filter_map(|function| {
+                    let first = function.body.first()?;
+                    let last = function.body.last()?;
+                    let body_text = text_for_range(
+                        source,
+                        TextRange::new(first.range().start(), last.range().end()),
+                    );
+                    let local_names = local_names(function);
+                    let binds_self_once = local_names
+                        .iter()
+                        .filter(|local| local.as_str() == "self")
+                        .count()
+                        == 1;
+                    (binds_self_once
+                        && !calls_a_method_on_self(&body_text)
+                        && !body_text.contains("yield")
+                        && !body_text.contains("lambda")
+                        && !body_text.contains(":="))
+                    .then(|| PythonValueHelper {
+                        name: function.name.to_string(),
+                        body_text,
+                        imports: test_imports(file, module_imports, &function.body),
+                        local_names,
+                    })
+                })
+                .collect();
+            (!helpers.is_empty()).then(|| ClassValueHelpers {
+                tests: methods()
+                    .filter(|function| function.name.as_str().starts_with("test"))
+                    .map(|function| format!("{}.{}", class.name, function.name))
+                    .collect(),
+                helpers,
+            })
+        })
+        .collect()
+}
+
+fn first_parameter_is_self(function: &StmtFunctionDef) -> bool {
+    let args = &function.args;
+    args.posonlyargs
+        .iter()
+        .chain(args.args.iter())
+        .next()
+        .is_some_and(|arg| arg.def.arg.as_str() == "self")
+}
+
+/// Whether the file may rebind attribute `name` on an instance or a class:
+/// an attribute write `.name =` (not `==`), or `name` closing a string
+/// literal, as the attribute argument of `setattr` or a patch target does.
+/// Text only, so it can only refuse.
+fn attribute_may_be_replaced(source: &str, name: &str) -> bool {
+    let write = format!(".{name}");
+    let written = source.match_indices(&write).any(|(idx, _)| {
+        let rest = source[idx + write.len()..].trim_start_matches([' ', '\t']);
+        (rest.starts_with('=') && !rest.starts_with("=="))
+            || [":=", "+=", ":", ","].iter().any(|op| rest.starts_with(op))
+    });
+    written
+        || source.match_indices(name).any(|(idx, _)| {
+            let rest = &source[idx + name.len()..];
+            let keyword = rest.trim_start_matches([' ', '\t']);
+            rest.starts_with(['"', '\''])
+                // A keyword that names it: `patch.multiple(Cls, name=...)`,
+                // `self.__dict__.update(name=...)`.
+                || (keyword.starts_with('=')
+                    && !keyword.starts_with("==")
+                    && super::static_limits::python_callee_start_has_boundary(source, idx))
+        })
+}
+
+/// Whether a helper body calls anything on `self` (`self.compute(...)`). The
+/// direct-call rules read a method owner by its attribute name on any
+/// receiver, and here the receiver is provably the test class, not the
+/// owner's class, so such a helper is not read at all.
+fn calls_a_method_on_self(body: &str) -> bool {
+    body.match_indices("self.").any(|(idx, needle)| {
+        let rest = &body[idx + needle.len()..];
+        let end = rest
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(rest.len());
+        end > 0 && rest[end..].trim_start_matches([' ', '\t']).starts_with('(')
+    })
+}
+
+/// Whether the test's text may bind `self` again after its receiver
+/// parameter: a later `self` token followed by `,`, `:`, `=` (not `==`) or
+/// ` in `, as a tuple target, a `lambda` parameter, a loop target or a walrus
+/// spells it. A second `def` anywhere refuses too. Text only, so it can only
+/// refuse.
+fn test_may_rebind_self(body: &str) -> bool {
+    if body.matches("def ").count() > 1 {
+        return true;
+    }
+    body.match_indices("self")
+        .filter(|(idx, needle)| {
+            super::static_limits::python_callee_start_has_boundary(body, *idx)
+                && !body[idx + needle.len()..]
+                    .starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+        })
+        .skip(1)
+        .any(|(idx, needle)| {
+            let rest = body[idx + needle.len()..].trim_start_matches([' ', '\t']);
+            rest.starts_with([',', ':'])
+                || (rest.starts_with('=') && !rest.starts_with("=="))
+                || rest.starts_with("in ")
+        })
+}
+
+/// Whether `body` calls `self.<name>(` at a call site that is code, with
+/// `self` as the whole receiver (not `other.self.name(` or `myself.name(`).
+fn calls_self_method(body: &str, name: &str) -> bool {
+    let needle = format!("self.{name}(");
+    body.match_indices(&needle)
+        .any(|(idx, _)| is_bare_call_site(body, idx))
 }
 
 fn collect_value_helpers(

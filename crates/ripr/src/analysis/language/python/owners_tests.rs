@@ -907,7 +907,7 @@ pub(super) fn extract_tests(file: &Path, source: &str) -> Vec<PythonTest> {
 }
 
 /// Whether a sibling class lists `class_name` among its bases.
-fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
+pub(super) fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
     statements.iter().any(|stmt| {
         let Stmt::ClassDef(other) = stmt else {
             return false;

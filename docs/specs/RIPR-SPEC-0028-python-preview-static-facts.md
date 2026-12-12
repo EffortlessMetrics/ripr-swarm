@@ -661,6 +661,23 @@ Such a test does not hide the rows of tests that reach the owner through a
 same-module or cross-module caller; a test both reach keeps one row. Because a
 value-helper test reaches the owner from its own file, its row also keeps the
 reading weak where cross-module callers alone would read the edit as unresolved.
+The same weak relation holds for a value helper the test's own class defines
+as a method and the test body calls as `self.<name>(...)`
+(`def get_params(self, *argv): return parse_args(list(argv))`, #18924). The
+method follows the module-helper rules read on the class body (undecorated,
+synchronous, not named `test*`, the only binding of its name in the class
+body, the same straight-line body) with `self` as its first parameter and
+never rebound, and a body that calls no method on `self`; its class is a
+module-level, undecorated class without class keywords whose name the module
+binds once and that no other class in the file lists as a base. The helper
+does not relate when the file writes an attribute of its name
+(`self.get_params = ...`, `TestCli.get_params = ...`, an augmented, annotated
+or tuple-target write), ends a string with its name (a `setattr` or patch
+target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
+when the test's text may rebind `self` after its receiver parameter (a tuple
+or loop target, a nested `def` or a `lambda` parameter), or when the test is
+defined in another class, a subclass included. A name assembled at run time,
+a write from another file and a `__getattribute__` hook are not seen.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
