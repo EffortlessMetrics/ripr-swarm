@@ -438,10 +438,12 @@ last-known-good snapshot is kept), `in_flight`, or `workspace_unavailable`.
 A failed attempt's `recovery` follows the cause: for a failure the analysis reports, a deleted root says do not retry and restart the server with
 a valid `--root`, a failure naming a missing merge base on a shallow clone says fetch history before retrying, an oversized diff scope says do not retry the same call and pick a nearer base after the current merge base (the comparison already starts at the merge base) or raise the limit, and only a failure with no
 such cause says to retry `ripr_refresh`. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
-An attempt runs to a terminal state; cancelling the MCP request never rolls
-an attempt back or manufactures a snapshot. A cancelled attempt still commits
-as a completed snapshot when it finishes and only transport teardown abandons
-one before it commits, while a superseded attempt is never committed.
+An attempt runs to a terminal state and never manufactures a snapshot. A
+`notifications/cancelled` for the running refresh, or end of input during it,
+aborts the analysis through the same bounded cancellation a termination signal
+uses: on Unix owned Git process groups are terminated (a non-Unix attempt stops at its next checkpoint and does not own process groups), the attempt settles as `failed`
+(`analysis cancelled`) and commits nothing, and the last-known-good snapshot
+is kept. A superseded attempt is never committed either.
 A refresh costs what `ripr check` costs on the same input, which on a large
 repository can be minutes (#15983). While a refresh runs the stdio transport
 keeps reading input and answers, one at a time, the requests whose answer
@@ -462,12 +464,23 @@ still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
 reports that attempt's outcome: the committed snapshot, or the typed failure
 (with its own recovery, which may be to refresh again) and the earlier
 snapshot kept. A typed `notifications/cancelled` for the running refresh is
-read: the SDK then sends no reply for it and the attempt still runs. After
-that cancellation nothing holds later requests, so a snapshot or repair read
-is answered `analysis_in_flight` until the attempt ends, and end of input
-ends the session without a refresh reply; an attempt still running at that
-teardown is abandoned before it commits. Without a cancellation, end of input
-read during a refresh ends the session after the refresh reply is flushed.
+read and aborts the analysis: the SDK sends no reply for the cancelled
+request, the admission slot is released, and the attempt settles as a failed
+(cancelled) attempt promptly, bounded like a termination signal rather than by
+the analysis size. A following `ripr_workspace_status` reports that failure
+and the kept last-known-good snapshot; a snapshot or repair read sent before
+the attempt has settled is answered `analysis_in_flight`, and so is a new
+`ripr_refresh` sent before the cancelled attempt has unwound. End of input
+read during a refresh aborts the analysis the same way and ends the session
+without computing past the close; it flushes the refresh reply (a failed,
+cancelled attempt) only when no cancellation preceded, because the SDK drops
+the reply of a request the client cancelled. A cancellation or end of input
+that the transport reads after it admitted the refresh but before the
+handler started is kept under that request's id and applies as soon as its
+attempt begins; it never carries over to a later refresh. A cancellation that names another request,
+or that arrives after the attempt finished, stops nothing. A request held behind the refresh is not
+read past, so end of input behind a held request is observed only once the
+refresh reply is flushed.
 For large repositories raise the client's
 per-tool timeout (for example `tool_timeout_sec` for the server entry in
 Codex's `config.toml`, or `MCP_TOOL_TIMEOUT` for Claude Code).

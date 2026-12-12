@@ -21,6 +21,9 @@ tokio::task_local! {
     /// [`super::transport::BesideRunningRefresh`] mark. Unset outside
     /// `call_tool` (direct handler calls in tests), which reads as `false`.
     static BESIDE_RUNNING_REFRESH: bool;
+    /// The JSON-RPC id of the tool call being dispatched, which keys the
+    /// refresh attempt's cancellation (#18022). Unset outside `call_tool`.
+    static TOOL_CALL_REQUEST_ID: RequestId;
 }
 
 /// Application adapter only. The SDK owns RPC dispatch and lifecycle, except
@@ -41,13 +44,24 @@ pub(super) struct McpServer {
     /// returns. The transport reads it when it admits a repeated refresh
     /// (#15983); the session's own `in_flight` sits behind an async lock.
     attempt_running: Arc<AtomicBool>,
+    /// The running attempt's cancellation token (#18022). The transport
+    /// cancels it on `notifications/cancelled` for the refresh and on stdin
+    /// EOF, the same bounded path a termination signal takes.
+    attempt_cancel: super::transport::AttemptCancel,
 }
 
-/// Clears the transport-visible attempt flag on every exit of `refresh_tool`,
-/// unwind and dropped handler included.
-struct AttemptRunning(Arc<AtomicBool>);
+/// Clears the transport-visible attempt flag and cancellation token on every
+/// exit of `refresh_tool`, unwind and dropped handler included.
+struct AttemptRunning(
+    Arc<AtomicBool>,
+    super::transport::AttemptCancel,
+    Option<RequestId>,
+);
 impl Drop for AttemptRunning {
     fn drop(&mut self) {
+        if let Ok(mut state) = self.1.lock() {
+            state.clear(self.2.as_ref());
+        }
         self.0.store(false, Ordering::SeqCst);
     }
 }
@@ -79,6 +93,7 @@ impl McpServer {
             status,
             session: Arc::new(Mutex::new(session)),
             attempt_running: Arc::new(AtomicBool::new(false)),
+            attempt_cancel: Default::default(),
         };
         // Domain JSON carries status/catalog data, not version-dependent SDK
         // result metadata. SDK constructors supply current result fields and
@@ -160,6 +175,8 @@ impl McpServer {
         };
         let root_identity = self.root_identity.clone();
         let session = self.session.clone();
+        let attempt_token = workspace::new_attempt_token();
+        let request_id = TOOL_CALL_REQUEST_ID.try_with(Clone::clone).ok();
         {
             let mut session = session.lock().await;
             // A refresh the transport admitted beside a running one is
@@ -177,6 +194,14 @@ impl McpServer {
                 return self.typed_failure(failure, workspace::REFRESH_SCHEMA_VERSION);
             }
             session.in_flight = true;
+            // Published before the default-source probe so a cancellation
+            // that arrives during it still stops the attempt, and before the
+            // running flag so a transport that sees the flag finds the token.
+            // A cancel or EOF recorded for this request while it was
+            // admitted but not yet running applies here.
+            if let Ok(mut state) = self.attempt_cancel.lock() {
+                state.publish(request_id.clone(), attempt_token.clone());
+            }
             self.attempt_running.store(true, Ordering::SeqCst);
             session.desired_base = base.clone();
             // Expose a worktree source only once requested or selected. Clear
@@ -184,7 +209,11 @@ impl McpServer {
             session.desired_source = source.unwrap_or_default();
             session.desired_source_defaulted = source.is_none();
         }
-        let _attempt_running = AttemptRunning(self.attempt_running.clone());
+        let _attempt_running = AttemptRunning(
+            self.attempt_running.clone(),
+            self.attempt_cancel.clone(),
+            request_id,
+        );
         let mut attempt = workspace::InFlightAttempt::new(session.clone());
         // #13096: an omitted `source` takes `ripr check`'s default through the
         // one shared selection owner, so an agent that just edited a tracked
@@ -210,7 +239,13 @@ impl McpServer {
             protocol::REFRESH_TOOL_NAME,
         );
         let worker = tokio::task::spawn_blocking(move || {
-            workspace::run_check(&root, root_identity.as_deref(), base.as_deref(), source)
+            workspace::run_check_cancellable(
+                &root,
+                root_identity.as_deref(),
+                base.as_deref(),
+                source,
+                Some(&attempt_token),
+            )
         });
         let outcome = match worker.await {
             Ok(outcome) => outcome,
@@ -1739,7 +1774,10 @@ impl ServerHandler for McpServer {
         BESIDE_RUNNING_REFRESH
             .scope(
                 beside_running,
-                self.call_tool_contained(request, max_envelope_bytes),
+                TOOL_CALL_REQUEST_ID.scope(
+                    context.id.clone(),
+                    self.call_tool_contained(request, max_envelope_bytes),
+                ),
             )
             .await
     }
@@ -2003,6 +2041,10 @@ impl InitializeSessionService {
     /// The flag the transport reads when it admits a repeated refresh.
     pub(super) fn attempt_running(&self) -> Arc<AtomicBool> {
         self.inner.attempt_running.clone()
+    }
+    /// The slot the transport cancels the running attempt through (#18022).
+    pub(super) fn attempt_cancel(&self) -> super::transport::AttemptCancel {
+        self.inner.attempt_cancel.clone()
     }
 }
 

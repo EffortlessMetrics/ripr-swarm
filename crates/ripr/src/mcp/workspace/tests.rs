@@ -3048,10 +3048,10 @@ fn failure_detail_is_bounded_and_documents_carry_schema() -> Result<(), String> 
 }
 
 #[test]
-fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Result<(), String> {
-    // A cancel notification does not stop a running attempt: it still
-    // commits as completed. Only transport teardown abandons an attempt
-    // before commit (#5254 item 2).
+fn refresh_limitations_state_cancel_aborts_the_attempt_without_commit() -> Result<(), String> {
+    // A cancel notification or stdin EOF aborts the running analysis; the
+    // attempt settles as failed and commits nothing (#18022, superseding the
+    // cancel-still-commits wording of #5254 item 2).
     let session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
     let document = refresh_document(&session);
     let limitations = document
@@ -3059,8 +3059,10 @@ fn refresh_limitations_distinguish_cancel_commit_from_teardown_abandon() -> Resu
         .and_then(Value::as_array)
         .ok_or_else(|| "refresh document lost its limitations".to_string())?;
     let text = serde_json::to_string(limitations).map_err(|error| error.to_string())?;
-    if !text.contains("still commits as a completed snapshot")
-        || !text.contains("only transport teardown abandons an attempt before it commits")
+    if !text
+        .contains("aborts the analysis through the bounded cancellation a termination signal uses")
+        || !text.contains("commits nothing and keeps the last-known-good snapshot")
+        || text.contains("still commits as a completed snapshot")
     {
         return Err(format!("cancel/commit limitations drifted: {text}"));
     }
