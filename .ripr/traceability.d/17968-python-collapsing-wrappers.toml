@@ -1,0 +1,22 @@
+# Value-collapsing wrappers (sorted/set/assertCountEqual/min/max/str methods) are coarse projections for the edits they hide (#17968), RIPR-SPEC-0238 rule 30.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::order_and_multiplicity_collapsers_are_coarse_only_for_their_edit",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::clamps_fail_closed_but_slices_and_precision_formats_keep_their_verdict",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::normalizing_methods_are_coarse_only_for_their_edit",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::bool_returning_methods_read_one_bit",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::assert_count_equal_hides_only_a_reorder",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::reordering_elements_that_run_code_is_not_a_reorder",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::case_edits_in_keys_arguments_and_fields_are_value_edits",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::an_escaped_backslash_is_not_whitespace",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::collapsers_apply_only_to_the_whole_owner_result",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::signed_literal_clamps_fail_closed",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/coarse_projection.rs",
+]
+fixtures = [
+  "fixtures/python_collapsing_wrapper_sorted_reorder",
+  "fixtures/python_collapsing_wrapper_sorted_value_edit",
+]

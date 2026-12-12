@@ -1,5 +1,5 @@
 use super::assertion_selection::PythonAssertionFocus;
-use super::coarse_projection::{element_only_change, owner_call_only_in_coarse_projection};
+use super::coarse_projection::{EditShape, owner_call_only_in_coarse_projection};
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
@@ -1689,7 +1689,7 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
-    let element_only_edit = element_only_change(old_line_text, line_text);
+    let edit_shape = EditShape::of(old_line_text, line_text);
     // The module-call branch names the owner by the spellings its test imports
     // (`f`, `m.f`), which the identity tokens do not carry.
     let coarse_owner_names = |unit: &AlignmentUnit<'_>| {
@@ -1708,7 +1708,7 @@ pub(super) fn sink_alignment_and_rows(
             && !owner_call_only_in_coarse_projection(
                 &unit.text,
                 &coarse_owner_names(unit),
-                element_only_edit,
+                edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
     };

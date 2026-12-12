@@ -65,12 +65,572 @@ pub(super) fn element_only_change(old: Option<&str>, new: &str) -> bool {
     }
 }
 
+/// What the edit from the old line to the new line changed, as far as the
+/// value-collapsing wrappers of rule 30 can tell. Every field is `false` when
+/// the old line is unknown, so an unknown edit never earns a collapse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EditShape {
+    /// Only a `yield`/comprehension element changed (see [`element_only_change`]).
+    pub(super) element_only: bool,
+    /// The top-level elements of one list/tuple/set display are the same
+    /// expressions in another order and nothing else on the line changed, so
+    /// `sorted(..)` reads both alike.
+    pub(super) reorder_only: bool,
+    /// As `reorder_only`, but elements may also be repeated or dropped while
+    /// the distinct elements stay, so `set(..)` / `frozenset(..)` read both
+    /// alike.
+    pub(super) multiplicity_only: bool,
+    /// The lines differ only in the letter case of string-literal text (or in
+    /// which case folder is called), so `.lower()`-style wrappers read both
+    /// alike.
+    pub(super) case_only: bool,
+    /// Both lines are one string literal (optionally returned or yielded)
+    /// that differ only in leading and trailing whitespace of the text.
+    pub(super) whitespace_only: bool,
+    /// As `whitespace_only`, and only the leading whitespace differs.
+    pub(super) leading_whitespace_only: bool,
+    /// As `whitespace_only`, and only the trailing whitespace differs.
+    pub(super) trailing_whitespace_only: bool,
+}
+
+impl EditShape {
+    pub(super) fn of(old: Option<&str>, new: &str) -> Self {
+        let element_only = element_only_change(old, new);
+        let Some(old) = old else {
+            return Self::default();
+        };
+        let (old, new) = (old.trim(), new.trim());
+        if old == new {
+            return Self::default();
+        }
+        let (reorder_only, multiplicity_only) = display_edit(old, new);
+        let (whitespace_only, leading_whitespace_only, trailing_whitespace_only) =
+            whitespace_edit(old, new);
+        Self {
+            element_only,
+            reorder_only,
+            multiplicity_only,
+            // Swapping one case folder for another (`.title()` to `.upper()`)
+            // is a case edit too; identifier case is code, not a result.
+            case_only: fold_case(old) == fold_case(new)
+                && case_folds_the_value(old)
+                && case_folds_the_value(new),
+            whitespace_only,
+            leading_whitespace_only,
+            trailing_whitespace_only,
+        }
+    }
+}
+
+/// `text` with every `.method(` of `methods` replaced by one placeholder.
+fn fold_methods(text: &str, methods: &[&str]) -> String {
+    methods.iter().fold(text.to_string(), |text, method| {
+        text.replace(&format!(".{method}("), ".<fold>(")
+    })
+}
+
+/// One piece of a line: code, or the text between a pair of quotes.
+enum Segment {
+    Code(String),
+    Literal(String),
+}
+
+/// The line split into code and string-literal text. The quote marks stay in
+/// the code pieces.
+fn segments(line: &str) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let (mut code, mut text) = (String::new(), String::new());
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            None => {
+                code.push(c);
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                    out.push(Segment::Code(std::mem::take(&mut code)));
+                }
+            }
+            Some(q) if c == q => {
+                out.push(Segment::Literal(std::mem::take(&mut text)));
+                code.push(c);
+                quote = None;
+            }
+            Some(_) => {
+                text.push(c);
+                if c == '\\'
+                    && let Some(next) = chars.next()
+                {
+                    text.push(next);
+                }
+            }
+        }
+    }
+    out.push(if quote.is_some() {
+        Segment::Literal(text)
+    } else {
+        Segment::Code(code)
+    });
+    out
+}
+
+/// Whether every string literal on `line` is (part of) the returned or
+/// yielded text itself: no literal sits in a subscript (`d['Key']`), a call
+/// argument (`s.replace('A', 'x')`) or an f-string field, where changing its
+/// case changes what the code does rather than the case of the result.
+/// Case-folding method calls (`.title()`) are allowed.
+fn case_folds_the_value(line: &str) -> bool {
+    let Some(value) = ["return ", "yield "]
+        .iter()
+        .find_map(|keyword| line.strip_prefix(keyword))
+    else {
+        return false;
+    };
+    segments(value).into_iter().all(|segment| match segment {
+        Segment::Literal(_) => true,
+        Segment::Code(code) => {
+            let code = CASE_METHODS.iter().fold(code, |code, method| {
+                code.replace(&format!(".{method}()"), "")
+            });
+            let prefixed = code
+                .strip_suffix(['"', '\''])
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !prefixed && !code.contains(['[', ']', '(', ')', '{', '}'])
+        }
+    })
+}
+
+/// `line` with case folded inside string literals and the case-method names
+/// unified in code.
+fn fold_case(line: &str) -> String {
+    segments(line)
+        .into_iter()
+        .map(|segment| match segment {
+            Segment::Code(code) => fold_methods(&code, CASE_METHODS),
+            Segment::Literal(text) => format!("\u{1}{}\u{1}", text.to_lowercase()),
+        })
+        .collect()
+}
+
+/// `text` without the whitespace (spaces or `\n`, `\t`, `\r` escapes) at the
+/// requested edges.
+fn trim_text(text: &str, start: bool, end: bool) -> &str {
+    let mut text = text;
+    loop {
+        let before = text;
+        if start {
+            text = text.trim_start();
+            for escape in ["\\n", "\\t", "\\r"] {
+                text = text.strip_prefix(escape).unwrap_or(text);
+            }
+        }
+        if end {
+            text = text.trim_end();
+            for escape in ["\\n", "\\t", "\\r"] {
+                text = text.strip_suffix(escape).unwrap_or(text);
+            }
+        }
+        if text == before {
+            return text;
+        }
+    }
+}
+
+/// The one string literal that differs between two lines whose other code is
+/// identical, and which edges of the returned value it sits on.
+struct EdgeLiteral {
+    old_text: String,
+    new_text: String,
+    /// Its leading edge is the leading edge of the value.
+    leads: bool,
+    /// Its trailing edge is the trailing edge of the value.
+    trails: bool,
+}
+
+/// `Some` when `old` and `new` are the same code around one string literal
+/// whose text differs, that literal being the whole value behind
+/// `return`/`yield`, or the first or last operand of a top-level `+`
+/// concatenation there.
+fn edge_literal(old: &str, new: &str) -> Option<EdgeLiteral> {
+    let (old_parts, new_parts) = (segments(old), segments(new));
+    if old_parts.len() != new_parts.len() || old_parts.len() % 2 == 0 {
+        return None;
+    }
+    let mut differing = None;
+    for (at, (o, n)) in old_parts.iter().zip(&new_parts).enumerate() {
+        match (o, n) {
+            (Segment::Code(a), Segment::Code(b)) if a == b => {}
+            (Segment::Literal(a), Segment::Literal(b)) => {
+                if a != b && differing.replace((at, a, b)).is_some() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let (at, old_text, new_text) = differing?;
+    let (Some(Segment::Code(open)), Some(Segment::Code(close)), Some(Segment::Code(head))) = (
+        old_parts.get(at - 1),
+        old_parts.get(at + 1),
+        old_parts.first(),
+    ) else {
+        return None;
+    };
+    // Everything before this literal, and everything after it.
+    let before = open.strip_suffix(['"', '\''])?.trim_end();
+    let after = close.strip_prefix(['"', '\''])?.trim_start();
+    let value_line = {
+        let head = head.trim_start();
+        head.starts_with("return ") || head.starts_with("yield ")
+    };
+    let plus = |text: &str| text.starts_with('+') && !text.starts_with("+=");
+    let only_literal = at == 1 && matches!(before, "return" | "yield") && after.is_empty();
+    let first_of_sum = value_line && at == 1 && matches!(before, "return" | "yield") && plus(after);
+    let last_of_sum = value_line
+        && at == old_parts.len() - 2
+        && after.is_empty()
+        && before
+            .strip_suffix('+')
+            .is_some_and(|rest| !rest.ends_with(['+', '=']));
+    (only_literal || first_of_sum || last_of_sum).then(|| EdgeLiteral {
+        old_text: old_text.clone(),
+        new_text: new_text.clone(),
+        leads: only_literal || first_of_sum,
+        trails: only_literal || last_of_sum,
+    })
+}
+
+/// Whether the edit changes only edge whitespace of one string literal at an
+/// edge of the returned value: `(either edge, leading edge only, trailing
+/// edge only)`. A literal that is only the first operand of a concatenation
+/// has just its leading edge at the edge of the result, and one that is only
+/// the last operand just its trailing edge.
+fn whitespace_edit(old: &str, new: &str) -> (bool, bool, bool) {
+    let Some(edge) = edge_literal(old, new) else {
+        return (false, false, false);
+    };
+    // `'\\n'` is a backslash and an `n`, not a newline escape, so the
+    // escape-aware trim below would misread it.
+    if edge.old_text.contains("\\\\") || edge.new_text.contains("\\\\") {
+        return (false, false, false);
+    }
+    let same = |start: bool, end: bool| {
+        trim_text(&edge.old_text, start, end) == trim_text(&edge.new_text, start, end)
+    };
+    (
+        same(edge.leads, edge.trails),
+        edge.leads && same(true, false),
+        edge.trails && same(false, true),
+    )
+}
+
+/// A list, tuple or set display that is not nested in another bracket.
+struct Display {
+    open: usize,
+    close: usize,
+    elements: Vec<String>,
+}
+
+#[derive(PartialEq)]
+enum Bracket {
+    /// A call's argument list: transparent, a display inside is not nested.
+    Call,
+    /// A list, tuple, set or dict display, or a group.
+    Display,
+    /// A subscript.
+    Subscript,
+}
+
+struct OpenBracket {
+    at: usize,
+    kind: Bracket,
+    nested: bool,
+    has_colon: bool,
+    commas: Vec<usize>,
+}
+
+/// The outermost list/tuple/set displays of `line` with their top-level
+/// element texts. Dicts (a top-level `:`), comprehensions and anything inside
+/// another display or subscript are left out, so a nested reorder is never
+/// read as the reorder of the whole value.
+fn outer_displays(line: &str) -> Vec<Display> {
+    let mut stack: Vec<OpenBracket> = Vec::new();
+    let mut out = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => {
+                let before = line[..at].trim_end();
+                let word = before
+                    .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .next()
+                    .unwrap_or("");
+                let after_value = before
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']' | '}'))
+                    && !matches!(
+                        word,
+                        "return"
+                            | "yield"
+                            | "in"
+                            | "not"
+                            | "and"
+                            | "or"
+                            | "is"
+                            | "if"
+                            | "else"
+                            | "assert"
+                            | "await"
+                            | "lambda"
+                    );
+                let kind = match (c, after_value) {
+                    ('(', true) => Bracket::Call,
+                    ('[', true) => Bracket::Subscript,
+                    _ => Bracket::Display,
+                };
+                stack.push(OpenBracket {
+                    at,
+                    kind,
+                    nested: stack.iter().any(|open| open.kind != Bracket::Call),
+                    has_colon: false,
+                    commas: Vec::new(),
+                });
+            }
+            ',' => {
+                if let Some(top) = stack.last_mut() {
+                    top.commas.push(at);
+                }
+            }
+            ':' => {
+                if let Some(top) = stack.last_mut() {
+                    top.has_colon = true;
+                }
+            }
+            ')' | ']' | '}' => {
+                let Some(open) = stack.pop() else {
+                    return Vec::new();
+                };
+                if open.kind != Bracket::Display || open.nested || open.has_colon {
+                    continue;
+                }
+                let mut bounds = vec![open.at];
+                bounds.extend(&open.commas);
+                bounds.push(at);
+                let elements: Vec<String> = bounds
+                    .windows(2)
+                    .map(|pair| line[pair[0] + 1..pair[1]].trim().to_string())
+                    .filter(|element| !element.is_empty())
+                    .collect();
+                if elements.iter().any(|element| element.contains(" for ")) {
+                    continue;
+                }
+                out.push(Display {
+                    open: open.at,
+                    close: at,
+                    elements,
+                });
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether `display` is the entire value `line` returns or yields, possibly
+/// behind one wrapper that keeps its elements (`sorted([..])`). A display
+/// inside a larger expression (`[a, b][:1]`, `list(zip([a, b], xs))`,
+/// `[a, b].pop()`) is only part of the value, so permuting it can change
+/// what the value is.
+fn is_whole_value(line: &str, display: &Display) -> bool {
+    let Some(start) = ["return ", "yield "]
+        .iter()
+        .find_map(|keyword| line.strip_prefix(keyword).map(|_| keyword.len()))
+    else {
+        return false;
+    };
+    let (head, tail) = (&line[start..display.open], &line[display.close + 1..]);
+    match (head.trim(), tail.trim()) {
+        ("", "") => true,
+        (wrapper, ")") => matches!(
+            wrapper,
+            "sorted(" | "list(" | "tuple(" | "set(" | "frozenset("
+        ),
+        _ => false,
+    }
+}
+
+/// [`display_edit_once`], also reading a bare tuple return (`return a, b`
+/// to `return b, a`) as the parenthesised display it evaluates to.
+fn display_edit(old: &str, new: &str) -> (bool, bool) {
+    let shape = display_edit_once(old, new);
+    if shape != (false, false) {
+        return shape;
+    }
+    match (parenthesize_return(old), parenthesize_return(new)) {
+        (Some(old), Some(new)) => display_edit_once(&old, &new),
+        _ => shape,
+    }
+}
+
+/// `return <value>` / `yield <value>` with the value in parentheses, so a
+/// top-level comma there becomes a tuple display.
+fn parenthesize_return(line: &str) -> Option<String> {
+    ["return ", "yield "].iter().find_map(|keyword| {
+        line.strip_prefix(keyword)
+            .map(|value| format!("{keyword}({})", value.trim()))
+    })
+}
+
+/// `(reorder_only, multiplicity_only)`: whether the edit only rearranges
+/// (or, for the second, also repeats or drops) top-level elements of one
+/// list/tuple/set display, leaving everything else on the line as it was.
+fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
+    let prefix: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let suffix: usize = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let (old_end, new_end) = (old.len() - suffix, new.len() - suffix);
+    let covering = |line: &str, end: usize| {
+        outer_displays(line)
+            .into_iter()
+            .find(|display| display.open < prefix && display.close >= end)
+            .filter(|display| is_whole_value(line, display))
+    };
+    let (Some(old_display), Some(new_display)) = (covering(old, old_end), covering(new, new_end))
+    else {
+        return (false, false);
+    };
+    if old_display.open != new_display.open || old_display.elements == new_display.elements {
+        return (false, false);
+    }
+    // Reordering `[next(it), next(it) * 10]` changes which value each
+    // element sees, so the result is not a permutation of the old one. Only
+    // elements that run no code of their own can be moved freely.
+    if !old_display
+        .elements
+        .iter()
+        .chain(&new_display.elements)
+        .all(|element| runs_no_code(element))
+    {
+        return (false, false);
+    }
+    let sorted = |elements: &[String]| {
+        let mut elements = elements.to_vec();
+        elements.sort_unstable();
+        elements
+    };
+    let distinct = |elements: &[String]| {
+        let mut elements = sorted(elements);
+        elements.dedup();
+        elements
+    };
+    (
+        sorted(&old_display.elements) == sorted(&new_display.elements),
+        distinct(&old_display.elements) == distinct(&new_display.elements),
+    )
+}
+
+/// Whether evaluating the display element `element` cannot run code of its
+/// own: no call, `await`, `yield` or `:=`. A `{` inside a string literal
+/// fails closed, since an f-string field can call anything.
+fn runs_no_code(element: &str) -> bool {
+    let mut code = String::new();
+    for segment in segments(element) {
+        match segment {
+            Segment::Code(text) => code.push_str(&text),
+            Segment::Literal(text) if text.contains('{') => return false,
+            Segment::Literal(_) => code.push('_'),
+        }
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    if code.contains(":=")
+        || code
+            .split(|c: char| !is_word(c))
+            .any(|word| matches!(word, "await" | "yield"))
+    {
+        return false;
+    }
+    !code.char_indices().any(|(at, c)| {
+        if c != '(' {
+            return false;
+        }
+        let before = code[..at].trim_end();
+        let word = before.rsplit(|ch: char| !is_word(ch)).next().unwrap_or("");
+        before
+            .chars()
+            .next_back()
+            .is_some_and(|p| is_word(p) || matches!(p, ')' | ']' | '}'))
+            && !matches!(
+                word,
+                "not" | "and" | "or" | "in" | "is" | "if" | "else" | "lambda"
+            )
+    })
+}
+
+/// `str` methods that fold letter case.
+const CASE_METHODS: &[&str] = &["lower", "upper", "casefold", "title", "capitalize"];
+/// Methods that return only a `bool`, so the assertion reads one bit of the
+/// owner's result.
+const BOOL_METHODS: &[&str] = &[
+    "startswith",
+    "endswith",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isnumeric",
+    "isdecimal",
+    "isidentifier",
+    "isupper",
+    "islower",
+    "isspace",
+    "istitle",
+    "issubset",
+    "issuperset",
+    "isdisjoint",
+];
+
+fn is_number_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(ast::ExprConstant { value, .. }) => matches!(
+            value,
+            ast::Constant::Int(_) | ast::Constant::Float(_) | ast::Constant::Complex { .. }
+        ),
+        // `-1` parses as a unary minus over the literal.
+        Expr::UnaryOp(unary) => {
+            matches!(unary.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && is_number_literal(unary.operand.as_ref())
+        }
+        _ => false,
+    }
+}
+
 /// True when the assertion `text` calls one of `names` and every such call is
 /// read only through a coarse projection of its result.
 pub(super) fn owner_call_only_in_coarse_projection(
     text: &str,
     names: &[String],
-    element_only: bool,
+    edit: EditShape,
 ) -> bool {
     let source = text.trim();
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), source) else {
@@ -82,7 +642,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
     let mut walk = Walk {
         source,
         names,
-        element_only,
+        edit,
         precise: 0,
         coarse: 0,
     };
@@ -96,11 +656,17 @@ pub(super) fn owner_call_only_in_coarse_projection(
                         "assertTrue" | "assertFalse"
                     )
                 });
+                // `assertCountEqual` compares its operands as multisets, so it
+                // cannot see an edit that only reorders the result; it still
+                // counts repeats, so a multiplicity edit stays visible.
+                let ignores_order = walk.edit.reorder_only
+                    && expr_full_name(call.func.as_ref())
+                        .is_some_and(|name| name.rsplit('.').next() == Some("assertCountEqual"));
                 for argument in &call.args {
                     if asserts_truth {
                         walk.operands(argument);
                     } else {
-                        walk.visit(argument, false);
+                        walk.visit(argument, ignores_order && walk.is_bare_owner_call(argument));
                     }
                 }
                 for keyword in &call.keywords {
@@ -117,7 +683,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
 struct Walk<'a> {
     source: &'a str,
     names: &'a [String],
-    element_only: bool,
+    edit: EditShape,
     precise: usize,
     coarse: usize,
 }
@@ -142,6 +708,10 @@ impl Walk<'_> {
             }
             other => self.visit(other, false),
         }
+    }
+
+    fn is_bare_owner_call(&self, expr: &Expr) -> bool {
+        matches!(expr, Expr::Call(call) if self.is_owner_call(call))
     }
 
     fn is_owner_call(&self, call: &ast::ExprCall) -> bool {
@@ -187,9 +757,50 @@ impl Walk<'_> {
                     // `len(str(f(x)))` measures text; `len(list(gen(n)))` of an
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
+                    // Wrappers that collapse a value the edit left alone: the
+                    // assertion cannot tell the old result from the new one.
+                    // `sorted(.., key=..)` orders by something other than the
+                    // elements, so it does not hide a reorder.
+                    // These collapse only the whole owner result: through a
+                    // slice (`sorted(f(x)[:1])`) a reorder changes which
+                    // elements are kept.
+                    (Some("sorted"), [argument]) if self.is_bare_owner_call(argument) => {
+                        coarse || (self.edit.reorder_only && call.keywords.is_empty())
+                    }
+                    (Some("set" | "frozenset"), [argument])
+                        if self.is_bare_owner_call(argument) =>
+                    {
+                        coarse || self.edit.multiplicity_only
+                    }
+                    // `min(f(x), 5)` clamps: whether the edit survives depends
+                    // on values the static read cannot see, so it fails closed.
+                    (Some("min" | "max"), args) => {
+                        coarse || (args.len() > 1 && args.iter().any(is_number_literal))
+                    }
                     _ => coarse,
                 };
-                self.visit(call.func.as_ref(), coarse);
+                // A method on the owner's result: a case or whitespace folder
+                // collapses only the matching edit; a bool-returning method
+                // reads one bit and fails closed.
+                let receiver_coarse = match call.func.as_ref() {
+                    Expr::Attribute(attribute) => {
+                        let method = attribute.attr.as_str();
+                        (CASE_METHODS.contains(&method) && self.edit.case_only)
+                            || (call.args.is_empty()
+                                && call.keywords.is_empty()
+                                && self.is_bare_owner_call(attribute.value.as_ref())
+                                && match method {
+                                    "strip" => self.edit.whitespace_only,
+                                    "lstrip" => self.edit.leading_whitespace_only,
+                                    "rstrip" => self.edit.trailing_whitespace_only,
+                                    _ => false,
+                                })
+                            || BOOL_METHODS.contains(&method)
+                    }
+                    _ => false,
+                };
+                let inner = inner || receiver_coarse;
+                self.visit(call.func.as_ref(), coarse || receiver_coarse);
                 // `all(f(x) == 6 for x in xs)` asserts each element's equality
                 // just as a top-level `assert` does, so its operands are the
                 // asserted values and a `==` there is a pin. Any other element
@@ -246,6 +857,11 @@ impl Walk<'_> {
                                 ..
                             })
                     );
+                // A precision format (`"%.1f" % f(x)`) or a literal slice
+                // (`f(x)[:3]`) hides only the edits that fall outside what it
+                // keeps; withdrawing credit for every edit would mark a test
+                // that does catch a value edit as weak (#18795 review), so
+                // both keep their verdict.
                 self.visit(bin_op.left.as_ref(), coarse || remainder);
                 self.visit(bin_op.right.as_ref(), coarse);
             }
@@ -320,7 +936,7 @@ impl Walk<'_> {
                 _ => break,
             }
         }
-        self.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
+        self.edit.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
     }
 }
 

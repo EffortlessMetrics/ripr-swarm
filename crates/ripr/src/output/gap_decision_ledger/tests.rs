@@ -1939,6 +1939,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // #7526: `python_empty_sink_unrelated_short_function` contributes one
     // orthogonal return-value card after unsupported observation credit is
     // withheld; the per-record check above keeps it packet-ineligible.
+    // #17968: the `sorted(f(2))` reorder fixture adds one orthogonal card.
     // The genuine output assertion stays exposed and carries no card. The
     // module-comparison control is weakly exposed without a module card.
     // Both are therefore excluded from this repair-card inventory.
@@ -2159,7 +2160,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 50, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
