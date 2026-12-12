@@ -727,9 +727,31 @@ fn precommit_policy(
     // slow enumeration) must not hide the later checks, but it is never a pass:
     // the remaining checks run and the instrument failure is returned before
     // any passing report is published.
+    //
+    // #17438: hosted `ci-policy` runs the remaining gates before file policy.
+    // File policy's test-valued `covered_by` enumeration builds the `ripr` and
+    // xtask test binaries (about 11 minutes on a hosted runner), and every
+    // remaining gate is cheap. A merge-queue entry that breaks, say,
+    // check-architecture is then ejected before that build instead of after
+    // it, which also stops every composition queued behind it sooner. The same
+    // gates run on the same tree; only their order changes. A remaining-gate
+    // failure is returned at once, before file policy runs, so on this path a
+    // file-policy instrument failure is not also reported; both are failures.
+    let mut preflight_receipt = preflight_receipt;
+    let checked_first = if collect_all {
+        Some(precommit_policy_remaining(
+            collect_all,
+            preflight_receipt.take(),
+        )?)
+    } else {
+        None
+    };
     let mut deferred = None;
     check_file_policy_deferring(&mut deferred, coverage)?;
-    let remaining = precommit_policy_remaining(collect_all, preflight_receipt);
+    let remaining = match checked_first {
+        Some(()) => Ok(()),
+        None => precommit_policy_remaining(collect_all, preflight_receipt),
+    };
     finish_precommit_policy(deferred, remaining, collect_all)
 }
 

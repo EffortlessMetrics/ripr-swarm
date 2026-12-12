@@ -36930,6 +36930,29 @@ fn only_parse_failure_limitations_get_the_parse_failure_marker() -> Result<(), S
     Ok(())
 }
 
+/// #17648: the PEP 758 `except A, B:` limitation is a parse failure too, so
+/// the file keeps its marker and its code lens.
+#[test]
+fn pep758_except_limitation_is_a_file_parse_failure() -> Result<(), String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage, PYTHON_PEP758_EXCEPT_RECOVERY,
+    };
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::ProducerFailure,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::InspectFailure,
+            PYTHON_PEP758_EXCEPT_RECOVERY,
+        )?,
+    )
+    .with_path("src/mod.py")?;
+    assert!(crate::lsp::diagnostics::limitation_is_file_parse_failure(
+        &limitation
+    ));
+    Ok(())
+}
+
 /// #13371 through the real workspace entry point: a saved TypeScript edit that
 /// no longer parses gets the same passive parse-failure marker as Rust and
 /// Python, and the file's code lens stops claiming "no related tests found".
