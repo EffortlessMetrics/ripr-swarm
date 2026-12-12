@@ -18,6 +18,7 @@ use super::classify::{
     find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
     same_file_binding_helpers, same_file_const_readers, shares_module_scope,
 };
+use super::diff::{OwnerChanges, OwnerSource};
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{RustIndex, TestSummary, find_file_facts};
 use crate::domain::*;
@@ -90,9 +91,15 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins(
         transitive_reach,
         propagation_origin,
         value_origins,
-        None,
+        OwnerInput::Repo(None),
     )
     .0
+}
+
+/// Inputs shared by probes of one file. A repository scan has no patch.
+pub(in crate::analysis) enum OwnerInput<'a> {
+    Diff(&'a OwnerChanges<'a>),
+    Repo(Option<&'a OwnerSource<'a>>),
 }
 
 #[allow(
@@ -108,10 +115,31 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
-    changed_file: Option<&crate::analysis::diff::ChangedFile>,
+    input: OwnerInput<'_>,
 ) -> (Finding, Option<bool>) {
     let read_trace = super::probe_read_trace::Scope::begin(probe);
     let owner_fn = resolve_owner_function(probe, index);
+    // An include can rebase a probe onto an owner in a different file.
+    // Keep the original patch but bind the reads to the owner's actual
+    // indexed source, exactly as for an uncached lookup.
+    let alternate;
+    let (changes, source) = match input {
+        OwnerInput::Diff(changes) => {
+            let changes = if let Some(owner) = owner_fn
+                && changes.file.path != owner.file
+            {
+                let source =
+                    find_file_facts(index, &owner.file).map(|facts| facts.data().source.as_ref());
+                alternate = OwnerChanges::new(changes.file, source);
+                &alternate
+            } else {
+                changes
+            };
+            (Some(changes), changes.current.as_ref())
+        }
+        OwnerInput::Repo(source) => (None, source),
+    };
+    let changed_file = changes.map(|changes| changes.file);
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
             owner.source_role == crate::analysis::facts::FunctionSourceRole::TestInputGenerator
@@ -341,7 +369,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.binding_return_flow = binding_return_flow;
     // #14852: a returned constant replaced by a different constant, read
     // from the owner's base-side body in the diff (never `probe.before`).
-    context.constant_tail_change = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+    context.constant_tail_change = changes.zip(owner_fn).and_then(|(changed, owner)| {
         super::classify::constant_tail_change(
             probe,
             owner,
@@ -353,12 +381,11 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     });
     // #14936: a deleted early return giving the value the remaining tail
     // gives is not discriminated by a pin on the owner's return.
-    context.deleted_guard_agreement = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+    context.deleted_guard_agreement = changes.zip(owner_fn).and_then(|(changed, owner)| {
         super::classify::deleted_guard_agreement(
             probe,
             owner,
             changed,
-            index,
             candidate_index.module_declarations(),
         )
     });
@@ -372,8 +399,16 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
         (super::classify::changes_constant_owner_tail(probe, owner) || bare_name_tail)
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
+                let text = facts.data().source.as_ref();
+                let fallback;
+                let current = if let Some(source) = source.filter(|s| s.matches(text)) {
+                    source
+                } else {
+                    fallback = OwnerSource::new(text);
+                    &fallback
+                };
                 crate::analysis::diff::owner_may_be_swapped(
-                    facts.source.as_ref(),
+                    current,
                     &owner.file,
                     candidate_index.module_declarations(),
                     &owner.name,
@@ -413,7 +448,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         candidate_index.probe_in_unmounted_build_script(probe, owner_fn, index);
     // #14815: a prefix `-`/`!` added to or removed from the owner's whole
     // one-line tail, read from the diff so the base-side owner is established.
-    context.unary_tail = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+    context.unary_tail = owner_fn.zip(changes).and_then(|(owner, changed)| {
         super::classify::unary_tail_change(
             probe,
             owner,
@@ -425,7 +460,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     });
     // #14816: an `if` condition forced to a literal `true`/`false`, read
     // from the diff so the base-side owner is established.
-    context.literal_condition = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+    context.literal_condition = owner_fn.zip(changes).and_then(|(owner, changed)| {
         super::classify::literal_condition_change(
             probe,
             owner,
@@ -436,7 +471,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     });
     // #15272: the base-side owner for any one-line predicate or return-value
     // change, so agreeing asserted inputs do not read as a discriminator.
-    context.owner_baseline = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+    context.owner_baseline = owner_fn.zip(changes).and_then(|(owner, changed)| {
         let tests = context.related_test_summaries();
         super::classify::sole_line_owner_baseline(
             probe,
@@ -447,10 +482,12 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             candidate_index.module_declarations(),
         )
     });
-    context.owner_sole_change = changed_file
-        .zip(owner_fn)
-        .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
-    context.byte_peek_change = changed_file.and_then(|changed| {
+    context.owner_sole_change = changes.zip(owner_fn).and_then(|(changed, owner)| {
+        let (_, removed) =
+            changed.sole_replacement(owner.start_line, owner.end_line, probe.location.line)?;
+        Some(removed.text.clone())
+    });
+    context.byte_peek_change = changes.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
             changed,
@@ -1149,34 +1186,6 @@ fn restore_reveal_misses(
     for (test, reveal_miss) in related_tests.iter_mut().zip(reveal_misses) {
         test.miss = reveal_miss.filter(|miss| *miss != RelatedTestMiss::NoCallPath);
     }
-}
-
-/// #14387: the old text of `line` when it is the one line of `owner` the diff
-/// replaces: exactly one added line inside the owner, at `line`, paired with
-/// exactly one removed line inside it.
-fn owner_sole_change(
-    changed: &crate::analysis::diff::ChangedFile,
-    owner: &crate::analysis::rust_index::FunctionSummary,
-    line: usize,
-) -> Option<String> {
-    let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
-    let mut added = changed
-        .added_lines
-        .iter()
-        .filter(|added| inside(added.new_side_line));
-    let mut removed = changed
-        .removed_lines
-        .iter()
-        .filter(|removed| inside(removed.new_side_line));
-    let (Some(added), None, Some(removed), None) =
-        (added.next(), added.next(), removed.next(), removed.next())
-    else {
-        return None;
-    };
-    let paired = changed.replaced_line_counterpart(line)?;
-    // The counterpart must be this very removed line, not one elsewhere in
-    // the file with the same text (#14786 review).
-    (added.new_side_line == line && std::ptr::eq(paired, removed)).then(|| removed.text.clone())
 }
 
 #[cfg(test)]

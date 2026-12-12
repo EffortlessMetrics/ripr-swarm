@@ -28,7 +28,7 @@
 //! Every other shape is `None` and keeps today's reading.
 
 use super::owner_pin::{OwnerPinSyntax, builtin_type_unshadowed};
-use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
+use crate::analysis::diff::{ModuleDeclarations, OwnerChanges};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file;
@@ -77,7 +77,7 @@ const NEG_TYPES: [&str; 4] = ["i8", "i16", "i32", "i64"];
 pub(in crate::analysis) fn unary_tail_change(
     probe: &Probe,
     owner: &FunctionSummary,
-    changed: &ChangedFile,
+    changed: &OwnerChanges<'_>,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
     modules: &ModuleDeclarations,
@@ -96,15 +96,7 @@ pub(in crate::analysis) fn unary_tail_change(
     } = sole_replaced_line(owner, changed, line)?;
     let (operator, inserted) = one_prefix_operator_apart(&old_line, &current_line)?;
 
-    if !base_item_is_the_restored_owner(
-        owner,
-        changed,
-        index,
-        modules,
-        line,
-        &current_line,
-        &old_line,
-    ) {
+    if !base_item_is_the_restored_owner(owner, changed, modules, line, &current_line, &old_line) {
         return None;
     }
     let current = OwnerTail::read(owner.body.as_str(), offset)?;
@@ -159,34 +151,10 @@ pub(super) struct SoleReplacedLine {
 /// makes the base-side owner something these readings do not see.
 pub(super) fn sole_replaced_line(
     owner: &FunctionSummary,
-    changed: &ChangedFile,
+    changed: &OwnerChanges<'_>,
     line: usize,
 ) -> Option<SoleReplacedLine> {
-    let span = owner.start_line..=owner.end_line;
-    if !span.contains(&line) {
-        return None;
-    }
-    let mut added = changed
-        .added_lines
-        .iter()
-        .filter(|added| span.contains(&added.new_side_line));
-    let (Some(added), None) = (added.next(), added.next()) else {
-        return None;
-    };
-    let mut removed = changed
-        .removed_lines
-        .iter()
-        .filter(|removed| span.contains(&removed.new_side_line));
-    let (Some(removed), None) = (removed.next(), removed.next()) else {
-        return None;
-    };
-    if added.new_side_line != line
-        || changed
-            .replaced_line_counterpart(line)
-            .is_none_or(|counterpart| !std::ptr::eq(counterpart, removed))
-    {
-        return None;
-    }
+    let (added, removed) = changed.sole_replacement(owner.start_line, owner.end_line, line)?;
     let offset = line.checked_sub(owner.start_line)?;
     let lines: Vec<&str> = owner.body.as_str().split('\n').collect();
     let current = lines.get(offset)?.trim_end_matches('\r');
@@ -221,20 +189,15 @@ pub(super) fn sole_replaced_line(
 /// restored.
 pub(super) fn base_item_is_the_restored_owner(
     owner: &FunctionSummary,
-    changed: &ChangedFile,
-    index: &RustIndex,
+    changed: &OwnerChanges<'_>,
     modules: &ModuleDeclarations,
     line: usize,
     current_line: &str,
     old_line: &str,
 ) -> bool {
-    let Some(facts) = crate::analysis::rust_index::find_file_facts(index, &owner.file) else {
-        return false;
-    };
     let Some(base) = crate::analysis::diff::verified_base_owner(
-        &facts.source,
-        &owner.file,
         changed,
+        &owner.file,
         modules,
         &owner.name,
         owner.start_line,

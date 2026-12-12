@@ -28,7 +28,7 @@ use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
 };
-use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
+use crate::analysis::diff::{ModuleDeclarations, OwnerChanges};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file;
@@ -57,7 +57,7 @@ pub(in crate::analysis) struct LiteralConditionChange {
 pub(in crate::analysis) fn literal_condition_change(
     probe: &Probe,
     owner: &FunctionSummary,
-    changed: &ChangedFile,
+    changed: &OwnerChanges<'_>,
     index: &RustIndex,
     modules: &ModuleDeclarations,
 ) -> Option<LiteralConditionChange> {
@@ -98,15 +98,8 @@ pub(in crate::analysis) fn literal_condition_change(
     if restored != old_line || base.column != current.column {
         return None;
     }
-    if !base_item_is_the_restored_owner(
-        owner,
-        changed,
-        index,
-        modules,
-        line,
-        &current_line,
-        &old_line,
-    ) || another_definition_may_answer_the_name(owner, index)
+    if !base_item_is_the_restored_owner(owner, changed, modules, line, &current_line, &old_line)
+        || another_definition_may_answer_the_name(owner, index)
     {
         return None;
     }

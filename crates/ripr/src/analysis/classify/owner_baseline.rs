@@ -25,7 +25,7 @@ use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
 };
-use crate::analysis::diff::{ChangedFile, ModuleDeclarations};
+use crate::analysis::diff::{ModuleDeclarations, OwnerChanges};
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
@@ -44,7 +44,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     probe: &Probe,
     owner: &FunctionSummary,
     tests: &[&TestSummary],
-    changed: &ChangedFile,
+    changed: &OwnerChanges<'_>,
     index: &RustIndex,
     modules: &ModuleDeclarations,
 ) -> Option<String> {
@@ -70,7 +70,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     ) {
         return None;
     }
-    base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
+    base_item_is_the_restored_owner(owner, changed, modules, line, &current, &old)
         .then_some(baseline)
 }
 
