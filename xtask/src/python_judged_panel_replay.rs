@@ -5,10 +5,10 @@
 //! Replay consumes the one semantic loader (`python_judged_panel::
 //! load_validated_inventory`), then per row: materializes a bounded temp
 //! workspace from the retained unified diff alone (the proved base tree plus
-//! the head tree the diff applies to), invokes the actual debug binary over
-//! the head workspace with `--mode fast --json` and an isolated
-//! `RIPR_CACHE_DIR`, and retains a typed candidate record outside the accepted
-//! panel under `target/ripr/python-judged-panel/replay/`.
+//! the head tree the diff applies to), invokes one explicit `--ripr-bin`
+//! binary over the head workspace with `--mode fast --json` and an isolated
+//! `RIPR_CACHE_DIR`, and retains typed candidate records outside the accepted
+//! panel under `<out>/replay/` (default `target/ripr/python-judged-panel/`).
 //!
 //! Honesty boundaries, each load-bearing:
 //!
@@ -17,6 +17,13 @@
 //!   by the retained diff (hunks cover the file from line 1 with no gaps);
 //!   anything else replays as a typed `not_run` outcome. No git clone, no
 //!   network, no fabricated content: `--network` is declared and refused.
+//! - Explicit identity and candidate separation: `--ripr-bin` is mandatory
+//!   and must name an existing file, resolved absolute before invocation so
+//!   PATH cannot select the analyzer; `--out` selects the candidate root
+//!   (default `target/ripr/python-judged-panel`), records land only in its
+//!   `replay/` child, and canonicalized output validation rejects overlap
+//!   with accepted state under `fixtures/` or an output root at/above the
+//!   repository root.
 //! - The materialized file set is exactly the diff-proved extent plus the
 //!   replay-harness `ripr.toml` language enablement; historical sweep rows
 //!   hand-trim their diffs at anchor lines far from line 1, so those rows
@@ -47,7 +54,13 @@ use crate::python_judged_panel::{
 };
 use crate::run::{TimedBytesOutput, capture_bytes_in_dir_with_timeout, run_output_owned};
 
-const RERUN_COMMAND: &str = "cargo xtask python-judged-panel replay";
+const RERUN_COMMAND: &str =
+    "cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]";
+const EXPECTED_ARGS: &str =
+    "replay --ripr-bin <path> [--out <dir>] [--check] [--limit <n>] [--network]";
+/// Default candidate root: records land in its `replay/` child, alongside the
+/// report/adjudication/feedback candidate siblings.
+const DEFAULT_OUT_DIR: &str = "target/ripr/python-judged-panel";
 /// Shared with the #3555 report lane: the default record directory the report
 /// reads back (an explicit `--records <dir>` overrides it).
 pub(crate) const RECORDS_DIR: &str = "target/ripr/python-judged-panel/replay";
@@ -65,8 +78,38 @@ const REPLAY_CHECK_TIMEOUT: Duration = Duration::from_mins(5);
 /// validates retained content offline.
 const NETWORK_REFUSAL: &str = "network materialization lands with a later #3555 slice; ordinary CI replays retained content offline";
 
+#[derive(Debug)]
+struct ReplayCli {
+    limit: Option<usize>,
+    binary: String,
+    out_dir: PathBuf,
+}
+
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    let parsed = parse_replay_args(args)?;
+    // Load through the same anchor `validate_candidate_out` guards against.
+    let root = repo_root_anchor();
+    let records_dir = parsed.out_dir.join("replay");
+    let summary = replay_inventory_at(
+        &root,
+        &INVENTORY_PATHS,
+        &records_dir,
+        parsed.limit,
+        parsed.binary.as_str(),
+    )?;
+    print_summary(&summary, &records_dir);
+    Ok(())
+}
+
+/// Parses the replay CLI before any execution. `--ripr-bin` is mandatory and
+/// must name an existing file: a bare command name cannot resolve to one, so
+/// PATH is out of the selection loop by construction. `--out` selects the
+/// candidate root; records land only in its `replay/` child so a cleared
+/// record generation can never remove report/adjudication/feedback siblings.
+fn parse_replay_args(args: &[String]) -> Result<ReplayCli, String> {
     let mut limit: Option<usize> = None;
+    let mut ripr_bin: Option<String> = None;
+    let mut out_dir: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -77,6 +120,11 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                         "--limit requires a positive integer\nrerun: {RERUN_COMMAND}"
                     ));
                 };
+                if value.starts_with('-') {
+                    return Err(format!(
+                        "--limit requires a positive integer\nrerun: {RERUN_COMMAND}"
+                    ));
+                }
                 let parsed: usize = value.trim().parse().map_err(|error| {
                     format!("--limit must be a positive integer: {error}\nrerun: {RERUN_COMMAND}")
                 })?;
@@ -88,22 +136,178 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
                 limit = Some(parsed);
                 index += 1;
             }
+            "--ripr-bin" => {
+                let value = take_value(args, &mut index, "--ripr-bin")?;
+                if ripr_bin.is_some() {
+                    return Err(format!(
+                        "--ripr-bin may be supplied once; one explicit binary identity is required\nrerun: {RERUN_COMMAND}"
+                    ));
+                }
+                ripr_bin = Some(value);
+            }
+            "--out" => {
+                let value = take_value(args, &mut index, "--out")?;
+                if out_dir.is_some() {
+                    return Err(format!(
+                        "--out may be supplied once; one candidate output root is required\nrerun: {RERUN_COMMAND}"
+                    ));
+                }
+                out_dir = Some(value);
+            }
             "--network" => return Err(format!("{NETWORK_REFUSAL}\nrerun: {RERUN_COMMAND}")),
             other => {
                 return Err(format!(
-                    "unknown python-judged-panel replay argument `{other}`; expected `replay [--check] [--limit <n>] [--network]`\nrerun: {RERUN_COMMAND}"
+                    "unknown python-judged-panel replay argument `{other}`; expected `{EXPECTED_ARGS}`\nrerun: {RERUN_COMMAND}"
                 ));
             }
         }
         index += 1;
     }
-    let root = Path::new(".");
-    let records_dir = root.join(RECORDS_DIR);
-    let binary = crate::ripr_fixture_binary()?;
-    let summary =
-        replay_inventory_at(root, &INVENTORY_PATHS, &records_dir, limit, binary.as_str())?;
-    print_summary(&summary);
-    Ok(())
+    let supplied_binary = ripr_bin.ok_or_else(|| {
+        format!(
+            "python-judged-panel replay requires --ripr-bin <explicit binary path>; PATH cannot select the analyzer\nrerun: {RERUN_COMMAND}"
+        )
+    })?;
+    let binary = resolve_binary_path(supplied_binary.as_str())?;
+    let out_dir = validate_candidate_out(out_dir.as_deref().unwrap_or(DEFAULT_OUT_DIR))?;
+    Ok(ReplayCli {
+        limit,
+        binary,
+        out_dir,
+    })
+}
+
+fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
+    let value = args
+        .get(*index + 1)
+        .ok_or_else(|| format!("{flag} requires a value\nrerun: {RERUN_COMMAND}"))?;
+    if value.starts_with('-') {
+        return Err(format!(
+            "{flag} requires a value (found flag `{value}`)\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    *index += 1;
+    Ok(value.clone())
+}
+
+fn resolve_binary_path(supplied: &str) -> Result<String, String> {
+    if supplied.trim().is_empty() {
+        return Err(format!(
+            "--ripr-bin requires a non-empty explicit binary path; PATH cannot select the analyzer\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    let absolute = std::path::absolute(supplied).map_err(|error| {
+        format!("--ripr-bin `{supplied}` cannot be resolved: {error}\nrerun: {RERUN_COMMAND}")
+    })?;
+    if !absolute.is_file() {
+        return Err(format!(
+            "--ripr-bin `{supplied}` does not name an existing file; supply the explicit built binary (e.g. target/debug/ripr); PATH cannot select the analyzer\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    Ok(absolute.to_string_lossy().to_string())
+}
+
+/// Rejects a candidate root whose `replay/` records directory equals or
+/// overlaps accepted state under `fixtures/`, or whose root is/contains the
+/// repository root. Canonicalization walks to the deepest existing ancestor
+/// so symlinks on existing components cannot launder accepted state into a
+/// lexical candidate path.
+fn validate_candidate_out(out_display: &str) -> Result<PathBuf, String> {
+    if out_display.trim().is_empty() {
+        return Err(format!(
+            "--out requires a non-empty candidate directory\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    let out_abs = std::path::absolute(out_display).map_err(|error| {
+        format!("--out `{out_display}` cannot be resolved: {error}\nrerun: {RERUN_COMMAND}")
+    })?;
+    let out_canonical = canonical_deep(&out_abs).map_err(|error| {
+        format!("--out `{out_display}` cannot be canonicalized: {error}\nrerun: {RERUN_COMMAND}")
+    })?;
+    let repo_root = std::path::absolute(repo_root_anchor()).map_err(|error| {
+        format!("python-judged-panel replay cannot resolve the repository root: {error}")
+    })?;
+    let repo_root_canonical = canonical_deep(&repo_root).map_err(|error| {
+        format!("python-judged-panel replay cannot canonicalize the repository root: {error}")
+    })?;
+    let fixtures_canonical = canonical_deep(&repo_root.join("fixtures")).map_err(|error| {
+        format!(
+            "python-judged-panel replay cannot canonicalize the accepted `fixtures/` tree: {error}"
+        )
+    })?;
+    let records_dir = out_abs.join("replay");
+    let records_canonical = canonical_deep(&records_dir).map_err(|error| {
+        format!("--out `{out_display}` records path cannot be canonicalized: {error}\nrerun: {RERUN_COMMAND}")
+    })?;
+    // The records path must be the dedicated `replay` child of the candidate
+    // root. A `replay` symlink aliasing a sibling (for example the
+    // adjudications directory) would otherwise be cleared as if it were ours.
+    if records_canonical != out_canonical.join("replay") {
+        return Err(format!(
+            "--out `{out_display}` has a `replay` path that resolves to `{}` instead of the dedicated `replay` child; candidate records must not alias other directories\nrerun: {RERUN_COMMAND}",
+            records_canonical.display()
+        ));
+    }
+    if path_overlaps(&records_canonical, &fixtures_canonical) {
+        return Err(format!(
+            "--out `{out_display}` overlaps accepted state under `fixtures/`; candidate artifacts must be written outside accepted/current state\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    if out_canonical == repo_root_canonical || repo_root_canonical.starts_with(&out_canonical) {
+        return Err(format!(
+            "--out `{out_display}` is the repository root or contains it; candidate artifacts must live in a dedicated directory (for example `{DEFAULT_OUT_DIR}`)\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    if out_abs.exists() && !out_abs.is_dir() {
+        return Err(format!(
+            "--out `{out_display}` exists and is not a directory\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    if records_dir.exists() && !records_dir.is_dir() {
+        return Err(format!(
+            "--out `{out_display}` has a non-directory `replay` path\nrerun: {RERUN_COMMAND}"
+        ));
+    }
+    Ok(out_abs)
+}
+
+fn canonical_deep(path: &Path) -> std::io::Result<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match std::fs::canonicalize(&existing) {
+            Ok(canonical) => {
+                let mut resolved = canonical;
+                for component in tail.iter().rev() {
+                    resolved.push(component);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match (existing.parent(), existing.file_name()) {
+                    (Some(parent), Some(name)) => {
+                        tail.push(name.to_os_string());
+                        existing = parent.to_path_buf();
+                    }
+                    _ => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn repo_root_anchor() -> PathBuf {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let anchor = cwd
+        .ancestors()
+        .find(|ancestor| ancestor.join("fixtures/python-judged-pr-panel").is_dir())
+        .map(Path::to_path_buf);
+    anchor.unwrap_or(cwd)
+}
+
+fn path_overlaps(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
 }
 
 /// Runs the full offline replay over the given validated inventory. `records_dir`
@@ -175,26 +379,58 @@ pub(crate) fn replay_inventory_at(
             records_dir.display()
         )
     })?;
-    for entry in fs::read_dir(records_dir).map_err(|error| {
-        format!(
-            "read replay records directory `{}`: {error}",
-            records_dir.display()
-        )
-    })? {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        let cleared = if path.is_dir() {
-            fs::remove_dir_all(&path)
-        } else {
-            fs::remove_file(&path)
-        };
-        cleared.map_err(|error| format!("clear stale record `{}`: {error}", path.display()))?;
+    let owner_marker = records_dir.join(".python-judged-panel-replay-owned");
+    let entries = fs::read_dir(records_dir)
+        .map_err(|error| {
+            format!(
+                "read replay records directory `{}`: {error}",
+                records_dir.display()
+            )
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    for entry in &entries {
+        let path = entry.path();
+        let is_marker = path.file_name().and_then(|name| name.to_str())
+            == Some(".python-judged-panel-replay-owned");
+        // In a marker-owned directory an interrupted write can leave
+        // truncated (unparseable) JSON, which must not block the retry. Any
+        // parseable JSON that is not a lane record is still refused.
+        let is_record_json = path.is_file()
+            && path.extension().and_then(|name| name.to_str()) == Some("json")
+            && (is_legacy_record_json(&path)
+                || (owner_marker.is_file() && is_unparseable_json(&path)));
+        if !is_marker && !is_record_json {
+            return Err(format!(
+                "replay records directory `{}` contains `{}`, which is not a lane-owned JSON record; move it aside or choose another --out rather than deleting unrelated output",
+                records_dir.display(),
+                path.display()
+            ));
+        }
     }
+    for entry in entries {
+        let path = entry.path();
+        if path != owner_marker {
+            fs::remove_file(&path)
+                .map_err(|error| format!("clear stale record `{}`: {error}", path.display()))?;
+        }
+    }
+    fs::write(
+        &owner_marker,
+        "python-judged-panel replay records are generated here\n",
+    )
+    .map_err(|error| {
+        format!(
+            "write replay ownership marker `{}`: {error}",
+            owner_marker.display()
+        )
+    })?;
     let mut records = Vec::new();
     for case in &plans {
         match &case.plan {
             CasePlanKind::Replay(subject) if replay_budget > 0 => {
                 replay_budget -= 1;
-                let record = replay_materialized_case(root, &binary, case, subject);
+                let record = replay_materialized_case(&binary, case, subject);
                 write_record(records_dir, &record)?;
                 records.push(record);
             }
@@ -209,7 +445,33 @@ pub(crate) fn replay_inventory_at(
     Ok(summarize(&records, &binary, bounded_out))
 }
 
-fn print_summary(summary: &ReplaySummary) {
+fn is_unparseable_json(path: &Path) -> bool {
+    match fs::read(path) {
+        Ok(body) => serde_json::from_slice::<serde_json::Value>(&body).is_err(),
+        Err(_) => false,
+    }
+}
+
+fn is_legacy_record_json(path: &Path) -> bool {
+    let Ok(body) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return false;
+    };
+    value.get("kind").and_then(|item| item.as_str()) == Some(RECORD_KIND)
+        && value.get("spec").and_then(|item| item.as_str()) == Some(SPEC)
+        && value
+            .get("schema_version")
+            .and_then(|item| item.as_str())
+            .is_some_and(|item| !item.trim().is_empty())
+        && value
+            .get("case_id")
+            .and_then(|item| item.as_str())
+            .is_some_and(|item| !item.trim().is_empty())
+}
+
+fn print_summary(summary: &ReplaySummary, records_dir: &Path) {
     println!(
         "Python judged PR panel replay (offline over retained content): replayed={} not_run={} mismatched={} comparison_unavailable={} bounded_out={}",
         summary.replayed,
@@ -225,7 +487,10 @@ fn print_summary(summary: &ReplaySummary) {
         "binary: {} (sha256 {})",
         summary.binary.version, summary.binary.sha256
     );
-    println!("accepted panel untouched: candidate records only, under {RECORDS_DIR}/");
+    println!(
+        "accepted panel untouched: candidate records only, under {}/",
+        records_dir.display()
+    );
     println!("rerun: {RERUN_COMMAND}");
 }
 
@@ -239,6 +504,7 @@ enum CasePlanKind {
 /// A replayable subject: every file the diff proves, plus the anchor identity
 /// the candidate classification is read against.
 struct SubjectMaterialization {
+    diff_body: String,
     anchor_file: String,
     anchor_line: Option<u64>,
     anchor_owner: String,
@@ -299,8 +565,25 @@ fn build_case_plan(
     item: &PythonJudgedPanelItem,
     judged_against: Option<&str>,
 ) -> CasePlan {
-    let diff_sha256 = sha256_file_or_blank(&root.join(&item.diff_path));
-    let (plan, workspace_files) = plan_case(root, item);
+    let mut violations = Vec::new();
+    let diff_body = crate::python_judged_panel::load_diff_body(
+        root,
+        &item.diff_path,
+        &format!("item `{}`", item.id),
+        &mut violations,
+    );
+    let (plan, workspace_files, diff_sha256) = match diff_body {
+        Some(body) => {
+            let digest = sha256_hex(body.as_bytes());
+            let (plan, files) = plan_case(item, body);
+            (plan, files, digest)
+        }
+        None => (
+            CasePlanKind::NotRun(format!("retained diff unusable: {}", violations.join("; "))),
+            Vec::new(),
+            String::new(),
+        ),
+    };
     CasePlan {
         case_id: item.id.clone(),
         source_envelope: display.to_string(),
@@ -323,20 +606,10 @@ fn build_case_plan(
     }
 }
 
-/// Plans one row from retained content only: confined diff load, strict parse,
+/// Plans one row from the validated diff snapshot: strict parse,
 /// anchor-section resolution, and proved-extent reconstruction.
-fn plan_case(root: &Path, item: &PythonJudgedPanelItem) -> (CasePlanKind, Vec<String>) {
-    // Every insufficiency below is a typed not_run outcome, never an error.
+fn plan_case(item: &PythonJudgedPanelItem, diff_body: String) -> (CasePlanKind, Vec<String>) {
     let not_run = |reason: String| (CasePlanKind::NotRun(reason), Vec::new());
-    let mut violations = Vec::new();
-    let Some(diff_body) = crate::python_judged_panel::load_diff_body(
-        root,
-        &item.diff_path,
-        &format!("item `{}`", item.id),
-        &mut violations,
-    ) else {
-        return not_run(format!("retained diff unusable: {}", violations.join("; ")));
-    };
     let parsed = match crate::python_judged_panel::parse_unified_diff(&diff_body) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -427,6 +700,7 @@ fn plan_case(root: &Path, item: &PythonJudgedPanelItem) -> (CasePlanKind, Vec<St
     workspace_files.sort();
     (
         CasePlanKind::Replay(SubjectMaterialization {
+            diff_body,
             anchor_file: anchor_file.to_string(),
             anchor_line: item.anchor.line.value().copied(),
             anchor_owner: item.anchor.owner.clone(),
@@ -546,7 +820,6 @@ impl BinaryIdentity {
 
 /// Materializes the bounded temp workspace and runs the real binary over it.
 fn replay_materialized_case(
-    root: &Path,
     binary: &BinaryIdentity,
     case: &CasePlan,
     subject: &SubjectMaterialization,
@@ -557,44 +830,35 @@ fn replay_materialized_case(
             return not_run_record(case, binary, &format!("materialization failed: {error}"));
         }
     };
-    let outcome = match std::path::absolute(root.join(&case.diff_path)) {
-        Err(error) => not_run_record(
-            case,
-            binary,
-            &format!("resolve retained diff path: {error}"),
-        ),
-        Ok(diff_absolute) => {
-            let cache_dir = workspace.cache.display().to_string();
-            let args: Vec<String> = [
-                "check",
-                "--root",
-                workspace.head.display().to_string().as_str(),
-                "--diff",
-                diff_absolute.display().to_string().as_str(),
-                "--mode",
-                "fast",
-                "--json",
-            ]
-            .iter()
-            .map(|part| (*part).to_string())
-            .collect();
-
-            let mut command = vec![binary.path.clone()];
-            command.extend(args.iter().cloned());
-            match capture_bytes_in_dir_with_timeout(
-                Path::new(&binary.path),
-                &args,
-                &workspace.root,
-                &[("RIPR_CACHE_DIR", cache_dir.as_str())],
-                &[],
-                REPLAY_CHECK_TIMEOUT,
-                &format!("ripr check replay for case `{}`", case.case_id),
-            ) {
-                Err(error) => {
-                    not_run_record(case, binary, &format!("binary invocation failed: {error}"))
-                }
-                Ok(timed) => build_run_record(case, binary, subject, &workspace, &command, timed),
-            }
+    // The child runs in this case's private workspace. Its argv stays the
+    // same across workspaces and the diff bytes match the recorded digest.
+    let args = [
+        "check",
+        "--root",
+        "head",
+        "--diff",
+        "input.diff",
+        "--mode",
+        "fast",
+        "--json",
+    ]
+    .map(str::to_string);
+    let cache_dir = workspace.cache.display().to_string();
+    let outcome = match capture_bytes_in_dir_with_timeout(
+        Path::new(&binary.path),
+        &args,
+        &workspace.root,
+        &[("RIPR_CACHE_DIR", cache_dir.as_str())],
+        &[],
+        REPLAY_CHECK_TIMEOUT,
+        &format!("ripr check replay for case `{}`", case.case_id),
+    ) {
+        Err(error) => not_run_record(case, binary, &format!("binary invocation failed: {error}")),
+        Ok(timed) => {
+            // Executable identity and the observed path live under `binary`.
+            let mut command = vec!["<ripr-bin>".to_string()];
+            command.extend(args);
+            build_run_record(case, binary, subject, &workspace, &command, timed)
         }
     };
     workspace.discard();
@@ -965,10 +1229,11 @@ struct ReplayRecord {
     /// FIX fwt5i: replayed subjects are the retained-rendition head, not
     /// a verified upstream checkout; absent for not_run records.
     reconstruction: Option<ReconstructionDisclosure>,
-    /// fx3kS: the materialized head contains only diff-derived files —
-    /// the tests behind accepted judgments are not materialized — so
-    /// downstream adjudication must treat candidate results as
-    /// source-only, never as current judgment reruns.
+    /// fx3kS: the materialized head contains only diff-derived files.
+    /// Tests are present only when the retained diff itself carries them;
+    /// the full upstream checkout and test suite are not materialized, so
+    /// downstream adjudication must treat candidate results as source-only,
+    /// never as current judgment reruns.
     source_only_candidates: bool,
     authority_boundary: &'static str,
     accepted_judgment_modified: bool,
@@ -1160,7 +1425,6 @@ pub(crate) fn stable_case_slug(case_id: &str) -> String {
 
 struct MaterializedWorkspace {
     root: PathBuf,
-    head: PathBuf,
     cache: PathBuf,
     head_digest: String,
     base_digest: String,
@@ -1184,6 +1448,7 @@ impl MaterializedWorkspace {
 
     fn populate(subject: &SubjectMaterialization, root: &Path) -> Result<Self, String> {
         let base = root.join("base");
+        write_workspace_file(root, "input.diff", &subject.diff_body)?;
         let head = root.join("head");
         let cache = root.join("cache");
         fs::create_dir_all(&base).map_err(|error| format!("create base tree: {error}"))?;
@@ -1220,7 +1485,6 @@ impl MaterializedWorkspace {
         };
         Ok(Self {
             root: root.to_path_buf(),
-            head,
             cache,
             head_digest: tree_digest(&head_entries),
             base_digest: tree_digest(&base_entries),
@@ -1316,8 +1580,8 @@ fn summarize(
                 replayed += 1;
                 match &record.comparison {
                     ComparisonRecord::Available(data) => {
-                        let mismatches = describe_mismatches(&data.mismatches);
-                        if !mismatches.is_empty() {
+                        let has_mismatches = !data.mismatches.is_empty();
+                        if has_mismatches {
                             mismatched += 1;
                         }
                         let candidate = data
@@ -1329,10 +1593,10 @@ fn summarize(
                             record.case_id,
                             outcome_kind(outcome),
                             analysis_kind(outcome),
-                            if mismatches.is_empty() {
-                                String::new()
+                            if has_mismatches {
+                                format!(" mismatches={}", describe_mismatches(&data.mismatches))
                             } else {
-                                format!(" mismatches=[{mismatches}]")
+                                String::new()
                             }
                         ));
                     }
@@ -1399,9 +1663,10 @@ mod tests {
 
     // Fully-covered synthetic diffs (hunks start at line 1), plus a
     // tenacity-style partial diff whose hunks start at line 88.
-    const BOUNDARY_FLIP_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n-    if amount >= threshold:\n+    if amount > threshold:\n         return amount * 0.9\n     return amount\n";
-    const DIRECT_ASSERTION_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n     if amount >= threshold:\n-        return amount * 0.9\n+        return amount * 0.85\n     return amount\n";
-    const DECORATOR_BODY: &str = "--- a/routes.py\n+++ b/routes.py\n@@ -1,3 +1,3 @@\n @app.route(\"/checkout\", methods=[\"POST\"])\n def checkout(order):\n-    return {\"total\": order.subtotal}\n+    return {\"total\": order.subtotal, \"tax\": order.subtotal * 0.2}\n";
+    const BOUNDARY_FLIP_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n-    if amount >= threshold:\n+    if amount > threshold:\n         return amount * 0.9\n     return amount\n--- /dev/null\n+++ b/tests/test_pricing.py\n@@ -0,0 +1,4 @@\n+from pricing import apply_discount\n+\n+def test_apply_discount_smoke():\n+    assert apply_discount(101, 100) == 90.9\n";
+    const DIRECT_ASSERTION_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n-    if amount >= threshold:\n+    if amount > threshold:\n         return amount * 0.9\n     return amount\n--- /dev/null\n+++ b/tests/test_pricing.py\n@@ -0,0 +1,4 @@\n+from pricing import apply_discount\n+\n+def test_apply_discount_boundary():\n+    assert apply_discount(100, 100) == 90\n";
+    const DIRECT_ASSERTION_WITHOUT_CONTEXT_BODY: &str = "--- a/pricing.py\n+++ b/pricing.py\n@@ -1,4 +1,4 @@\n def apply_discount(amount, threshold):\n     if amount >= threshold:\n-        return amount * 0.9\n+        return amount * 0.85\n     return amount\n";
+    const DECORATOR_BODY: &str = "--- a/routes.py\n+++ b/routes.py\n@@ -1,3 +1,3 @@\n @app.route(\"/checkout\", methods=[\"POST\"])\n def checkout(order):\n-    return {\"total\": order.subtotal}\n+    return {\"total\": order.subtotal, \"tax\": order.subtotal * 0.2}\n--- /dev/null\n+++ b/tests/test_routes.py\n@@ -0,0 +1,3 @@\n+def test_checkout_tax(client):\n+    response = client.post(\"/checkout\", json={\"subtotal\": 100})\n+    assert response.json[\"tax\"] == 20\n";
     const PARTIAL_BODY: &str = "--- a/tenacity/stop.py\n+++ b/tenacity/stop.py\n@@ -88,4 +88,4 @@ class stop_after_attempt(stop_base):\n         self.max_attempt_number = max_attempt_number\n\n     def __call__(self, retry_state: \"RetryCallState\") -> bool:\n-        return retry_state.attempt_number >= self.max_attempt_number\n+        return retry_state.attempt_number > self.max_attempt_number\n";
     const JUDGED_BODY: &str = "--- a/judged.py\n+++ b/judged.py\n@@ -1,3 +1,3 @@\n def judged_owner(value):\n-    if value >= 10:\n+    if value > 10:\n         return \"high\"\n";
 
@@ -1517,7 +1782,7 @@ mod tests {
                 direction: "should_stay_quiet",
                 diff_path: &quiet,
                 target: "pricing.py",
-                anchor_line: 3,
+                anchor_line: 2,
                 owner: "apply_discount",
                 expected: "exposed",
             }),
@@ -1861,16 +2126,33 @@ mod tests {
                 ));
             }
         }
-        let command = record["command"]
-            .as_array()
-            .ok_or("replay must record the real check command")?;
-        if !command.contains(&json!("--mode")) || !command.contains(&json!("fast")) {
-            return Err(format!("recorded command lost mode binding: {command:?}"));
+        if record["command"]
+            != json!([
+                "<ripr-bin>",
+                "check",
+                "--root",
+                "head",
+                "--diff",
+                "input.diff",
+                "--mode",
+                "fast",
+                "--json"
+            ])
+        {
+            return Err(format!(
+                "unexpected portable replay command: {}",
+                record["command"]
+            ));
+        }
+        let (_, repeat_dir) = replay(&fixture, &envelopes, None)?;
+        if record != read_record(&repeat_dir, "replay-gap-row")? {
+            return Err("equivalent offline replay changed the case record".to_string());
         }
         expect_comparison_consistent(&record, "expected_classification")?;
 
         if summary.replayed != 3
             || summary.not_run != 1
+            || summary.mismatched != 0
             || summary.bounded_out != 0
             || summary.comparison_unavailable != 0
         {
@@ -1886,6 +2168,16 @@ mod tests {
         if summary.case_lines.len() != 4 || !summary.case_lines.iter().is_sorted() {
             return Err("summary case lines must cover every case in sorted order".to_string());
         }
+        if summary
+            .case_lines
+            .iter()
+            .any(|line| line.contains(" mismatches="))
+        {
+            return Err(format!(
+                "empty mismatch vectors must not render as mismatches: {:?}",
+                summary.case_lines
+            ));
+        }
         Ok(())
     }
 
@@ -1899,6 +2191,7 @@ mod tests {
         write_envelopes(&fixture, &envelopes)?;
         let seed_bytes =
             fs::read(fixture.panel_file("replay-seed.json")).map_err(|error| error.to_string())?;
+        fixture.write_diff("replay-quiet", DIRECT_ASSERTION_WITHOUT_CONTEXT_BODY)?;
         let (summary, records_dir) = replay(&fixture, &envelopes, None)?;
         let after_bytes =
             fs::read(fixture.panel_file("replay-seed.json")).map_err(|error| error.to_string())?;
@@ -1907,6 +2200,16 @@ mod tests {
         }
         if summary.mismatched == 0 {
             return Err("expected at least one typed mismatch".to_string());
+        }
+        let quiet_line = summary
+            .case_lines
+            .iter()
+            .find(|line| line.starts_with("- replay-quiet-row "))
+            .ok_or("summary lost the quiet-row line")?;
+        if !quiet_line.contains(" mismatches=[{") || quiet_line.contains("mismatches=[[") {
+            return Err(format!(
+                "typed mismatch rendering lost or double-wrapped the payload: {quiet_line}"
+            ));
         }
         let record = read_record(&records_dir, "replay-quiet-row")?;
         if record["row_kind"] != json!("seed") {
@@ -2047,6 +2350,122 @@ mod tests {
         Ok(())
     }
 
+    /// #3562 residual: replay binds one explicit existing binary path — never
+    /// PATH — and its candidate root cannot overlap accepted panel state.
+    #[test]
+    fn replay_cli_requires_explicit_binary_and_separates_candidate_output() -> Result<(), String> {
+        let binary = worktree_binary()?;
+        let missing = super::parse_replay_args(&[])
+            .err()
+            .ok_or("missing --ripr-bin must be rejected")?;
+        if !missing.contains("requires --ripr-bin <explicit binary path>")
+            || !missing.contains("PATH cannot select the analyzer")
+        {
+            return Err(format!("missing-binary refusal drifted: {missing}"));
+        }
+
+        let bare = super::parse_replay_args(&["--ripr-bin".to_string(), "ripr".to_string()])
+            .err()
+            .ok_or("a bare command name must not select through PATH")?;
+        if !bare.contains("does not name an existing file")
+            || !bare.contains("PATH cannot select the analyzer")
+        {
+            return Err(format!("PATH-selection refusal drifted: {bare}"));
+        }
+
+        let repo_root = super::repo_root_anchor();
+        let candidate_out = repo_root.join("target/ripr/python-judged-panel-cli-test");
+        let parsed = super::parse_replay_args(&[
+            "--ripr-bin".to_string(),
+            binary.clone(),
+            "--out".to_string(),
+            candidate_out.to_string_lossy().to_string(),
+        ])
+        .map_err(|error| format!("explicit binary and candidate out must parse: {error}"))?;
+        if !Path::new(&parsed.binary).is_absolute() {
+            return Err(format!("binary path is not absolute: {parsed:?}"));
+        }
+        if parsed.out_dir.file_name().and_then(|name| name.to_str())
+            != Some("python-judged-panel-cli-test")
+        {
+            return Err(format!("candidate out did not parse: {parsed:?}"));
+        }
+
+        let accepted = super::parse_replay_args(&[
+            "--ripr-bin".to_string(),
+            binary.clone(),
+            "--out".to_string(),
+            repo_root.join("fixtures").to_string_lossy().to_string(),
+        ])
+        .err()
+        .ok_or("--out fixtures must overlap accepted state and fail")?;
+        if !accepted.contains("overlaps accepted state") {
+            return Err(format!("accepted-state refusal drifted: {accepted}"));
+        }
+
+        let root = super::parse_replay_args(&[
+            "--ripr-bin".to_string(),
+            binary.clone(),
+            "--out".to_string(),
+            repo_root.to_string_lossy().to_string(),
+        ])
+        .err()
+        .ok_or("--out at the repository root must fail")?;
+        if !root.contains("is the repository root or contains it") {
+            return Err(format!("repository-root refusal drifted: {root}"));
+        }
+
+        #[cfg(unix)]
+        {
+            let fixture = TempFixture::new("out-symlink")?;
+            let link = fixture.root.join("linked-fixtures");
+            std::os::unix::fs::symlink(repo_root.join("fixtures"), &link)
+                .map_err(|error| format!("create output symlink fixture: {error}"))?;
+            let symlinked = super::parse_replay_args(&[
+                "--ripr-bin".to_string(),
+                binary.clone(),
+                "--out".to_string(),
+                link.to_string_lossy().to_string(),
+            ])
+            .err()
+            .ok_or("a symlinked --out into fixtures must fail")?;
+            if !symlinked.contains("overlaps accepted state") {
+                return Err(format!(
+                    "symlinked accepted-state refusal drifted: {symlinked}"
+                ));
+            }
+
+            // A `replay` child aliasing a sibling directory must be refused;
+            // the normal-directory control must still parse.
+            let candidate = fixture.root.join("candidate-root");
+            let adjudications = candidate.join("adjudications");
+            fs::create_dir_all(&adjudications)
+                .map_err(|error| format!("create adjudications fixture: {error}"))?;
+            fs::write(adjudications.join("sentinel.json"), "{}")
+                .map_err(|error| format!("write sentinel judgment: {error}"))?;
+            let args = [
+                "--ripr-bin".to_string(),
+                binary.clone(),
+                "--out".to_string(),
+                candidate.to_string_lossy().to_string(),
+            ];
+            super::parse_replay_args(&args)
+                .map_err(|error| format!("normal candidate root must parse: {error}"))?;
+            std::os::unix::fs::symlink(&adjudications, candidate.join("replay"))
+                .map_err(|error| format!("create replay alias fixture: {error}"))?;
+            let aliased = super::parse_replay_args(&args)
+                .err()
+                .ok_or("a replay child aliasing adjudications must fail")?;
+            if !aliased.contains("instead of the dedicated `replay` child") {
+                return Err(format!("replay alias refusal drifted: {aliased}"));
+            }
+            if !adjudications.join("sentinel.json").is_file() {
+                return Err("sentinel judgment was disturbed".to_string());
+            }
+        }
+        Ok(())
+    }
+
     /// Base reconstruction reverses exactly the added lines; an unproved side
     /// (hunks starting after line 1, or a gap between hunks) yields None.
     #[test]
@@ -2127,6 +2546,11 @@ mod tests {
         let (_, records_dir) = replay(&fixture, &envelopes, None)?;
         let broad_count = fs::read_dir(&records_dir)
             .map_err(|error| error.to_string())?
+            .filter(|entry| {
+                entry.as_ref().is_ok_and(|item| {
+                    item.path().extension().and_then(|name| name.to_str()) == Some("json")
+                })
+            })
             .count();
         if broad_count != 4 {
             return Err(format!(
@@ -2149,11 +2573,46 @@ mod tests {
         }
         let limited_count = fs::read_dir(&records_dir)
             .map_err(|error| error.to_string())?
+            .filter(|entry| {
+                entry.as_ref().is_ok_and(|item| {
+                    item.path().extension().and_then(|name| name.to_str()) == Some("json")
+                })
+            })
             .count();
         if limited_count != 3 {
             return Err(format!(
                 "limited run must keep exactly its own 3 records, found {limited_count}"
             ));
+        }
+
+        fs::write(records_dir.join("unrelated.txt"), "not lane output")
+            .map_err(|error| format!("write unrelated output fixture: {error}"))?;
+        let error = replay(&fixture, &envelopes, None)
+            .err()
+            .ok_or("unrelated records-dir output must be refused")?;
+        if !error.contains("not a lane-owned JSON record") {
+            return Err(format!("unrelated-output refusal drifted: {error}"));
+        }
+        fs::remove_file(records_dir.join("unrelated.txt"))
+            .map_err(|error| format!("remove unrelated text fixture: {error}"))?;
+        fs::write(records_dir.join("unrelated.json"), "{}")
+            .map_err(|error| format!("write unrelated json fixture: {error}"))?;
+        let error = replay(&fixture, &envelopes, None)
+            .err()
+            .ok_or("unrelated JSON output must be refused")?;
+        if !error.contains("not a lane-owned JSON record") {
+            return Err(format!("unrelated-json refusal drifted: {error}"));
+        }
+        // A truncated record from an interrupted write in this marked
+        // directory is cleared by the retry rather than blocking it.
+        fs::remove_file(records_dir.join("unrelated.json"))
+            .map_err(|error| format!("remove unrelated json fixture: {error}"))?;
+        fs::write(records_dir.join("truncated.json"), "{\"kind\": \"python_ju")
+            .map_err(|error| format!("write truncated record fixture: {error}"))?;
+        replay(&fixture, &envelopes, None)
+            .map_err(|error| format!("truncated record must not block the retry: {error}"))?;
+        if records_dir.join("truncated.json").exists() {
+            return Err("truncated record remained after the retry".to_string());
         }
         Ok(())
     }
@@ -2293,6 +2752,7 @@ mod tests {
     #[test]
     fn candidate_binds_exposed_findings_by_owner_identity() -> Result<(), String> {
         let subject = super::SubjectMaterialization {
+            diff_body: String::new(),
             anchor_file: "pricing.py".to_string(),
             anchor_line: Some(2),
             anchor_owner: "apply_discount".to_string(),
@@ -2366,6 +2826,7 @@ mod tests {
     #[test]
     fn outcome_parse_failure_uses_producer_facts() -> Result<(), String> {
         let subject = super::SubjectMaterialization {
+            diff_body: String::new(),
             anchor_file: "pricing.py".to_string(),
             anchor_line: Some(2),
             anchor_owner: "apply_discount".to_string(),

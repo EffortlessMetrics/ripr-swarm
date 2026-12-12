@@ -206,3 +206,58 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_guarded_write_receiver_rebound (17)
+
+Reason:
+RIPR-SPEC-0122: one blank line, not two, separates the More block from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless python_guarded_write_receiver_rebound --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_guarded_write_receiver_rebound (18)
+
+Reason:
+human-full: one blank line, not two, separates the last finding from a trailing Note (#14318)
+
+Command:
+`cargo xtask goldens bless python_guarded_write_receiver_rebound --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_guarded_write_receiver_rebound (19)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless python_guarded_write_receiver_rebound --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_guarded_write_receiver_rebound (20)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless python_guarded_write_receiver_rebound --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — python_guarded_write_receiver_rebound (21)
+
+Reason:
+RIPR-SPEC-0260: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless python_guarded_write_receiver_rebound --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -24,9 +24,7 @@ pub(in crate::cli) fn capabilities(args: &[String]) -> Result<(), String> {
             "--language" => {
                 let value = match arguments.next().map(String::as_str) {
                     Some("--help" | "-h" | "--json" | "--language") | None => {
-                        return Err(
-                            "missing value for --language; pass a value right after it".to_string()
-                        );
+                        return Err(crate::cli::parse::missing_value("--language"));
                     }
                     Some(value) => value,
                 };
@@ -52,10 +50,10 @@ pub(in crate::cli) fn capabilities(args: &[String]) -> Result<(), String> {
     }
     if markdown_output {
         if json_output || language.is_some() {
-            return Err(
-                "capabilities --markdown prints the whole-table docs block; it cannot be combined with --json or --language. Run `ripr capabilities --help`."
-                    .to_string(),
-            );
+            return Err(crate::cli::usage_refusal::conflicting_flags(
+                "--markdown",
+                "capabilities --markdown prints the whole-table docs block; it cannot be combined with --json or --language. Run `ripr capabilities --help`.",
+            ));
         }
         print!("{}", output::language_capabilities::render_markdown());
     } else if json_output {
@@ -67,46 +65,5 @@ pub(in crate::cli) fn capabilities(args: &[String]) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::capabilities;
-
-    fn run(args: &[&str]) -> Result<(), String> {
-        let owned: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-        capabilities(&owned)
-    }
-
-    #[test]
-    fn help_and_valid_languages_succeed() {
-        assert_eq!(run(&["--help"]), Ok(()));
-        assert_eq!(run(&["--language", "python", "--json"]), Ok(()));
-        assert_eq!(run(&["--markdown"]), Ok(()));
-    }
-
-    #[test]
-    fn bad_arguments_are_refused_with_a_named_reason() {
-        let missing = run(&["--language"]).err().unwrap_or_default();
-        assert!(
-            missing.contains("missing value for --language; pass a value right after it"),
-            "{missing}"
-        );
-        let flag_value = run(&["--language", "--json"]).err().unwrap_or_default();
-        assert!(flag_value.contains("missing value"), "{flag_value}");
-        let twice = run(&["--language", "rust", "--language", "perl"])
-            .err()
-            .unwrap_or_default();
-        assert!(twice.contains("at most one --language"), "{twice}");
-        let unknown = run(&["--language", "cobol"]).err().unwrap_or_default();
-        assert!(unknown.contains("cobol"), "{unknown}");
-        for combined in [
-            &["--markdown", "--json"][..],
-            &["--markdown", "--language", "rust"][..],
-        ] {
-            let refused = run(combined).err().unwrap_or_default();
-            assert!(refused.contains("whole-table"), "{refused}");
-        }
-        let option = run(&["--bogus"]).err().unwrap_or_default();
-        assert!(option.contains("capabilities"), "{option}");
-        let positional = run(&["rust"]).err().unwrap_or_default();
-        assert!(positional.contains("positional"), "{positional}");
-    }
-}
+#[path = "capabilities_tests.rs"]
+mod tests;

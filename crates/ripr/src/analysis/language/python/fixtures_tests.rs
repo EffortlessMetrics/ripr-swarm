@@ -3,7 +3,8 @@
 //! reach-only evidence and never earns an oracle or `exposed`.
 
 use super::fixtures::{
-    FixtureSideEffects, attach_fixture_defs, mark_isolated_fixture_defs, side_effects_of,
+    FixtureSideEffects, ModuleFiles, attach_fixture_defs, mark_isolated_fixture_defs,
+    side_effects_of,
 };
 use super::source_facts::extract_source_facts;
 use super::source_utils::is_test_file;
@@ -817,4 +818,89 @@ fn given_an_alias_rebound_by_an_assignment_or_def_then_it_is_not_a_fixture_decor
         );
     }
     Ok(())
+}
+
+/// The module index answers exactly what the per-module scan it replaced
+/// answered (a file loads `a.b` when its normalized path is, or ends in `/`
+/// then, `a/b.py` or `a/b/__init__.py`), in the workspace map's order, for
+/// nested packages, `./` and `\` paths, dotted directories and names no file
+/// answers to.
+#[test]
+fn module_files_index_matches_the_suffix_scan() {
+    let paths = [
+        "pkg/__init__.py",
+        "pkg/mod.py",
+        "pkg/sub/__init__.py",
+        "pkg/sub/mod.py",
+        "./src/pkg/mod.py",
+        "src\\pkg\\sub\\deep.py",
+        "mod.py",
+        "tests/conftest.py",
+        "tests/__init__.py",
+        "a.b/c.py",
+        "v1.2/pkg/mod.py",
+        "/abs/root/pkg/mod.py",
+        "__init__.py",
+        "pkg/__init__/x.py",
+        "notes.txt",
+    ];
+    let side: BTreeMap<PathBuf, FixtureSideEffects> = paths
+        .iter()
+        .map(|path| (PathBuf::from(path), FixtureSideEffects::default()))
+        .collect();
+    let scan = |module: &str| -> Vec<&PathBuf> {
+        let path = module.replace('.', "/");
+        let suffixes = [format!("{path}.py"), format!("{path}/__init__.py")];
+        side.keys()
+            .filter(|file| {
+                let file = super::normalized_path(file);
+                suffixes
+                    .iter()
+                    .any(|suffix| file == *suffix || file.ends_with(&format!("/{suffix}")))
+            })
+            .collect()
+    };
+    let index = ModuleFiles::new(&side);
+    let modules = [
+        "pkg",
+        "pkg.mod",
+        "pkg.sub",
+        "pkg.sub.mod",
+        "sub",
+        "sub.mod",
+        "sub.deep",
+        "deep",
+        "src.pkg.mod",
+        "src.pkg.sub.deep",
+        "mod",
+        "tests",
+        "tests.conftest",
+        "conftest",
+        "c",
+        "b.c",
+        "a.b.c",
+        "v1.2.pkg.mod",
+        "abs.root.pkg.mod",
+        "root.pkg",
+        "__init__",
+        "pkg.__init__",
+        "pkg.__init__.x",
+        "x",
+        "notes",
+        "missing",
+        "pkg.missing",
+        "a..b",
+    ];
+    let mut answered = 0;
+    for module in modules {
+        let expected = scan(module);
+        answered += usize::from(!expected.is_empty());
+        assert_eq!(
+            index.files(module),
+            expected.as_slice(),
+            "module `{module}`"
+        );
+    }
+    // The probe must exercise real answers, not only empty ones.
+    assert!(answered >= 20, "only {answered} modules resolved to a file");
 }

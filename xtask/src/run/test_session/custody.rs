@@ -10,8 +10,8 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 // The parent binds the one shared disappearance decision for its target.
-// Custody is reused by the independently bounded integration driver without
-// compiling a second instance of this module or the procfs helper.
+// The independently bounded integration driver (tests/kani_version_probe.rs)
+// includes this file and the procfs helper by path.
 use super::proc_stat;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

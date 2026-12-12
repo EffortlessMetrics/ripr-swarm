@@ -270,8 +270,8 @@
           "oracle": "",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "no_assertion",
-          "why": "has no assertion"
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         },
         {
           "name": "small_orders_get_no_discount",
@@ -299,8 +299,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
       "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
       "language": "rust",

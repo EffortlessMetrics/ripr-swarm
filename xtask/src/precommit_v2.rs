@@ -58,18 +58,18 @@ impl PrecommitError {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct ChangedPath {
-    kind: String,
-    path: String,
-    old_path: Option<String>,
-    origins: Vec<String>,
+pub(crate) struct ChangedPath {
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) old_path: Option<String>,
+    pub(crate) origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct ChangeSet {
-    changes: Vec<ChangedPath>,
-    complete: bool,
-    limitations: Vec<String>,
+pub(crate) struct ChangeSet {
+    pub(crate) changes: Vec<ChangedPath>,
+    pub(crate) complete: bool,
+    pub(crate) limitations: Vec<String>,
 }
 
 impl ChangeSet {
@@ -94,11 +94,11 @@ impl ChangeSet {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct ImpactPlan {
-    impacted_packages: Vec<String>,
-    workspace_clippy: bool,
-    workspace_widening_reason: Option<String>,
-    skipped_reason: Option<String>,
+pub(crate) struct ImpactPlan {
+    pub(crate) impacted_packages: Vec<String>,
+    pub(crate) workspace_clippy: bool,
+    pub(crate) workspace_widening_reason: Option<String>,
+    pub(crate) skipped_reason: Option<String>,
 }
 
 impl ImpactPlan {
@@ -130,6 +130,8 @@ struct PrecommitReport {
     head_sha: Option<String>,
     merge_base_ref: Option<String>,
     merge_base_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    qualification_scope: Option<serde_json::Value>,
     change_set: ChangeSet,
     impact_plan: ImpactPlan,
     commands: Vec<CommandResult>,
@@ -165,11 +167,11 @@ struct CargoTarget {
 }
 
 #[derive(Debug, Clone)]
-struct PackageRoot {
-    name: String,
-    relative_root: String,
-    dependencies: Vec<String>,
-    proc_macro: bool,
+pub(crate) struct PackageRoot {
+    pub(crate) name: String,
+    pub(crate) relative_root: String,
+    pub(crate) dependencies: Vec<String>,
+    pub(crate) proc_macro: bool,
 }
 
 pub(super) fn run() -> Result<(), String> {
@@ -192,7 +194,14 @@ fn run_composition(ci_policy: bool) -> Result<(), String> {
                 crate::precommit(coverage)
             }
         },
-        &mut run_status,
+        &mut |program, args| {
+            // Hosted `ci-policy` keeps Cargo's own job count (#13705).
+            if ci_policy {
+                run_status(program, args)
+            } else {
+                run_status_with_envs(program, args, crate::cargo_job_cap::local_precommit_envs())
+            }
+        },
     )
 }
 
@@ -221,6 +230,7 @@ fn run_composition_in(
         head_sha: None,
         merge_base_ref: None,
         merge_base_sha: None,
+        qualification_scope: None,
         change_set: ChangeSet::empty(),
         impact_plan: ImpactPlan::empty(),
         commands: Vec::new(),
@@ -246,7 +256,40 @@ fn run_composition_in(
     };
     report.head_sha = Some(head_sha);
 
-    let (merge_base_ref, merge_base_sha) = match resolve_merge_base(&root) {
+    let scope = match repo_policy::qualification_scope::load_from_env(&root) {
+        Ok(scope) => scope,
+        Err(error) => {
+            return fail_with_report(
+                &root,
+                &mut report,
+                PrecommitFailureKind::IncompleteEvidence,
+                "verify frozen docs qualification inventory",
+                error,
+            );
+        }
+    };
+    let resolved_base = if let Some(scope) = &scope {
+        report.qualification_scope = Some(serde_json::json!({
+            "kind": "native_docs_cohort",
+            "protected_main": scope.protected_main,
+            "accepted_base": scope.accepted_base,
+            "event_base": scope.event_base,
+            "head": scope.head,
+            "inventory_sha256": format!("{:x}", Sha256::digest(scope.bytes())),
+            "entries": scope.entries.iter().map(|entry| serde_json::json!({
+                "base": entry.base,
+                "head": entry.head,
+                "paths": entry.changes.len(),
+            })).collect::<Vec<_>>(),
+        }));
+        Ok((
+            "frozen_protected_main".to_owned(),
+            scope.accepted_base.clone(),
+        ))
+    } else {
+        resolve_merge_base(&root)
+    };
+    let (merge_base_ref, merge_base_sha) = match resolved_base {
         Ok(value) => value,
         Err(error) => {
             return fail_with_report(
@@ -261,7 +304,12 @@ fn run_composition_in(
     report.merge_base_ref = Some(merge_base_ref);
     report.merge_base_sha = Some(merge_base_sha.clone());
 
-    let change_set = match discover_change_set(&root, &merge_base_sha) {
+    let discovered = if let Some(scope) = &scope {
+        Ok(cohort_change_set(scope))
+    } else {
+        discover_change_set(&root, &merge_base_sha)
+    };
+    let change_set = match discovered {
         Ok(value) => value,
         Err(error) => {
             return fail_with_report(
@@ -316,11 +364,26 @@ fn run_composition_in(
     };
     report.impact_plan = build_impact_plan(&report.change_set, &package_roots);
 
-    let coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
+    let mut coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
             .skipped
             .push(COVERAGE_ENUMERATION_SKIPPED.to_string());
+    }
+    if coverage == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource {
+        let unreached = unreached_coverage_packages(
+            &root,
+            report.merge_base_sha.as_deref(),
+            &report.change_set,
+            &report.impact_plan,
+            &package_roots,
+        );
+        if !unreached.is_empty() {
+            report
+                .skipped
+                .push(coverage_packages_unreached_disclosure(&unreached));
+            coverage = CoverageEnumeration::EnumerateReachedPackages { unreached };
+        }
     }
     let policy_result = policy(ci_policy, coverage);
     // #8793: a file-policy instrument failure (cargo lock wait or timeout)
@@ -570,6 +633,30 @@ fn resolve_merge_base(root: &Path) -> Result<(String, String), PrecommitError> {
     ))
 }
 
+fn cohort_change_set(scope: &repo_policy::qualification_scope::Scope) -> ChangeSet {
+    let mut changes = Vec::new();
+    for entry in &scope.entries {
+        for change in &entry.changes {
+            let kind = match change.status.as_str() {
+                "A" => "added",
+                "D" => "deleted",
+                _ => "modified",
+            };
+            changes.push(ChangedPath {
+                kind: kind.to_owned(),
+                path: change.path.clone(),
+                old_path: None,
+                origins: vec![format!("native_entry:{}..{}", entry.base, entry.head)],
+            });
+        }
+    }
+    ChangeSet {
+        changes: deduplicate_changes(changes),
+        complete: true,
+        limitations: Vec::new(),
+    }
+}
+
 fn discover_change_set(root: &Path, merge_base: &str) -> Result<ChangeSet, PrecommitError> {
     let committed_range = format!("{merge_base}...HEAD");
     let commands = [
@@ -800,7 +887,21 @@ fn cargo_metadata_args(root: &Path) -> Vec<String> {
     ]
 }
 
-fn build_impact_plan(change_set: &ChangeSet, roots: &[PackageRoot]) -> ImpactPlan {
+pub(crate) fn build_impact_plan(change_set: &ChangeSet, roots: &[PackageRoot]) -> ImpactPlan {
+    // Fail closed (#14644 D): an incomplete inventory cannot establish that a
+    // narrower package set covers the change, so widen rather than claim
+    // an impacted pass. `run_composition` already rejects incomplete sets
+    // before this point; this keeps the planner itself safe for reuse.
+    if !change_set.complete {
+        return ImpactPlan {
+            impacted_packages: Vec::new(),
+            workspace_clippy: true,
+            workspace_widening_reason: Some(
+                "incomplete change set: cannot establish impacted scope".to_string(),
+            ),
+            skipped_reason: None,
+        };
+    }
     let paths = change_set.paths();
     if let Some(reason) = workspace_widening_reason(&paths) {
         return ImpactPlan {
@@ -825,6 +926,20 @@ fn build_impact_plan(change_set: &ChangeSet, roots: &[PackageRoot]) -> ImpactPla
             {
                 widen_dependents.insert(owner.name.clone());
             }
+        } else if !roots.is_empty() {
+            // Fail closed (#14644 D): with a known package graph, a
+            // Rust-relevant path with no owner cannot be established as covered
+            // by any impacted set. The empty-roots case keeps its pinned
+            // explicit skip (#8233); `check-fast` refuses that skip when
+            // a Rust surface changed (see `check_fast_gates`).
+            return ImpactPlan {
+                impacted_packages: Vec::new(),
+                workspace_clippy: true,
+                workspace_widening_reason: Some(format!(
+                    "unknown package owner for Rust path: {path}"
+                )),
+                skipped_reason: None,
+            };
         }
     }
     for package in widen_dependents {
@@ -840,6 +955,81 @@ fn build_impact_plan(change_set: &ChangeSet, roots: &[PackageRoot]) -> ImpactPla
         workspace_clippy: false,
         workspace_widening_reason: None,
         skipped_reason,
+    }
+}
+
+/// Impact plan for `check-fast`'s committed file inventory (#14644 D).
+/// The selector has already failed closed on any Git error, so its
+/// inventory is complete; the planner's own incomplete/unknown fallbacks
+/// above still widen rather than claim a narrower pass.
+pub(crate) fn impact_plan_for_files(files: &[String], roots: &[PackageRoot]) -> ImpactPlan {
+    let change_set = ChangeSet {
+        changes: files
+            .iter()
+            .map(|path| ChangedPath {
+                kind: "modified".to_string(),
+                path: path.clone(),
+                old_path: None,
+                origins: vec!["committed".to_string()],
+            })
+            .collect(),
+        complete: true,
+        limitations: Vec::new(),
+    };
+    build_impact_plan(&change_set, roots)
+}
+
+/// Load package roots and plan for `check-fast`; any metadata failure is
+/// returned as a plain error so the caller fails closed instead of
+/// falling back to (or claiming) a narrower selection.
+pub(crate) fn check_fast_impact_plan(root: &Path, files: &[String]) -> Result<ImpactPlan, String> {
+    // `package_roots_from_metadata` strips canonical package parents from
+    // this root, so a relative (`.`) or `..`-carrying root must be
+    // canonicalized first; `precommit` already passes a canonical root,
+    // while `check-fast` passes `.` (#14644 D).
+    let root = fs::canonicalize(root)
+        .map_err(|error| format!("canonicalize repository root `{}`: {error}", root.display()))?;
+    let roots = load_package_roots(&root).map_err(|error| error.message)?;
+    Ok(impact_plan_for_files(files, &roots))
+}
+
+/// One Clippy invocation per element: the workspace invocation when the
+/// plan widened, otherwise one `-p` invocation per impacted package.
+/// An empty plan yields no invocation (the caller discloses the skip).
+pub(crate) fn clippy_invocations(root: &Path, plan: &ImpactPlan) -> Vec<Vec<String>> {
+    if plan.workspace_clippy {
+        vec![workspace_clippy_args(root)]
+    } else if plan.impacted_packages.is_empty() {
+        Vec::new()
+    } else {
+        plan.impacted_packages
+            .iter()
+            .map(|package| package_clippy_args(root, package))
+            .collect()
+    }
+}
+
+/// Human-readable disclosure of what the plan will and will not establish.
+pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
+    if plan.workspace_clippy {
+        format!(
+            "Impact plan: workspace Clippy ({})",
+            plan.workspace_widening_reason
+                .as_deref()
+                .unwrap_or("workspace-wide surface changed")
+        )
+    } else if plan.impacted_packages.is_empty() {
+        format!(
+            "Impact plan: no impacted package; {}",
+            plan.skipped_reason
+                .as_deref()
+                .unwrap_or("Clippy skipped: no impacted package.")
+        )
+    } else {
+        format!(
+            "Impact plan: Clippy scoped to impacted package(s): {} (reverse dependents included; not a full-workspace pass)",
+            plan.impacted_packages.join(", ")
+        )
     }
 }
 
@@ -881,6 +1071,94 @@ fn coverage_enumeration(
     }
 }
 
+/// Workspace packages whose test-valued `covered_by` listings the local
+/// change set cannot reach (RIPR-SPEC-0280 Rule 9, #14201). Empty, so every
+/// selector is enumerated, unless the change set is complete, no workspace-wide
+/// Rust control file changed, no `policy/` path changed and the package graph
+/// is known. A package is reached by a changed path under its own directory or
+/// under a directory it compiles a file from (`#[path]`, `include!`).
+fn unreached_coverage_packages(
+    root: &Path,
+    merge_base: Option<&str>,
+    change_set: &ChangeSet,
+    plan: &ImpactPlan,
+    roots: &[PackageRoot],
+) -> Vec<String> {
+    let paths = change_set.paths();
+    // Each changed path costs a read and up to two `git` spawns below; past
+    // this many, skipping nothing is cheaper.
+    const MAX_REACH_PATHS: usize = 512;
+    if !change_set.complete
+        || paths.len() > MAX_REACH_PATHS
+        || plan.workspace_clippy
+        || roots.is_empty()
+        || workspace_widening_reason(&paths).is_some()
+        || paths.iter().any(|path| path_is_under(path, "policy"))
+        || paths
+            .iter()
+            .any(|path| path == "Cargo.toml" || path.ends_with("/Cargo.toml"))
+        || roots.iter().any(|package| package.proc_macro)
+        || paths
+            .iter()
+            .any(|path| may_change_exported_macro(root, merge_base, path))
+    {
+        return Vec::new();
+    }
+    let packages = roots
+        .iter()
+        .map(|package| crate::covered_by_reach::ReachPackage {
+            name: &package.name,
+            relative_root: &package.relative_root,
+        })
+        .collect::<Vec<_>>();
+    crate::covered_by_reach::unreached_packages(root, &paths, &packages)
+}
+
+/// Whether the changed file `path` defines an exported macro now or at the
+/// merge base, so removing one counts too. Any file is read, since `include!`
+/// can splice in any extension. A `.rs` file readable in neither place, or
+/// present at the merge base but unreadable there, may have, so it counts as
+/// well.
+fn may_change_exported_macro(root: &Path, merge_base: Option<&str>, path: &str) -> bool {
+    let rust = path.ends_with(".rs");
+    let current = fs::read_to_string(root.join(path)).ok();
+    let mut base = None;
+    if let Some(merge_base) = merge_base {
+        let spec = format!("{merge_base}:{path}");
+        match git_text(root, &["show", &spec], "read merge-base file") {
+            Ok(text) => base = Some(text),
+            Err(_) => {
+                // Absent at the merge base (an added file) is fine; a Rust
+                // file that existed there but could not be read may have
+                // exported a macro.
+                let listed = git_text(
+                    root,
+                    &["ls-tree", "--name-only", merge_base, "--", path],
+                    "list merge-base file",
+                );
+                if rust && !listed.is_ok_and(|listing| listing.trim().is_empty()) {
+                    return true;
+                }
+            }
+        }
+    }
+    if current.is_none() && base.is_none() {
+        return rust;
+    }
+    [current, base]
+        .iter()
+        .flatten()
+        .any(|text| crate::covered_by_reach::defines_exported_macro(text))
+}
+
+/// Skipped-row text naming the packages whose selectors were not enumerated.
+fn coverage_packages_unreached_disclosure(unreached: &[String]) -> String {
+    format!(
+        "check-file-policy did not build or list the test-valued covered_by selectors of {}: the local change set touches no file those packages compile. Hosted qualification enumerates them.",
+        unreached.join(", ")
+    )
+}
+
 fn nearest_package<'a>(path: &str, roots: &'a [PackageRoot]) -> Option<&'a PackageRoot> {
     roots
         .iter()
@@ -906,7 +1184,7 @@ fn reverse_dependents(package: &str, roots: &[PackageRoot]) -> BTreeSet<String> 
     }
 }
 
-fn workspace_widening_reason(paths: &[String]) -> Option<String> {
+pub(crate) fn workspace_widening_reason(paths: &[String]) -> Option<String> {
     paths.iter().find_map(|path| {
         if matches!(
             path.as_str(),
@@ -915,7 +1193,9 @@ fn workspace_widening_reason(paths: &[String]) -> Option<String> {
                 | "rust-toolchain"
                 | "rust-toolchain.toml"
                 | "clippy.toml"
+                | ".clippy.toml"
                 | "rustfmt.toml"
+                | ".rustfmt.toml"
         ) {
             Some(format!(
                 "workspace-wide Rust control surface changed: {path}"
@@ -944,7 +1224,7 @@ fn is_rust_relevant(path: &str) -> bool {
     path.ends_with(".rs") || path.ends_with("Cargo.toml") || path.ends_with("build.rs")
 }
 
-fn package_clippy_args(root: &Path, package: &str) -> Vec<String> {
+pub(crate) fn package_clippy_args(root: &Path, package: &str) -> Vec<String> {
     vec![
         "clippy".to_string(),
         "--manifest-path".to_string(),
@@ -958,7 +1238,7 @@ fn package_clippy_args(root: &Path, package: &str) -> Vec<String> {
     ]
 }
 
-fn workspace_clippy_args(root: &Path) -> Vec<String> {
+pub(crate) fn workspace_clippy_args(root: &Path) -> Vec<String> {
     vec![
         "clippy".to_string(),
         "--manifest-path".to_string(),
@@ -1039,8 +1319,16 @@ fn cargo_bytes(args: &[String], context: &str) -> Result<Vec<u8>, PrecommitError
 }
 
 fn run_status(program: &str, args: &[String]) -> Result<CommandDiagnostic, PrecommitError> {
+    run_status_with_envs(program, args, &[])
+}
+
+fn run_status_with_envs(
+    program: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+) -> Result<CommandDiagnostic, PrecommitError> {
     // Same no-cap shared-runner path as `cargo_bytes` (#4150).
-    let captured = capture_output_without_timeout(program, args, &[], "precommit command");
+    let captured = capture_output_without_timeout(program, args, envs, "precommit command");
     let diagnostic = CommandDiagnostic::captured(program, args, &captured);
     let output = captured.map_err(|error| {
         PrecommitError::new(
@@ -1334,6 +1622,7 @@ mod tests {
             head_sha: Some("0123456789012345678901234567890123456789".to_string()),
             merge_base_ref: Some("origin/main".to_string()),
             merge_base_sha: Some("0123456789012345678901234567890123456789".to_string()),
+            qualification_scope: None,
             change_set: ChangeSet::empty(),
             impact_plan: ImpactPlan::empty(),
             commands: Vec::new(),
@@ -1714,6 +2003,159 @@ mod tests {
         )
     }
 
+    fn contract_roots() -> Vec<PackageRoot> {
+        vec![
+            PackageRoot {
+                name: "ripr".to_string(),
+                relative_root: "crates/ripr".to_string(),
+                dependencies: vec!["ripr-contract".to_string()],
+                proc_macro: false,
+            },
+            PackageRoot {
+                name: "ripr-contract".to_string(),
+                relative_root: "crates/ripr-contract".to_string(),
+                dependencies: Vec::new(),
+                proc_macro: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn contract_edit_pulls_reverse_dependent_ripr() -> Result<(), String> {
+        let roots = contract_roots();
+        for path in [
+            "crates/ripr-contract/src/lib.rs",
+            "crates/ripr-contract/Cargo.toml",
+        ] {
+            let plan = build_impact_plan(&single_path_change_set(path, None, true), &roots);
+            require(
+                plan.impacted_packages == vec!["ripr".to_string(), "ripr-contract".to_string()],
+                format!("{path} did not pull reverse-dependent ripr: {plan:?}"),
+            )?;
+            require(
+                !plan.workspace_clippy,
+                format!("{path} widened to workspace"),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_surfaces_widen_to_workspace() -> Result<(), String> {
+        let roots = contract_roots();
+        for path in [
+            "Cargo.lock",
+            "Cargo.toml",
+            "rust-toolchain.toml",
+            "rust-toolchain",
+            "clippy.toml",
+            ".clippy.toml",
+        ] {
+            let plan = build_impact_plan(&single_path_change_set(path, None, true), &roots);
+            require(
+                plan.workspace_clippy && plan.workspace_widening_reason.is_some(),
+                format!("{path} did not widen to workspace: {plan:?}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_owner_and_incomplete_diff_widen_to_workspace() -> Result<(), String> {
+        let roots = contract_roots();
+        let unknown = build_impact_plan(
+            &single_path_change_set("crates/unknown/src/lib.rs", None, true),
+            &roots,
+        );
+        require(
+            unknown.workspace_clippy && unknown.workspace_widening_reason.is_some(),
+            format!("unknown owner claimed an impacted pass: {unknown:?}"),
+        )?;
+        let incomplete = build_impact_plan(
+            &single_path_change_set("crates/ripr-contract/src/lib.rs", None, false),
+            &roots,
+        );
+        require(
+            incomplete.workspace_clippy && incomplete.workspace_widening_reason.is_some(),
+            format!("incomplete diff claimed an impacted pass: {incomplete:?}"),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_plan_skips_with_stated_reason() -> Result<(), String> {
+        let plan = build_impact_plan(&single_path_change_set("docs/guide.md", None, true), &[]);
+        require(
+            plan.impacted_packages.is_empty()
+                && !plan.workspace_clippy
+                && plan
+                    .skipped_reason
+                    .as_deref()
+                    .is_some_and(|reason| !reason.trim().is_empty()),
+            format!("empty plan lacked a stated skip reason: {plan:?}"),
+        )
+    }
+
+    #[test]
+    fn check_fast_files_plan_maps_to_per_package_or_workspace_clippy() -> Result<(), String> {
+        let roots = contract_roots();
+        let root = Path::new(".");
+        let scoped =
+            impact_plan_for_files(&["crates/ripr-contract/src/lib.rs".to_string()], &roots);
+        let invocations = clippy_invocations(root, &scoped);
+        require(
+            invocations.len() == 2,
+            format!("scoped invocations: {invocations:?}"),
+        )?;
+        require(
+            invocations.iter().any(|args| {
+                args.windows(2)
+                    .any(|pair| pair[0] == "-p" && pair[1] == "ripr")
+            }) && invocations.iter().any(|args| {
+                args.windows(2)
+                    .any(|pair| pair[0] == "-p" && pair[1] == "ripr-contract")
+            }),
+            format!("reverse dependent missing from Clippy args: {invocations:?}"),
+        )?;
+        for shared in [
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "clippy.toml",
+            ".clippy.toml",
+        ] {
+            let widened = impact_plan_for_files(&[shared.to_string()], &roots);
+            let invocations = clippy_invocations(root, &widened);
+            require(
+                invocations.len() == 1 && invocations[0].iter().any(|arg| arg == "--workspace"),
+                format!("shared surface {shared} did not map to workspace Clippy: {invocations:?}"),
+            )?;
+        }
+        let empty = impact_plan_for_files(&["docs/guide.md".to_string()], &roots);
+        require(
+            clippy_invocations(root, &empty).is_empty()
+                && impact_plan_disclosure(&empty).contains("no impacted package"),
+            format!("empty plan was not an explicit skip: {empty:?}"),
+        )
+    }
+
+    #[test]
+    fn check_fast_impact_plan_accepts_noncanonical_root() -> Result<(), String> {
+        let _cwd_guard = crate::acquire_test_cwd_read_guard();
+        // Regression (#14644 D): `check-fast` passes `.` as its root, while
+        // package-root loading strips canonical parents from it.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let plan = check_fast_impact_plan(&root, &["crates/ripr-contract/src/lib.rs".to_string()])?;
+        require(
+            plan.impacted_packages
+                == vec![
+                    "ripr".to_string(),
+                    "ripr-contract".to_string(),
+                    "xtask".to_string(),
+                ],
+            format!("noncanonical root plan changed: {plan:?}"),
+        )
+    }
+
     fn single_path_change_set(path: &str, old_path: Option<&str>, complete: bool) -> ChangeSet {
         ChangeSet {
             changes: vec![ChangedPath {
@@ -1725,6 +2167,63 @@ mod tests {
             complete,
             limitations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn cohort_changes_preserve_prefix_coverage_and_clippy_selection() {
+        use repo_policy::qualification_scope::{Change, Entry, Scope};
+        let entry = |base: &str, head: &str, status: &str, path: &str| Entry {
+            base: base.repeat(40),
+            head: head.repeat(40),
+            changes: vec![Change {
+                status: status.to_owned(),
+                path: path.to_owned(),
+            }],
+        };
+        let scope = Scope {
+            protected_main: "a".repeat(40),
+            accepted_base: "a".repeat(40),
+            event_base: "c".repeat(40),
+            head: "d".repeat(40),
+            entries: vec![
+                entry("a", "b", "A", "crates/a/src/provisional.rs"),
+                entry("b", "c", "D", "crates/a/src/provisional.rs"),
+                entry("c", "d", "A", "docs/tip.md"),
+            ],
+        };
+        let changes = cohort_change_set(&scope);
+        assert!(changes.complete);
+        assert_eq!(
+            changes.paths(),
+            ["crates/a/src/provisional.rs", "docs/tip.md"]
+        );
+        assert_eq!(
+            changes.changes.len(),
+            3,
+            "retain the removal and its entry identity"
+        );
+        let roots = [PackageRoot {
+            name: "a".to_owned(),
+            relative_root: "crates/a".to_owned(),
+            dependencies: Vec::new(),
+            proc_macro: false,
+        }];
+        let plan = build_impact_plan(&changes, &roots);
+        assert_eq!(plan.impacted_packages, ["a"]);
+        assert_eq!(
+            coverage_enumeration(false, &changes, &plan),
+            CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
+        );
+        let mut tip_only = scope;
+        tip_only.entries = tip_only.entries.split_off(2);
+        let changed = cohort_change_set(&tip_only);
+        let plan = build_impact_plan(&changed, &roots);
+        assert!(plan.impacted_packages.is_empty());
+        assert_eq!(
+            coverage_enumeration(false, &changed, &plan),
+            CoverageEnumeration::SkipUnaffectedChangeSet,
+            "tip-only selection would incorrectly omit the provisional prefix"
+        );
     }
 
     /// #13705: the test-binary builds behind `covered_by` enumeration are
@@ -1870,7 +2369,7 @@ mod tests {
                 },
             )?;
             require(
-                observed == [expected],
+                observed == [expected.clone()],
                 format!("{changed}: policy received {observed:?}, expected {expected:?}"),
             )?;
             let report: serde_json::Value = serde_json::from_slice(
@@ -1886,6 +2385,224 @@ mod tests {
             require(
                 disclosed == (expected == CoverageEnumeration::SkipUnaffectedChangeSet),
                 format!("{changed}: wrong skipped-enumeration disclosure: {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 9 (#14201): a package the local change set cannot
+    /// reach is handed to the policy leg as unreached and disclosed; nothing
+    /// is unreached for an incomplete change set, a workspace-wide control
+    /// file, a `policy/` path, a widened plan or an unknown package graph.
+    #[test]
+    fn unreached_packages_are_computed_only_for_a_bounded_local_change_set() -> Result<(), String> {
+        let fixture = TestRepo::new()?;
+        fixture.write("crates/a/src/lib.rs", "pub fn a() {}\n")?;
+        fixture.write("crates/b/src/lib.rs", "pub fn b() {}\n")?;
+        for name in ["a", "b"] {
+            fixture.write(
+                &format!("crates/{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\n"),
+            )?;
+        }
+        let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+        let roots = ["a", "b"].map(|name| PackageRoot {
+            name: name.to_string(),
+            relative_root: format!("crates/{name}"),
+            dependencies: Vec::new(),
+            proc_macro: false,
+        });
+        let unreached = |change_set: &ChangeSet, roots: &[PackageRoot]| {
+            unreached_coverage_packages(
+                &root,
+                None,
+                change_set,
+                &build_impact_plan(change_set, roots),
+                roots,
+            )
+        };
+        let a_only = single_path_change_set("crates/a/src/lib.rs", None, true);
+        require(
+            unreached(&a_only, &roots) == ["b"],
+            "a change inside `a` leaves `b` unreached",
+        )?;
+        require(
+            unreached(
+                &single_path_change_set("crates/a/src/lib.rs", Some("crates/b/src/old.rs"), true),
+                &roots,
+            )
+            .is_empty(),
+            "the old path of a rename reaches its package",
+        )?;
+        // `macros.inc` is compiled by no package, so only the changed-file
+        // guard sees it; the package scan sees `macros.rs`.
+        fixture.write(
+            "crates/a/macros.inc",
+            "#[macro_export]\nmacro_rules! spliced { () => {} }\n",
+        )?;
+        fixture.write(
+            "crates/a/macros.rs",
+            "#[macro_export]\nmacro_rules! cases { () => {} }\n",
+        )?;
+        for (label, change_set) in [
+            (
+                "incomplete",
+                single_path_change_set("crates/a/src/lib.rs", None, false),
+            ),
+            ("lockfile", single_path_change_set("Cargo.lock", None, true)),
+            (
+                "member manifest",
+                single_path_change_set("crates/a/Cargo.toml", None, true),
+            ),
+            (
+                "exported macro",
+                single_path_change_set("crates/a/macros.rs", None, true),
+            ),
+            (
+                "spliced non-Rust file",
+                single_path_change_set("crates/a/macros.inc", None, true),
+            ),
+            (
+                "deleted Rust file",
+                single_path_change_set("crates/a/src/gone.rs", None, true),
+            ),
+            (
+                "policy",
+                single_path_change_set("policy/non-rust-allowlist.toml", None, true),
+            ),
+            (
+                "unknown owner",
+                single_path_change_set("scratch/outside_any_package.rs", None, true),
+            ),
+        ] {
+            let observed = unreached(&change_set, &roots);
+            require(
+                observed.is_empty(),
+                format!("{label}: expected nothing unreached, got {observed:?}"),
+            )?;
+        }
+        require(
+            unreached(&a_only, &[]).is_empty(),
+            "an unknown package graph leaves nothing unreached",
+        )?;
+        fs::remove_file(fixture.path.join("crates/a/macros.rs"))
+            .map_err(|error| error.to_string())?;
+        // A macro removed since the merge base still counts.
+        fixture.write(
+            "crates/a/src/removed.rs",
+            "#[macro_export]\nmacro_rules! gone { () => {} }\n",
+        )?;
+        fixture.git(&["add", "-A"])?;
+        fixture.git(&["commit", "-q", "-m", "base"])?;
+        let base = fixture.git_text(&["rev-parse", "HEAD"])?;
+        fixture.write("crates/a/src/removed.rs", "pub fn kept() {}\n")?;
+        let removed = single_path_change_set("crates/a/src/removed.rs", None, true);
+        let with_base = |base: Option<&str>| {
+            unreached_coverage_packages(
+                &root,
+                base,
+                &removed,
+                &build_impact_plan(&removed, &roots),
+                &roots,
+            )
+        };
+        require(
+            with_base(None) == ["b"] && with_base(Some(base.trim())).is_empty(),
+            "a macro removed since the merge base leaves nothing unreached",
+        )?;
+        let mut many = single_path_change_set("crates/a/src/lib.rs", None, true);
+        let template = many.changes[0].clone();
+        for index in 0..512 {
+            let mut change = template.clone();
+            change.path = format!("crates/a/data/generated_{index}.txt");
+            many.changes.push(change);
+        }
+        require(
+            unreached(&many, &roots).is_empty(),
+            "a change set over the path cap leaves nothing unreached",
+        )?;
+        let mut with_proc_macro = roots.to_vec();
+        with_proc_macro[0].proc_macro = true;
+        require(
+            unreached(&a_only, &with_proc_macro).is_empty(),
+            "a workspace procedural-macro package leaves nothing unreached",
+        )?;
+        let disclosure = coverage_packages_unreached_disclosure(&["b".to_string()]);
+        require(
+            disclosure.contains("selectors of b:") && disclosure.contains("Hosted qualification"),
+            format!("disclosure does not name the package: {disclosure}"),
+        )
+    }
+
+    /// The composition hands an unreached package to the policy leg and
+    /// lists it under `skipped`; a change reaching every package does neither.
+    #[test]
+    fn composition_passes_unreached_packages_to_policy_and_discloses_them() -> Result<(), String> {
+        for (changed, expected) in [
+            (
+                "crates/a/src/lib.rs",
+                CoverageEnumeration::EnumerateReachedPackages {
+                    unreached: vec!["b".to_string()],
+                },
+            ),
+            (
+                "crates/b/src/lib.rs",
+                CoverageEnumeration::EnumerateReachedPackages {
+                    unreached: vec!["a".to_string()],
+                },
+            ),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\nresolver = \"2\"\n",
+            )?;
+            for name in ["a", "b"] {
+                fixture.write(
+                    &format!("crates/{name}/Cargo.toml"),
+                    &format!(
+                        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                    ),
+                )?;
+                fixture.write(&format!("crates/{name}/src/lib.rs"), "pub fn f() {}\n")?;
+            }
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write(changed, "pub fn changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut observed = Vec::new();
+            run_composition_in(
+                root,
+                false,
+                &mut |_, coverage| {
+                    observed.push(coverage);
+                    Ok(())
+                },
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
+            require(
+                observed == [expected.clone()],
+                format!("{changed}: policy received {observed:?}, expected {expected:?}"),
+            )?;
+            let report: serde_json::Value = serde_json::from_slice(
+                &fs::read(fixture.path.join(REPORT_JSON)).map_err(|error| error.to_string())?,
+            )
+            .map_err(|error| error.to_string())?;
+            let disclosed = report
+                .get("skipped")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("skipped obligations missing")?
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|item| item.contains("covered_by selectors of"));
+            require(
+                disclosed,
+                format!("{changed}: unreached packages not disclosed: {report}"),
             )?;
         }
         Ok(())

@@ -335,3 +335,95 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — owner_return_pin_test_module_shadow (27)
+
+Reason:
+RIPR-SPEC-0122: the top-gap Safe next action points at the Next step the digest prints (#14173)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_test_module_shadow (28)
+
+Reason:
+RIPR-SPEC-0122: the Summary names findings whose reach is a test link ripr could not confirm (#15295)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_test_module_shadow (29)
+
+Reason:
+RIPR-SPEC-0122: #15336 unconfirmed-reach note severity, possible-gap State line, legend and Terms glosses
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — owner_return_pin_test_module_shadow (30)
+
+Reason:
+RIPR-SPEC-0122: #15336 human-full Terms line stops claiming test reach for weakly_exposed and reachable_unrevealed
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — owner_return_pin_test_module_shadow (31)
+
+Reason:
+RIPR-SPEC-0094: a related assertion comparing a value with a copy of itself is capped at weak unless the #6692 clone-field pin admits it (#13037)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — owner_return_pin_test_module_shadow (32)
+
+Reason:
+RIPR-SPEC-0224: project the selected related-test observer or disclose that no eligible row identifies one (#15347).
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — owner_return_pin_test_module_shadow (33)
+
+Reason:
+RIPR-SPEC-0197: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_test_module_shadow (34)
+
+Reason:
+RIPR-SPEC-0108: #16609 discriminate summary says assertions exist but none is established as observing the change, instead of no assertion found
+
+Command:
+`cargo xtask goldens bless owner_return_pin_test_module_shadow --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

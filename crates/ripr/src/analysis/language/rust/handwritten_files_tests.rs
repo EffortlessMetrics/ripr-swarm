@@ -3,15 +3,11 @@ use super::GeneratedRustSources;
 use crate::config::{RiprConfig, tests_only_parse};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Fixture(PathBuf);
 impl Fixture {
     fn new(label: &str) -> Result<Self, String> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
+        let stamp = crate::testing::unique_temp_suffix();
         let root = std::env::temp_dir().join(format!("ripr-handwritten-{label}-{stamp}"));
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         Ok(Self(root))

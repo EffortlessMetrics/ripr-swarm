@@ -9,8 +9,8 @@
 use crate::analysis;
 use crate::app::task_first::CardStartHold;
 use crate::domain::{
-    FixInstructionState, FocusedExecutionGoal, RepairCardDoneWhen, RepairCardTarget, RepairCardV1,
-    StaticMovementGoal,
+    FixInstructionState, FocusedExecutionGoal, RepairCardDoneWhen, RepairCardTarget,
+    RepairCardTestKind, RepairCardV1, StaticMovementGoal,
 };
 
 /// The default human card: a short brief a first-time reader can act on.
@@ -132,6 +132,24 @@ pub(crate) fn agent_card_plain_lines(
         ));
     }
     match &card.selected_target {
+        // An inline-module target is repaired by adding one new test function
+        // and leaving existing tests unchanged (#5210), so its anchor is a
+        // model to read, not a test to extend (#15323).
+        Some(RepairCardTarget::Existing {
+            file,
+            line,
+            test_kind: RepairCardTestKind::InlineUnit,
+            ..
+        }) => {
+            lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
+        }
+        // #17030: every Rust test-file target is caged the same way (a pure
+        // insertion of new test functions, #8710), so its anchor is a model
+        // too. Only a non-Rust target (Python strengthens the named test in
+        // place) keeps "Test to extend".
+        Some(RepairCardTarget::Existing { file, line, .. }) if file.ends_with(".rs") => {
+            lines.push(format!("  Nearby test (left unchanged): {file}:{line}"));
+        }
         Some(RepairCardTarget::Existing { file, line, .. }) => {
             lines.push(format!("  Test to extend: {file}:{line}"));
         }
@@ -244,10 +262,12 @@ pub(crate) fn agent_card_plain_lines(
         .collect();
     if !limits.is_empty() {
         // Keep the brief short: two limits inline, the rest behind --verbose.
+        // A limit is a full sentence; its own full stop would sit against
+        // the `; ` that joins the list (#17731).
         let shown = limits
             .iter()
             .take(2)
-            .copied()
+            .map(|limit| limit.trim_end().trim_end_matches('.'))
             .collect::<Vec<_>>()
             .join("; ");
         let more = limits.len().saturating_sub(2);
@@ -307,7 +327,7 @@ fn plain_done_when_line(done: &RepairCardDoneWhen) -> String {
         }
     };
     let gap = match done.static_movement {
-        StaticMovementGoal::ClosedBySelectedRoute => "the gap no longer shows in `ripr check`",
+        StaticMovementGoal::ClosedBySelectedRoute => "`ripr check` reports no test gap for it",
         StaticMovementGoal::ImprovedAccordingToSelectedRoute => {
             "`ripr check` shows the gap improved"
         }

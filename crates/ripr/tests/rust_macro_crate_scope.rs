@@ -534,14 +534,67 @@ fn test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> 
 fn nested_package_test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> {
     let nested_manifest = "[package]\nname = 'nested'\nversion = '0.0.0'\nedition = '2024'\n[dependencies]\ndemo = { path = '..' }\n[workspace]\n";
     let composing = "#[macro_use]\n#[path = \"../../fuzz/parse_version.rs\"]\nmod shadow;\nuse demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 7); }\n";
-    let finding = Subject::new(&[
-        ("nested/Cargo.toml", nested_manifest),
-        ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
-        ("nested/tests/pin.rs", composing),
-        ("fuzz/Cargo.toml", BIN),
-        ("fuzz/parse_version.rs", SHADOW_FUZZ),
-    ])?
-    .finding()?;
+    let nested = |root_test: &'static str| {
+        Subject::new(&[
+            ("tests/pin.rs", root_test),
+            ("nested/Cargo.toml", nested_manifest),
+            ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
+            ("nested/tests/pin.rs", composing),
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", SHADOW_FUZZ),
+        ])?
+        .finding()
+    };
+    // The nested test that mounts the shadowing source is the only witness:
+    // its own assertion loses credit.
+    let finding = nested("")?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
+    // #17106: the mount stays in the nested test crate, which nothing can
+    // depend on, so `demo`'s own integration test keeps its credit.
+    let finding = nested(TEST)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+/// #17451: ripgrep's `HomebrewFormula -> pkg/brew` link holds no manifest
+/// and no Rust file, so the manifest inventory stays closed and the fuzz
+/// binary's macro sites stay confined to the binary. A link that reaches a
+/// Rust file, leaves the root, or is a file link keeps the inventory open,
+/// and the conservative workspace-wide refusal with it.
+#[cfg(unix)]
+#[test]
+fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), String> {
+    let outside = std::env::temp_dir().join(format!(
+        "ripr-macro-crate-scope-outside-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+    for (link, target, exposed) in [
+        ("HomebrewFormula", PathBuf::from("pkg/brew"), true),
+        ("fuzz-alias", PathBuf::from("fuzz"), false),
+        ("outside", outside.clone(), false),
+        // A file link is never inert: its own name decides what Cargo reads.
+        ("fuzz/extra.rs", PathBuf::from("../pkg/brew/rg.rb"), false),
+    ] {
+        let subject = Subject::new(&[
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", FUZZ),
+            ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
+        ])?;
+        std::os::unix::fs::symlink(&target, subject.0.join(link)).map_err(|e| e.to_string())?;
+        let finding = subject.finding()?;
+        if exposed {
+            assert_eq!(finding["classification"], "exposed", "{link}: {finding}");
+            assert_eq!(finding["ripr"]["discriminate"]["state"], "yes", "{link}");
+        } else {
+            assert_ne!(finding["classification"], "exposed", "{link}: {finding}");
+            let test = finding["related_tests"]
+                .as_array()
+                .and_then(|tests| tests.iter().find(|test| test["name"] == "pins"))
+                .ok_or("missing related test pins")?;
+            assert_assertion_refusal_miss(test)?;
+        }
+    }
+    let _ = std::fs::remove_dir_all(outside);
     Ok(())
 }

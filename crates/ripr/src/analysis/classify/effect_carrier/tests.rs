@@ -142,6 +142,7 @@ fn owner<'a>(index: &'a RustIndex, name: &str) -> &'a FunctionSummary {
 
 fn effect_probe(owner: &FunctionSummary, expression: &str) -> Probe {
     Probe {
+        before_condition: None,
         id: ProbeId("probe".to_string()),
         location: SourceLocation::new(owner.file.clone(), owner.start_line + 3, 1),
         owner: Some(SymbolId(owner.id.0.clone())),
@@ -155,7 +156,7 @@ fn effect_probe(owner: &FunctionSummary, expression: &str) -> Probe {
     }
 }
 
-fn establish(index: &RustIndex, expression: &str) -> Option<EffectStateCarrier> {
+fn establish<'a>(index: &'a RustIndex, expression: &str) -> Option<EffectStateCarrier<'a>> {
     let owner = owner(index, "receive");
     EffectStateCarrier::establish(&effect_probe(owner, expression), owner, index, true)
 }
@@ -168,6 +169,24 @@ fn whole_object(text: &str) -> OracleFact {
         strength: OracleStrength::Strong,
         observed_tokens: Vec::new(),
         ok_value_observed: None,
+    }
+}
+
+fn source_whole_object(test: &TestSummary, text: &str) -> OracleFact {
+    let lines: Vec<_> = test
+        .body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == text.trim())
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the test must contain the unique assertion {text}"
+    );
+    OracleFact {
+        line: test.start_line + lines[0].0,
+        ..whole_object(text)
     }
 }
 
@@ -525,7 +544,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     };
     let run = |lib: &str, body: &str, assertion: &str| {
         let tests = format!(
-            "use demo::*;\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    {assertion}\n}}\n"
+            "use demo::*;\nfn restock(inv: &mut Inventory) {{ if inv.is_low(\"A\") {{ inv.receive(\"A\", 1); }} }}\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    {assertion}\n}}\n"
         );
         let idx = index(&[(LIB, lib), ("tests/ledger.rs", &tests)]);
         let carrier = establish(&idx, "self.refresh_low_stock(sku);");
@@ -533,7 +552,12 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
             carrier.is_some(),
             "the ledger shape must establish a carrier"
         );
-        carrier.is_some_and(|carrier| carrier.admits(the_test(&idx), &whole_object(assertion)))
+        carrier.is_some_and(|carrier| {
+            carrier.admits(
+                the_test(&idx),
+                &source_whole_object(the_test(&idx), assertion),
+            )
+        })
     };
     let history = r#"assert_eq!(inv.history(), &[]);"#;
 
@@ -600,7 +624,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     ));
     // Lending the receiver without an argument position, or rebinding it.
     assert!(run(LEDGER, "let r = &mut inv;\n    restock(r);", history));
-    assert!(run(LEDGER, "inv = restocked(inv);", history));
+    assert!(!run(LEDGER, "inv = restocked(inv);", history));
     // A pure by-value std method on a local does not make the callee opaque.
     let pure = variant(
         "self.low_stock.remove(sku);",
@@ -630,8 +654,7 @@ fn partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading
     let idx = index(&[(LIB, &user_elem)]);
     assert!(establish(&idx, "self.refresh_low_stock(sku);").is_none());
 
-    // A receiver handed by value or shared reference to a helper may be
-    // read and published by it.
+    // An unknown helper is not evidence of a write to the file the test reads.
     let run = |body: &str| {
         let tests = format!(
             "use demo::*;\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    assert_eq!(std::fs::read_to_string(\"low\").ok(), None);\n}}\n"
@@ -645,14 +668,98 @@ fn partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading
         carrier.is_some_and(|carrier| {
             carrier.admits(
                 the_test(&idx),
-                &whole_object("assert_eq!(std::fs::read_to_string(\"low\").ok(), None);"),
+                &source_whole_object(
+                    the_test(&idx),
+                    "assert_eq!(std::fs::read_to_string(\"low\").ok(), None);",
+                ),
             )
         })
     };
-    assert!(run("publish(&inv);"));
-    assert!(run("audit.record(inv);"));
-    assert!(run("publish(1, &inv);"));
+    assert!(!run("publish(&inv);"));
+    assert!(!run("audit.record(inv);"));
+    assert!(!run("publish(1, &inv);"));
     assert!(!run("publish(1, 2);"));
+}
+
+#[test]
+fn helper_handoff_only_reaches_a_later_read_of_the_owner_receiver() {
+    let receipt = "let receipt = inv.ship(\"A\", 1).unwrap();";
+    let check = "assert_eq!(receipt, Receipt { sku: String::new(), qty: 1, remaining: 1 });";
+    for (steps, expected) in [
+        (vec![receipt, "publish_ref(&inv);", check], false),
+        (vec!["publish_ref(&inv);", receipt, check], false),
+        (vec!["let tag = 1;", "inspect(tag);", receipt, check], false),
+        (
+            vec![
+                "let mut other = Inventory::new(3);",
+                "restock(&mut other);",
+                receipt,
+                check,
+            ],
+            false,
+        ),
+        (vec![receipt, "restock(&mut inv);", check], false),
+        (vec![receipt, check, "restock(&mut inv);"], false),
+        (
+            vec!["Inventory::ship(&mut inv, \"A\", 1);", receipt, check],
+            false,
+        ),
+        (
+            vec!["#[cfg(any())] restock(&mut inv);", receipt, check],
+            false,
+        ),
+        (
+            vec![
+                "let saved = { inv = Inventory::new(4); 1 };",
+                "restock(&mut inv);",
+                receipt,
+                check,
+            ],
+            false,
+        ),
+        (vec!["inspect(&mut inv);", receipt, check], false),
+        (vec!["opaque(&mut inv);", receipt, check], false),
+        (vec!["disabled(&mut inv);", receipt, check], false),
+        (vec!["dead(&mut inv);", receipt, check], false),
+        (vec!["inv = discarded(inv);", receipt, check], false),
+        (vec!["inv = identity(inv);", receipt, check], false),
+        (vec!["inv = restocked(inv);", receipt, check], true),
+        (vec!["restock(&mut inv);", receipt, check], true),
+        (vec!["let receipt = finish(inv);", check], true),
+    ] {
+        let test_source = format!(
+            r#"
+fn restock(inv: &mut Inventory) {{ if inv.is_low("A") {{ inv.receive("A", 1); }} }}
+fn inspect(inv: &mut Inventory) {{ let _ = inv.is_low("A"); }}
+fn disabled(inv: &mut Inventory) {{ if inv.is_low("A") {{ #[cfg(any())] inv.receive("A", 1); }} }}
+fn dead(inv: &mut Inventory) {{ if inv.is_low("A") {{ return; inv.receive("A", 1); }} }}
+fn discarded(_: Inventory) -> Inventory {{ Inventory::new(0) }}
+fn identity(inv: Inventory) -> Inventory {{ inv }}
+fn restocked(mut inv: Inventory) -> Inventory {{ if inv.is_low("A") {{ inv.receive("A", 1); }} inv }}
+fn finish(inv: Inventory) -> Receipt {{ Receipt {{ sku: String::new(), qty: 1, remaining: u32::from(inv.is_low("A")) }} }}
+
+#[test]
+fn reads_receipt() {{
+    let mut inv = Inventory::new(5);
+    inv.receive("A", 2);
+    {}
+}}"#,
+            steps.join("\n")
+        );
+        let idx = index(&[(LIB, LEDGER), ("tests/handoff.rs", &test_source)]);
+        let carrier = establish(&idx, "self.refresh_low_stock(sku);");
+        assert!(
+            carrier.is_some(),
+            "the ledger fixture has a bounded low-stock effect"
+        );
+        let Some(carrier) = carrier else { return };
+        let test = the_test(&idx);
+        assert_eq!(
+            carrier.admits(test, &source_whole_object(test, check)),
+            expected,
+            "{test_source}"
+        );
+    }
 }
 
 #[test]
@@ -745,6 +852,57 @@ fn whole_object_admits_tokenizes_each_test_body_once() {
     TEST_BODY_TOKENIZE_COUNT.with(|count| assert_eq!(count.get(), 1));
     let _ = carrier.admits(&test_b, &history);
     TEST_BODY_TOKENIZE_COUNT.with(|count| assert_eq!(count.get(), 2));
+}
+
+#[test]
+fn whole_object_admits_indexes_let_bindings_once_per_test_body() {
+    let index = index(&[(LIB, LEDGER), ("tests/ledger.rs", LEDGER_TESTS)]);
+    let test = the_test(&index);
+    let carrier = establish(&index, "self.refresh_low_stock(sku);");
+    assert!(carrier.is_some());
+    let Some(carrier) = carrier else { return };
+    let mut test = test.clone();
+    test.body = SourceText::owned("let n = 1; let alias = n; let other = 2;");
+    INITIALIZER_INDEX_COUNT.with(|count| count.set(0));
+    assert!(!carrier.admits(
+        &test,
+        &whole_object("assert_eq!(inv.history(), Vec::new());")
+    ));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 0));
+    for text in ["assert_eq!(alias, other);", "assert_eq!(other, alias);"] {
+        assert!(!carrier.admits(&test, &whole_object(text)));
+    }
+    assert!(carrier.admits(&test, &whole_object("assert_eq!(absent, other);")));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 1));
+
+    // Same file and line, different body. A later shadow makes the name unknown.
+    test.body = SourceText::owned("let n = 1; let alias = n; let other = 2; { let n = 3; }");
+    assert!(carrier.admits(&test, &whole_object("assert_eq!(alias, other);")));
+    INITIALIZER_INDEX_COUNT.with(|count| assert_eq!(count.get(), 2));
+}
+
+#[test]
+fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
+    let body = TestBody::new(tokenize(
+        "let keep; let keep: Vec<(u8, u8)> = vec![(0, 1)]; \
+         let both = 1; { let both = 2; } let mut veto; let veto = 3; \
+         let plain = { let inner = [1, 2]; inner[0] }; \
+         let (unsupported,) = (4,); let pending: u8; let empty = ;",
+    ));
+    for name in ["both", "veto", "missing", "unsupported", "pending"] {
+        assert!(body.single_let_initializer(name).is_none(), "{name}");
+    }
+    for (name, annotation, value) in [
+        ("keep", ": Vec<(u8, u8)>", "vec![(0, 1)]"),
+        ("plain", "", "{ let inner = [1, 2]; inner[0] }"),
+        ("inner", "", "[1, 2]"),
+        ("empty", "", ""),
+    ] {
+        let actual = body.single_let_initializer(name);
+        let ann = tokenize(annotation);
+        let rhs = tokenize(value);
+        assert_eq!(actual, Some((ann.as_slice(), rhs.as_slice())), "{name}");
+    }
 }
 
 /// #6579: a free `callee(self)` helper with `&mut Inventory` uses the same
@@ -880,23 +1038,16 @@ fn free_helper_callee_resolves_from_probe_expression() {
     let Some(self_ty) = super::container_self_type(&owner.item.container) else {
         return;
     };
-    let methods = super::SelfTypeMethods::collect(&self_ty, &index);
+    let context = EffectMethods::new(&index);
+    let methods = context.for_type(self_ty);
     assert!(
-        super::resolve_effect_callee(
-            "refresh_low_stock_fn(self, sku)",
-            &self_ty,
-            &index,
-            &methods,
-        )
-        .is_some(),
+        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods,)
+            .is_some(),
         "free helper callee"
     );
-    let Some((_callee, name)) = super::resolve_effect_callee(
-        "refresh_low_stock_fn(self, sku)",
-        &self_ty,
-        &index,
-        &methods,
-    ) else {
+    let Some((_callee, name)) =
+        super::resolve_effect_callee("refresh_low_stock_fn(self, sku)", self_ty, &index, &methods)
+    else {
         return;
     };
     assert_eq!(name, "refresh_low_stock_fn");
@@ -1078,13 +1229,16 @@ mod tests {
 #[test]
 fn shared_method_names_scan_once_for_successive_carriers() {
     let idx = index(&[(LIB, LEDGER), ("tests/ledger.rs", LEDGER_TESTS)]);
-    let names = EffectMethodNames::new(&idx);
-    let owner = owner(&idx, "receive");
-    let probe = effect_probe(owner, "self.refresh_low_stock(sku)");
-    assert!(EffectStateCarrier::establish_with_names(&probe, owner, &idx, false, &names).is_none());
+    let names = EffectMethods::new(&idx);
+    let receiver = owner(&idx, "receive");
+    let probe = effect_probe(receiver, "self.refresh_low_stock(sku)");
+    assert!(
+        EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, false, &names).is_none()
+    );
     assert_eq!(names.visits.load(std::sync::atomic::Ordering::Relaxed), 0);
-    let first = EffectStateCarrier::establish_with_names(&probe, owner, &idx, true, &names);
-    let second = EffectStateCarrier::establish_with_names(&probe, owner, &idx, true, &names);
+    assert!(names.census.get().is_none());
+    let first = EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &names);
+    let second = EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &names);
     assert!(
         first.is_some() && second.is_some(),
         "both carriers must establish"
@@ -1114,11 +1268,20 @@ fn shared_method_names_scan_once_for_successive_carriers() {
     assert!(!first.admits(test, &assertion));
     assert!(!second.admits(test, &assertion));
 
-    let other = index(&[(LIB, "struct Other; impl Other { fn other(&self) {} }")]);
-    let other_names = names.names(&other);
-    assert!(other_names.contains("other"));
-    assert!(!other_names.contains("history"));
-    assert!(names.names(&idx).contains("history"));
+    let rival = format!(
+        "{LEDGER}\nstruct Other; impl Other {{ fn refresh_low_stock(&mut self) {{}} fn other_only(&self) {{}} }}"
+    );
+    let other = index(&[(LIB, &rival), ("tests/ledger.rs", LEDGER_TESTS)]);
+    let other_owner = owner(&other, "receive");
+    assert!(
+        EffectStateCarrier::establish_with_methods(&probe, other_owner, &other, true, &names)
+            .is_none()
+    );
+    let rival_context = EffectMethods::new(&other);
+    let original =
+        EffectStateCarrier::establish_with_methods(&probe, receiver, &idx, true, &rival_context);
+    assert!(original.is_some_and(|carrier| !carrier.any_method.contains("other_only")));
+    assert!(rival_context.census.get().is_none());
 }
 
 #[test]
@@ -1139,16 +1302,111 @@ fn classifier_reuses_effect_method_names_across_probes() {
             None,
         )
     };
+    methods::COLLECTIONS.with(|count| count.set(0));
     let first = serde_json::to_value(classify());
     let second = serde_json::to_value(classify());
     assert!(first.is_ok() && second.is_ok());
     assert_eq!(first.ok(), second.ok());
+    assert_eq!(methods::COLLECTIONS.with(|count| count.get()), 1);
     assert_eq!(
         reach
-            .effect_method_names
+            .effect_methods
             .visits
             .load(std::sync::atomic::Ordering::Relaxed),
         idx.functions().len(),
         "classification must use the run-local names for both probes"
     );
+}
+
+#[test]
+fn census_preserves_receiver_groups_and_exact_dispatch_targets() {
+    let mut idx = index(&[
+        (
+            "src/left.rs",
+            "struct Dial; impl Dial { fn bump(&mut self) {} fn left(&self) {} }",
+        ),
+        (
+            "src/right.rs",
+            "struct Dial; impl Dial { fn bump(&mut self) {} fn right(&self) {} }",
+        ),
+        (
+            LIB,
+            r#"
+            type Alias = left::Dial;
+            impl Alias { fn via_alias(&self) {} fn alias_only(&self) {} }
+            trait Tick { fn tick(&self) {} fn factory() {} }
+            impl Tick for Alias { fn tick(&self) {} }
+            struct Clock;
+            impl Clock { fn via_alias(&self) {} }
+            fn free() {}
+        "#,
+        ),
+    ]);
+    // Old cached facts and lexical fallback can carry an unknown container.
+    let mut unknown = owner(&idx, "free").clone();
+    unknown.name = "unknown".into();
+    unknown.item.container = FunctionContainer::Unknown;
+    idx.extend_functions([unknown]);
+    let context = EffectMethods::new(&idx);
+    for _ in 0..2 {
+        let dial = context.for_type("Dial");
+        assert_eq!(
+            dial.resolve("left").map(|f| f.file.as_path()),
+            Some(Path::new("src/left.rs"))
+        );
+        assert_eq!(
+            dial.resolve("right").map(|f| f.file.as_path()),
+            Some(Path::new("src/right.rs"))
+        );
+        assert_eq!(dial.by_name["bump"].len(), 2);
+        assert!(!dial.is_contested("bump"));
+        assert!(dial.resolve("bump").is_none());
+        let alias = context.for_type("Alias");
+        assert!(!alias.by_name.contains_key("left"));
+        assert!(alias.resolve("alias_only").is_some_and(|f| matches!(&f.item.container, FunctionContainer::Inherent { self_ty } if self_ty == "Alias")));
+        assert!(dial.resolve("alias_only").is_none());
+        assert!(alias.is_contested("unknown"));
+        assert_eq!(alias.by_name["tick"].len(), 1);
+        assert!(
+            matches!(&alias.by_name["tick"][0].item.container, FunctionContainer::TraitImpl { trait_path, .. } if trait_path == "Tick")
+        );
+        assert!(alias.is_contested("tick"));
+        assert!(alias.resolve("tick").is_none());
+        assert!(alias.is_contested("factory"));
+        assert!(alias.is_contested("via_alias"));
+        assert!(alias.resolve("via_alias").is_none());
+        assert!(!alias.is_contested("free"));
+    }
+}
+
+#[test]
+fn std_named_workspace_items_and_unresolvable_names_keep_the_part_c_reading() {
+    // #18001: a workspace item sharing a std name is not the std item.
+    let shadows = [
+        "type BTreeSet<T> = Tracked<T>;\n",
+        "struct BTreeSet<T>(T);\n",
+        "use my::BTreeSet;\n",
+    ];
+    for shadow in shadows {
+        let source = format!("{shadow}{LEDGER}");
+        let idx = index(&[(LIB, &source)]);
+        assert!(
+            establish(&idx, "self.refresh_low_stock(sku);").is_none(),
+            "`{shadow}` must refuse the gate"
+        );
+    }
+    // A std import and an unrelated non-std import keep the carrier.
+    let source = format!("use std::collections::BTreeSet as Set;\nuse my::Other;\n{LEDGER}");
+    let idx = index(&[(LIB, &source)]);
+    assert!(establish(&idx, "self.refresh_low_stock(sku);").is_some());
+
+    // A file the parser could not read may hide a declaration: fail closed.
+    let mut idx = index(&[(LIB, LEDGER)]);
+    let mut facts = summarize_file(
+        PathBuf::from("src/other.rs"),
+        "type Gone = u8;\n".to_string(),
+    );
+    facts.used_lexical_fallback = true;
+    idx.insert_file_only(PathBuf::from("src/other.rs"), facts);
+    assert!(establish(&idx, "self.refresh_low_stock(sku);").is_none());
 }

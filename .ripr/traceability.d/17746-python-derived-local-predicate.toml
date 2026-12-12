@@ -1,0 +1,12 @@
+# Registers the #17746 derived-local boundary read under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_derived_numeric_local_boundary.rs::a_literal_argument_places_a_local_derived_from_the_parameter",
+  "crates/ripr/tests/python_derived_numeric_local_boundary.rs::an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed",
+  "crates/ripr/src/analysis/language/python/boundary/derived_numeric_local/tests.rs::certain_results_are_computed",
+  "crates/ripr/src/analysis/language/python/boundary/derived_numeric_local/tests.rs::uncertain_results_are_refused",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/derived_numeric_local.rs",
+]

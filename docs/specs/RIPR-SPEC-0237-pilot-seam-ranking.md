@@ -192,9 +192,12 @@ One seam per owner per round (cap 1).
    order.
 4. The terminal shows the first seam only (`top_actionable_seams` with
    N = 1). When more than one actionable seam exists, the terminal
-   gap-count line (`N gaps to fix; showing the top 1 (...)`) also
-   discloses the actionable total and points to the written Markdown
-   brief for more ranked gaps (up to `--max-seams`), naming `--max-seams` as the control
+   gap-count line (`N gaps to fix in the whole repo (...); showing the top 1 (...)`) also
+   discloses the actionable total and points to the written Markdown brief.
+   When unrouted or unsupported languages are disclosed, that line instead
+   limits the count to Rust and names the unscanned language files rather than
+   claiming whole-repository coverage (RIPR-SPEC-0009). The pointer is for
+   more ranked gaps (up to `--max-seams`), naming `--max-seams` as the control
    that lengthens that list (the terminal itself always shows 1). The
    total reads `at least N` when a seam limit cut the classified seams
    or Rust files were declined by parse limits — the same lower-bound
@@ -210,6 +213,12 @@ One seam per owner per round (cap 1).
    the first seam. The route bucket can change which seam that is
    (`top_actionable_seams[]` order and `next.repair_command` change; the
    fields do not).
+
+6. When the Rust inventory skips an unreadable path, pilot withholds the
+   ranking. The terminal and Markdown identify each skipped path the portable
+   report can name and disclose when a name is unavailable. If no Rust file
+   was readable, the report still directs the user to restore access and rerun
+   pilot. An empty Rust inventory remains distinguishable from a skipped path.
 
 ### "Also in this function" line
 
@@ -263,7 +272,18 @@ start. When no actionable seam has a route and the top seam has no repair start,
 the terminal's Top recommendation block adds one line, `  repair route: none
 of the gaps pilot found has a route to a repair attempt, ...`, that names
 the by-hand remedy. The Markdown ranked list already says "None of these
-seams can start a repair attempt". JSON gains no field.
+seams can start a repair attempt". JSON gains no field for that note.
+
+Each `top_actionable_seams[]` row states the same route answer (#11977):
+`repair_eligible`, and `repair_ineligibility` with the first failing gate's
+reason token and, for `route_not_ready`, the producer's missing evidence.
+`has_repair_route` is defined as "`repair_ineligibility` names no gate"
+(`output/pilot/commands.rs::repair_ineligibility`), so the row, the ranking
+preference and the offered start cannot disagree. The row reads the gap's own
+eligibility only; uncommitted files that hold the start stay on
+`next.repair_start_premise` (RIPR-SPEC-0318). The fields add nothing to the
+order and decide nothing: a row that reads `true` is still a static reading,
+and the start can refuse for reasons outside this gate.
 
 ### Composition with other rankings
 
@@ -537,6 +557,10 @@ unless stated. Output lists `file:line` in final order. "today" is main
   `pilot_route_note_is_absent_when_a_routable_gap_exists_elsewhere` and
   `pilot_route_preference_does_not_cross_current_change_buckets`, and
   `pilot_route_note_names_no_cause_when_the_crate_has_no_tests`.
+- Added by #11977, `crates/ripr/src/output/pilot/tests.rs`:
+  `pilot_json_rows_state_repair_eligibility_and_the_failing_gate`,
+  `pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command`
+  and `repair_ineligibility_reason_tokens_are_pinned`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

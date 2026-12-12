@@ -11,6 +11,8 @@ use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFramework, PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 
+pub(super) const UNRESOLVED_CASE_ID: &str = "pytest.param id not established at collection";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum DeclarationSite {
     Function,
@@ -44,7 +46,7 @@ fn effective_controls(test: &PythonTest) -> impl Iterator<Item = &PythonActivati
         .filter(|control| match (control.name.as_str(), control.site) {
             ("unittest.expectedFailure", _)
             | (
-                "unittest.skip" | "unittest.skipIf" | "unittest.skipUnless",
+                "unittest.skip" | CASE_SKIP | "unittest.skipIf" | "unittest.skipUnless",
                 DeclarationSite::Class,
             ) => test.framework == PythonFramework::Unittest,
             _ => true,
@@ -89,7 +91,7 @@ pub(super) fn never_runs(test: &PythonTest) -> Option<&str> {
         .find(|control| match (control.name.as_str(), control.site) {
             ("pytest.skip", _) => true,
             (_, DeclarationSite::Module) => false,
-            ("unittest.skip" | LATER_BINDING, _) => true,
+            ("unittest.skip" | CASE_SKIP | LATER_BINDING, _) => true,
             // A class `__test__ = False` is not counted: the abstract-suite
             // idiom re-enables it in a subclass (`__test__ = True`), in this
             // file or another, which collects the inherited tests.
@@ -117,7 +119,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
     if never_runs(test).is_some()
         && !matches!(
             never_runs(test),
-            Some("unittest.skip" | "pytest.skip" | LATER_BINDING)
+            Some("unittest.skip" | CASE_SKIP | "pytest.skip" | LATER_BINDING)
         )
     {
         test.activation_controls.push(PythonActivationControl {
@@ -127,6 +129,7 @@ pub(super) fn mark_unresolved_class_base(test: &mut PythonTest) {
     }
 }
 
+const CASE_SKIP: &str = "unittest.case.skip";
 const SHADOWED_SKIP: &str = "skip decorator whose name the file rebinds";
 
 /// Downgrade a definite skip whose decorator root name (`skip`, `pytest`,
@@ -134,9 +137,25 @@ const SHADOWED_SKIP: &str = "skip decorator whose name the file rebinds";
 /// any depth of module or class blocks (`def skip(...)`, `skip = ...`, under
 /// an `if`): import tracking alone would resolve it to the runner's skip.
 pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTest]) {
+    #[derive(Default)]
+    struct Bindings<'a> {
+        names: std::collections::BTreeSet<&'a str>,
+        possible_case_skip_write: bool,
+    }
+    // A different root can alias unittest or unittest.case. Unpacking writes
+    // each target leaf, including an attribute nested in a tuple or list.
+    fn may_write_case_skip(target: &Expr) -> bool {
+        match target {
+            Expr::Attribute(attr) => matches!(attr.attr.as_str(), "skip" | "case"),
+            Expr::Tuple(tuple) => tuple.elts.iter().any(may_write_case_skip),
+            Expr::List(list) => list.elts.iter().any(may_write_case_skip),
+            Expr::Starred(starred) => may_write_case_skip(&starred.value),
+            _ => false,
+        }
+    }
     fn collect<'a>(
         body: &'a [Stmt],
-        out: &mut std::collections::BTreeSet<&'a str>,
+        out: &mut Bindings<'a>,
         skip_roots: &mut std::collections::BTreeSet<&'a str>,
     ) {
         let mut names = Vec::new();
@@ -150,10 +169,11 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                 _ => Vec::new(),
             };
             for target in attribute_targets {
+                out.possible_case_skip_write |= may_write_case_skip(target);
                 if matches!(target, Expr::Attribute(_) | Expr::Subscript(_))
                     && let Some(root) = target_root(target)
                 {
-                    out.insert(root);
+                    out.names.insert(root);
                 }
             }
             if let Stmt::Expr(expr) = stmt
@@ -171,7 +191,7 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
             if !matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
                 names.clear();
                 names_rebound_by(stmt, &mut names);
-                out.extend(names.iter().copied());
+                out.names.extend(names.iter().copied());
             }
             match stmt {
                 Stmt::ClassDef(class) => collect(&class.body, out, skip_roots),
@@ -197,8 +217,16 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
                         collect(&handler.body, out, skip_roots);
                     }
                 }
-                Stmt::With(node) => collect(&node.body, out, skip_roots),
+                Stmt::With(node) => {
+                    out.possible_case_skip_write |= node
+                        .items
+                        .iter()
+                        .filter_map(|item| item.optional_vars.as_deref())
+                        .any(may_write_case_skip);
+                    collect(&node.body, out, skip_roots);
+                }
                 Stmt::For(node) => {
+                    out.possible_case_skip_write |= may_write_case_skip(&node.target);
                     collect(&node.body, out, skip_roots);
                     collect(&node.orelse, out, skip_roots);
                 }
@@ -229,15 +257,15 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
             _ => None,
         }
     }
-    let mut bound = std::collections::BTreeSet::new();
+    let mut bound = Bindings::default();
     let mut skip_roots = std::collections::BTreeSet::new();
     collect(statements, &mut bound, &mut skip_roots);
-    if bound.is_empty() {
+    if bound.names.is_empty() {
         return;
     }
     // A module-level call through a rebound root (`pytest = ...`) may not be
     // the runner's `pytest.skip`, so the import may complete.
-    let module_skip_shadowed = skip_roots.iter().any(|root| bound.contains(root));
+    let module_skip_shadowed = skip_roots.iter().any(|root| bound.names.contains(root));
     for test in tests.iter_mut() {
         if module_skip_shadowed {
             for control in &mut test.activation_controls {
@@ -249,13 +277,18 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
     }
     for test in tests {
         let shadowed = test.decorators.iter().any(|decorator| {
-            bound.contains(decorator.split(['.', '(']).next().unwrap_or(decorator))
+            bound
+                .names
+                .contains(decorator.split(['.', '(']).next().unwrap_or(decorator))
         });
-        if !shadowed {
+        if !shadowed && !bound.possible_case_skip_write {
             continue;
         }
         for control in &mut test.activation_controls {
-            if matches!(control.name.as_str(), "unittest.skip" | "pytest.mark.skip") {
+            if (control.name == CASE_SKIP && (shadowed || bound.possible_case_skip_write))
+                || (shadowed
+                    && matches!(control.name.as_str(), "unittest.skip" | "pytest.mark.skip"))
+            {
                 control.name = SHADOWED_SKIP.to_string();
             }
         }
@@ -439,6 +472,9 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
     let Some(import) = imports.iter().rev().find(|import| import.alias == root) else {
         // Unresolved canonical spellings retain conservative unestablished
         // activation; an explicit different import must never be bypassed.
+        if decorator == CASE_SKIP {
+            return Some("unresolved unittest.case.skip".to_string());
+        }
         return is_control_name(decorator).then(|| decorator.to_string());
     };
     let mut resolved = if import.source_module.is_empty() {
@@ -450,7 +486,7 @@ fn resolve_control(decorator: &str, imports: &[PythonImport]) -> Option<String> 
         resolved.push('.');
         resolved.push_str(tail);
     }
-    is_control_name(&resolved).then_some(resolved)
+    (is_control_name(&resolved) || resolved == CASE_SKIP).then_some(resolved)
 }
 
 fn is_control_name(name: &str) -> bool {
@@ -697,6 +733,16 @@ pub(super) fn empty_parametrize_control(decorators: &[Expr]) -> Option<PythonAct
             site: DeclarationSite::Function,
         })
     })
+}
+
+/// Every row of a pytest parametrize table carries an unconditional
+/// `pytest.mark.skip`: pytest reports each case skipped and the body never
+/// runs, as under a `pytest.mark.skip` on the test (#17845 follow-up).
+pub(super) fn every_row_skipped_control() -> PythonActivationControl {
+    PythonActivationControl {
+        name: "pytest.mark.skip".to_string(),
+        site: DeclarationSite::Function,
+    }
 }
 
 /// A parametrize mark pytest refuses at collection (`indirect=None`, an
@@ -948,21 +994,172 @@ pub(super) fn apply_module_controls(
     source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
+    unresolved_case_id: bool,
     tests: &mut [PythonTest],
 ) {
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
         .flat_map(|stmt| module_statement_controls(stmt, imports))
         .collect();
+    if unresolved_case_id {
+        controls.push(PythonActivationControl {
+            name: UNRESOLVED_CASE_ID.to_string(),
+            site: DeclarationSite::Module,
+        });
+    }
     controls.extend(test_switch_control(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
     ));
+    apply_named_mark_controls(statements, imports, &mut controls, tests);
     if controls.is_empty() {
         return;
     }
     for test in tests {
         test.activation_controls.extend(controls.iter().cloned());
+    }
+}
+
+/// Module-level names bound once to a skip, skipif or xfail mark
+/// (`requires_backend = pytest.mark.skipif(not HAS_BACKEND, reason="...")`,
+/// `slow = unittest.skip("slow")`), with the control each stands for. A name
+/// the module may bind twice, or a mark whose literal condition never
+/// triggers, is not one.
+fn mark_aliases(statements: &[Stmt], imports: &[PythonImport]) -> Vec<(String, String)> {
+    statements
+        .iter()
+        .filter_map(|stmt| {
+            let Stmt::Assign(assign) = stmt else {
+                return None;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                return None;
+            };
+            let name = target.id.as_str();
+            if name == "pytestmark" {
+                return None;
+            }
+            // The mark is read first: counting bindings walks the module, so
+            // it runs only for the few names bound to a mark.
+            let control = direct_mark_control(assign.value.as_ref(), imports)?;
+            (binding_count(statements, name) == 1).then(|| (name.to_string(), control))
+        })
+        .collect()
+}
+
+fn direct_mark_control(mark: &Expr, imports: &[PythonImport]) -> Option<String> {
+    let control = resolve_control(&expr_full_name(mark)?, imports)?;
+    (!condition_is_inert(&control, mark)).then_some(control)
+}
+
+fn aliased_mark_control(mark: &Expr, aliases: &[(String, String)]) -> Option<String> {
+    let Expr::Name(name) = mark else {
+        return None;
+    };
+    aliases
+        .iter()
+        .find(|(alias, _)| alias == name.id.as_str())
+        .map(|(_, control)| control.clone())
+}
+
+/// The marks a `pytestmark = ...` statement lists, when `stmt` is one.
+fn pytestmark_marks(stmt: &Stmt) -> Option<Vec<&Expr>> {
+    let Stmt::Assign(assign) = stmt else {
+        return None;
+    };
+    assign
+        .targets
+        .iter()
+        .any(|target| matches!(target, Expr::Name(name) if name.id.as_str() == "pytestmark"))
+        .then(|| match assign.value.as_ref() {
+            Expr::List(list) => list.elts.iter().collect(),
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            other => vec![other],
+        })
+}
+
+fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
+    match stmt {
+        Stmt::FunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.as_slice(),
+        )),
+        Stmt::AsyncFunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.as_slice(),
+        )),
+        _ => None,
+    }
+}
+
+/// #17963: a skip mark reached through a module-level name, and a class-body
+/// `pytestmark`, control the tests they apply to the way the inline spelling
+/// does. `@requires_backend` on a test or its class, `pytestmark = alias` (or
+/// a list holding it) at module level, and `pytestmark = <mark or alias>` in
+/// a class body are read. Only top-level definitions and the methods of
+/// top-level classes are followed; a mark imported from another module, a
+/// `pytest.param(..., marks=...)` row mark and a subclass of a marked class
+/// are not.
+fn apply_named_mark_controls(
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    module_controls: &mut Vec<PythonActivationControl>,
+    tests: &mut [PythonTest],
+) {
+    let aliases = mark_aliases(statements, imports);
+    let aliased = |decorators: &[Expr], site: DeclarationSite| -> Vec<PythonActivationControl> {
+        decorators
+            .iter()
+            .filter_map(|decorator| aliased_mark_control(decorator, &aliases))
+            .map(|name| PythonActivationControl { name, site })
+            .collect()
+    };
+    let mut extend = |matches: &dyn Fn(&str) -> bool, controls: Vec<PythonActivationControl>| {
+        if controls.is_empty() {
+            return;
+        }
+        for test in tests.iter_mut() {
+            if matches(test.qualified_name.as_str()) {
+                test.activation_controls.extend(controls.iter().cloned());
+            }
+        }
+    };
+    for stmt in statements {
+        if let Some((name, decorators)) = function_decorators(stmt) {
+            extend(
+                &|qualified| qualified == name,
+                aliased(decorators, DeclarationSite::Function),
+            );
+        } else if let Stmt::ClassDef(class) = stmt {
+            let prefix = format!("{}.", class.name);
+            let mut class_controls = aliased(&class.decorator_list, DeclarationSite::Class);
+            for member in &class.body {
+                if let Some(marks) = pytestmark_marks(member) {
+                    class_controls.extend(marks.into_iter().filter_map(|mark| {
+                        direct_mark_control(mark, imports)
+                            .or_else(|| aliased_mark_control(mark, &aliases))
+                            .map(|name| PythonActivationControl {
+                                name,
+                                site: DeclarationSite::Class,
+                            })
+                    }));
+                } else if let Some((name, decorators)) = function_decorators(member) {
+                    let qualified_name = format!("{prefix}{name}");
+                    extend(
+                        &|qualified| qualified == qualified_name,
+                        aliased(decorators, DeclarationSite::Function),
+                    );
+                }
+            }
+            extend(&|qualified| qualified.starts_with(&prefix), class_controls);
+        } else if let Some(marks) = pytestmark_marks(stmt) {
+            module_controls.extend(marks.into_iter().filter_map(|mark| {
+                aliased_mark_control(mark, &aliases).map(|name| PythonActivationControl {
+                    name,
+                    site: DeclarationSite::Module,
+                })
+            }));
+        }
     }
 }
 
@@ -1082,60 +1279,4 @@ fn join_tail(base: &str, tail: &str) -> String {
 }
 
 #[cfg(test)]
-mod later_bindings_tests {
-    use super::super::source_utils::SourceText;
-    use super::LaterBindings;
-    use rustpython_parser::ast::{Mod, Stmt};
-    use rustpython_parser::{Mode, parse};
-
-    fn body(source: &str) -> Result<Vec<Stmt>, String> {
-        match parse(source, Mode::Module, "m.py").map_err(|error| error.to_string())? {
-            Mod::Module(module) => Ok(module.body),
-            _ => Err("expected a module".to_string()),
-        }
-    }
-
-    /// Which of the first definitions a later statement rebinds. The lookup
-    /// asserts every answer against the scan over all later statements.
-    fn rebound(source: &str, name: &str) -> Result<bool, String> {
-        let statements = body(source)?;
-        let text = SourceText::new(source);
-        let index = statements
-            .iter()
-            .position(|stmt| matches!(stmt, Stmt::FunctionDef(def) if def.name.as_str() == name))
-            .ok_or_else(|| format!("no def {name}"))?;
-        Ok(LaterBindings::of(&statements).rebound_later(&statements, index, name, &text))
-    }
-
-    #[test]
-    fn a_later_binding_of_the_name_rebinds_it() -> Result<(), String> {
-        for later in [
-            "def test_a(): pass",
-            "test_a = None",
-            "import test_a",
-            "import x as test_a",
-            "from m import test_a",
-            "del test_a",
-            "for test_a in range(2): pass",
-            "(test_b, test_a) = (1, 2)",
-        ] {
-            let source = format!("def test_a(): pass\ndef test_other(): pass\n{later}\n");
-            assert!(rebound(&source, "test_a")?, "{later}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_binding_that_reads_the_earlier_definition_or_only_precedes_it_does_not()
-    -> Result<(), String> {
-        for source in [
-            "def test_a(): pass\ntest_a = mark(test_a)\n",
-            "test_a = None\ndef test_a(): pass\n",
-            "def test_a(): pass\ndef test_b(): pass\n",
-            "def test_a(): pass\nx = 'test_a'\n",
-        ] {
-            assert!(!rebound(source, "test_a")?, "{source}");
-        }
-        Ok(())
-    }
-}
+mod later_bindings_tests;

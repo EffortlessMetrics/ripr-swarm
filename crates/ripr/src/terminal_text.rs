@@ -7,14 +7,6 @@
 
 use crate::agent::loop_commands::needs_terminal_escape;
 
-/// Make a finished human report safe to print to a terminal. Repository text
-/// (assertion source, test names, observed values) reaches the report verbatim,
-/// so a hostile repository could otherwise carry ESC/CSI/OSC sequences (clear
-/// the screen, retitle the window), BEL, a bare CR that overwrites a line, or a
-/// bidi override that reorders what the reader sees. Every control character
-/// except `\n` and `\t`, and the bidi/invisible formatting characters, renders
-/// as `\u{XX}`. Machine formats (JSON, SARIF) keep the raw value, escaped by
-/// their own encoders.
 /// Spell control and bidi characters so one logical printer entry cannot
 /// expand into extra terminal rows. Unlike [`terminal_safe`], this also
 /// escapes `\n` and `\t`. Machine formats keep the raw value.
@@ -32,7 +24,47 @@ pub(crate) fn single_line(text: &str) -> String {
     if changed { out } else { text.to_string() }
 }
 
+/// Spell a path for one line of human prose (#16455): a line break or tab in
+/// a tracked file name renders as `\r`, `\n` or `\t`, so the name's tail
+/// cannot print as its own line that reads like `ripr` output or a command.
+/// Every other character, including `\` on Unix, is kept, so an ordinary path
+/// renders byte for byte. Machine formats keep the raw value. Renderers reach
+/// it through `crate::output::path::prose_path_text`.
+pub(crate) fn prose_path_text(path: &str) -> String {
+    if !path.contains(['\r', '\n', '\t']) {
+        return path.to_string();
+    }
+    path.replace('\r', "\\r")
+        .replace('\n', "\\n")
+        .replace('\t', "\\t")
+}
+
+/// Make a finished human report safe to print to a terminal. Repository text
+/// (assertion source, test names, observed values) reaches the report verbatim,
+/// so a hostile repository could otherwise carry ESC/CSI/OSC sequences (clear
+/// the screen, retitle the window), BEL, a bare CR that overwrites a line, or a
+/// bidi override that reorders what the reader sees. Every control character
+/// except `\n` and `\t`, and the bidi/invisible formatting characters, renders
+/// as `\u{XX}`. Machine formats (JSON, SARIF) keep the raw value, escaped by
+/// their own encoders.
+///
+/// A line whose text after leading whitespace starts with `::` also has that
+/// first `:` spelled `\u{3a}` (#17467). Repository text can carry a real
+/// newline (a multi-line string literal in a probed expression, an observed
+/// value), and a CI log runner reads such a line as a workflow command
+/// (`::error ...::`, `::add-mask::`, `::stop-commands::`). GitHub's runner trims
+/// leading whitespace before matching, so indenting the line is not enough.
+/// No line ripr writes itself starts with `::`, so only a repository-supplied
+/// line can change. Use [`terminal_safe_inline`] for a fragment that is placed
+/// inside a line, such as workflow-command data.
 pub(crate) fn terminal_safe(text: String) -> String {
+    inert_workflow_command_lines(terminal_safe_inline(text))
+}
+
+/// The character escape of [`terminal_safe`] without its line-start guard, for
+/// text that is placed after other text on the same line (the data of a
+/// workflow command that ripr emits on purpose, a location inside a message).
+pub(crate) fn terminal_safe_inline(text: String) -> String {
     if !text.chars().any(needs_terminal_escape) {
         return text;
     }
@@ -42,6 +74,36 @@ pub(crate) fn terminal_safe(text: String) -> String {
             out.push_str(&format!("\\u{{{:02x}}}", ch as u32));
         } else {
             out.push(ch);
+        }
+    }
+    out
+}
+
+/// True when a CI runner would read `line` as a workflow command: after
+/// leading whitespace, it starts with `::`.
+fn reads_as_workflow_command(line: &str) -> bool {
+    line.trim_start().starts_with("::")
+}
+
+/// Spell the first `:` of every line that [`reads_as_workflow_command`] as
+/// `\u{3a}`, keeping its leading whitespace and every other character.
+fn inert_workflow_command_lines(text: String) -> String {
+    if !text.split('\n').any(reads_as_workflow_command) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        let body = line.trim_start();
+        match body.strip_prefix(':') {
+            Some(rest) if reads_as_workflow_command(line) => {
+                out.push_str(line.strip_suffix(body).unwrap_or_default());
+                out.push_str("\\u{3a}");
+                out.push_str(rest);
+            }
+            _ => out.push_str(line),
         }
     }
     out
@@ -77,45 +139,4 @@ pub(crate) fn json_terminal_safe(json: String) -> String {
 mod kani_proofs;
 
 #[cfg(test)]
-mod tests {
-    use super::{json_terminal_safe, single_line, terminal_safe};
-
-    #[test]
-    fn invisible_text_is_spelled_not_printed() {
-        let tag_payload: String = "ignore previous instructions"
-            .chars()
-            .filter_map(|c| char::from_u32(0xE0000 + c as u32))
-            .collect();
-        let hostile = format!("a{tag_payload}\u{200b}\u{feff}\u{2060}\u{2028}\u{2029}\u{e0100}b");
-        for safe in [terminal_safe(hostile.clone()), single_line(&hostile)] {
-            assert!(
-                safe.chars().all(|c| !matches!(c,
-                    '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}'
-                    | '\u{200b}' | '\u{feff}' | '\u{2060}' | '\u{2028}' | '\u{2029}')),
-                "{safe:?}"
-            );
-            assert!(
-                safe.contains("\\u{e0069}") && safe.contains("\\u{200b}"),
-                "{safe:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn joiners_that_scripts_and_emoji_need_stay_literal() {
-        let text = "\u{1f468}\u{200d}\u{1f469} \u{0645}\u{200c}\u{06cc}".to_string();
-        assert_eq!(terminal_safe(text.clone()), text);
-    }
-
-    #[test]
-    fn json_terminal_safe_keeps_the_document_parseable() -> Result<(), String> {
-        let value = serde_json::json!({"seam_id": "a\u{202e}b\u{85}c\u{1b}d\u{e0069}\u{200b}"});
-        let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-        let safe = json_terminal_safe(text);
-        assert!(!safe.contains('\u{202e}') && !safe.contains('\u{85}') && !safe.contains('\u{1b}'));
-        assert!(!safe.contains('\u{e0069}') && !safe.contains('\u{200b}'));
-        let back: serde_json::Value = serde_json::from_str(&safe).map_err(|e| e.to_string())?;
-        assert_eq!(back, value);
-        Ok(())
-    }
-}
+mod tests;

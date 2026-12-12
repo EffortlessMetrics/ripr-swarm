@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { FixtureProducerError, runFixtureProducer } from '../actionableQueueFixture';
 import { requireEditorDisplay, verifyHostPrerequisites } from '../hostPrerequisites';
+import { sigkillIfPresent } from '../ownedProcessCleanup';
 import { verifyEditorSetup, type EditorSetupRuntime } from '../verifySetup';
 
 interface SetupReport {
@@ -22,7 +23,11 @@ const diagnostic = require(reportSource) as {
   renderDeveloperSetup: (report: SetupReport) => string;
 };
 
-function alive(pid: number): boolean {
+function readProcStat(pid: number): string {
+  return fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+}
+
+function alive(pid: number, readStat: (pid: number) => string = readProcStat): boolean {
   try { process.kill(pid, 0); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
@@ -30,9 +35,12 @@ function alive(pid: number): boolean {
   }
   if (process.platform === 'linux') {
     try {
-      const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+      const stat = readStat(pid);
       return !['Z', 'X'].includes(stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3));
     } catch (error) {
+      // The stat file can open and then fail its read with ESRCH when the
+      // process is reaped in between: procfs resolves the task on read.
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
@@ -80,7 +88,7 @@ suite('Developer setup capability boundary', function () {
       if (fs.existsSync(file)) ownedPids.add(Number(fs.readFileSync(file, 'utf8')));
     }
     for (const pid of ownedPids) {
-      if (alive(pid)) process.kill(pid, 'SIGKILL');
+      if (alive(pid)) sigkillIfPresent(pid);
       await waitFor(() => !alive(pid), 'owned setup process remained active during teardown');
     }
     ownedPids.clear();
@@ -100,6 +108,24 @@ suite('Developer setup capability boundary', function () {
       else process.env.RIPR_TEST_ARTIFACT_ROOT = previous;
     }
   }
+
+  test('a process reaped between the stat open and read is not alive', function () {
+    if (process.platform !== 'linux') this.skip();
+    const reaped = Object.assign(new Error('ESRCH: no such process, read'), { code: 'ESRCH' });
+    assert.strictEqual(alive(process.pid, () => { throw reaped; }), false);
+    assert.strictEqual(alive(process.pid), true);
+    const denied = Object.assign(new Error('EACCES: permission denied, read'), { code: 'EACCES' });
+    assert.throws(() => alive(process.pid, () => { throw denied; }), /EACCES/);
+  });
+
+  test('a teardown kill of a process reaped after the liveness probe is not an error', () => {
+    const reaped = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    const sent: Array<[number, string]> = [];
+    assert.doesNotThrow(() => sigkillIfPresent(4242, (pid, signal) => { sent.push([pid, signal]); throw reaped; }));
+    assert.deepStrictEqual(sent, [[4242, 'SIGKILL']]);
+    const denied = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    assert.throws(() => sigkillIfPresent(4242, () => { throw denied; }), /EPERM/);
+  });
 
   test('reads changed source requirements and leaves execution capabilities unclaimed', () => {
     const linkerTemps = ['compiler temp', 'different tmp', 'separate tmpdir'];

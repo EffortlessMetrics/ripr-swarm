@@ -12,7 +12,8 @@ comparison.
 
 ## See the finding
 
-From this directory:
+From this directory of a `ripr-swarm` clone (`examples/typescript-discount-threshold`; see
+[Starter examples](../README.md)):
 
 ```bash
 ripr check --root project --diff change.diff
@@ -45,7 +46,12 @@ ripr check --root project --diff change.diff
 ```
 
 The summary now reads `1 appear noticed by tests` and the finding is `exposed`.
-To run the tests themselves: `cd project && npm install && npm test`.
+To run the tests themselves, use Node.js 22.12+ on the 22.x line, 24.x, or 26+:
+
+```bash
+cd project && npm install && npm test
+```
 
 Restore the starting point with
-`git checkout -- project/test/pricing.test.ts`.
+`git checkout -- project/test/pricing.test.ts`. `npm install` also writes
+`project/package-lock.json` and `project/node_modules/`, which Git ignores.

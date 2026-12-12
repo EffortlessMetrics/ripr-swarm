@@ -115,7 +115,7 @@ returns a named, actionable `Err` rather than a raw git error or a silent
 empty result. The message is:
 
 ```
-could not resolve a default base (no origin/main, origin/master, or local main/master found).<context> Pass `--base <ref>` to diff against a specific ref, or run `ripr pilot --root .` for whole-repository exploration.
+could not resolve a default base (no origin/main, origin/master, or local main/master found).<context> Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under `[analysis]` in ripr.toml to keep one, or run `ripr pilot --root .` for whole-repository exploration.
 ```
 
 `<context>` is empty or one sentence naming the repository fact that
@@ -124,7 +124,23 @@ clone is shallow and never fetched a base branch (name `git fetch
 --unshallow` and `fetch-depth: 0`); other branches exist (name up to five,
 never the current branch, with a `--base` example); the current branch is
 the only one. A Git probe that fails to run adds no context rather than a
-guessed cause.
+guessed cause. When `remote.origin.fetch` holds only named-branch refspecs
+(a single-branch clone, which `git clone --depth N` creates), the context
+names `git remote set-branches origin "*"` before the fetch: in a shallow
+clone it replaces the plain unshallow advice, and in a full clone it
+precedes the branch list, because no fetch there ever creates another
+branch's `origin/<name>` (#14104).
+
+When an `origin` remote exists but `refs/remotes/origin/HEAD` does not (a
+repository built with `git remote add`, which never writes the pointer `git
+clone` does, and where a later fetch did not create it either: Git before 2.48
+or `followRemoteHEAD=never`), the context ends with the literal next steps `git
+fetch origin` followed by `git remote set-head origin --auto`. The fetch comes
+first because `set-head --auto` refuses when the default branch's tracking ref
+was never fetched. Together they create `origin/HEAD`, so a bare check, such as
+a pre-commit hook that cannot pass `--base`, resolves the remote's default
+branch. The `--base` example is kept, and the sentence is omitted when there is
+no `origin` remote.
 
 A damaged repository is not a missing base. When the `HEAD` probe itself
 fails with a Git `fatal:` line (exit 128, for example a corrupt
@@ -158,7 +174,11 @@ base, the Git failure text is kept and followed by its cause: a shallow
 clone (repair: `git fetch --unshallow`, or `fetch-depth: 0` on
 `actions/checkout`) or unrelated histories (repair: a `--base` on HEAD's
 history). An explicit base that does not resolve in a shallow clone names
-the unshallow repair; otherwise the repair follows the repo's own remote
+the unshallow repair; in a single-branch shallow clone, a base that needs a
+branch (a branch name, or an ancestor offset whose anchor is absent such as
+`origin/main~1`) names the widening step first and fetches `origin`
+explicitly, while an offset of a present commit (`HEAD~1`) keeps the
+depth-only repair (#14104); otherwise the repair follows the repo's own remote
 configuration (a remote-qualified ref names its configured remote, a
 remote-less repo gets the add-remote step) instead of prescribing `origin`
 (#5252 item 8).
@@ -167,17 +187,35 @@ When the missing ref already exists locally as a remote-tracking ref, the
 repair names that ref instead of re-prescribing the fetch that created it
 (#8652). Every configured remote is probed locally (no network) as the full
 `refs/remotes/<remote>/<ref>` ref — never the short `<remote>/<ref>`
-spelling, which a tag or local branch of that name can shadow — and the
-full ref is the suggested `--base`/`--head` value. Exactly one candidate
+spelling, which a tag or local branch of that name can shadow. The
+suggested `--base`/`--head` value is the short `<remote>/<ref>` when Git
+resolves that short name to exactly the probed ref, and the full ref when a
+tag or local branch shadows it (#15484). Exactly one candidate
 is named as the followable advice; several candidates are all named
 without picking one. A nested branch name (`feature/topic`) probes the
 same tracking forms before its first segment is treated as a remote
 qualifier; explicit `refs/...` paths and rev expressions never probe.
 
+A missing ref spelled as 7 to 64 hex digits, or as `v` followed by a digit,
+is answered before the shallow and branch arms, because no branch fetch brings
+in a bare commit or a tag (#15484). A full-length commit id names
+`git fetch <remote> <id>`; an abbreviated one names the full-id form, since
+Git fetches commits only by full id; in a shallow clone both also name
+`git fetch --unshallow <remote>`. A version tag names `git fetch --tags
+<remote>`. The remote is the only plain configured remote, else `origin` when
+configured, else a `<remote>` placeholder; a repository with no remote is told
+that no fetch can supply the ref. A name of either shape that already exists
+as a fetched remote-tracking ref (a branch called `v2`) keeps the
+remote-tracking advice below. Other names keep the branch advice.
+
 In a repository with no commits and no refs at all, no revision can resolve, so
 the repair says the repository has no commits yet and to commit once instead
-of asking for a spelling check or a remote (#13664). A repository that has
-other refs keeps the spelling and remote advice.
+of asking for a spelling check or a remote (#13664). For `--base HEAD` it
+names the shared first-commit route instead: analyze the files you have `git add`-ed, as
+they are now in the working tree (unstaged edits included, untracked files
+skipped), with `ripr check --root <root> --base HEAD --worktree`, or commit once first,
+the same route doctor, init and the default-base failure print (#16959). A
+repository that has other refs keeps the spelling and remote advice.
 
 A `--base` or `--head` value that contains `..` is a revision range
 (`main..HEAD`, `main...HEAD`, `main..`), which Git never allows inside a ref
@@ -205,8 +243,8 @@ type change, and resumes normal parsing at the next file boundary (#4577).
 no-merge-base cause and, in a shallow clone, offers `git fetch --unshallow`
 as its next command.
 
-The shared Git diff byte owner pins `--ignore-submodules=none` for committed,
-worktree, range and PR-evidence loads (#8209). Ambient `diff.ignoreSubmodules`
+The shared Git diff byte owner pins `--ignore-submodules=dirty` for committed,
+worktree, range and PR-evidence loads (#8209, #15101). Ambient `diff.ignoreSubmodules`
 and `submodule.<name>.ignore` settings cannot hide a changed gitlink before
 the existing skipped-submodule disclosure sees it. Submodule contents are
 still not analyzed; no source probes are invented for the pointer.
@@ -284,8 +322,112 @@ without Git history) and trails the root path. The LSP shows it as a
 root is the part shortened, never the remedy. A short failure message is
 shown unchanged.
 
+### Offline partial clone is not object damage (#14799)
+
+ripr makes no network requests. A blob-filtered (partial) clone stores only
+the contents it checked out, so a diff against an older base makes Git fetch
+the missing contents on demand from the clone's promisor remote. When that
+fetch is refused (`could not fetch <oid> from promisor remote` on a Git
+`fatal:`/`error:` line), the refusal names the partial clone and the
+unreachable, refusing, or object-less remote, and offers re-running where
+Git can reach that remote or analyzing a full clone. It is classified before
+the object-damage repair, because Git's transport line ("Could not read from
+remote repository") would otherwise match a damage marker and send the user
+to `git fsck` for a healthy store. Every ripr Git invocation sets
+`GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never`, so Git neither prompts
+on the terminal nor opens a Git Credential Manager window; a user-configured
+`GIT_ASKPASS`/`core.askPass` helper is left in place (CI token helpers rely
+on it) and is outside this guarantee; a `core.askPass` that only the
+repository's own configuration defines is reset (#17489). Everyday commands (`doctor`, `check`,
+`pilot`, `first-pr`, `cache status`, `help --json`, `init --ci github`)
+complete with the network sealed.
+
+### Repository-defined git helpers do not run (#14242)
+
+A `.git/config` that arrives with an extracted archive or a nested
+repository can name programs for Git to run. Every ripr Git invocation
+resets each `filter.<driver>.clean`, `.smudge`, `.process` and `.required`
+key that the repository or worktree configuration defines to the value the
+user's own system or global configuration gives it, or to nothing, and sets
+`log.showSignature=false` so `gpg.program` is not run on `git log`. A driver
+the user installed globally keeps working, including a `required` key
+written with no value, which stays true. The listing is read before each
+call and is not cached, runs inside the caller's deadline (a zero deadline
+starts no process), and an inherited `GIT_CONFIG` is removed so the listing
+reads the same configuration the call does. When the filter listing cannot be
+read, is ended by a signal, is truncated, or names a driver that cannot be reset on the command
+line, ripr does not run Git in that repository (Unix proof).
+
+The same reset covers the programs a partial clone's on-demand fetch of a
+missing object reads (#17489): a repository-defined `core.sshCommand` becomes
+the user's value or plain `ssh`, `core.askPass` the user's value or none, and
+repository credential helpers are cleared before the user's own
+`credential.helper` and `credential.<url>.helper` entries are added back in
+their original order. Every call also sets `GIT_ALLOW_PROTOCOL=https:http:ssh`
+unless the user exported one, which overrides every `protocol.*.allow` key:
+a `file://` promisor (whose `remote.<name>.uploadpack` and own configuration
+would run on this machine), an `ext::` command and a `git://` proxy are
+refused, and a `file://` partial clone gets the partial-clone message above.
+A call that starts no listing (`rev-parse`, `merge-base`, `config`,
+`ls-tree`, `check-ignore`, index-only `ls-files`) cannot reset those keys and
+never needs a missing blob, so it sets `GIT_NO_LAZY_FETCH=1` and, for a Git
+that predates that variable, an empty `GIT_ALLOW_PROTOCOL` that replaces any
+exported list (Unix proof).
+
+A populated submodule's own configuration is never read for a program to run
+(#15101): every diff and status call passes `--ignore-submodules=dirty`, so
+Git compares the submodule's checked-out commit with the recorded gitlink but
+starts no `git status` child inside the submodule. The alternative, extending
+the filter pins to each populated submodule, was rejected: it adds a
+configuration listing per submodule (recursively) to every call and still
+leaves any other helper class the child might read. The cost is that
+uncommitted edits inside a submodule are no longer disclosed as a skipped
+pointer; a moved submodule commit still is (Unix proof).
+
+### Configured base (`[analysis] base_ref`, #17771)
+
+A repository whose trunk is neither `main` nor `master` and has no
+`origin/HEAD` names its comparison base once: `[analysis] base_ref = "develop"`
+in `ripr.toml`. The default-base resolver (`resolve_default_base_typed`, the
+one owner every consumer calls: check, pilot, diff, doctor's base-readiness
+line, the language server's default base and MCP refresh) consults it first:
+
+1. an explicit `--base`/`--diff` (or the editor's `baseRef`) never reaches the
+   resolver, so it wins;
+2. otherwise `analysis.base_ref` replaces the candidate search below;
+3. otherwise the candidate search above runs unchanged.
+
+CI is not a tier: a pull-request job resolves the same default as a local run
+(#17756). A configured ref that names no commit is refused, never replaced by
+the candidate search: the `base_unresolvable` message names the
+`analysis.base_ref` key and `ripr.toml`, and gives the literal next steps
+(`git fetch origin refs/heads/<branch>:refs/remotes/origin/<branch>` for an
+`origin/<branch>` value; for a bare name
+`git fetch origin refs/heads/<branch>:refs/heads/<branch>` or
+`analysis.base_ref = "origin/<branch>"` after the first fetch above; correct or
+remove the key; or pass `--base`). Every fetch names its destination, because a
+plain `git fetch origin <branch>` writes only `FETCH_HEAD` in a single-branch
+clone, and each carries `git -C <root>` when `--root` is not the current
+directory, so the repair acts on the analyzed repository. The message says the value came
+from `ripr.toml` but does not print the file's path.
+When `ripr check` uses the configured base it prints one stderr line saying
+the base came from `analysis.base_ref` in `ripr.toml`; stdout and machine
+formats are unchanged. A `ripr.toml` that is discovered but cannot be used (a
+symlink leaving the repository, which the loader also refuses, or an
+unreadable or invalid file) is not skipped: the resolver returns a
+`base_unresolvable` error naming `ripr.toml`, with the literal next steps
+`ripr config validate` and `--base <ref>`; only a missing file or one without
+`base_ref` reaches the candidate search. `pr-evidence` resolves from its
+`--root`, so a subdirectory's own `ripr.toml` governs. The key's grammar
+(non-empty, no whitespace, control or invisible format characters, no leading
+`-`) is validated at parse time, and the config error
+does not echo the configured value.
+
 ### Non-claims
 
+- The configured base is read from the working-tree `ripr.toml`, so a pull
+  request can change its own comparison base; the key is a convenience for
+  honest repositories, not a policy boundary.
 - This spec does NOT auto-run the suggested scope or pick an arbitrary ref.
 - This spec does NOT change the analysis result when `origin/main` already
   exists (the normal existing path is unaffected).
@@ -366,6 +508,17 @@ shown unchanged.
 - `crates/ripr/tests/hostile_repos.rs::unreadable_ref_without_base_is_not_reported_as_unborn`
 - `crates/ripr/tests/hostile_repos.rs::repository_without_a_usable_base_refuses_with_a_route`
 - `crates/ripr/src/cli/parse.rs::tests::base_and_diff_conflict_error_names_the_command_and_both_flags`
+- `crates/ripr/tests/configured_base_ref.rs::configured_base_ref_resolves_a_develop_trunk_and_is_disclosed`
+- `crates/ripr/tests/configured_base_ref.rs::configured_base_ref_outranks_automatic_resolution`
+- `crates/ripr/tests/configured_base_ref.rs::explicit_base_overrides_the_configured_ref`
+- `crates/ripr/tests/configured_base_ref.rs::unresolvable_configured_ref_refuses_naming_the_key`
+- `crates/ripr/tests/configured_base_ref.rs::every_default_base_consumer_honors_the_key`
+- `crates/ripr/tests/configured_base_ref.rs::malformed_base_ref_is_a_config_error_that_does_not_echo_the_value`
+- `crates/ripr/tests/configured_base_ref.rs::trunk_without_the_key_has_no_default_base`
+- `crates/ripr/tests/configured_base_ref.rs::subdirectory_root_discovers_the_configured_base`
+- `crates/ripr/tests/configured_base_ref.rs::symlinked_config_outside_the_repository_is_refused`
+- `crates/ripr/tests/configured_base_ref.rs::malformed_config_refuses_the_default_base_instead_of_falling_back`
+- `crates/ripr/src/config/schema_parity_tests.rs::analysis_base_ref_parses_and_rejects_non_revisions_without_echo`
 - `crates/ripr/src/cli/parse.rs::tests::attached_terminal_stdin_note_fires_only_for_a_terminal`
 - `crates/ripr/src/cli/parse.rs::tests::terminal_stdin_disclosure_emits_once_only_for_a_terminal_diff_source`
 - `crates/ripr/src/cli/commands.rs::tests::explain_rejects_base_and_diff_together_at_parse_time`
@@ -387,6 +540,28 @@ shown unchanged.
 - `crates/ripr/src/analysis/diff/load.rs::tests::revision_range_separator_is_read_outside_a_commit_message_search`
 - `crates/ripr/src/analysis/diff/load.rs::tests::missing_ref_repair_answers_a_range_before_any_remote_or_spelling_advice`
 - `crates/ripr/tests/cli_smoke.rs::check_and_diff_answer_a_revision_range_as_a_range_not_a_missing_branch`
+- `crates/ripr/src/analysis/diff/load.rs::tests::offline_partial_clone_fetch_is_not_object_damage`
+- `crates/ripr/src/git.rs::tests::git_commands_disable_terminal_and_gcm_credential_prompts`
+- `crates/ripr/src/git_helper_pin_tests.rs::repository_clean_filter_program_does_not_run`
+- `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_planted_after_the_first_call_does_not_run`
+- `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_with_an_unspellable_driver_name_is_refused`
+- `crates/ripr/src/git_helper_pin_tests.rs::repository_gpg_program_does_not_run_on_log`
+- `crates/ripr/src/git_helper_pin_tests.rs::user_scope_filter_definitions_survive_and_repository_ones_are_reset`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_edge_shapes_fail_closed`
+- `crates/ripr/src/git_helper_pin_tests.rs::probe_exit_states_fail_closed_when_the_listing_is_unknown`
+- `crates/ripr/src/git_helper_pin_tests.rs::trusted_valueless_required_stays_required`
+- `crates/ripr/src/git_helper_pin_tests.rs::trusted_valueless_required_filter_still_refuses_raw_content`
+- `crates/ripr/src/git_helper_pin_tests.rs::repository_transport_programs_are_reset_and_user_helpers_return_in_order`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_pattern_names_planted_transport_programs`
+- `crates/ripr/src/git_helper_pin_tests.rs::listing_free_calls_never_fetch_and_every_call_limits_transports`
+- `crates/ripr/tests/cli_smoke/offline_network.rs::planted_promisor_transport_program_does_not_run`
+- `crates/ripr/src/git_helper_pin_tests.rs::inherited_git_config_selector_is_removed_from_every_call`
+- `crates/ripr/src/git_helper_pin_tests.rs::clean_filter_added_to_an_included_file_does_not_run`
+- `crates/ripr/src/git_helper_pin_tests.rs::filter_listing_runs_inside_the_callers_deadline`
+- `crates/ripr/src/git_helper_pin_tests.rs::submodule_examining_calls_get_pointers_only`
+- `crates/ripr/tests/hostile_repos.rs::submodule_repository_helper_does_not_run`
+- `crates/ripr/tests/cli_smoke/offline_network.rs::offline_partial_clone_names_the_missing_download_not_object_damage`
+- `crates/ripr/tests/cli_smoke/offline_network.rs::everyday_commands_complete_with_the_network_sealed`
 
 ## Implementation Mapping
 

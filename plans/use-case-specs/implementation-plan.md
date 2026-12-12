@@ -138,7 +138,9 @@ Enforce the gap-ledger projection path's own closed suppression set
 (`gap_record_comment_json`): `not_pr_comment_eligible`,
 `not_pr_local_repairable`, `policy_state_not_commentable`, `missing_anchor`,
 `missing_dedupe_fingerprint`, `duplicate_dedupe_fingerprint`,
-`missing_repair_route`, `missing_verification_command`.
+`missing_repair_route`, `missing_verification_command`,
+`unavailable_typescript_package_root` (restore the package under the selected
+root and regenerate the ledger).
 
 Deliver the RIPR-SPEC-0068 contract-to-implement card fields: a receipt
 command on actionable cards (no review card carries one today), `gap_state`

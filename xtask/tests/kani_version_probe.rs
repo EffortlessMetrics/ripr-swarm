@@ -1,32 +1,26 @@
 //! Actual availability-probe controls with a synthetic cargo, never Kani.
-//! Automation mode invokes the complete xtask CLI; formal_runner's narrow
-//! mode calls the real lane API in the same independently bounded child.
-//! Linux session custody covers nested groups; the watchdog does not use the
-//! timed-capture deadline that these controls exercise.
+//! Each control invokes the complete xtask CLI in an independently bounded
+//! child. Linux session custody covers nested groups; the watchdog does not
+//! use the timed-capture deadline that these controls exercise.
 #![cfg(target_os = "linux")]
 
 use ripr::process_owner::OwnedProcess;
 use rustix::process::{WaitId, WaitIdOptions, waitid};
 use std::fs::{self, File};
 use std::os::unix::fs::{PermissionsExt, symlink};
-#[cfg(feature = "automation")]
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-#[cfg(not(feature = "automation"))]
-use crate::run::custody;
-#[cfg(feature = "automation")]
 #[path = "../src/run/test_session/custody.rs"]
 mod custody;
-#[cfg(feature = "automation")]
 #[path = "../src/run/proc_stat.rs"]
 mod proc_stat;
 
 const CHILD: &str = "RIPR_KANI_PROBE_WATCHDOG_CHILD";
-const LANE_FAILURE_CODE: i32 = if cfg!(feature = "automation") { 1 } else { 101 };
+const LANE_FAILURE_CODE: i32 = 1;
 const FAKE_CARGO: &str = r#"#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$KANI_PROBE_ROOT/calls"
@@ -60,6 +54,8 @@ struct Fixture(PathBuf);
 struct Observation {
     output: Output,
     report: String,
+    /// The `invocations` array of the published `kani.json`, when one exists.
+    invocations: Vec<serde_json::Value>,
     calls: Vec<String>,
     elapsed: Duration,
     watchdog_timed_out: bool,
@@ -119,16 +115,10 @@ impl Fixture {
         if observed.live_descendants_before_driver_cleanup != 0 {
             return Err("probe returned with live descendants before driver cleanup".into());
         }
-        #[cfg(feature = "automation")]
         assert_eq!(
             String::from_utf8_lossy(&observed.output.stdout).trim_end(),
             observed.report.trim_end(),
             "CLI stdout must match the persisted report"
-        );
-        #[cfg(not(feature = "automation"))]
-        assert!(
-            String::from_utf8_lossy(&observed.output.stdout).contains(observed.report.trim_end()),
-            "the lane API must print the persisted report inside the libtest wrapper"
         );
         Ok(observed)
     }
@@ -226,16 +216,8 @@ impl Fixture {
         };
         let output = Output {
             status,
-            stdout: read_capture(if cfg!(feature = "automation") {
-                "stdout"
-            } else {
-                "driver.stdout"
-            })?,
-            stderr: read_capture(if cfg!(feature = "automation") {
-                "stderr"
-            } else {
-                "driver.stderr"
-            })?,
+            stdout: read_capture("stdout")?,
+            stderr: read_capture("stderr")?,
         };
         let report = match fs::read_to_string(self.0.join("target/ripr/reports/kani.md")) {
             Ok(report) => report,
@@ -243,6 +225,18 @@ impl Fixture {
                 String::new()
             }
             Err(error) => return Err(format!("no persisted probe report: {error}")),
+        };
+        let invocations = match fs::read(self.0.join("target/ripr/reports/kani.json")) {
+            Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .map_err(|error| format!("unreadable probe journal: {error}"))?["report"]
+                ["invocations"]
+                .as_array()
+                .cloned()
+                .ok_or("probe journal has no invocation list")?,
+            Err(error) if watchdog_timed_out && error.kind() == std::io::ErrorKind::NotFound => {
+                Vec::new()
+            }
+            Err(error) => return Err(format!("no persisted probe journal: {error}")),
         };
         let calls = fs::read_to_string(self.0.join("calls"))
             .unwrap_or_default()
@@ -252,6 +246,7 @@ impl Fixture {
         Ok(Observation {
             output,
             report,
+            invocations,
             calls,
             elapsed: started.elapsed(),
             watchdog_timed_out,
@@ -276,8 +271,7 @@ impl Drop for Fixture {
 }
 
 /// Reexecute before setsid so sibling tests cannot join the session. The full
-/// CLI replaces this child with Cargo's exact binary; narrow mode invokes the
-/// actual lane API here and preserves libtest's distinct completion semantics.
+/// CLI then replaces this child with Cargo's exact binary.
 #[test]
 fn kani_probe_watchdog_child() -> Result<(), String> {
     if std::env::var_os(CHILD).is_none() {
@@ -294,22 +288,17 @@ fn kani_probe_watchdog_child() -> Result<(), String> {
     if std::env::var("KANI_PROBE_ALLOW_EMPTY").as_deref() == Ok("1") {
         args.push("--allow-empty".to_string());
     }
-    #[cfg(feature = "automation")]
-    {
-        let root = PathBuf::from(std::env::var_os("KANI_PROBE_ROOT").ok_or("missing probe root")?);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
-        command
-            .arg("kani")
-            .args(args)
-            .stdout(File::create_new(root.join("stdout")).map_err(|error| error.to_string())?)
-            .stderr(File::create_new(root.join("stderr")).map_err(|error| error.to_string())?);
-        Err(format!(
-            "could not execute candidate xtask: {}",
-            command.exec()
-        ))
-    }
-    #[cfg(not(feature = "automation"))]
-    crate::kani_lane::run_lane(&args)
+    let root = PathBuf::from(std::env::var_os("KANI_PROBE_ROOT").ok_or("missing probe root")?);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command
+        .arg("kani")
+        .args(args)
+        .stdout(File::create_new(root.join("stdout")).map_err(|error| error.to_string())?)
+        .stderr(File::create_new(root.join("stderr")).map_err(|error| error.to_string())?);
+    Err(format!(
+        "could not execute candidate xtask: {}",
+        command.exec()
+    ))
 }
 
 #[test]
@@ -331,9 +320,34 @@ fn kani_availability_probe_deadline_prevents_a_verification_launch() -> Result<(
                 .contains("cargo kani --version timed out after 1 second")
         );
         assert!(observed.report.contains("no harness was run"));
-        assert!(!observed.report.contains("| `proof` |"));
+        assert_no_verified_row(&observed.report);
+        // The journal keeps the one bounded probe as observed (#12581 review
+        // 6275929453): its budget, timeout state and both streams.
+        let probe = sole_preflight(&observed)?;
+        assert_eq!(probe["timeout_ms"], 1000);
+        assert_eq!(probe["timed_out"], true);
+        assert_eq!(probe["capture_error"], serde_json::Value::Null);
+        assert!(probe["stdout"].is_object() && probe["stderr"].is_object());
     }
     Ok(())
+}
+
+/// A refused discovery leaves the selected harness NOT-ESTABLISHED.
+fn assert_no_verified_row(report: &str) {
+    assert!(!report.contains("| VERIFIED |"), "{report}");
+}
+
+/// The run's only process observation is the availability probe.
+fn sole_preflight(observed: &Observation) -> Result<&serde_json::Value, String> {
+    match observed.invocations.as_slice() {
+        [probe] if probe["package"] == "@preflight" => {
+            assert_eq!(probe["argv"], serde_json::json!(["kani", "--version"]));
+            Ok(probe)
+        }
+        other => Err(format!(
+            "expected one @preflight observation and no verification launch: {other:?}"
+        )),
+    }
 }
 
 #[test]
@@ -389,6 +403,40 @@ fn kani_availability_probe_refuses_nonzero_signal_and_missing_tool() -> Result<(
                     && !observed.report.contains("synthetic cargo-kani version"),
                 "untrusted version output must not become report claims"
             );
+            assert_no_verified_row(&observed.report);
+            let probe = sole_preflight(&observed)?;
+            assert_eq!(probe["timeout_ms"], 1000, "{mode}");
+            assert_eq!(probe["timed_out"], false, "{mode}");
+            match mode {
+                "missing" | "permission" => {
+                    assert!(probe["capture_error"].is_string(), "{mode}: {probe}");
+                    assert_eq!(probe["exit_code"], serde_json::Value::Null, "{mode}");
+                }
+                "nonzero" => {
+                    // The raw stream stays in the journal, not in the Markdown.
+                    assert_eq!(probe["exit_code"], 7);
+                    assert_eq!(probe["exit_success"], false);
+                    assert!(
+                        probe["stdout"]["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("synthetic cargo-kani version")),
+                        "{probe}"
+                    );
+                }
+                "signal" => {
+                    assert_eq!(probe["exit_code"], serde_json::Value::Null);
+                    assert_eq!(probe["exit_success"], false);
+                }
+                _ => {
+                    assert_eq!(probe["exit_code"], 101, "{mode}");
+                    assert!(
+                        probe["stderr"]["text"]
+                            .as_str()
+                            .is_some_and(|text| text.contains("no such command: `kani`")),
+                        "{mode}: {probe}"
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -442,7 +490,19 @@ fn kani_probe_watchdog_stops_a_hung_probe_and_pipe_inheriting_descendant() -> Re
     );
     assert!(!observed.output.status.success());
     assert_eq!(observed.calls, ["kani --version"]);
-    assert!(observed.report.is_empty());
+    // The lane publishes a non-success marker before discovery, so a killed
+    // run leaves that marker and no completed process observation.
+    assert!(
+        observed.report.contains("Lane success: `false`"),
+        "{}",
+        observed.report
+    );
+    assert_no_verified_row(&observed.report);
+    assert!(
+        observed.invocations.is_empty(),
+        "{:?}",
+        observed.invocations
+    );
     Ok(())
 }
 
@@ -458,6 +518,7 @@ fn kani_empty_inventory_cannot_override_unavailable_tooling() -> Result<(), Stri
         ));
         assert!(observed.report.contains("no harness was run"));
         assert!(!observed.report.contains("| `proof` |"));
+        sole_preflight(&observed)?;
     }
     Ok(())
 }

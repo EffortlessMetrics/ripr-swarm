@@ -21,6 +21,7 @@ Linked plan:
 Linked issues:
 
 - #6654 (TypeScript corpus cases scored false after RIPR-SPEC-0243)
+- #17553 (AVA `t.like` read as a relational check)
 
 Linked PRs:
 
@@ -126,6 +127,25 @@ whose one argument is the owner call itself. A helper that rebuilds or
 transforms its argument (`return { ...p, adult: true }`) is not an
 identity and keeps the weak reading.
 
+Amended 2026-12-08 (#17553, AVA `t.like`): AVA's `t.like(actual,
+selector)` compares every property the selector lists with `t.deepEqual`
+semantics and ignores the rest, as `toMatchObject` does. In a test file that
+imports `ava`, a `t.like(owner(...), o)` assertion is a match-object pin under
+every rule 1 condition above (`actual` takes the place of the `expect(...)`
+subject). A `t.like` in a file that does not import `ava` keeps the weak
+reading: node-tap's `t.like` is an alias of `t.match`, which matches a string
+field by substring, so it does not compare a listed field exactly.
+
+**Listed field outside rule 1** (#17553). On a `field_construction` change,
+a related pin (`toMatchObject`, or `t.like` in an AVA file) whose object lists
+a key the changed line writes as an object-literal key (`{` or `,` before it,
+`:` after it) with a value that differs from the removed line's value for that
+key, but which rule 1 did not credit, names
+`typescript_match_object_listed_field_unresolved`. A one-line
+`return { len: n, kind: "s" };` is the common case. The pin may already
+compare the changed field, so the finding keeps its weak reading and offers no
+repair start instead of asking for an assertion the test may already make.
+
 **Scalar expected value** (rule 4, #11256). `toMatchObject` with a string,
 number, boolean or `null` literal (or a signed number) is not an object
 subset. Vitest compares a non-object expected value for plain equality
@@ -136,6 +156,26 @@ the runner, so the assertion reads `unknown` / unknown, neither "too weak" nor
 "unrecognised matcher"). The finding offers no repair start. Objects and arrays
 (rule 1 and the literal-container reading), `.not.toMatchObject` and
 `.rejects.toMatchObject` are unchanged.
+
+**Getter key** (#13592, cause B4). A class getter that no test reads as
+`recv.getter` is still run by `expect(recv).toMatchObject({ getter: <literal> })`
+or `expect(recv).toHaveProperty("getter", <value>)`. The getter's relation
+holds when `recv` is a constructed receiver that already passes the
+identity, shadow and rebinding gates, the `expect(...)` subject is exactly
+that name and is never written again in the test body, the receiver's
+declaration is exactly `new Class(...)` with nothing after the call (no
+ternary, `||`, `??`, member chain, `await`, parentheses or cast), the matcher is
+chained directly on `expect(recv)` (no `.not`, `.resolves` or `.rejects`), and
+the getter is a literal top-level key of a flat all-literal object (or the plain
+identifier string of a two-argument `toHaveProperty` whose value is a scalar
+literal). Computed or quoted-computed keys, spreads,
+nested objects or dotted paths, non-literal values, asymmetric matchers, a
+different subject and any spy, mock or member replacement naming the getter
+earn no relation. The matcher call is found only in code: matcher text inside a
+comment, a string or template literal, or the test-name string is not a call and
+earns no relation. The row stays `relational_check` / weak, so the verdict is
+at most `weakly_exposed`; rule 1 does not apply (the subject is not an owner
+call result) and no repair start is offered.
 
 ### Decisions
 
@@ -240,6 +280,15 @@ documented decisions and proceed"). Recorded on #6654.
    offers no repair start; `toMatchObject({ name: "bo" })` keeps its weak
    reading.
 
+8. `const url = new Url(...)` with `expect(url).toMatchObject({ origin: "https://host" })`
+   or `expect(url).toHaveProperty("origin", "https://host")` and a changed
+   `get origin()` body: the finding reads `weakly_exposed` (not
+   `no_static_path`, never `exposed`); a computed key, spread, nested key,
+   dotted path, non-literal value, asymmetric matcher, `.not`, a plain-object
+   subject or a shadowed receiver keeps `no_static_path`, and so does the
+   same matcher text in a comment, a string or template literal, or the
+   test-name string beside a real matcher that does not name the getter.
+
 ## Test Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tests/match_object_tests.rs`
@@ -251,6 +300,15 @@ documented decisions and proceed"). Recorded on #6654.
   and `match_object_scalar_names_its_own_limitation_and_withholds_the_packet`
   pin example 7 (rule 4); `match_object_scalar_limitation_withholds_the_start_with_its_own_wording`
   in `crates/ripr/src/output/typescript_packet_projection.rs` pins its wording.
+- `crates/ripr/src/analysis/language/typescript/tests/getter_matcher_key_tests.rs`
+  (`literal_key_of_to_match_object_on_the_receiver_credits_the_getter`,
+  `keys_that_do_not_name_the_getter_literally_earn_no_credit`,
+  `a_key_of_a_different_object_earns_no_credit`,
+  `a_shadowed_or_rebound_receiver_earns_no_credit`,
+  `matcher_text_in_a_comment_or_string_earns_no_credit`,
+  `a_non_ascii_comment_before_a_real_matcher_keeps_the_credit`) pin example 8;
+  `a_getter_read_through_the_receiver_stays_exposed_beside_the_matcher_key`
+  pins that a plain getter read keeps `exposed`.
 - `fixtures/typescript-verdict-corpus` pins example 1:
   `jest-mined-tomatchobject-field` reads `credited`; the amended example
   4: `jest-spec0250-ex04-normalized-result` reads `credited`; the amended
@@ -280,6 +338,11 @@ documented decisions and proceed"). Recorded on #6654.
   `attach_match_object_const`; a read argument no longer lists
   `typescript_dynamic_assertion_unresolved` in
   `crates/ripr/src/analysis/language/typescript/static_limit.rs`.
+
+- Amended 2026-11-08 (getter key):
+  `crates/ripr/src/analysis/language/typescript/related_tests.rs`:
+  `receiver_matcher_key_getter_read`, called from the getter branch of
+  `receiver_owner_call_relation`.
 
 ## Metrics
 

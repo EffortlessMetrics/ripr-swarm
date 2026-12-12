@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 #[path = "test_session/custody.rs"]
 pub(crate) mod custody;
 pub(super) use custody::TestSession;
-use custody::{enter_test_session, pid};
+pub(crate) use custody::enter_test_session;
+use custody::pid;
 
 impl TestSession {
     pub(super) fn wait(
