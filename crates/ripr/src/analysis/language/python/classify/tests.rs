@@ -3006,6 +3006,137 @@ fn fallthrough_return_with_disjoint_early_exits_words_at_least_one() -> Result<(
     Ok(())
 }
 
+const GRADE_SOURCE: &str = "def grade(score):\n    if score >= 90:\n        return \"A\"\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n";
+
+/// #17848: an early exit that precedes an enclosing guard at the guard's own
+/// level keeps a row off the guarded line. `grade(95)` satisfies
+/// `score >= 70` but returns at `score >= 90` first, and `grade(10)` fails
+/// the guard, so no observed input runs the changed return.
+#[test]
+fn early_exit_before_an_enclosing_guard_keeps_its_rows_off_the_guarded_line() -> Result<(), String>
+{
+    let finding = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n    assert grade(10) == \"F\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    // One row exits early and the other fails the guard: neither "each input
+    // exits" nor "no input satisfies the guard" is true of both.
+    assert!(
+        reason.contains(
+            "each strong related test input either satisfies a preceding early-exit condition (`score >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`score >= 70`) untaken"
+        ),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    assert!(observed(&finding, "score = 95"), "{finding:?}");
+    assert!(observed(&finding, "score = 10"), "{finding:?}");
+    Ok(())
+}
+
+/// The exit sentence is kept for rows that take it, and left out when no row
+/// does: with only `grade(10)` the guard alone explains the unreached line.
+#[test]
+fn early_exit_before_an_enclosing_guard_is_named_only_when_a_row_takes_it() -> Result<(), String> {
+    let only_exit = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(
+        only_exit.class,
+        ExposureClass::WeaklyExposed,
+        "{only_exit:?}"
+    );
+    let reason = missing_boundary(&only_exit, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {only_exit:?}"))?;
+    assert!(
+        reason.contains("each strong related test input satisfies at least one preceding early-exit condition (`score >= 90`)"),
+        "{reason}"
+    );
+    let only_guard = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(10) == \"F\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(
+        only_guard.class,
+        ExposureClass::WeaklyExposed,
+        "{only_guard:?}"
+    );
+    let reason = missing_boundary(&only_guard, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {only_guard:?}"))?;
+    assert!(!reason.contains("early-exit"), "{reason}");
+    assert!(
+        reason.contains("no strong related test input satisfies `score >= 70`"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+/// A row that passes the earlier exit and enters the guard keeps the credit,
+/// and so does every shape where the earlier `if` does not always leave the
+/// owner before the guard is evaluated.
+#[test]
+fn early_exit_before_an_enclosing_guard_keeps_credit_when_a_row_enters() -> Result<(), String> {
+    let entering = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n    assert grade(75) == \"C\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(entering.class, ExposureClass::Exposed, "{entering:?}");
+    for (source, line) in [
+        // The earlier body does not leave the owner.
+        (
+            "def grade(score):\n    if score >= 90:\n        score = score - 0\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n",
+            5,
+        ),
+        // The earlier `if` is chained to an `else`, so it is not a plain exit.
+        (
+            "def grade(score):\n    if score >= 90:\n        return \"A\"\n    else:\n        score = score + 0\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n",
+            7,
+        ),
+        // The exit sits under another guard, not beside the enclosing one.
+        (
+            "def grade(score, flag=False):\n    if flag:\n        if score >= 90:\n            return \"A\"\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n",
+            6,
+        ),
+        // The parameter is rebound between the exit and the guard.
+        (
+            "def grade(score):\n    if score >= 90:\n        return \"A\"\n    score = score + 80\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n",
+            6,
+        ),
+    ] {
+        let finding = classify_replaced_case(
+            source,
+            "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"C\"\n    assert grade(10) == \"F\"\n",
+            line,
+            "        return \"C\"",
+            "        return \"D\"",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{source}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn fallthrough_return_ignores_early_exit_text_inside_a_docstring() -> Result<(), String> {
     // The `if`/`return` lines live in the docstring, so they are not code and

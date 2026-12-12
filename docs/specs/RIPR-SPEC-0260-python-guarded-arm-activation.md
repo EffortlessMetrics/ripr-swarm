@@ -65,6 +65,14 @@ bind:
   call that misses every exit, a non-terminating or nested-only `return`
   body, a chained `elif`/`else`, and unreadable guards keep the existing
   verdict.
+  The same exits are read at the level of every enclosing guard header
+  (#17848): an `if X: return ...` that precedes `if Y:` as its sibling runs
+  before `Y` is evaluated, so a call that satisfies `X` never reaches a line
+  inside the `Y` arm. A call is kept off the line when it takes such an exit
+  or fails an enclosing guard. When some calls exit and the others fail a
+  guard, the reason says each input does one or the other and names both
+  condition lists; an exit no call takes is left out of the reason. An exit
+  nested under another guard is not a sibling and is not read.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
