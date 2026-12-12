@@ -574,7 +574,7 @@ ripr context [--root PATH] [--base REV] [--worktree | --diff PATH] [--from PATH]
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--at SELECTOR` | _(required)_ | Same selector grammar as `explain`. `--finding` is an alias. |
-| `--max-related-tests N` | `ripr.toml` `reports.max_related_tests`, otherwise `5` | Caps the number of related tests embedded in the packet. A finding keeps at most 8 rows (one per assertion, so one test can fill two), so a larger `N` adds none; `related_tests_total` counts every match. |
+| `--max-related-tests N` | `ripr.toml` `reports.max_related_tests`, otherwise `5` | Caps the number of related tests embedded in the packet. A finding keeps at most 8 rows (one per assertion, so one test can fill two rows), so a larger `N` adds none; `related_tests_total` counts every match. |
 | `--json` | _(off)_ | Forces JSON; `context` already returns JSON-shaped output, this flag is for parity with `check`. |
 | `--quiet` | _(off)_ | Suppresses the stderr progress stream, like `ripr check --quiet`. `explain` accepts it too. Stdout, exit codes and errors are unchanged. |
 
