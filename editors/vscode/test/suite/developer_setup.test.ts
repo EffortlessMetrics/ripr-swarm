@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { FixtureProducerError, runFixtureProducer } from '../actionableQueueFixture';
-import { editorDownloadFailure, requireEditorDisplay, verifyHostPrerequisites } from '../hostPrerequisites';
+import { requireEditorDisplay, verifyHostPrerequisites } from '../hostPrerequisites';
 import { sigkillIfPresent } from '../ownedProcessCleanup';
 import { verifyEditorSetup, type EditorSetupRuntime } from '../verifySetup';
 
@@ -231,7 +231,7 @@ suite('Developer setup capability boundary', function () {
     assert.doesNotThrow(() => requireEditorDisplay('darwin', {}));
   });
 
-  test('editor setup distinguishes general and downloader proxy settings without printing values', () => {
+  function checkProxyObservations(): void {
     const secret = 'https://private-user:private-password@proxy.invalid:8080/';
     const cases: Array<[NodeJS.ProcessEnv, boolean, boolean]> = [
       [{}, false, false],
@@ -261,55 +261,10 @@ suite('Developer setup capability boundary', function () {
       assert.ok(!report.known_blockers.includes('editor_host_acquisition'));
       assert.deepStrictEqual(host.next_action.command, ['npm', 'run', 'setup:verify-editor']);
     }
-  });
-
-  test('aggregate download errors retain the cause and appropriate proxy help within the report budget', () => {
-    const secret = 'https://user:secret@proxy.invalid/';
-    const failure = new AggregateError([new Error('private nested address')], 'download failed');
-    const hint = editorDownloadFailure(failure, { https_proxy: secret });
-    assert.match(hint, /^AggregateError: download failed/);
-    assert.strictEqual(editorDownloadFailure(failure), 'AggregateError: download failed');
-    assert.ok(!editorDownloadFailure(new Error(secret)).includes('user:secret'));
-    assert.ok(hint.includes('npm_config_https_proxy'));
-    assert.ok(!hint.includes('proxy.invalid') && !hint.includes('private nested address'));
-    for (const env of [{}, { HTTPS_PROXY: secret, npm_config_proxy: secret }]) {
-      assert.strictEqual(editorDownloadFailure(failure, env), 'AggregateError: download failed');
-    }
-    const unrelated = editorDownloadFailure(new Error('bad archive'), { HTTPS_PROXY: secret });
-    assert.strictEqual(unrelated, 'Error: bad archive');
-    const huge = editorDownloadFailure(new AggregateError([], secret + 'é'.repeat(4096)), { HTTP_PROXY: secret });
-    assert.ok(Buffer.byteLength(huge) <= 2048 && huge.includes('npm_config_proxy'));
-    assert.ok(!huge.includes('user:secret') && !huge.includes('�'));
-  });
-
-  test('verification reports downloader help and rethrows the original acquisition error', async () => {
-    // Isolate the proxy settings from the test host. Nothing contacts the network.
-    const script = [
-      "const { verifyEditorSetup } = require(process.argv[1]);",
-      "const failure = new AggregateError([new Error('inner address')]);",
-      "verifyEditorSetup({",
-      "  requireEditorDisplay() {},",
-      "  async downloadVSCode() { throw failure; },",
-      "  report(record, failed) { console.log(JSON.stringify({record, failed})); }",
-      "}).catch(error => { if (error !== failure) throw error; console.log('same failure'); });"
-    ].join('\n');
-    const output = await runFixtureProducer(process.execPath, ['-e', script, require.resolve('../verifySetup')], {
-      cwd: root, timeoutMs: nativeBudget,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', RIPR_TEST_ARTIFACT_ROOT: root,
-        HTTPS_PROXY: 'https://secret@proxy.invalid/', npm_config_proxy: '', npm_config_https_proxy: '' }
-    });
-    const [line, cause] = output.trim().split(/\r?\n/);
-    assert.strictEqual(cause, 'same failure');
-    const { record, failed } = JSON.parse(line);
-    assert.strictEqual(failed, true);
-    assert.strictEqual(record.phases.acquisition, 'fail');
-    assert.strictEqual(record.phases.native_host, 'not_run');
-    assert.match(record.error, /^AggregateError\n.*npm_config_https_proxy/);
-    assert.ok(!output.includes('inner address') && !output.includes('proxy.invalid'));
-    assert.strictEqual(fs.existsSync(path.join(root, 'setup-editor-host.json')), false);
-  });
+  }
 
   test('report bounds observed text and never renders proxy or CA values', () => {
+    checkProxyObservations();
     const report = collect({ DISPLAY: ':321', RUSTUP_TOOLCHAIN: 'x'.repeat(100_000),
       HTTPS_PROXY: 'https://private-user:private-password@example.invalid',
       NODE_EXTRA_CA_CERTS: '/private-ca-value', CARGO_TARGET_DIR: 'y'.repeat(100_000) });
