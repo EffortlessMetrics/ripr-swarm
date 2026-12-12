@@ -185,7 +185,9 @@ a reaching row ranked below the window goes uncounted.
   run-owned workspace under `target/ripr/verdict-corpus/<language>/`, applies the case
   diff with a strict patch reader that refuses drifted context, runs
   `ripr check --json` on the cases in parallel, and writes `report.json` and
-  `report.md`. Parent workers parallelize cases; each analyzer child uses one
+  `report.md`. Both name the build that ran the cases (`analyzer_version`, the
+  fixture binary's `--version` line, which carries the commit and a `-dirty`
+  marker). Parent workers parallelize cases; each analyzer child uses one
   worker per Rayon pool and its own cache through a child-only environment overlay.
   This does not change the parent pool or interactive CLI defaults.
   It refuses an `--out` inside the expected directory.
@@ -358,6 +360,14 @@ the distinct codes seen in that case's run, and its `findings_scored`,
 the corpus counts. The summary is therefore a function of the rows: the dx
 scoreboard (`verdict-corpus:` sources) and the public proof receipt derive
 it from the committed rows, so parallel case PRs share no line.
+
+The derived report is not a run, so it names no analyzer build, and no
+committed file binds the rows to a revision: a recorded revision would be a
+pre-squash branch commit after merge, and a row digest would put one shared
+line back into every case PR. What ties the committed rows to a build is
+`verdict-corpus check-all` in the Rust gates job, which re-runs every case
+against the analyzer of the tree under test and fails on any moved row. The
+public proof page states that chain instead of a recorded identity (#6618).
 
 For a verdict-corpus population with a nonzero denominator, the Public Proof
 verdict table and shortfall prose compute percentages from the exact numerator
@@ -819,6 +829,12 @@ The derived rates' consumers are tested beside them:
 `xtask/src/public_proof.rs`. The same consumer's
 `verdict_receipt_rejects_a_row_that_hides_a_false_verdict` rejects a false
 outcome relabeled as ideal while its independently loaded case stays unchanged.
+`only_a_run_names_the_analyzer_build`,
+`run_analyzer_version_names_every_distinct_build` and the ignored live
+`run_corpus_names_the_build_that_ran_it` in
+`xtask/src/reports/verdict_corpus_tests.rs` pin the run identity, and
+`verdict_section_names_what_ties_the_rows_to_a_build` in
+`xtask/src/public_proof.rs` pins the page statement.
 
 Public proof display regressions in `xtask/src/public_proof.rs`:
 
