@@ -3792,8 +3792,10 @@ keys); do not take the next number.
 - #18593: for a stable parameter bound to a plain string literal, `p[n]`
   reads one UTF-16 code unit at a nonnegative decimal index with no leading
   zeroes. The reader leaves an out-of-range index, a surrogate code unit,
-  a computed index or an escaped string unknown. An unreadable call keeps
-  its existing verdict. The assertion and changed-line checks in
+  a computed index or an escaped string unknown. This reading requires a
+  plain argument list of literals, parameters without defaults or destructuring,
+  and no `arguments`, `eval`, `with` or escapes in the owner. Otherwise the
+  original binding or its position can be uncertain. The CLI tests in
   `crates/ripr/tests/typescript_argument_shape_guard.rs` cover both arms of
   the decision and a test containing calls on both sides.
 - #15261: the same rule reads `Array.isArray(p)` and a strict

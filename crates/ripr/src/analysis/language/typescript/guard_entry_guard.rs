@@ -1703,6 +1703,28 @@ impl CallInputs<'_> {
         {
             return None;
         }
+        // A default can reassign an earlier parameter before the body
+        // runs. Sloppy arguments aliasing, eval and escaped identifiers
+        // can also bypass the ordinary direct-write check in lookup.
+        if !self.options.is_empty()
+            || self.defaults.iter().any(|default| *default)
+            || self.owner_source.contains('\\')
+            || ["arguments", "eval", "with"].iter().any(|word| {
+                !super::mock_payload_guard::identifier_offsets(self.owner_source, word).is_empty()
+            })
+        {
+            return None;
+        }
+        // A comma in a TypeScript type argument can split a single
+        // expression into several apparent arguments. Require a simple
+        // literal at every position before trusting the selected slot.
+        if !self
+            .arguments
+            .iter()
+            .all(|arg| parse_literal(arg).is_some())
+        {
+            return None;
+        }
         let position = index.parse::<usize>().ok()?;
         let Lit::Str(value) = self.lookup(name)? else {
             return None;

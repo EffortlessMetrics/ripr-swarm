@@ -1008,3 +1008,10 @@ fn string_index_reads_one_known_utf16_code_unit_of_a_stable_argument() {
     let rebound = "function f(x) {\n  x = 'HALF';\n  if (x[0] === 'H') {\n    a();\n  }\n}\n";
     assert!(!excludes_plain(rebound, 4, "a();", &["'NO'"]));
 }
+
+#[test]
+fn a_mapped_arguments_write_can_replace_the_string_before_the_guard() {
+    let source =
+        "function f(x) {\n  arguments[0] = 'HALF';\n  if (x[0] === 'H') {\n    a();\n  }\n}\n";
+    assert!(!excludes_plain(source, 4, "a();", &["'NO'"]));
+}

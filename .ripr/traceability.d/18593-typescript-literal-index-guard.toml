@@ -1,6 +1,8 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::a_mapped_arguments_write_can_replace_the_string_before_the_guard",
+  "crates/ripr/tests/typescript_argument_shape_guard.rs::a_string_index_requires_the_original_binding_and_argument_position",
   "crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs::string_index_reads_one_known_utf16_code_unit_of_a_stable_argument",
   "crates/ripr/tests/typescript_argument_shape_guard.rs::only_a_known_string_position_can_exclude_the_guarded_line",
 ]

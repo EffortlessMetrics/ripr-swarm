@@ -308,3 +308,24 @@ fn only_a_known_string_position_can_exclude_the_guarded_line() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn a_string_index_requires_the_original_binding_and_argument_position() -> Result<(), String> {
+    for (parameters, prefix, args) in [
+        ("s: string, extra = (s = 'HALF')", "", "6, 'NO'"),
+        ("s: string", "eval(\"s = 'HALF'\");", "6, 'NO'"),
+        (
+            "unused: string, s: string",
+            "",
+            "6 as Extract<number, number>, 'NO', 'HALF'",
+        ),
+    ] {
+        let before = format!(
+            "export function f(qty: number, {parameters}): number {{\n  {prefix}\n  let total = qty * 10;\n  if (s[0] === 'H') {{\n    total = total / 2;\n  }}\n  return total;\n}}\n"
+        );
+        let after = before.replace("total / 2", "total / 3");
+        let test = format!("  expect(f({args})).toBe(30);");
+        assert_eq!(class(&before, &after, &test)?, "exposed", "{before}");
+    }
+    Ok(())
+}
