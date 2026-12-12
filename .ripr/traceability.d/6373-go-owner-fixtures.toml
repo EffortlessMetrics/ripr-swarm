@@ -1,0 +1,22 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+fixtures = [
+  "fixtures/go_example_empty_output/answers.json",
+  "fixtures/go_receiver_owner/answers.json",
+  "fixtures/go_result_slots/answers.json",
+  "fixtures/go_same_line_predicates/answers.json",
+  "fixtures/go_skip_activation/answers.json",
+  "fixtures/go_subtest_registration/answers.json",
+  "fixtures/go_threshold_clamp/answers.json",
+  "fixtures/go_threshold_discount/answers.json",
+]
+tests = [
+  "crates/ripr/tests/go_owner_contract.rs::example_empty_output",
+  "crates/ripr/tests/go_owner_contract.rs::receiver_owner",
+  "crates/ripr/tests/go_owner_contract.rs::result_slots",
+  "crates/ripr/tests/go_owner_contract.rs::same_line_predicates",
+  "crates/ripr/tests/go_owner_contract.rs::skip_activation",
+  "crates/ripr/tests/go_owner_contract.rs::subtest_registration",
+  "crates/ripr/tests/go_owner_contract.rs::threshold_clamp",
+  "crates/ripr/tests/go_owner_contract.rs::threshold_discount",
+]

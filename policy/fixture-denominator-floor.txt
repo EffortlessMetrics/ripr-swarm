@@ -1438,6 +1438,14 @@ golden fixtures/gap_kept_ignored_test/expected human.txt
 golden fixtures/gap_withheld_feature_gated_test/expected human.txt
 golden fixtures/gate_baseline_fallback_disclosure/expected human.txt
 golden fixtures/glob_import_qualified_other_module/expected human.txt
+golden fixtures/go_example_empty_output/expected human.txt
+golden fixtures/go_receiver_owner/expected human.txt
+golden fixtures/go_result_slots/expected human.txt
+golden fixtures/go_same_line_predicates/expected human.txt
+golden fixtures/go_skip_activation/expected human.txt
+golden fixtures/go_subtest_registration/expected human.txt
+golden fixtures/go_threshold_clamp/expected human.txt
+golden fixtures/go_threshold_discount/expected human.txt
 golden fixtures/guard_operand_added_deciding_row/expected human-full.txt human.txt
 golden fixtures/guard_operand_dropped_agreement/expected human-full.txt human.txt
 golden fixtures/guard_operand_wrapper_agreement/expected human-full.txt human.txt

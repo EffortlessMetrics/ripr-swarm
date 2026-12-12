@@ -1,0 +1,97 @@
+{
+  "base_sha256": "a26512459199556796abfc563b75b5e0a933f37c41ebac578ad1d97c6cee4df0",
+  "source_sha256": "3b9d9d3988ee8cf465139531ab8cab81d1d788a5d0708ddd1730a66c8ef12814",
+  "tests_sha256": "ccd4321eacc296ecfab8ef2870eb5fa7210d1a0becec442ce1431d31549c1c3a",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "9dffd858d6f917e9a872c8cca36dc56833065a0decd5959d6971180befcf61d6",
+  "base_probe": [
+    131,
+    139
+  ],
+  "head_probe": [
+    131,
+    140
+  ],
+  "owners": {
+    "Retail.Score": {
+      "span": [
+        99,
+        142
+      ],
+      "receiver_kind": "value"
+    },
+    "Wholesale.Score": {
+      "span": [
+        143,
+        186
+      ],
+      "receiver_kind": "pointer"
+    }
+  },
+  "relations": [
+    {
+      "test": "Test",
+      "header": [
+        37,
+        55
+      ],
+      "call": [
+        69,
+        87
+      ],
+      "owner": "Retail.Score",
+      "limitation": null,
+      "propagation": null
+    },
+    {
+      "test": "Test2",
+      "header": [
+        122,
+        141
+      ],
+      "call": [
+        155,
+        177
+      ],
+      "owner": "Wholesale.Score",
+      "limitation": null,
+      "propagation": null
+    },
+    {
+      "test": "TestIndirect",
+      "header": [
+        212,
+        238
+      ],
+      "call": [
+        283,
+        298
+      ],
+      "owner": null,
+      "limitation": "go_interface_dispatch",
+      "propagation": "propagation_unknown"
+    },
+    {
+      "test": "TestBound",
+      "header": [
+        333,
+        356
+      ],
+      "call": [
+        396,
+        402
+      ],
+      "owner": null,
+      "limitation": "go_function_value",
+      "propagation": "propagation_unknown"
+    }
+  ],
+  "excluded_test": {
+    "name": "Testlower",
+    "header": [
+      437,
+      460
+    ],
+    "reason": "lowercase_suffix"
+  }
+}

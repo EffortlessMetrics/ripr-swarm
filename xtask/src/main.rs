@@ -23238,6 +23238,29 @@ pub(crate) fn is_non_rust_programming_candidate(path: &str) -> bool {
 }
 
 pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'static str> {
+    if matches!(
+        path,
+        "fixtures/go_example_empty_output/input/policy.go"
+            | "fixtures/go_example_empty_output/input/policy_test.go"
+            | "fixtures/go_receiver_owner/input/policy.go"
+            | "fixtures/go_receiver_owner/input/policy_test.go"
+            | "fixtures/go_result_slots/input/policy.go"
+            | "fixtures/go_result_slots/input/policy_test.go"
+            | "fixtures/go_same_line_predicates/input/policy.go"
+            | "fixtures/go_same_line_predicates/input/policy_test.go"
+            | "fixtures/go_skip_activation/input/policy.go"
+            | "fixtures/go_skip_activation/input/policy_test.go"
+            | "fixtures/go_subtest_registration/input/policy.go"
+            | "fixtures/go_subtest_registration/input/policy_test.go"
+            | "fixtures/go_threshold_clamp/input/policy.go"
+            | "fixtures/go_threshold_clamp/input/policy_test.go"
+            | "fixtures/go_threshold_discount/input/policy.go"
+            | "fixtures/go_threshold_discount/input/policy_test.go"
+    ) {
+        return Some(
+            "Literal Go subjects and matching tests for the RIPR-SPEC-0414 owner, relation, return slot, same-line predicate, skip, threshold, example and subtest fixtures (#6373).",
+        );
+    }
     if path == "tools/ci/test_queue_group_current.py" {
         return Some(
             "Stdlib Python controls execute the real pre-build GitHub Actions Bash/gh boundary using local Git and framed API fixtures; the Rust-owned queue_group_current integration target runs this exact offline harness during workspace qualification (#16731).",

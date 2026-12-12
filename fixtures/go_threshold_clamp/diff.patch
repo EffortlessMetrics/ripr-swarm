@@ -1,0 +1,12 @@
+diff --git a/policy.go b/policy.go
+--- a/policy.go
++++ b/policy.go
+@@ -1,7 +1,7 @@
+ package policy
+ 
+ func Clamp(x, max int) int {
+-	if x > max {
++	if x >= max {
+ 		return max
+ 	}
+ 	return x
