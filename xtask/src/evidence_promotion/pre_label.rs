@@ -273,7 +273,13 @@ fn check_tree(root: &Path, tree: &str) -> Result<(), String> {
         return Err("invalid honesty corpus or report_cache_schema_pins array".into());
     }
     let pins = read_pins(&corpus, &mut violations);
-    check_reports(&reports, &current, &pins, &mut violations);
+    check_reports(
+        &reports,
+        &current,
+        &pins,
+        &mut violations,
+        None::<fn(&str) -> Result<String, String>>,
+    );
     if !violations.is_empty() {
         return Err(violations.join("\n"));
     }
