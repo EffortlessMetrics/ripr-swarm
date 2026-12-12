@@ -34373,11 +34373,11 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
 
 #[test]
 fn hover_stage_summary_label_colon_prose_uses_plain_words() -> Result<(), String> {
-    // The pairing-missing summary puts producer prose after a label colon.
-    // A colon rule that leaves the tail verbatim would show "discriminator"
-    // in the hover again (delta review of #12258).
+    // The Python static-limit summary puts producer prose after a label
+    // colon. A colon rule that leaves the tail verbatim would show
+    // "discriminator" in the hover again (delta review of #12258).
     let mut finding = fix_route_rust_finding();
-    finding.ripr.reveal.discriminate.summary = "Discriminator unconfirmed: no admitted discriminating oracle is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact oracle do not establish that discriminator".to_string();
+    finding.ripr.reveal.discriminate.summary = "Discriminator unconfirmed: a static limit hides the cases; cannot prove whether the generated cases include the changed discriminator".to_string();
     let markdown = finding_hover_markdown_for(&finding)?;
     let row = markdown
         .lines()
@@ -34386,6 +34386,31 @@ fn hover_stage_summary_label_colon_prose_uses_plain_words() -> Result<(), String
     let summary = row.split_once(": ").map_or("", |(_, summary)| summary);
     if !jargon_words(summary).is_empty() {
         return Err(format!("jargon in hover stage summary: {row}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Result<(), String> {
+    // #12284: a summary from a producer off the source-text prefix list that
+    // appends source text without backticks, and the field-value missing-fact
+    // reason (activation.rs), whose tail is the probe expression. Neither may
+    // show "check" or "spot" where the user's code says otherwise.
+    let mut finding = fix_route_rust_finding();
+    finding.ripr.infect.summary =
+        "Unlisted producer saw input names: discriminator, seams".to_string();
+    finding.activation.missing_discriminators[0].reason =
+        "No field-value assertion observes the constructed field: self.discriminator".to_string();
+    let markdown = finding_hover_markdown_for(&finding)?;
+    for verbatim in [
+        "Unlisted producer saw input names: discriminator, seams",
+        "No field-value assertion observes the constructed field: self.discriminator",
+    ] {
+        if !markdown.contains(verbatim) {
+            return Err(format!(
+                "hover rewrote source text {verbatim:?}:\n{markdown}"
+            ));
+        }
     }
     Ok(())
 }
@@ -36927,6 +36952,29 @@ fn only_parse_failure_limitations_get_the_parse_failure_marker() -> Result<(), S
     if !uri.ends_with("/src/bad.py") || marker.message.contains("lexically") {
         return Err(format!("unexpected marker: {uri} {marker:?}"));
     }
+    Ok(())
+}
+
+/// #17648: the PEP 758 `except A, B:` limitation is a parse failure too, so
+/// the file keeps its marker and its code lens.
+#[test]
+fn pep758_except_limitation_is_a_file_parse_failure() -> Result<(), String> {
+    use crate::analysis_outcome::{
+        AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+        AnalysisStage, PYTHON_PEP758_EXCEPT_RECOVERY,
+    };
+    let limitation = AnalysisLimitation::new(
+        AnalysisLimitationKind::ProducerFailure,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::InspectFailure,
+            PYTHON_PEP758_EXCEPT_RECOVERY,
+        )?,
+    )
+    .with_path("src/mod.py")?;
+    assert!(crate::lsp::diagnostics::limitation_is_file_parse_failure(
+        &limitation
+    ));
     Ok(())
 }
 

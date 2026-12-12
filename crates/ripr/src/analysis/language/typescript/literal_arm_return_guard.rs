@@ -352,6 +352,7 @@ fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
                 refused: false,
                 returns: Vec::new(),
                 binds_undefined: false,
+                undefined_catches: Vec::new(),
             };
             oxc_ast_visit::Visit::visit_program(&mut collector, &parsed.program);
             if collector.refused || collector.owners != 1 {
@@ -389,6 +390,11 @@ struct ReturnCollector<'t> {
     /// A declaration or parameter in scope binds the name `undefined`, so a
     /// `return undefined` may read it rather than the global.
     binds_undefined: bool,
+    /// Spans of owner-level `catch` clauses whose parameter binds the name
+    /// `undefined`. The binding is scoped to its clause, so only a `return
+    /// undefined` inside one reads it; a return after the clause still reads
+    /// the global (#15306 residual).
+    undefined_catches: Vec<(u32, u32)>,
 }
 
 impl ReturnCollector<'_> {
@@ -452,7 +458,8 @@ impl ReturnCollector<'_> {
                 if let Some(param) = &catch.param
                     && pattern_binds_undefined(&param.pattern)
                 {
-                    self.binds_undefined = true;
+                    self.undefined_catches
+                        .push((catch.span.start, catch.span.end));
                 }
             }
             AstKind::ImportDeclaration(import) => {
@@ -538,7 +545,20 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
         let line = self.line_of(it.span.start);
         // A return spanning several lines is not a one-line literal arm.
         let value = match &it.argument {
+            // A bare `return;` reads no identifier, so a catch binding the
+            // name `undefined` cannot change what it returns.
             None => Some(ArmConstant::Undefined),
+            // Inside a catch clause that binds `undefined`, the identifier
+            // reads the caught value: unreadable, so the rule declines.
+            Some(oxc_ast::ast::Expression::Identifier(id))
+                if id.name.as_str() == "undefined"
+                    && self
+                        .undefined_catches
+                        .iter()
+                        .any(|&(start, end)| start <= it.span.start && it.span.end <= end) =>
+            {
+                None
+            }
             Some(argument) => {
                 let span = argument.span();
                 let one_line = self.line_of(span.start) == self.line_of(span.end);

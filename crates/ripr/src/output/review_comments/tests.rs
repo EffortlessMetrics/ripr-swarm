@@ -1,8 +1,7 @@
+use super::guidance::{repair_intent, repair_prompt, repair_text};
+use super::markdown::{push_analysis_scope_summary, push_markdown_items};
 use super::publish_plan::reason_for;
-use super::render::{
-    gap_record_proposed_target, gap_record_related_test, push_analysis_scope_summary,
-    push_markdown_items, repair_intent, repair_prompt, repair_text,
-};
+use super::render::{gap_record_proposed_target, gap_record_related_test};
 use super::*;
 use crate::agent::loop_commands::shell_arg;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;

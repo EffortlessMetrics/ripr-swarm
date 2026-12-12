@@ -18681,7 +18681,7 @@
       "language": "rust",
       "tier": "pure",
       "source_fixture": "fixtures/atomic_ordering_swap_strong_object_oracle",
-      "vector": "atomic_ordering_only_call_edit_cannot_borrow_a_strong_whole_object_oracle",
+      "vector": "atomic_ordering_only_call_or_returned_operation_edit_cannot_borrow_a_strong_value_oracle",
       "probe_family": "static_unknown",
       "assertions": [
         {
@@ -18689,7 +18689,7 @@
         },
         {
           "type": "expected_finding_count",
-          "count": 1
+          "count": 2
         },
         {
           "type": "must_not_promote"
@@ -23194,6 +23194,30 @@
         {
           "type": "expected_class",
           "class": "infection_unknown"
+        }
+      ]
+    },
+    {
+      "id": "rust_method_doctest_local_type",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_method_doctest_local_type",
+      "vector": "a_doc_example_declaring_its_own_same_named_type_never_runs_the_library_inherent_method",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "no_static_path"
         }
       ]
     },

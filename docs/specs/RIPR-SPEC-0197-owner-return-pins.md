@@ -3340,10 +3340,14 @@ method, stays free and keeps the parsed reading.
   withheld bytes: a withheld sibling that would use lexical fallback in the full
   index, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
-  when the full index refuses it (#6919). Limits: a
-  `[lib]`/`[[bin]]`/`[[test]]` `path` that moves a target is not read, so a
-  file at a default target path that some other target includes through
-  `#[path]` is still judged by its default root.
+  when the full index refuses it (#6919). When a literal out-of-line module
+  mount names a withheld root with crate-confined macro bindings, named scope
+  retains that exact file, including another package's `src/lib.rs`. Its execution contexts
+  govern its assertion bindings. A separate library with the same filename
+  retains its own context. Raw `r#path` mounts participate in the same lookup.
+  The admission scan also recognizes the leading `::`
+  spelling accepted by the module attribute parser. This scope rule does
+  not establish rustc acceptance of that spelling.
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
