@@ -220,7 +220,9 @@ Not-actionable / incomplete sentinel:
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_REPAIR_PACKET_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered.
-- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet`,
+- `crates/ripr/src/lsp/backend/command_handler/dispatch.rs` —
+  `CommandHandler::collect_repair_packet`.
+- `crates/ripr/src/lsp/backend/command_handler.rs` —
   `collect_repair_packet_from_actionable_gaps`,
   `validate_and_render_actionable_gap_packet`,
   `collect_repair_packet_from_ledger`, `repair_packet_sentinel`.
