@@ -320,7 +320,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // As for other value bindings, exported names and ambiguous code stay
     // outside the graph. The stricter read-only scan below still determines
     // whether a value deserves a call edge.
-    arithmetic.retain(|name| values.contains(name));
+    // An export list or `export default y` records the local name in the
+    // export map without marking its declaration as exported.
+    arithmetic.retain(|name| values.contains(name) && !exports.contains_key(*name));
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
     if !values.is_empty() || !classes.is_empty() {

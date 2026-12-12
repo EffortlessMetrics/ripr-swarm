@@ -594,6 +594,8 @@ fn arithmetic_constant_entries_respect_binding_and_module_guards() {
             ("type", code.replace("n * y", "n as typeof y")),
             ("assigned", code.replace("const y", "let y") + "y = 1;\n"),
             ("export", format!("export {code}")),
+            ("alias", format!("{code}export {{ y as years }};\n")),
+            ("default", format!("{code}export default y;\n")),
             ("dynamic", format!("{code}eval(data);\n")),
         ] {
             assert!(entries(&source, "y").is_empty(), "{label}: {op}");
