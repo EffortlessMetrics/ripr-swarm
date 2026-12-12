@@ -19,6 +19,11 @@
 //! that a changed `yield` or comprehension element (`element_only_change`)
 //! leaves as they were. Any other shape (`len(",".join(..))`, `len(f(3)[0])`,
 //! `len(f(3).attr)`, `len(set(..))`) can change length and keeps its verdict.
+//! `list`/`tuple`/`sorted`/`set`/`frozenset` over an owner call discard the
+//! result's container type, so they are coarse for an edit that changes only
+//! that type (`container_type_only_change`: `seq[-n:]` to `tuple(seq[-n:])`,
+//! `[a, b]` to `(a, b)`); `list(tail(2, xs)) == [2, 1]` passes either way
+//! (#17642).
 //! Only the operands of a top-level `assert` (or the sole argument of
 //! `assertTrue`/`assertFalse`) are the asserted values; a comparison there
 //! is a genuine pin. A comparison passed as a value (`assertEqual(f(2) > 0,
@@ -35,6 +40,138 @@ use std::path::Path;
 /// `frozenset` are deliberately absent: they dedupe, so an element-only edit
 /// can change the count.
 const MATERIALIZERS: &[&str] = &["list", "tuple", "sorted", "reversed"];
+
+/// Wrappers whose result does not depend on whether their one argument is a
+/// list, a tuple or another iterable of the same elements in the same order.
+const TYPE_NORMALIZERS: &[&str] = &["list", "tuple", "sorted", "set", "frozenset"];
+
+/// Order-preserving conversions an edit may add or remove around an
+/// expression without changing its elements. `set`, `frozenset` and `sorted`
+/// are absent: they dedupe or reorder.
+const ORDER_PRESERVING_CONVERSIONS: &[&str] = &["list", "tuple"];
+
+/// Whether the edit from `old` to `new` changes only the container type of a
+/// value: it wraps or unwraps one expression in `list(...)`/`tuple(...)`, or
+/// turns a `[...]` display into a `(...)` display or back (#17642). `false`
+/// when the old line is unknown.
+pub(super) fn container_type_only_change(old: Option<&str>, new: &str) -> bool {
+    let Some(old) = old else {
+        return false;
+    };
+    let (old, new) = (old.trim(), new.trim());
+    if old == new {
+        return false;
+    }
+    unwraps_to(new, old) || unwraps_to(old, new) || display_kind_swap(old, new)
+}
+
+/// Whether removing one `list(`/`tuple(` call wrapper from `wrapped` gives
+/// exactly `bare`.
+fn unwraps_to(wrapped: &str, bare: &str) -> bool {
+    ORDER_PRESERVING_CONVERSIONS.iter().any(|name| {
+        let needle = format!("{name}(");
+        wrapped.match_indices(&needle).any(|(start, _)| {
+            let preceded_by_identifier = wrapped[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.');
+            if preceded_by_identifier {
+                return false;
+            }
+            let open = start + needle.len() - 1;
+            matching_close(wrapped, open).is_some_and(|close| {
+                let inner = &wrapped[open + 1..close];
+                !inner.trim().is_empty()
+                    && super::no_behavior::split_top_level_args(inner).len() == 1
+                    && format!("{}{inner}{}", &wrapped[..start], &wrapped[close + 1..]) == bare
+            })
+        })
+    })
+}
+
+/// The index of the bracket closing the one at `open`, outside string
+/// literals.
+fn matching_close(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, ch) in text[open..].char_indices() {
+        if let Some(open_quote) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open_quote {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Keywords after which a `[` opens a display rather than a subscript.
+const DISPLAY_KEYWORDS: &[&str] = &[
+    "return", "yield", "in", "not", "and", "or", "is", "if", "else", "await", "assert", "del",
+];
+
+/// Whether `old` and `new` differ only by one `[...]` display becoming a
+/// `(...)` display with at least one top-level comma, or back.
+fn display_kind_swap(old: &str, new: &str) -> bool {
+    let (old_bytes, new_bytes) = (old.as_bytes(), new.as_bytes());
+    if old_bytes.len() != new_bytes.len() {
+        return false;
+    }
+    let differing: Vec<usize> = (0..old_bytes.len())
+        .filter(|&index| old_bytes[index] != new_bytes[index])
+        .collect();
+    let [open, close] = differing.as_slice() else {
+        return false;
+    };
+    let swapped = |a: &[u8], b: &[u8]| {
+        a[*open] == b'[' && a[*close] == b']' && b[*open] == b'(' && b[*close] == b')'
+    };
+    if !(swapped(old_bytes, new_bytes) || swapped(new_bytes, old_bytes)) {
+        return false;
+    }
+    let (list_side, tuple_side) = if old_bytes[*open] == b'[' {
+        (old, new)
+    } else {
+        (new, old)
+    };
+    // `[x]` to `(x)` is a parenthesised value, not a tuple; a subscript
+    // `a[i]` is not a list display. A keyword before the bracket
+    // (`return [a, b]`) is not an operand; a name that merely ends in one
+    // (`myreturn[a, b]`) still is.
+    let before = list_side[..*open].trim_end();
+    let trailing_word_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+        .last()
+        .map(|(at, _)| at);
+    let preceded_by_keyword =
+        trailing_word_start.is_some_and(|at| DISPLAY_KEYWORDS.contains(&&before[at..]));
+    let preceded_by_operand = !preceded_by_keyword
+        && before.chars().next_back().is_some_and(|ch| {
+            ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '"' | '\'')
+        });
+    !preceded_by_operand
+        && matching_close(list_side, *open) == Some(*close)
+        && matching_close(tuple_side, *open) == Some(*close)
+        && super::no_behavior::split_top_level_args(&tuple_side[*open + 1..*close]).len() > 1
+}
 
 /// Whether the edit from `old` to `new` replaces only the element expression
 /// of a `yield` or a comprehension, so the number of produced elements is
@@ -71,6 +208,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
     text: &str,
     names: &[String],
     element_only: bool,
+    container_type_only: bool,
 ) -> bool {
     let source = text.trim();
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<assertion>"), source) else {
@@ -83,6 +221,7 @@ pub(super) fn owner_call_only_in_coarse_projection(
         source,
         names,
         element_only,
+        container_type_only,
         precise: 0,
         coarse: 0,
     };
@@ -118,6 +257,7 @@ struct Walk<'a> {
     source: &'a str,
     names: &'a [String],
     element_only: bool,
+    container_type_only: bool,
     precise: usize,
     coarse: usize,
 }
@@ -187,6 +327,17 @@ impl Walk<'_> {
                     // `len(str(f(x)))` measures text; `len(list(gen(n)))` of an
                     // element-only edit counts elements the edit did not change.
                     (Some("len"), [argument]) => coarse || self.len_is_coarse(argument),
+                    // `list(f(x))` reads the elements, not whether `f` built a
+                    // list or a tuple (#17642). Only directly over the owner's
+                    // result: `list(f(3) + [9])` concatenates first, and that
+                    // concatenation does read the container type.
+                    (Some(wrapper), [Expr::Call(argument)])
+                        if self.container_type_only
+                            && TYPE_NORMALIZERS.contains(&wrapper)
+                            && self.is_owner_call(argument) =>
+                    {
+                        true
+                    }
                     _ => coarse,
                 };
                 self.visit(call.func.as_ref(), coarse);

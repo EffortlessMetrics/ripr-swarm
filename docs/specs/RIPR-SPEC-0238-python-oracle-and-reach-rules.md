@@ -2083,6 +2083,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     not follow that mentions the owner counts as a direct read: the demotion
     needs proof that every owner call is coarse, so an unknown shape never
     invents one.
+    `list(...)`, `tuple(...)`, `sorted(...)`, `set(...)` and `frozenset(...)`
+    directly over the owner's result are coarse when the edit changes only
+    the container type of a value: it adds or removes one `list(...)` or
+    `tuple(...)` around an expression, or turns a `[...]` display with a
+    top-level comma into a `(...)` display or back (#17642). The wrapper
+    discards that type, so `assert list(tail(2, xs)) == [2, 1]` passes on
+    `seq[-n:]` and `tuple(seq[-n:])` alike. Adding `set`, `frozenset` or
+    `sorted` in the edit is not type-only (they dedupe or reorder), and any
+    other edit keeps the wrappers transparent.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner
