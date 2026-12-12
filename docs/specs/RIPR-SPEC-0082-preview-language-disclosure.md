@@ -383,6 +383,8 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 ## Test Mapping
 
+- `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
+- `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_python_files_in_scope`
 - `crates/ripr/src/output/human/tests.rs::typescript_advisory_names_javascript_and_mixed_files`
