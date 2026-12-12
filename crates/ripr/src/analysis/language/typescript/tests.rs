@@ -23429,6 +23429,7 @@ mod function_replacement_tests;
 mod gap_reach_config_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod hook_require_tests;
 mod implementation_table_tests;
 mod import_equals_runner_tests;
 mod infection_tests;

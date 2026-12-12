@@ -388,6 +388,20 @@ owners may use a bounded direct class member relation only when the test calls
 import alias. Dependency injection, mocked modules, prototype aliases,
 namespace chains, and dynamic property access remain advisory or unsupported.
 
+A test file's `let`/`var` binding declared once with no initializer, and
+written only by plain `=` assignments of one literal `require('<path>')`
+(the Jest `beforeEach(() => { jest.resetModules(); P = require('../index'); })`
+pattern), is a namespace binding of that module like
+`const P = require('../index')`, so `P.check(...)` relates to the module's
+`check` (#17781). Any other write of the name (another module, a stub object,
+a computed path, `||=`, an update, a destructuring target, or a write through
+a type wrapper) leaves it unbound, and so does any second binding of the
+name anywhere in the file (a function or arrow parameter, an inner
+declaration, a catch parameter), because the write may land on that shadow
+and leave the top-level binding unset. Fixtures:
+`javascript_hook_require_binding_linked` and the control
+`javascript_hook_require_binding_restubbed`.
+
 A top-level function owner may also relate through a same-module entry: an
 exported name of the owner's module whose code reaches the owner within three
 call edges. An edge is a bare call to a top-level declaration name, and only
