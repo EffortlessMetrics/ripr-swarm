@@ -782,7 +782,11 @@ wrong credits.
      a type with an `impl .. Trait for <type>` in the workspace. A trait
      method also needs its trait in scope: the test's file imports it by
      name from a workspace path (`crate`, `self`, `super`, a workspace
-     package, or its `::`-rooted form), or declares it. A byte-slice
+     package, or its `::`-rooted form), declares it, or globs the owner
+     crate's root (`use krate::*;`) while that trait is declared plain `pub`
+     at the top level of the root file and nowhere else in the workspace
+     (#17762); a private or `pub(crate)` root trait is not delivered. A
+     byte-slice
      receiver never credits a name `&[u8]` itself resolves (slice methods,
      prelude and `std::io` trait methods). A named receiver never credits
      a by-value prelude trait method name (`count`, `map`, `into`,
@@ -3076,6 +3080,35 @@ function-item alias outside the macro whose statement discards the result
 (#16258). A call that a statement keeps in any other way, a block tail
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
+
+### Owner-body standard macros the owner's crate rebinds (#6900)
+
+The owner-side return-path gate trusts a fixed set of non-returning standard
+macros in the owner body (`vec!`, `format!`, `write!`, `assert!` and the
+rest of the trusted list) by spelling, because those macros cannot return a
+value from the enclosing function. A crate may rebind one of those names:
+`macro_rules! vec { ($($t:tt)*) => { return 6 } }` makes `let _ = vec![0u8];`
+a second exit that returns the pinned value on every call, so
+`assert_eq!(owner(2), 6)` passes on both versions of a changed tail.
+
+The pin is refused when the owner body invokes a trusted macro name that has
+a binding site where the owner is compiled. The sites are the ones the
+assertion-side scan already reports for those names: a `macro_rules!` or
+`macro` definition, an import, a non-crate glob, a `#[macro_use]` that does
+not resolve to an indexed module, `#![no_implicit_prelude]`, an opaque macro
+argument and an unparsed file. Unlike the assertion side, a drop-in import
+is never verified here, so it always counts. A site counts for the owner when:
+
+- it is scoped to an inline module, function or block of the owner's file
+  whose lines overlap the owner's; or
+- it is unscoped and its file shares a crate root with the owner's file, or
+  either file has no established module context (fails closed).
+
+A rebinding confined to another function, or one in another crate of the
+workspace, leaves the gate as before: another crate's export reaches the
+owner only through an import or `#[macro_use]` in the owner's own crate,
+which is itself a site. The workspace scan is memoized per index and skips
+files whose stored binding candidates rule out every trusted name.
 
 ## Required Evidence
 

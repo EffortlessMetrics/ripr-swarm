@@ -1925,6 +1925,59 @@ fn default_base_failure_names_the_branches_that_would_work() -> std::io::Result<
     Ok(())
 }
 
+/// A clone whose remote is not called `origin` gets no default base, and the
+/// failure offers the remote's default branch as the example `--base` rather
+/// than whichever branch sorts first (`upstream/base` before `upstream/main`).
+#[test]
+fn default_base_failure_example_prefers_the_remote_default_branch() -> std::io::Result<()> {
+    let origin = unique_fixture_root("remote-default-origin")?;
+    init_git_repo(&origin, "main")?;
+    run_git_checked(&origin, &["branch", "base"])?;
+    run_git_checked(&origin, &["branch", "a-release"])?;
+    let origin_url = format!("file://{}", origin.display());
+    let dir = unique_fixture_path("remote-default-clone");
+    let dir_arg = dir.to_string_lossy().to_string();
+    run_git_checked(
+        dir.parent().unwrap_or(Path::new(".")),
+        &["clone", "-q", "-o", "upstream", &origin_url, &dir_arg],
+    )?;
+    run_git_checked(&dir, &["checkout", "-q", "-b", "feat"])?;
+    run_git_checked(&dir, &["branch", "-q", "-D", "main"])?;
+    run_git_checked(
+        &dir,
+        &["rev-parse", "--verify", "refs/remotes/upstream/HEAD"],
+    )?;
+
+    let err = resolve_default_base(&dir, None).expect_err("no origin and no local main");
+    assert!(
+        err.contains("Other branches here: `upstream/main`, ")
+            && err.contains("for example `--base upstream/main`")
+            && err.contains("`upstream/base`"),
+        "the remote's default branch leads the list and the example, got: {err}"
+    );
+
+    // Without the remote's HEAD pointer, a `main`/`master` still leads.
+    run_git_checked(&dir, &["remote", "set-head", "upstream", "-d"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`"),
+        "a main branch is the example ahead of earlier-sorting names, got: {err}"
+    );
+
+    // A local branch that only ends in `/main` is not a default branch: Git
+    // lists local refs first, so a suffix match would make it the example.
+    run_git_checked(&dir, &["branch", "-q", "feature/main", "upstream/main"])?;
+    let err = resolve_default_base(&dir, None).expect_err("no default candidate");
+    assert!(
+        err.contains("for example `--base upstream/main`") && err.contains("`feature/main`"),
+        "`feature/main` is listed but never leads, got: {err}"
+    );
+
+    ignore_remove_dir_all(&dir);
+    ignore_remove_dir_all(&origin);
+    Ok(())
+}
+
 /// #16955: a typo'd `--base` in a shallow single-branch clone is a spelling
 /// problem first. A close ref name leads as a did-you-mean before the
 /// conditional widening; a name with no close match says "no ref named" before the conditional
