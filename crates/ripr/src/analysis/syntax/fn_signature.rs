@@ -9,6 +9,7 @@
 use super::parse_clean_source_file;
 use super::ra::module_attributes_require_test;
 use crate::analysis::facts::cfg_predicates::{attribute_test_build_availability, rust_ident_name};
+use crate::analysis::facts::rust_source_text;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextSize,
     ast::{self, HasArgList, HasAttrs, HasGenericParams, HasName},
@@ -742,13 +743,23 @@ pub(crate) fn owner_signature_at_line(source: &str, line: usize) -> Option<Owner
 /// (the context-packet/explain drill-in projection, #7796). `None` when the
 /// source is missing or unparsed, no function covers the line, or the shape
 /// is not honestly nameable. No assertion value is synthesized here.
+///
+/// The file is read through the index's [`rust_source_text`] boundary, so a
+/// leading BOM does not fail the clean parse and a CRLF checkout does not
+/// carry `\r` into a multi-line parameter or return type (#14230).
 pub(crate) fn owner_call_shape_at_line(
     root: &std::path::Path,
     file: &std::path::Path,
     line: usize,
 ) -> Option<String> {
-    let source = std::fs::read_to_string(root.join(file)).ok()?;
-    owner_signature_at_line(&source, line)?.call_shape()
+    let bytes = std::fs::read(root.join(file)).ok()?;
+    let source = rust_source_text(&bytes);
+    // rustc rejects a file that is not UTF-8; a lossy decode is not a shape
+    // the user wrote, so it stays unnamed as before.
+    if source.not_utf8 {
+        return None;
+    }
+    owner_signature_at_line(&source.text, line)?.call_shape()
 }
 
 /// Whether the innermost struct-literal field at `byte_offset` belongs to the
