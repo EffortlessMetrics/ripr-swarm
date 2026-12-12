@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- An inert built-in attribute anywhere in a Rust workspace (`#[allow(..)]`, `#[inline]`, `#[doc(..)]`, `#[must_use]` and similar, or a prelude `#[derive(Debug, Clone, ..)]` in the shadowing check) no longer withdraws `exposed` credit for a pushed collection argument or the bounded slice-table reading. Unknown attribute paths, `cfg_attr` and rebound derive names still withhold it. (#18073)

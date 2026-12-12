@@ -205,3 +205,122 @@ fn field_projected_collection_compiling_behavioral_mutants() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// #18073: an attribute that expands to nothing, in the changed file or an
+/// unchanged sibling, keeps the credit. An unknown attribute path or a
+/// prelude derive the file rebinds still withholds it.
+#[test]
+fn inert_attributes_elsewhere_keep_projected_collection_credit() -> Result<(), String> {
+    const VARIANTS: &[(&str, &str, Option<&str>, bool)] = &[
+        ("none", "", None, true),
+        (
+            "same_file_allow",
+            concat!("\n#[allow(dead", "_code)]\nfn zz() -> u32 { 7 }\n"),
+            None,
+            true,
+        ),
+        (
+            "sibling_allow",
+            "\nmod zz_extra;\n",
+            Some(concat!(
+                "#![allow(clippy::all)]\n#[allow(dead",
+                "_code)]\n#[inline]\npub fn zz() -> u32 { 7 }\n"
+            )),
+            true,
+        ),
+        (
+            "prelude_derive",
+            "\n#[derive(Debug, Clone)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "hashmap_import",
+            "\nuse std::collections::HashMap;\n#[derive(Clone)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "std_hash_import",
+            "\nuse std::hash::Hash;\n#[derive(Hash)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "ordering_import",
+            "\nuse std::cmp::Ordering;\n#[derive(Ord)]\nstruct Zz;\n",
+            None,
+            true,
+        ),
+        (
+            "proc_macro_attr",
+            "\n#[some_proc_macro::attr]\nfn zz() -> u32 { 7 }\n",
+            None,
+            false,
+        ),
+        (
+            "rebound_derive",
+            "\nuse my_derive::Debug;\n#[derive(Debug)]\nstruct Zz;\n",
+            None,
+            false,
+        ),
+        (
+            "cfg_attr",
+            "\n#[cfg_attr(test, my_attr)]\nfn zz() -> u32 { 7 }\n",
+            None,
+            false,
+        ),
+    ];
+    for case in ["named", "qualified_vec", "tuple"] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../fixtures/collection_argument_{case}"));
+        let original = std::fs::read_to_string(fixture.join("input/src/lib.rs"))
+            .map_err(|error| error.to_string())?;
+        for &(variant, suffix, sibling, credited) in VARIANTS {
+            let scratch = Scratch::create()?;
+            std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+            std::fs::copy(
+                fixture.join("input/Cargo.toml"),
+                scratch.0.join("Cargo.toml"),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(scratch.0.join("src/lib.rs"), format!("{original}{suffix}"))
+                .map_err(|error| error.to_string())?;
+            if let Some(sibling) = sibling {
+                std::fs::write(scratch.0.join("src/zz_extra.rs"), sibling)
+                    .map_err(|error| error.to_string())?;
+            }
+            let report = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(fixture.join("diff.patch")),
+                mode: Mode::Fast,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let effects: Vec<_> = report
+                .findings
+                .iter()
+                .filter(|finding| {
+                    matches!(
+                        finding.probe.family,
+                        ProbeFamily::CallDeletion | ProbeFamily::SideEffect
+                    )
+                })
+                .collect();
+            assert_eq!(effects.len(), 2, "{case}/{variant}: intended probes");
+            for finding in effects {
+                assert_eq!(
+                    finding.class,
+                    if credited {
+                        ExposureClass::Exposed
+                    } else {
+                        ExposureClass::WeaklyExposed
+                    },
+                    "{case}/{variant}: {finding:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

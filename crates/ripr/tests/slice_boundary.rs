@@ -536,3 +536,86 @@ fn equality_keeps_the_matching_table_witness() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #18073: an attribute that expands to nothing, in the changed file or an
+/// unchanged sibling, keeps the bounded slice-table reading. An unknown
+/// attribute path still leaves reference completeness unknown.
+#[test]
+fn inert_attributes_elsewhere_keep_slice_table_reading() -> Result<(), String> {
+    const VARIANTS: &[(&str, &str, Option<&str>, bool)] = &[
+        ("none", "", None, true),
+        (
+            "same_file_allow",
+            concat!("\n#[allow(dead", "_code)]\nfn zz() -> u32 { 7 }\n"),
+            None,
+            true,
+        ),
+        (
+            "sibling_allow",
+            "\nmod zz_extra;\n",
+            Some(concat!(
+                "#![allow(clippy::all)]\n#[allow(dead",
+                "_code)]\n#[inline]\npub fn zz() -> u32 { 7 }\n"
+            )),
+            true,
+        ),
+        (
+            "proc_macro_attr",
+            "\n#[some_proc_macro::attr]\nfn zz() -> u32 { 7 }\n",
+            None,
+            false,
+        ),
+    ];
+    for case in [
+        "rust_slice_table_boundary",
+        "rust_slice_table_zero_elements",
+    ] {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(case);
+        let original = std::fs::read_to_string(fixture.join("input/src/lib.rs"))
+            .map_err(|error| error.to_string())?;
+        for &(variant, suffix, sibling, bounded) in VARIANTS {
+            static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "ripr-slice-inert-{}-{}",
+                std::process::id(),
+                SEQUENCE.fetch_add(1, Ordering::Relaxed)
+            ));
+            let scratch = Subject(root.clone());
+            std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
+            std::fs::copy(fixture.join("input/Cargo.toml"), root.join("Cargo.toml"))
+                .map_err(|e| e.to_string())?;
+            std::fs::write(root.join("src/lib.rs"), format!("{original}{suffix}"))
+                .map_err(|e| e.to_string())?;
+            if let Some(sibling) = sibling {
+                std::fs::write(root.join("src/zz_extra.rs"), sibling).map_err(|e| e.to_string())?;
+            }
+            let output = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(fixture.join("diff.patch")),
+                mode: Mode::Fast,
+                format: OutputFormat::Json,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let findings: Vec<_> = output
+                .findings
+                .iter()
+                .filter(|f| f.probe.expression == "samples.len() == 0")
+                .collect();
+            assert_eq!(findings.len(), 1, "{case}/{variant}");
+            assert_eq!(
+                findings[0].class,
+                if bounded {
+                    ExposureClass::WeaklyExposed
+                } else {
+                    ExposureClass::InfectionUnknown
+                },
+                "{case}/{variant}: {:?}",
+                findings[0]
+            );
+        }
+    }
+    Ok(())
+}

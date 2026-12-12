@@ -7,6 +7,7 @@ use super::{
 use crate::analysis::classify::{
     includes_external_docs_with, invokes_opaque_macro, names_identifier_outside_fn_definition,
 };
+use crate::analysis::facts::inert_attribute::attribute_is_inert_builtin;
 use ra_ap_syntax::{
     AstNode, SyntaxKind,
     ast::{self, HasArgList, HasGenericArgs, HasName},
@@ -14,7 +15,7 @@ use ra_ap_syntax::{
 
 /// Conservative reference completeness, not dispatch resolution. Visible
 /// function pointers, aliases and recursion are counted; unresolved imports,
-/// attributes and opaque macros leave completeness unknown. Plain data types
+/// expanding attributes and opaque macros leave completeness unknown. Plain data types
 /// are admitted unless they shadow primitive names; implementations and type
 /// aliases remain outside the shared consumers' intrinsic-operation boundary.
 pub(crate) fn owner_reference_count(source: &str, owner: &str) -> Option<usize> {
@@ -79,6 +80,11 @@ pub(crate) fn owner_reference_count(source: &str, owner: &str) -> Option<usize> 
                     != "usesuper::*;";
             }
             if let Some(attribute) = ast::Attr::cast(node.clone()) {
+                // Lint levels, `inline`, `doc` and the other built-ins that
+                // expand to nothing neither add nor hide a reference (#18073).
+                if attribute_is_inert_builtin(&attribute) {
+                    return false;
+                }
                 return attribute.meta().is_none_or(|meta| {
                     !matches!(meta.simple_name().as_deref(), Some("test"))
                         && attribute
