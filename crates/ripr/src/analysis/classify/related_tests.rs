@@ -49,6 +49,7 @@ mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
+mod root_type_rival;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
@@ -5385,7 +5386,7 @@ fn ident_continues(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric() || unicode_ident::is_xid_continue(ch)
 }
 
-fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
+pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
     let before_ok = start == 0
         || text
             .get(..start)
@@ -7316,7 +7317,17 @@ fn inherent_receiver_call_resolves_with(
                 if free_function_declared(index, &test.file, head) {
                     return false;
                 }
+                // #18930: the test file's own root type of that name is the
+                // bare head when the owner's `impl` lives elsewhere.
                 head == impl_type
+                    && (owner_local
+                        || !index
+                            .source_syntax
+                            .get(index, &test.file)
+                            .and_then(|snapshot| snapshot.tree())
+                            .is_some_and(|tree| {
+                                root_type_rival::root_declares_rival_type(&tree, impl_type)
+                            }))
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
