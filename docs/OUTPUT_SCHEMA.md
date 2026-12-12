@@ -4255,7 +4255,9 @@ module file that would declare it is present beside it (`lib.rs`, `main.rs`,
 `mod.rs`, or `<dir>.rs` for files under `<dir>/`) and neither declares it with
 `mod <name>` nor names the file in a string such as `#[path = "..."]` or
 `include!`, and no other Rust file in its directory or the directory above
-names the file in a string (#17747): it is not part of the crate. Crate roots, `build.rs`,
+names the file in a string (#17747): it is not part of the crate. Only the
+list and its note change: an omitted file still counts as local source when
+ripr decides whether an empty range may be rescoped to the last commit. Crate roots, `build.rs`,
 files under `tests/`, `examples/`, `benches/` or `bin/`, and files with no
 such module file beside them stay listed.
 
