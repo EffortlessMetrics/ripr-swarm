@@ -618,7 +618,12 @@ not create a headline user test gap.
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::internal_policy_metadata_is_no_action`
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::rendered_policy_label_without_observer_is_actionable`
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::behavior_selector_without_discriminator_is_actionable`
+- `crates/ripr/src/output/json/finding_alignment/tests.rs::behavior_selector_with_discriminator_is_already_observed`
+
+The original coverage plan called for the following checks.
 
 - benchmark cases for internal policy metadata and allowlist constants;
 - benchmark cases for visible report/config/schema labels without observers;

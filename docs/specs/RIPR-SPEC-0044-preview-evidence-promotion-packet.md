@@ -428,6 +428,11 @@ Preview boundary protection:
 
 ## Test Mapping
 
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_default_typescript_is_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_default_python_is_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_partial_evidence_remains_blocked`
+- `crates/ripr/src/output/policy_preview_promotion/tests.rs::preview_promotion_complete_evidence_stays_advisory_until_later_policy`
+
 Implementation includes:
 
 - Output builder tests for default blocked TypeScript and Python packets.
