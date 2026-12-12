@@ -6163,3 +6163,6 @@ fn a_manual_run_summary_says_there_is_no_pull_request() -> Result<(), Box<dyn Er
 
 #[cfg(all(unix, feature = "lang-python"))]
 mod python_summary;
+
+#[cfg(all(unix, feature = "lang-typescript"))]
+mod typescript_summary;
