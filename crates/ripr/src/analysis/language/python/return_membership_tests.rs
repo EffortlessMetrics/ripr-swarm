@@ -71,6 +71,11 @@ fn unrelated_or_mutation_blind_membership_keeps_the_repair() -> Result<(), Strin
         "self.assertIn(pkg.keys.typedkey(1), cache)",
         "self.assertNotIn(pkg.keys.typedkey(), cache)",
         "self.assertNotIn(pkg.keys.typedkey(1.0), {1, 2})",
+        "self.assertNotIn(pkg.keys.typedkey(2.0), cache)",
+        "self.assertNotIn(pkg.keys.typedkey(2), cache)",
+        "self.assertNotIn(pkg.keys.typedkey(1.0), {(2, float)})",
+        "self.assertNotIn(pkg.keys.typedkey(1.0), cache, cache.clear())",
+        "self.assertNotIn(pkg.keys.typedkey(1.0), cache, msg=cache.clear())",
     ] {
         let finding = classify_key(AFTER, &unittest(check))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{check}");
@@ -152,6 +157,37 @@ fn an_opaque_project_cache_needs_the_contrasting_key_checks() -> Result<(), Stri
     );
     assert!(finding.missing.iter().any(|s| s.contains("Run the test")));
     assert!(finding.missing.iter().all(|s| !s.contains("assertIn(")));
+
+    // #17435: the real cachetools test populates its initially empty cache
+    // through a wrapper before checking the int and float keys in sequence.
+    let populated = contrasted.replace(
+        "        self.assertIn(",
+        "        wrapper = cached(cache, key=pkg.keys.typedkey)(self.func)\n        wrapper(1)\n        self.assertEqual(len(cache), 1)\n        self.assertIn(",
+    );
+    let finding = classify_key(AFTER, &populated)?;
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|s| s.starts_with("uncredited_key_membership: "))
+    );
+    for test in [
+        populated.replace(", cache)", ", self.cache(3))"),
+        populated.replace("1.0), cache)", "1.0), cache, msg=cache.clear())"),
+        populated.replace(
+            "        self.assertNotIn(",
+            "        cache.clear()\n        self.assertNotIn(",
+        ),
+    ] {
+        let finding = classify_key(AFTER, &test)?;
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|s| !s.starts_with("uncredited_key_membership: ")),
+            "{test}"
+        );
+    }
     Ok(())
 }
 

@@ -30,6 +30,7 @@ pub(super) fn key_membership_test(
     if !same_expression(&old_prefix, &new_prefix) || old_args != new_args || old_tail == new_tail {
         return None;
     }
+    let starts_with_args = matches!(&new_prefix, Expr::Name(name) if name.id.as_str() == new_args);
     candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -48,14 +49,16 @@ pub(super) fn key_membership_test(
                     let Expr::Call(call) = member else {
                         return None;
                     };
+                    let first = call.args.first()?;
                     if !callees.contains(&dotted_name(&call.func)?)
-                        || !matches!(call.args.first(), Some(Expr::Constant(_)))
+                        || !matches!(first, Expr::Constant(_))
                         || !independent_collection(
                             collection,
                             member,
                             contained,
+                            starts_with_args.then_some(first),
                             &callees,
-                            &statements[..index],
+                            &statements[..=index],
                             test,
                         )
                     {
@@ -166,11 +169,19 @@ fn independent_collection(
     collection: &Expr,
     member: &Expr,
     contained: bool,
+    first_key_item: Option<&Expr>,
     callees: &[String],
-    before: &[Stmt],
+    through_check: &[Stmt],
     test: &PythonTest,
 ) -> bool {
+    let text = |range: TextRange| {
+        test.body_text
+            .get(usize::from(range.start())..usize::from(range.end()))
+    };
     let value = if let Expr::Name(local) = collection {
+        let Some((check, before)) = through_check.split_last() else {
+            return false;
+        };
         let Some((index, initializer)) = before.iter().enumerate().rev().find_map(
             |(index, statement)| {
                 let Stmt::Assign(assign) = statement else {
@@ -188,10 +199,6 @@ fn independent_collection(
         // empty container makes `not in` pass for both revisions. Any later
         // mention of the name, even in a string, withdraws the read. Another
         // membership check on the container only reads it.
-        let text = |range: TextRange| {
-            test.body_text
-                .get(usize::from(range.start())..usize::from(range.end()))
-        };
         let reaches = |statement: &Stmt| {
             let Some(whole) = text(statement.range()) else {
                 return true;
@@ -211,12 +218,48 @@ fn independent_collection(
                 .into_iter()
                 .any(|rest| text(rest).is_none_or(|rest| mentions_word(rest, local.id.as_str())))
         };
+        // unittest evaluates the message before checking membership, so
+        // even this assertion may have cleared the container.
+        if reaches(check) {
+            return false;
+        }
+        if let Expr::Call(factory) = initializer
+            && let Expr::Attribute(attr) = factory.func.as_ref()
+            && matches!(attr.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")
+        {
+            // cachetools populates the cache through a wrapper. Our evidence
+            // comes from the adjacent checks on one local, independently of
+            // how that local was populated before the pair.
+            return before
+                .last()
+                .filter(|previous| !reaches(previous))
+                .and_then(|previous| membership_operands(previous, test))
+                .is_some_and(|(other_member, other_collection, prev_contained)| {
+                    contained != prev_contained
+                        && same_expression(collection, other_collection)
+                        && contrasting_number_keys(member, other_member)
+                });
+        }
         if before[index + 1..].iter().any(reaches) {
             return false;
         }
         initializer
     } else {
         collection
+    };
+    // For `args + tags`, the first argument remains in both versions. A
+    // different numeric value at that position rules out either key.
+    let possible_prefix = |head: Option<&Expr>| {
+        let Some((first, other)) = first_key_item.zip(head) else {
+            return true;
+        };
+        let numbers = [first, other].into_iter().all(|item| {
+            matches!(item, Expr::Constant(c) if matches!(c.value, ast::Constant::Int(_) | ast::Constant::Float(_)))
+        });
+        !numbers
+            || text(first.range())
+                .zip(text(other.range()))
+                .is_none_or(|(a, b)| super::boundary::literals_equal(a, b) != Some(false))
     };
     // Scalar-only literals cannot contain a returned tuple. A literal
     // container must have an independently spelled possible key, and a copy
@@ -225,6 +268,7 @@ fn independent_collection(
         entries: impl Iterator<Item = &'a Expr>,
         member: &Expr,
         callees: &[String],
+        possible_prefix: impl Fn(Option<&Expr>) -> bool,
     ) -> bool {
         let mut possible = false;
         for entry in entries {
@@ -232,7 +276,7 @@ fn independent_collection(
                 return false;
             }
             match entry {
-                Expr::Tuple(_) => possible = true,
+                Expr::Tuple(key) => possible |= possible_prefix(key.elts.first()),
                 Expr::Call(key)
                     if dotted_name(&key.func).is_some_and(|name| callees.contains(&name)) =>
                 {
@@ -250,7 +294,7 @@ fn independent_collection(
                     {
                         return false;
                     }
-                    possible = true;
+                    possible |= possible_prefix(key.args.first());
                 }
                 _ => {}
             }
@@ -258,23 +302,13 @@ fn independent_collection(
         possible
     }
     match value {
-        Expr::Set(set) => has_independent_key(set.elts.iter(), member, callees),
-        Expr::List(list) => has_independent_key(list.elts.iter(), member, callees),
-        Expr::Tuple(tuple) => has_independent_key(tuple.elts.iter(), member, callees),
-        Expr::Dict(dict) => has_independent_key(dict.keys.iter().flatten(), member, callees),
-        // In the cachetools test the project's opaque cache is populated by a
-        // wrapper. The adjacent checks require it to contain the int key and
-        // to exclude the numerically equal float key. A constructor alone
-        // says nothing about what was stored.
-        Expr::Call(factory) if matches!(factory.func.as_ref(), Expr::Attribute(attr) if matches!(attr.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")) => {
-            before
-                .last()
-                .and_then(|previous| membership_operands(previous, test))
-                .is_some_and(|(other_member, other_collection, prev_contained)| {
-                    contained != prev_contained
-                        && same_expression(collection, other_collection)
-                        && contrasting_number_keys(member, other_member)
-                })
+        Expr::Set(set) => has_independent_key(set.elts.iter(), member, callees, possible_prefix),
+        Expr::List(list) => has_independent_key(list.elts.iter(), member, callees, possible_prefix),
+        Expr::Tuple(tuple) => {
+            has_independent_key(tuple.elts.iter(), member, callees, possible_prefix)
+        }
+        Expr::Dict(dict) => {
+            has_independent_key(dict.keys.iter().flatten(), member, callees, possible_prefix)
         }
         _ => false,
     }

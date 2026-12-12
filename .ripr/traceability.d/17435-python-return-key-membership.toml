@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/return_membership_tests.rs::membership_of_changed_key_recommends_the_existing_test",
   "crates/ripr/src/analysis/language/python/return_membership_tests.rs::unrelated_or_mutation_blind_membership_keeps_the_repair",
   "crates/ripr/src/analysis/language/python/return_membership_tests.rs::an_opaque_project_cache_needs_the_contrasting_key_checks",
+  "crates/ripr/src/analysis/language/python/return_membership_tests.rs::a_reach_into_the_container_after_its_initializer_keeps_the_repair",
   "crates/ripr/src/analysis/language/python/unittest_membership_receiver/tests.rs::a_unittest_consumer_can_supply_assertions_to_a_local_mixin",
   "crates/ripr/src/analysis/language/python/unittest_membership_receiver/tests.rs::a_pytest_helper_and_rebound_receivers_do_not_resolve_to_unittest",
   "crates/ripr/src/output/human/triage/tests.rs::withheld_key_membership_route_names_only_the_test_to_run",

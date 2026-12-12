@@ -2918,19 +2918,13 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         family.clone()
     };
-    let recommended = if let Some(test) = &membership_test {
-        Some(format!(
-            "Python preview: run the existing membership test `{test}` against the change before considering another assertion."
-        ))
-    } else {
-        python_recommended_next_step(
-            &class,
-            owner,
-            &repair_family,
-            has_oracle_eligible_relation,
-            &missing_discriminators,
-        )
-    };
+    let recommended = python_recommended_next_step(
+        &class,
+        owner,
+        &repair_family,
+        has_oracle_eligible_relation,
+        &missing_discriminators,
+    );
     // The value presentation (#13587) applies only to the plain no-card case.
     // A repair card requires a missing discriminator and keys its wording on
     // the family, so a finding with one keeps the analysis family: a message
@@ -3000,9 +2994,14 @@ fn classify_change_for_owner_inner<'a>(
             "uncredited_boundary_assertion: {assertion} ({test_name})"
         ));
     }
-    if let Some(test) = &membership_test {
+    let recommended = if let Some(test) = &membership_test {
         evidence.push(format!("uncredited_key_membership: {test}"));
-    }
+        Some(format!(
+            "Python preview: run the existing membership test `{test}` against the change before considering another assertion."
+        ))
+    } else {
+        recommended
+    };
     for discriminator in &missing_discriminators {
         evidence.push(format!("missing_discriminator: {}", discriminator.value));
     }
