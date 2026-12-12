@@ -287,8 +287,8 @@ is rejected, as is a duplicate `(path, function)` and any unknown field. A
 `finding_id` hashes the parsed expression, so editing a suppressed function
 changes it; the function selector ignores `finding_id` and keeps matching. It
 is exact and fails closed: another file, another function in the same file, a
-missing owner, or an owner the producer disambiguated with a `#L<line>` suffix
-(duplicate owners) never matches. Expired entries still do not apply.
+missing owner, or an owner the producer disambiguated with a `#<n>` suffix
+(duplicate owners; `#L<line>` before #18075) never matches. Expired entries still do not apply.
 
 **Stale id warning and suppression health (#14129).** An unmatched
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match
@@ -736,8 +736,10 @@ keeps exit 0 when the other checks pass, and recommends
 never produces the advisory, and a failed prerequisite still outranks it.
 
 When the repository is mid-merge, mid-rebase, mid-am, mid-cherry-pick or
-mid-revert (Git's
-operation marker exists), doctor records an advisory `git_operation` check
+mid-revert (Git's operation marker exists, or, under the reftable ref backend,
+the root ref `CHERRY_PICK_HEAD` or `REVERT_HEAD` itself exists; a branch of
+that name does not count), doctor records an
+advisory `git_operation` check
 naming the operation and its finish and abort commands, and keeps exit 0 when
 the other checks pass. While conflict markers remain, `ripr check` quarantines
 their regions, including regions a zero-context diff splits across hunks,

@@ -19,6 +19,7 @@ mod fold_changelog;
 pub(crate) mod freeze_readiness;
 pub(crate) mod inline_test_modules;
 mod install_receipt;
+pub(crate) mod lib_test_areas;
 mod library_selector;
 mod lint_ledger;
 mod local_context;
@@ -39,6 +40,7 @@ pub(crate) use release_targets::{CandidateAuthoritySnapshot, capture_candidate_a
 mod static_language;
 mod test_inventory;
 mod text_encoding;
+pub(crate) mod unreached_sources;
 mod workflows;
 mod workspace_lint_inheritance;
 mod workspace_lints;
