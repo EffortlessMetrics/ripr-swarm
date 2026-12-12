@@ -891,6 +891,10 @@ literal the owner does not return are refused by name.
 | `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
 
+The preview State line names the selected finding's static verdict, followed by
+`(preview language, advisory only)`. When the class would imply that a test
+reaches this change but the reach evidence cannot confirm it, the line says so.
+
 The `preview_limited` safe next action distinguishes repair-packet
 completeness, with the shared repair-packet validator as the only authority:
 

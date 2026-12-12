@@ -236,3 +236,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_dunder_truthiness_replaced_test (19)
+
+Reason:
+RIPR-SPEC-0238: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_dunder_truthiness_replaced_test (20)
+
+Reason:
+RIPR-SPEC-0238: hosted formatting-only re-bless (renderer prose drift; PR #18418 merge 634b9c34baee15240a139d092bfe5d2d0cb2cc12; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/48418678811); note: RIPR-SPEC-0122: print the selected preview verdict on the first State line
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

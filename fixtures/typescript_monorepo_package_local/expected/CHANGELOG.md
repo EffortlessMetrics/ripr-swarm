@@ -824,3 +824,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_monorepo_package_local (49)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless typescript_monorepo_package_local --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -394,6 +394,37 @@ fn the_related_test_total_never_reads_below_the_retained_rows() {
 }
 
 #[test]
+fn missing_test_headline_names_the_match_count_and_only_discloses_real_truncation()
+-> Result<(), String> {
+    let mut finding = edited(|finding| {
+        finding.related_tests = ["first", "second"]
+            .map(|name| {
+                let mut test = related(name, OracleStrength::None);
+                test.role = RelatedTestRole::ExaminedOnly;
+                test
+            })
+            .to_vec();
+    });
+    if finding.headline_related_test().is_some() {
+        return Err("examined-only tests supplied a headline".into());
+    }
+    for (total, count) in [
+        (None, "2 matched"),
+        (Some(5), "5 matched (2 included in this finding)"),
+    ] {
+        finding.related_tests_matched_total = total;
+        let actual = finding.missing_related_test_headline();
+        let expected = format!(
+            "Related tests: {count}. ripr could not identify a test that would notice this change."
+        );
+        if actual != expected {
+            return Err(format!("expected {expected:?}, got {actual:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn an_unknown_class_without_a_stop_reason_reports_its_fallback() {
     let weak = boundary_weak_finding();
     assert!(weak.unknown_has_stop_reason());

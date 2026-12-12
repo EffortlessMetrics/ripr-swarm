@@ -67,3 +67,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_boundary_folded_const_transformed_local (7)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless typescript_boundary_folded_const_transformed_local --reason "..."`
+
+Updated:
+- `expected/human.txt`

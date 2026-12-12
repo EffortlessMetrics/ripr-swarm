@@ -179,3 +179,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — fixture_receiver_extension_iter (16)
+
+Reason:
+RIPR-SPEC-0240: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless fixture_receiver_extension_iter --reason "..."`
+
+Updated:
+- `expected/human.txt`

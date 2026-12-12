@@ -11,7 +11,7 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 Start here:
-  State: preview language, advisory only
+  State: partly noticed by tests (preview language, advisory only)
   Safe next action: preview-language evidence is advisory; apply the next step below to the suggested test and run its verify command before relying on it
   File: src/shop.py:2
   Language: python
@@ -24,7 +24,7 @@ Start here:
   Missing check (1 of 2): A strong Python oracle reaches `fee`, but its assertion does not observe
     the changed owner's output; static evidence cannot confirm the changed behavior is
     discriminated. Add an assertion on the changed owner's output
-  No discriminating test identified: the retained rows do not identify an observer (7 matched before the display limit).
+  Related tests: 7 matched. ripr could not identify a test that would notice this change.
   Suggested test file: tests/test_aliased_mock.py
   Suggested test: test_local_aliased_mock
   Test node: tests/test_aliased_mock.py::test_local_aliased_mock

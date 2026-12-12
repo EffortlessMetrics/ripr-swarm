@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_exports_header_default_filled (2)
+
+Reason:
+RIPR-SPEC-0122: print the selected preview verdict on the first State line (#17440, PR #18418 main merge)
+
+Command:
+`cargo xtask goldens bless javascript_module_exports_header_default_filled --reason "..."`
+
+Updated:
+- `expected/human.txt`

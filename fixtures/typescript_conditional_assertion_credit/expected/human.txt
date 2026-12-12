@@ -12,7 +12,7 @@ Analysis outcome: limitations below (analysis incomplete)
   Limitation: a test or credited assertion sits under a condition static analysis cannot evaluate during language analysis; file: tests/lib.test.ts; affected items: 1; `ok` at tests/lib.test.ts:5; recovery: check these changes another way — Static analysis cannot evaluate the branch condition; runtime coverage establishes whether the check executes.
 
 Start here:
-  State: preview language, advisory only
+  State: tests appear to notice the change (preview language, advisory only)
   Safe next action: preview-language evidence is advisory; a related test appears to observe this change, so there is no repair to make; verify independently before relying on it
   File: src/lib.ts:3
   Language: typescript

@@ -2242,6 +2242,49 @@ fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), Str
     Ok(())
 }
 
+#[test]
+fn preview_state_names_the_selected_verdict_and_qualifies_its_reach() -> Result<(), String> {
+    let mut finding = sample_finding();
+    finding.language = Some(LanguageId::TypeScript);
+    finding.language_status = Some(LanguageStatus::Preview);
+    for (class, reach, words) in [
+        (
+            ExposureClass::Exposed,
+            StageState::Yes,
+            "tests appear to notice the change",
+        ),
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            "partly noticed by tests",
+        ),
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Weak,
+            "ripr could not confirm a test reaches this change",
+        ),
+        (
+            ExposureClass::ReachableUnrevealed,
+            StageState::Yes,
+            "linked to a test, with no apparent check",
+        ),
+        (
+            ExposureClass::NoStaticPath,
+            StageState::No,
+            "no test path was found",
+        ),
+    ] {
+        finding.class = class;
+        finding.ripr.reach = stage(reach, Confidence::Medium, "fixture");
+        let rendered = render(&bounded_output_with_findings(vec![finding.clone()]));
+        let expected = format!("  State: {words} (preview language, advisory only)");
+        if !rendered.lines().any(|line| line == expected) {
+            return Err(format!("missing {expected} in {rendered}"));
+        }
+    }
+    Ok(())
+}
+
 /// rc rehearsal (py-pricing): Start here picked the card-less constant
 /// finding at line 5 over the carded literal finding at line 11, so check
 /// said "no ripr command routes this" while pilot had a card. A Python
@@ -2295,7 +2338,8 @@ fn start_here_prefers_a_python_finding_with_a_repair_card() {
         };
         let rendered = render(&output);
         assert!(
-            rendered.contains("State: preview language, advisory only"),
+            rendered
+                .contains("  State: partly noticed by tests (preview language, advisory only)\n"),
             "{rendered}"
         );
         assert!(
@@ -3317,7 +3361,9 @@ fn hidden_line_names_preview_identity_when_all_omitted_findings_are_preview() {
 
     let rendered = render(&bounded_output_with_findings(findings));
 
-    assert!(rendered.contains("State: preview language, advisory only"));
+    assert!(
+        rendered.contains("  State: partly noticed by tests (preview language, advisory only)\n")
+    );
     assert!(
         rendered.contains(
             "  2 lower-priority finding(s) omitted from default human output (Python preview: 2).\n"
@@ -4144,7 +4190,9 @@ fn bounded_human_output_keeps_preview_language_in_preview_limited_state() {
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("State: preview language, advisory only"));
+    assert!(
+        rendered.contains("  State: partly noticed by tests (preview language, advisory only)\n")
+    );
     assert!(rendered.contains("preview-language evidence is advisory"));
     assert!(!rendered.contains("State: a test gap to inspect or repair"));
 }
@@ -4703,7 +4751,7 @@ fn preview_limited_safe_action_names_terminal_manual_step_for_closed_packet() ->
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("State: preview language, advisory only"));
+    assert!(rendered.contains("  State: ripr could not confirm a test reaches this change (preview language, advisory only)\n"));
     let expected = format!(
         "  Safe next action: this TypeScript preview finding's repair packet is not ready ({}); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`\n",
         super::sections::one_line(&why)
@@ -4898,7 +4946,9 @@ fn preview_limited_safe_action_says_no_repair_for_exposed_typescript() {
     let rendered = render(&output);
 
     assert!(
-        rendered.contains("State: preview language, advisory only"),
+        rendered.contains(
+            "  State: tests appear to notice the change (preview language, advisory only)\n"
+        ),
         "{rendered}"
     );
     assert!(rendered.contains(
@@ -4933,7 +4983,7 @@ fn preview_limited_safe_action_names_complete_but_advisory_packet() {
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("State: preview language, advisory only"));
+    assert!(rendered.contains("  State: ripr could not confirm a test reaches this change (preview language, advisory only)\n"));
     // The complete packet names its own action, test file, and verify
     // command instead of a bare "verify independently" with no route.
     assert!(
@@ -4961,7 +5011,7 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("State: preview language, advisory only"));
+    assert!(rendered.contains("  State: ripr could not confirm a test reaches this change (preview language, advisory only)\n"));
     assert!(rendered.contains(
         "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n"
     ));
@@ -5001,7 +5051,7 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("State: preview language, advisory only"));
+    assert!(rendered.contains("  State: ripr could not confirm a test reaches this change (preview language, advisory only)\n"));
     assert!(
         rendered.contains(
             "  Safe next action: this TypeScript preview finding's repair packet is not ready ("
@@ -5027,7 +5077,7 @@ fn preview_limited_python_no_static_path_names_untested_code() {
     let rendered = render(&output);
 
     assert!(
-        rendered.contains("State: preview language, advisory only"),
+        rendered.contains("  State: no test path was found (preview language, advisory only)\n"),
         "{rendered}"
     );
     assert!(rendered.contains(

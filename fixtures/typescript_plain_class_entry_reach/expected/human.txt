@@ -11,7 +11,7 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 10 changed line(s), 5 candidate line(s), 5 changed behavior(s) checked, 5 finding(s)
 
 Start here:
-  State: preview language, advisory only
+  State: no test path was found (preview language, advisory only)
   Safe next action: preview-language evidence is advisory; no repair packet is emitted because of the named static limitation: typescript_path_alias_unresolved — test `serialize orders object keys` imports `describe` from non-relative specifier `vitest` which plausibly targets owner `describe` in `src/serialize.ts`, but the adapter could not resolve the specifier to a unique workspace file because no tsconfig.json or jsconfig.json exists at the workspace root, and the importing file's nearest package config does not supply a usable `paths` map; the root map reads only those two workspace-root configs; add compilerOptions.paths to the importing package's tsconfig.json (or jsconfig.json), or to the workspace root, for credit; without compilerOptions.baseUrl each target must start with `./`, and a package config is followed only through relative `extends` bases inside the workspace; `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/serialize.ts:23
   Language: typescript

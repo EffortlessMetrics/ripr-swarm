@@ -22,7 +22,7 @@ Selected lines of the output:
 
 ```text
 Start here:
-  State: preview language, advisory only
+  State: partly noticed by tests (preview language, advisory only)
   File: src/pricing.ts:5
   Language: typescript
   Static exposure: weak (severity: warning, confidence 0.40)

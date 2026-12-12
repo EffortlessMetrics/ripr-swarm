@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_error_class_only_change_message_assertion (2)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless typescript_error_class_only_change_message_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`

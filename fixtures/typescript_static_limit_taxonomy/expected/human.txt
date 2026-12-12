@@ -11,7 +11,7 @@ Analysis outcome: findings below (analysis complete)
   Counts: 4 changed file(s), 8 changed line(s), 4 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
 
 Start here:
-  State: preview language, advisory only
+  State: ripr could not confirm a test reaches this change (preview language, advisory only)
   Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand
   File: src/dispatch.ts:2
   Language: typescript

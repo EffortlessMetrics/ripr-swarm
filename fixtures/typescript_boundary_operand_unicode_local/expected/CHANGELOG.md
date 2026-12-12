@@ -68,3 +68,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_boundary_operand_unicode_local (7)
+
+Reason:
+RIPR-SPEC-0122: print the selected preview verdict on the first State line (#17440, PR #18418 main merge)
+
+Command:
+`cargo xtask goldens bless typescript_boundary_operand_unicode_local --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -487,8 +487,8 @@ ripr check
 ```
 
 `check` analyzes the changed Python files and reports the boundary gap with a
-pytest (or unittest) verify command; the top finding is labeled
-`State: preview language, advisory only`. The verify command calls `python`;
+pytest (or unittest) verify command. The State line names the finding and marks
+it `(preview language, advisory only)`. The verify command calls `python`;
 if your system only has `python3`, activate your virtual environment first or
 run it with `python3`. When the packet is complete, `check` also prints a
 `ripr agent repair --gap-id ...` start: that is the guided
@@ -556,9 +556,9 @@ stays clean and you do not need to edit your own `.gitignore`. Run:
 ripr check
 ```
 
-`check` analyzes the changed TypeScript files. The top finding is labeled
-`State: preview language, advisory only` and, when the repair packet is
-complete, names the test file, the missing case and a verify command such as
+`check` analyzes the changed TypeScript files. The State line names the finding and marks
+it `(preview language, advisory only)`. When the repair packet is complete,
+the report names the test file, the missing case and a verify command such as
 `npx --no-install vitest run test/pricing.test.ts` (`--no-install` never
 downloads the runner, so it fails until dependencies are installed). It prints the route under
 `Next: drill into the top finding:`. A repository with a `ripr.toml` that sets

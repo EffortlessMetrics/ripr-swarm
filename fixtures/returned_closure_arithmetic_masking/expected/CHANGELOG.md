@@ -299,3 +299,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — returned_closure_arithmetic_masking (26)
+
+Reason:
+RIPR-SPEC-0265: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless returned_closure_arithmetic_masking --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -512,3 +512,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_repair_packet_boundary_parameter_written (44)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_parameter_written --reason "..."`
+
+Updated:
+- `expected/human.txt`

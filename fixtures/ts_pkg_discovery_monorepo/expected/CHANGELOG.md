@@ -717,3 +717,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_pkg_discovery_monorepo (40)
+
+Reason:
+RIPR-SPEC-0122: name the selected preview verdict on the State line and retain its advisory scope (#17440).
+
+Command:
+`cargo xtask goldens bless ts_pkg_discovery_monorepo --reason "..."`
+
+Updated:
+- `expected/human.txt`

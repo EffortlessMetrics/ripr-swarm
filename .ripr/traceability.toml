@@ -608,6 +608,7 @@ id = "RIPR-SPEC-0003"
 name = "agent context packet"
 spec = "docs/specs/RIPR-SPEC-0003-agent-context.md"
 tests = [
+  "crates/ripr-contract/src/domain/probe/decision_helper_tests.rs::missing_test_headline_names_the_match_count_and_only_discloses_real_truncation",
   "crates/ripr/tests/context_packet_totals.rs::context_packet_related_test_totals_distinguish_identical_bounded_rows",
   "crates/ripr/tests/context_packet_totals.rs::context_packet_related_test_totals_preserve_floors_and_display_windows",
   "crates/ripr/tests/context_packet_totals.rs::context_packet_related_test_totals_accept_legacy_omitted_and_null_metadata",
@@ -11819,6 +11820,7 @@ id = "RIPR-SPEC-0122"
 name = "bounded human check output"
 spec = "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md"
 tests = [
+  "crates/ripr/src/output/human/tests.rs::preview_state_names_the_selected_verdict_and_qualifies_its_reach",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording",
   "crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording",

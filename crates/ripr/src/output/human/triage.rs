@@ -197,7 +197,7 @@ impl HumanTriageState {
         }
     }
 
-    /// The state in words; the stable id follows it in parentheses.
+    /// Human-facing state words. The stable id belongs to machine output.
     fn plain_label(self) -> &'static str {
         match self {
             Self::TopGap => "a test gap to inspect or repair",
@@ -418,6 +418,7 @@ pub(crate) fn render_human_triage(
     provenance: CheckDiffProvenance,
 ) {
     out.push_str("Start here:\n");
+    let preview_label;
     // #8165: the default (bounded) human render speaks plain language only;
     // the `HumanTriageState` schema token stays in machine surfaces.
     // The canonical decision (#6304) selects the line family, so the decision
@@ -443,6 +444,19 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if triage.state == HumanTriageState::PreviewLimited
+            && let Some(finding) = triage.selected
+        {
+            let verdict =
+                if super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr) {
+                    "ripr could not confirm a test reaches this change"
+                } else if finding.class == ExposureClass::WeaklyExposed {
+                    "partly noticed by tests"
+                } else {
+                    finding.class.plain_gloss()
+                };
+            preview_label = format!("{verdict} ({})", triage.state.plain_label());
+            &preview_label
         } else {
             triage.state.plain_label()
         }
