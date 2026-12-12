@@ -1,4 +1,9 @@
-use super::*;
+//! Exercise the activation contract and its wire representation at the crate boundary.
+
+use std::collections::BTreeSet;
+
+use crate::domain::LanguageId;
+use crate::domain::test_activation::*;
 use serde_json::json;
 
 fn registered(language: LanguageId, framework: &str) -> TestActivationFactV1 {

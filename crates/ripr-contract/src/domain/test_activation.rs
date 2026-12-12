@@ -293,6 +293,3 @@ impl OracleEligibilityV1<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
