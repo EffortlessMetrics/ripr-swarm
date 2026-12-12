@@ -1,0 +1,12 @@
+# Registers interrupted-operation detection across Git ref backends (#18030):
+# rebase, merge, cherry-pick and revert are named by doctor and the check-time
+# warning under both the files and reftable backends.
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/tests/doctor_operation_in_progress.rs::doctor_names_each_interrupted_operation_under_the_files_backend",
+  "crates/ripr/tests/doctor_operation_in_progress.rs::doctor_names_each_interrupted_operation_under_the_reftable_backend",
+]
+code = [
+  "crates/ripr/src/analysis/diff/load.rs",
+]
