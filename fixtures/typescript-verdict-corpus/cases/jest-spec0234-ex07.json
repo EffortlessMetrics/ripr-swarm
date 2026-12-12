@@ -32,7 +32,13 @@
       "limited"
     ]
   },
-  "reasoning": "The file-level const expect replaces Jest's global with a no-op toBe, so expect(priceEx07(150)).toBe(999) checks nothing and the edit survives (the test is green on the stored code exactly as written). ripr now reports weakly_exposed: the strongest extracted oracle is unknown and the finding carries typescript_oracle_helper_gated, so the shadowed expect is no longer credited as exact_value / strong. The labeling-time reading was exposed (false exposure on a not_discriminated case). Spec cells: RIPR-SPEC-0243 example 7",
+  "expected_oracle": {
+    "kind": "unknown",
+    "strength": "unknown",
+    "test": "priceEx07",
+    "spec": "RIPR-SPEC-0243#7"
+  },
+  "reasoning": "The file-level expect binding replaces the Jest global with a no-op toBe. Its argument changes from 140 to 130 and the test stays green. RIPR-SPEC-0243#7 gives the shadowed assertion no oracle credit.",
   "labeling_observation": {
     "ripr_commit": "1273096",
     "full_checkout_verdict": "credited",

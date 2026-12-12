@@ -3408,15 +3408,31 @@ fn transitive_caller_names(
     let mut visited = std::collections::HashSet::from([&owner.id]);
     let mut frontier = vec![owner];
     for _ in 0..MAX_CALLER_DEPTH {
+        // `call_names_function` is false unless the call's name equals the
+        // callee's, so only same-named frontier functions are tried. Keying
+        // the frontier by name keeps the result identical while each call
+        // costs one lookup instead of a scan of the whole frontier (#13754).
+        let mut frontier_by_name: std::collections::HashMap<&str, Vec<&FunctionSummary>> =
+            std::collections::HashMap::new();
+        for callee in &frontier {
+            frontier_by_name
+                .entry(callee.name.as_str())
+                .or_default()
+                .push(callee);
+        }
         let mut next = Vec::new();
         for function in index.functions().iter() {
             if visited.contains(&function.id) {
                 continue;
             }
             let reaches = function.calls.iter().any(|call| {
-                frontier
-                    .iter()
-                    .any(|callee| call_names_function(call, callee, function))
+                frontier_by_name
+                    .get(call.name.as_str())
+                    .is_some_and(|callees| {
+                        callees
+                            .iter()
+                            .any(|callee| call_names_function(call, callee, function))
+                    })
             });
             if reaches {
                 visited.insert(&function.id);
