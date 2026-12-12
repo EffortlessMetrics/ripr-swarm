@@ -18,7 +18,7 @@ use std::{
 };
 use tree_sitter::{Query, QueryCursor, StreamingIterator};
 
-const SCHEMA: &str = "go-coordinates/1:tree-sitter/0.27.1:go-grammar/0.25.0";
+const SCHEMA: &str = "go-coordinates/2:tree-sitter/0.27.1:go-grammar/0.25.0";
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Limit {
@@ -31,12 +31,13 @@ pub(super) enum Limit {
 }
 
 /// A request is untrusted until its entire range agrees with a parsed
-/// expression and exactly one admitted production owner.
+/// expression (or the exact type label of a type-switch case) and exactly
+/// one admitted production owner.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Site {
     pub(super) bytes: Range<usize>,
     pub(super) family: ProbeFamily,
-    pub(super) role: &'static str,
+    pub(super) role: String,
 }
 
 /// Exact identity is scoped to one side of one snapshot, including the owner
@@ -75,19 +76,30 @@ fn cancelled() -> bool {
     cancellation::checkpoint_typed().is_err()
 }
 
+fn type_label(site: &Site) -> bool {
+    site.family == ProbeFamily::MatchArm && site.role == "type_case"
+}
+
+/// Only a type-switch arm may request the direct type label of a case.
 /// Query the grammar's expression supertype, not a list of identifier kinds.
 /// A declaration name and an identifier use have the same leaf node kind.
-fn expressions(source: &str, sites: &[Site]) -> Result<BTreeMap<(usize, usize), usize>, Limit> {
+fn expressions(
+    source: &str,
+    sites: &[Site],
+) -> Result<BTreeMap<(usize, usize, bool), usize>, Limit> {
     let tree = parser::bounded_tree(source, cancelled).map_err(Limit::Parser)?;
     let root = tree.root_node();
     if root.has_error() {
         return Err(Limit::InvalidSpan);
     }
-    let query = Query::new(&tree.language(), "(_expression) @site")
-        .map_err(|_| Limit::Parser(parser::Limit::ParserUnavailable))?;
+    let query = Query::new(
+        &tree.language(),
+        "(_expression) @site (type_case type: (_) @label)",
+    )
+    .map_err(|_| Limit::Parser(parser::Limit::ParserUnavailable))?;
     let mut wanted = sites
         .iter()
-        .map(|s| ((s.bytes.start, s.bytes.end), 0))
+        .map(|s| ((s.bytes.start, s.bytes.end, type_label(s)), 0))
         .collect::<BTreeMap<_, _>>();
     let mut cursor = QueryCursor::new();
     let mut found = cursor.matches(&query, root, source.as_bytes());
@@ -97,7 +109,8 @@ fn expressions(source: &str, sites: &[Site]) -> Result<BTreeMap<(usize, usize), 
         }
         for capture in matched.captures() {
             let node = capture.node;
-            if let Some(line) = wanted.get_mut(&(node.start_byte(), node.end_byte())) {
+            let label = query.capture_names().get(capture.index as usize) == Some(&"label");
+            if let Some(line) = wanted.get_mut(&(node.start_byte(), node.end_byte(), label)) {
                 if *line != 0 {
                     return Err(Limit::Ambiguous);
                 }
@@ -146,17 +159,21 @@ pub(super) fn index<'s>(
     {
         return Err(Limit::StaleSource);
     }
+    if sites.iter().any(|site| site.role.len() > 64) {
+        return Err(Limit::InvalidRole);
+    }
     let lines = expressions(source, sites)?;
     let starts = seams::build_line_starts(source);
     let mut sites = sites.to_vec();
-    sites.sort_by_key(|site| {
+    fn order(site: &Site) -> (usize, usize, &str, &str) {
         (
             site.bytes.start,
             site.bytes.end,
             site.family.as_str(),
-            site.role,
+            site.role.as_str(),
         )
-    });
+    }
+    sites.sort_by(|a, b| order(a).cmp(&order(b)));
     if sites.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(Limit::Ambiguous);
     }
@@ -171,7 +188,7 @@ pub(super) fn index<'s>(
         }
         let bytes = &site.bytes;
         let line = lines
-            .get(&(bytes.start, bytes.end))
+            .get(&(bytes.start, bytes.end, type_label(&site)))
             .ok_or(Limit::InvalidSpan)?;
         let span =
             seams::byte_span_to_lines_with_starts(source, &starts, *line, bytes.start, bytes.end)

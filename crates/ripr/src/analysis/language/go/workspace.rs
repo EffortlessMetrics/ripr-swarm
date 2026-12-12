@@ -41,9 +41,9 @@ pub(super) struct BindingFile {
 
 type BindingScan = Result<BTreeMap<PathBuf, BindingFile>, SelectionError>;
 
-struct Selected<'s> {
-    roles: BTreeMap<&'s str, FileRoleFact>,
-    packages: go_package::PackageFacts<'s>,
+pub(super) struct Selected<'s> {
+    pub(super) roles: BTreeMap<&'s str, FileRoleFact>,
+    pub(super) packages: go_package::PackageFacts<'s>,
 }
 
 /// Capture selectors on demand using the same file and package selection as
@@ -65,7 +65,7 @@ pub(super) fn roles(
         .collect())
 }
 
-fn select<'s>(
+pub(super) fn select<'s>(
     files: &'s BTreeMap<String, Vec<u8>>,
     context: Option<&crate::config::GoBuildContext>,
 ) -> Result<Selected<'s>, SelectionError> {
@@ -166,14 +166,14 @@ fn read_files(_: &Path) -> Result<BTreeMap<String, Vec<u8>>, SelectionError> {
 /// requiring a public language ID or running it during ordinary role lookup.
 const _: fn(&Path, Option<&crate::config::GoBuildContext>) -> BindingScan = inspect;
 
-pub(super) fn inspect_snapshot(
+pub(super) fn binding_project<'p, 's>(
+    packages: &'p go_package::PackageFacts<'s>,
+    roles: &BTreeMap<&str, FileRoleFact>,
     files: &BTreeMap<String, Vec<u8>>,
-    context: Option<&crate::config::GoBuildContext>,
-) -> BindingScan {
-    let Selected { roles, packages } = select(files, context)?;
-    let mut project = BindingProject::new(&packages, files);
+) -> Result<BindingProject<'p, 's>, SelectionError> {
+    let mut project = BindingProject::new(packages, files);
     let cancelled = || cancellation::checkpoint_typed().is_err();
-    for (&path, role) in &roles {
+    for (&path, role) in roles {
         check_cancelled()?;
         // Retain only package declaration coordinates across files. Syntax trees
         // and lexical declarations stay bounded to the current file.
@@ -185,6 +185,16 @@ pub(super) fn inspect_snapshot(
         check_cancelled()?;
         project.observe(path, role, scope.as_ref());
     }
+    Ok(project)
+}
+
+pub(super) fn inspect_snapshot(
+    files: &BTreeMap<String, Vec<u8>>,
+    context: Option<&crate::config::GoBuildContext>,
+) -> BindingScan {
+    let Selected { roles, packages } = select(files, context)?;
+    let project = binding_project(&packages, &roles, files)?;
+    let cancelled = || cancellation::checkpoint_typed().is_err();
     let mut result = BTreeMap::new();
     for (path, mut role) in roles {
         check_cancelled()?;

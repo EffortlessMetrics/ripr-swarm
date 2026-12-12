@@ -132,6 +132,24 @@ impl<'p, 's> BindingProject<'p, 's> {
         }
     }
 
+    /// For signature lookup we only need to exclude the predeclared
+    /// names. Recognize these standard package names in a closed module
+    /// without turning that into selector or call-target evidence.
+    pub(super) fn signature_target(
+        &self,
+        importer: &PackageId<'s>,
+        written: &str,
+    ) -> Target<'_, PackageId<'s>> {
+        if self.local_imports
+            && matches!(written, "errors" | "fmt")
+            && !self.targets.contains_key(written)
+        {
+            Target::External
+        } else {
+            self.import_target(importer, written)
+        }
+    }
+
     pub(super) fn import_target(
         &self,
         importer: &PackageId<'s>,

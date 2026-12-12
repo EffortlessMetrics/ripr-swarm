@@ -204,6 +204,10 @@ impl<'a, Id> FileImports<'a, Id> {
                 (Alias::Default, Target::External) if row.path.as_deref() == Some("testing") => {
                     "testing"
                 }
+                (Alias::Default, Target::External) if row.path.as_deref() == Some("errors") => {
+                    "errors"
+                }
+                (Alias::Default, Target::External) if row.path.as_deref() == Some("fmt") => "fmt",
                 (Alias::Default, _) => {
                     self.names_complete = false;
                     self.limitations
