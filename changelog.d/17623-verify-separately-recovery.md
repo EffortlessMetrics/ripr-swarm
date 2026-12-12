@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- A changed file in a language ripr does not analyze, verifier-only contract or proof text, a changed proof harness, or a TypeScript test under a condition static analysis cannot evaluate no longer reads "recovery: inspect the failure" when nothing failed. These limitations now carry the new recovery kind `verify_separately` ("check these changes another way") in JSON, and the review-comments schema lists it (#17623).
+- A changed Rust module no Cargo target compiles, an unresolvable `#[path]`, a non-UTF-8 file name, and a binary or Git LFS pointer source also no longer say "inspect the failure"; they carry the new recovery kind `edit_source` ("edit the file or diff as described"), and the detail names the edit (#17623).
