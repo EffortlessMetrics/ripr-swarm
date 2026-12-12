@@ -776,11 +776,14 @@ fn called_skip(mark: &Expr, scope: ParametrizeScope<'_>) -> bool {
     if matches!(mark, Expr::Name(_)) && mark_fate(resolved, scope) == Some(RowFate::Skipped) {
         return true;
     }
-    let ([Expr::Constant(condition)], [reason]) = (call.args.as_slice(), call.keywords.as_slice())
-    else {
+    let ([condition], [reason]) = (call.args.as_slice(), call.keywords.as_slice()) else {
         return false;
     };
-    let Expr::Constant(value) = &reason.value else {
+    // Resolve at each argument's own offset. An assigned mark captures
+    // its inputs when the call runs, before the decorator uses the mark.
+    let (Expr::Constant(condition), Expr::Constant(value)) =
+        (scope.resolve(condition), scope.resolve(&reason.value))
+    else {
         return false;
     };
     let always_skips = match &condition.value {

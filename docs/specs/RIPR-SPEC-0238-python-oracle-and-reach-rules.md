@@ -1657,7 +1657,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     condition and a literal string reason. The condition must be `True`,
     a nonzero integer literal or the exact string `"True"`. Pytest treats
     strings as expressions, so a nonempty string alone does not imply a
-    skip. The pytest import must resolve.
+    skip. A condition or reason may name one module literal, assigned
+    once before the mark call and unshadowed in the class. The pytest
+    import must resolve.
     For an assigned mark the binding must precede the decorator and remain
     unshadowed. In a mixed table only the skipped rows drop out. No condition
     expressions are evaluated and named containers gain no new reading.

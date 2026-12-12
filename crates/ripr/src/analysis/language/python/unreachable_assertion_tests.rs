@@ -283,6 +283,11 @@ fn an_inline_constant_true_skipif_needs_a_verified_pytest_import() {
     };
     for (bindings, marks) in [
         ("", "pytest.mark.skipif(True, reason='backend')"),
+        ("why = 'backend'", "pytest.mark.skipif(True, reason=why)"),
+        (
+            "enabled = True\nwhy = 'backend'",
+            "pytest.mark.skipif(enabled, reason=why)",
+        ),
         ("", "[pytest.mark.skipif(1, reason='integer')]"),
         ("", "pytest.mark.skipif('True', reason='expression')"),
         ("skip = pytest.mark.skipif(2, reason='named')", "(skip,)"),
@@ -314,7 +319,14 @@ fn an_inline_constant_true_skipif_needs_a_verified_pytest_import() {
         ("", "[pytest.mark.skipif(0, reason='integer')]"),
         ("", "pytest.mark.skipif('False', reason='expression')"),
         ("", "pytest.mark.skipif('not True', reason='expression')"),
-        ("why = 'backend'", "pytest.mark.skipif(True, reason=why)"),
+        (
+            "why = str('backend')",
+            "pytest.mark.skipif(True, reason=why)",
+        ),
+        (
+            "enabled = True\nenabled = False",
+            "pytest.mark.skipif(enabled, reason='active')",
+        ),
         ("mark = other", "mark.skipif(True, reason='unknown')"),
         (
             "from other import mark",
@@ -338,14 +350,39 @@ fn an_inline_constant_true_skipif_needs_a_verified_pytest_import() {
 }
 
 #[test]
-fn a_rebound_shadowed_or_conditional_param_mark_is_not_an_unconditional_skip() {
+fn a_named_skipif_can_capture_an_earlier_unshadowed_literal() {
     for binding in [
-        "skip = pytest.mark.skip(reason='disabled')\nskip = pytest.mark.slow",
-        "skip = pytest.mark.skipif(False, reason='active')",
         "skip = pytest.mark.skipif(1, reason='integer')",
         "skip = pytest.mark.skipif('True', reason='expression')",
         "enabled = True\nskip = pytest.mark.skipif(enabled, reason='variable')",
         "why = 'disabled'\nskip = pytest.mark.skipif(True, reason=why)",
+        "enabled = 2\nwhy = 'disabled'\nskip = pytest.mark.skipif(enabled, reason=why)",
+    ] {
+        let test = first(&format!(
+            "import pytest\n{binding}\n@pytest.mark.parametrize('n', [pytest.param(2, marks=[skip])])\ndef test_price(n):\n    assert price(n) == 6\n"
+        ));
+        assert_eq!(
+            activation_control(&test),
+            Some("pytest.mark.skip"),
+            "{binding}"
+        );
+    }
+    let shadow = first(
+        "import pytest\nenabled = True\nclass TestPrice:\n    enabled = False\n    @pytest.mark.parametrize('n', [pytest.param(2, marks=pytest.mark.skipif(enabled, reason='class'))])\n    def test_price(self, n):\n        assert price(n) == 6\n",
+    );
+    assert_eq!(activation_control(&shadow), None);
+}
+
+#[test]
+fn a_rebound_shadowed_or_conditional_param_mark_is_not_an_unconditional_skip() {
+    for binding in [
+        "skip = pytest.mark.skip(reason='disabled')\nskip = pytest.mark.slow",
+        "skip = pytest.mark.skipif(False, reason='active')",
+        "skip = pytest.mark.skipif(0, reason='integer')",
+        "skip = pytest.mark.skipif('False', reason='expression')",
+        "enabled = False\nskip = pytest.mark.skipif(enabled, reason='variable')",
+        "skip = pytest.mark.skipif(enabled, reason='too early')\nenabled = True",
+        "why = str('disabled')\nskip = pytest.mark.skipif(True, reason=why)",
         "skip = pytest.mark.skipif(True)",
         "skip = other.mark.skipif(True, reason='different library')",
         "skip = pytest.mark.xfail(True, reason='expected')",
