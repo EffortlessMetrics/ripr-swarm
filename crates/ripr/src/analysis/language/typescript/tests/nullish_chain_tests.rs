@@ -179,6 +179,13 @@ fn a_direct_comparison_must_observe_the_returned_option_value() -> Result<(), St
             ExposureClass::WeaklyExposed,
         ),
         (
+            "transformed-pin",
+            "function",
+            " + 'x'",
+            "assert.equal(slugify('Hello World'), 'truex');",
+            ExposureClass::Exposed,
+        ),
+        (
             "awaited",
             "async function",
             "",
@@ -215,6 +222,26 @@ fn a_direct_comparison_must_observe_the_returned_option_value() -> Result<(), St
             &line.replace("?? true", "?? false"),
         )?;
         assert_eq!(found.class, expected, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_literal_pin_on_the_computed_option_result_keeps_credit() -> Result<(), String> {
+    let line = "  return options.count ?? 2 + 3;";
+    let owner = format!("export function displayName(options = {{}}) {{\n{line}\n}}\n");
+    for (expected, class) in [
+        (5, ExposureClass::Exposed),
+        (9, ExposureClass::WeaklyExposed),
+    ] {
+        let finding = finding_for(
+            "computed-option-result",
+            &owner,
+            line,
+            "  return options.count ?? 1 + 3;",
+            &format!("expect(displayName()).toBe({expected});"),
+        )?;
+        assert_eq!(finding.class, class, "pin {expected}");
     }
     Ok(())
 }

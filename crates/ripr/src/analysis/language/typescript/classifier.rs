@@ -11742,7 +11742,7 @@ fn classify_resolved_owner_once(
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
         && let Some(change) =
             old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
-        && only_direct_omitted_option_calls(&post_ladder_context, change.parameter)
+        && only_direct_omitted_option_calls(&post_ladder_context, &change)
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
@@ -15113,7 +15113,10 @@ fn ts_owner_mentions_in(text: &str, names: &[&str]) -> usize {
 
 /// Keep the prior reading if a related test consumes a promise or iterator,
 /// supplies the options argument, or uses the owner outside a direct assertion.
-fn only_direct_omitted_option_calls(context: &TsPostLadderContext<'_>, parameter: usize) -> bool {
+fn only_direct_omitted_option_calls(
+    context: &TsPostLadderContext<'_>,
+    change: &super::returned_option_guard::Change,
+) -> bool {
     let owner = context.owner;
     !context.candidates.is_empty()
         && context.candidates.iter().all(|candidate| {
@@ -15136,10 +15139,14 @@ fn only_direct_omitted_option_calls(context: &TsPostLadderContext<'_>, parameter
                     return false;
                 };
                 if !ts_is_value_assertion(assertion)
+                    || !assertion
+                        .expected_value_or_variant
+                        .as_deref()
+                        .is_some_and(|expected| change.misses(expected))
                     || actual.trim_start().starts_with("await ")
                     || actual.contains("...")
                     || !ts_whole_owner_call_arguments(actual, &names, owner, &[])
-                        .is_some_and(|args| args.len() <= parameter)
+                        .is_some_and(|args| args.len() <= change.parameter)
                 {
                     return false;
                 }
