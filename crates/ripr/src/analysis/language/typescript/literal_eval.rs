@@ -332,10 +332,13 @@ pub(super) fn separating_floor_parameter<'a>(
     params: &[String],
 ) -> Option<&'a str> {
     let (name, before, after) = super::infection_shape::floor_multiplier_change(old, new)?;
-    let probe = (before - after).abs().recip().ceil();
-    if params != [name] || probe > 9_007_199_254_740_991.0 {
+    if params != [name] || before == after {
         return None;
     }
+    // Even a sub-unit difference can straddle a floor boundary. Keep the
+    // input exactly representable and check the rounded results below.
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    let probe = (before - after).abs().recip().ceil().min(MAX_SAFE_INTEGER);
     let (a, b) = return_expression_numbers(file, old, new, params, &[probe.to_string()])?;
     (a.to_bits() != b.to_bits()).then_some(name)
 }

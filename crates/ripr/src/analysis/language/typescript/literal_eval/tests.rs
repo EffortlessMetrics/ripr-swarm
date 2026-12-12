@@ -211,6 +211,18 @@ fn a_floor_multiplier_can_separate_far_from_the_asserted_input() {
         |expr| separating_floor_parameter(Path::new("owner.ts"), old, expr, &["n".to_string()]);
     assert_eq!(probe(new), Some("n"));
     assert_eq!(probe("Math.floor(n * 0.90)"), None);
-    assert_eq!(probe("Math.floor(n * 0.9000000000000001)"), None);
+    assert_eq!(probe("Math.floor(n * 0.9000000000000001)"), Some("n"));
+    // These two spellings round to the same JavaScript number.
+    assert_eq!(probe("Math.floor(n * 0.90000000000000001)"), None);
+    // Even the largest safe integer cannot separate these products.
+    assert_eq!(
+        separating_floor_parameter(
+            Path::new("owner.ts"),
+            "Math.floor(n * 0.000000000000000001)",
+            "Math.floor(n * 0.000000000000000002)",
+            &["n".to_string()],
+        ),
+        None
+    );
     assert_eq!(probe("Math.floor(n * 0.81) + 1"), None);
 }

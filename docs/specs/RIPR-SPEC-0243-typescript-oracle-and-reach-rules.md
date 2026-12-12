@@ -1888,8 +1888,10 @@ keeps its existing reading.
 An exact assertion can also miss the edit. At 2 the usual nearby inputs
 all yield the same rounded result in both versions. For this one change,
 try one more input, the ceiling of the reciprocal of the absolute
-difference between the factors. Use it only if it is a safe integer and
-the evaluator confirms that the two results differ there. This probe
+difference between the factors, capped at `Number.MAX_SAFE_INTEGER`.
+For example, multiplying 2 by either 0.9 or 0.9000000000000001 and
+rounding down gives 1. At the cap, the two rounded results differ by 1.
+Use the probe only if the evaluator confirms different results. This probe
 establishes that some input separates the versions. Only the actual
 asserted inputs determine whether the tests do. When all such results
 agree, the finding reads `infection_unknown` without an assertion repair.

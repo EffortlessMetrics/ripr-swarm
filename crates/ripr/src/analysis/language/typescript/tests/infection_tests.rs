@@ -315,6 +315,23 @@ fn an_exact_floor_assertion_needs_a_distinguishing_input() -> Result<(), String>
 }
 
 #[test]
+fn close_floor_factors_can_separate_at_the_safe_integer_limit() -> Result<(), String> {
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.9000000000000001);";
+    let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+    let exact = weak_test("price(2)").replace("toBeGreaterThan(0)", "toBe(1)");
+    let same = finding_for("floor-close", &source, 2, old, new, &exact)?;
+    assert_eq!(same.class, ExposureClass::InfectionUnknown);
+    assert!(same.activation.missing_discriminators.is_empty());
+
+    let far = weak_test("price(9007199254740991)")
+        .replace("toBeGreaterThan(0)", "toBe(8106479329266892)");
+    let distinct = finding_for("floor-close-limit", &source, 2, old, new, &far)?;
+    assert_eq!(distinct.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn floor_probes_require_an_isolated_unshadowed_call() -> Result<(), String> {
     let old = "  return Math.floor(amount * 0.9);";
     let new = "  return Math.floor(amount * 0.8);";
