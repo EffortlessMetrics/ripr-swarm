@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0068"
+code = [
+  "crates/ripr/src/output/review_comments/render.rs",
+  "crates/ripr/src/output/review_comments/guidance.rs",
+  "crates/ripr/src/output/review_comments/markdown.rs",
+]

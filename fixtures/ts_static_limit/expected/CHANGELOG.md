@@ -667,3 +667,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_static_limit (39)
+
+Reason:
+RIPR-SPEC-0122: TypeScript production-side static-limit wording (#17693)
+
+Command:
+`cargo xtask goldens bless ts_static_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
