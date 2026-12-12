@@ -1,0 +1,2 @@
+crates/ripr/tests/check_deletion_only_scope_17931.rs|Command::new|3|cli-tests|#17931: runs git (init/commit/rm/diff) in an isolated temp repository and the built ripr binary (`check`) over it to read the deletion-only scope wording in human and JSON output. No shell, network, or user-repository mutation.
+crates/ripr/tests/check_deletion_only_scope_17931.rs|use std::process::Command|1|cli-tests|#17931: import for the git and exact-binary spawn sites described above.
