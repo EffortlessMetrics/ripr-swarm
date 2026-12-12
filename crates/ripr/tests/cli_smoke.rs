@@ -25159,6 +25159,51 @@ fn check_detects_python_project_without_ripr_config() {
     assert!(stdout.contains("python_preview"));
 }
 
+/// #18721: a preview finding stopped by a named analysis limit (here a dunder
+/// whose call target is chosen at run time) names that limit in the compact
+/// agent `stop=`, as the human `Safe next action` does. It used to blame the
+/// preview language and hint that a test-side improvement was waiting.
+#[test]
+#[cfg(feature = "lang-python")]
+fn python_preview_static_limit_agent_stop_names_the_limit() -> Result<(), String> {
+    let fixture = workspace_root().join("fixtures/python_dunder_truthiness_assert_message");
+    let root_arg = fixture.join("input").display().to_string();
+    let diff_arg = fixture.join("diff.patch").display().to_string();
+    let check = run_ripr(&[
+        "check", "--root", &root_arg, "--diff", &diff_arg, "--format", "agent",
+    ]);
+    assert_success(&check);
+    let stdout = String::from_utf8_lossy(&check.stdout).to_string();
+    // Fixture construction: one static_unknown finding behind a named limit.
+    if !stdout.contains("static_unknown=1") {
+        return Err(format!(
+            "fixture no longer yields one static_unknown finding:\n{stdout}"
+        ));
+    }
+    let stop = stdout
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .ok_or_else(|| format!("agent check printed no stop= line:\n{stdout}"))?;
+    for needle in [
+        "an analysis limit (call target chosen at run time)",
+        "check by hand whether a test observes it",
+        "static advisory, not runtime proof",
+    ] {
+        if !stop.contains(needle) {
+            return Err(format!("stop= line missing {needle:?}: {stop}"));
+        }
+    }
+    for forbidden in [
+        "preview-language evidence is advisory only and offers no guided repair route",
+        "improvement may still be possible",
+    ] {
+        if stop.contains(forbidden) {
+            return Err(format!("stop= line still says {forbidden:?}: {stop}"));
+        }
+    }
+    Ok(())
+}
+
 /// #13277 measured case: the `fixtures/python/basic` diff flips
 /// `calculate_discount`'s `amount > threshold` boundary to `>=` while the only
 /// related test is a weak `assert result` smoke. Both compact agent surfaces
