@@ -250,6 +250,9 @@ pub(crate) fn write_failure_message_for_host(
     if windows && is_windows_lock_violation(err) {
         message.push_str("; ");
         message.push_str(crate::atomic_file::replace_retry::HOLDER_HINT);
+    } else if let Some(step) = crate::atomic_file::write_destination_next_step(err) {
+        message.push_str("; ");
+        message.push_str(step);
     }
     message
 }

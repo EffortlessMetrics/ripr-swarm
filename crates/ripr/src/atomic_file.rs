@@ -543,6 +543,23 @@ fn map_replace_failure(
     label: &str,
     error_path_policy: ErrorPathPolicy,
 ) -> String {
+    // A refused special destination already explains itself; its error kind
+    // is ripr's own, not the filesystem's.
+    let next = match failure.stage {
+        Stage::NoFileName | Stage::SpecialDestination => None,
+        _ => write_destination_next_step(&failure.error),
+    }
+    .map(|step| format!("; {step}"))
+    .unwrap_or_default();
+    let message = replace_failure_text(failure, label, error_path_policy);
+    format!("{message}{next}")
+}
+
+fn replace_failure_text(
+    failure: ReplaceFailure,
+    label: &str,
+    error_path_policy: ErrorPathPolicy,
+) -> String {
     let subject = error_path_policy.suffix(&failure.subject);
     let err = failure.error;
     match failure.stage {
@@ -556,6 +573,28 @@ fn map_replace_failure(
         }
         Stage::Sync => format!("failed to fsync {label} temp file{subject}: {err}"),
         Stage::Finalize => format!("failed to finalize {label}{subject}: {err}"),
+    }
+}
+
+/// The next step for a write refused because of where it goes, or `None`
+/// when the OS reason names no destination problem. A full disk or an
+/// unwritable location is fixed by freeing space or writing elsewhere, not
+/// by rerunning unchanged (#17623).
+pub(crate) fn write_destination_next_step(err: &std::io::Error) -> Option<&'static str> {
+    // A Windows rename refused by another program's open handle reports
+    // `PermissionDenied` but already carries the held-file hint, which is
+    // the right step; "fix its permissions" would contradict it (#17912).
+    if err.to_string().contains(replace_retry::HOLDER_HINT) {
+        return None;
+    }
+    match err.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            Some("the disk is full: free space there or write to another location, then rerun")
+        }
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => Some(
+            "that location is not writable: fix its permissions or write to another location, then rerun",
+        ),
+        _ => None,
     }
 }
 
