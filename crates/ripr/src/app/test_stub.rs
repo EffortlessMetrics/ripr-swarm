@@ -222,6 +222,19 @@ pub(crate) fn resolve_test_stub(
             let mut resolution =
                 resolve_at_location(root, config, file, *line, kind.as_deref(), &mut seam_index)?;
             resolution = reuse_classified_at_entry(root, config, file, kind.as_deref(), resolution);
+            // #14377: the same capped before phase reads an `--at` stub's
+            // seam, so its repair start is kept only when the seam is inside
+            // the workspace seam cap. A seam the uncapped walk cannot place,
+            // or a walk that fails, establishes no route either; the stub
+            // itself stands (RIPR-SPEC-0287).
+            if resolution.next_repair.is_some()
+                && !analysis::locate_seam_file_at_with_config(root, config, &resolution.seam_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|location| location.within_inventory_limit)
+            {
+                resolution.next_repair = None;
+            }
             Ok(resolution)
         }
     }

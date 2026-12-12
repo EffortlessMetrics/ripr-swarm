@@ -1165,8 +1165,8 @@ fn printed_seam_id_route_yields_its_stub_past_the_seam_cap() -> Result<(), Strin
 }
 
 /// #14369 review: `ripr agent repair --phase before` still reads the capped
-/// workspace inventory, so a seam-id stub for a seam past the cap must not
-/// name a repair start that phase would refuse. Inside the cap the same seam
+/// workspace inventory, so a seam-id or `--at` (#14377) stub for a seam past
+/// the cap must not name a repair start that phase would refuse. Inside the cap the same seam
 /// keeps its pointer, and the pointed-to start runs.
 #[test]
 fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it()
@@ -1253,6 +1253,28 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
     assert!(
         capped["next_repair"].is_null(),
         "no repair start the capped before phase would refuse: {capped}"
+    );
+
+    // #14377: the `--at FILE:LINE` form of the same seam past the cap
+    // stands too, without a start the capped before phase would refuse.
+    let capped_at = stub_json(&["--at", "src/zz.rs:2"], Some("1"))?;
+    assert_eq!(capped_at["seam_id"], seam_id.as_str(), "{capped_at}");
+    assert!(
+        capped_at["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the --at stub itself stands past the cap: {capped_at}"
+    );
+    assert!(
+        capped_at["next_repair"].is_null(),
+        "no --at repair start the capped before phase would refuse: {capped_at}"
+    );
+    // Control: uncapped, the `--at` stub keeps the same start.
+    assert!(
+        at["next_repair"]["start_command"]
+            .as_str()
+            .is_some_and(|start| start.ends_with(&format!("--seam-id {seam_id} --phase before"))),
+        "an in-cap --at stub names its start: {at}"
     );
 
     // Inside the cap the pointer is printed and its start runs.
