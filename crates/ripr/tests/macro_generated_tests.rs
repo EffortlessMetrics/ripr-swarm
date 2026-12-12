@@ -790,8 +790,10 @@ fn a_binding_that_could_shadow_the_callee_never_promotes_a_wrapped_test() -> Res
         ExposureClass::StaticUnknown,
         ExposureClass::StaticUnknown,
         ExposureClass::NoStaticPath,
-        ExposureClass::Exposed,
-        ExposureClass::Exposed,
+        // `mk!()` emits a local `fn gate` beside the twin's test, so its bare
+        // `gate(10)` may call that item, not the owner: no exact credit (#14087).
+        ExposureClass::WeaklyExposed,
+        ExposureClass::WeaklyExposed,
         ExposureClass::Exposed,
         ExposureClass::Exposed,
         ExposureClass::Exposed,
@@ -804,7 +806,8 @@ fn a_binding_that_could_shadow_the_callee_never_promotes_a_wrapped_test() -> Res
         ExposureClass::NoStaticPath,
         ExposureClass::StaticUnknown,
         ExposureClass::StaticUnknown,
-        ExposureClass::Exposed,
+        // The alias case also invokes `mk!()` beside the test (#14087).
+        ExposureClass::WeaklyExposed,
         ExposureClass::NoStaticPath,
     ];
     let cases = shadow_cases();
