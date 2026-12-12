@@ -274,3 +274,14 @@ Command:
 Updated:
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — compile_time_marker_test_no_observation (23)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period and quote the canonical gap id (#17342)
+
+Command:
+`cargo xtask goldens bless compile_time_marker_test_no_observation --reason "..."`
+
+Updated:
+- `expected/github.txt`

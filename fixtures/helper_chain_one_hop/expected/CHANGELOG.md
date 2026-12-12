@@ -594,3 +594,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — helper_chain_one_hop (47)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless helper_chain_one_hop --reason "..."`
+
+Updated:
+- `expected/github.txt`
+
+## Pending — helper_chain_one_hop (48)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
+
+Command:
+`cargo xtask goldens bless helper_chain_one_hop --reason "..."`
+
+Updated:
+- `expected/github.txt`

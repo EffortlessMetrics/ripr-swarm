@@ -21,8 +21,9 @@ Start here:
   Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
   Changed behavior: total = total / 2;
   Missing check: The change to `price` sits inside `coupon === 'HALF'`, and no related test call
-    enters it: observed `price` calls: `(2)`. The changed line never runs under the tests, so no
-    assertion can observe it. Add a test input that enters the guard
+    enters it: observed `price` calls: `(2)`. No related test input is statically seen to enter the
+    guard, so no assertion is seen to observe the changed line. Add a test input that enters the
+    guard
   Related test: test/price.test.ts:4 prices an order without a coupon
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted

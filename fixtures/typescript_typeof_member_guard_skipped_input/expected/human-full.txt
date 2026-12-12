@@ -58,7 +58,7 @@ Evidence
   - related test test/size.test.ts:4 size uses strong exact value oracle: assert.strictEqual(...)
 
 Weakness
-  - The change to `size` sits inside `typeof opts.kind === 'string'`, and no related test call enters it: observed `size` calls: `({ kind: 7 })`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
+  - The change to `size` sits inside `typeof opts.kind === 'string'`, and no related test call enters it: observed `size` calls: `({ kind: 7 })`. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1

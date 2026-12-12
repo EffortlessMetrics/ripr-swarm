@@ -298,7 +298,7 @@ owner and test frameworks, and holds no throw-capable text (`reject`,
 `throw`, `error`, `exception`, `fail`, `abort`, `timeout`, `catch`, `boom`,
 compared case-insensitively over the whole file including strings and
 comments), an `exposed` ladder result reads `weakly_exposed`. The missing note
-says the catch arm is never exercised by the related tests. The code the catch guards (the `try` body, or the receiver text before
+says no related test is seen to make the catch arm run. The code the catch guards (the `try` body, or the receiver text before
 `.catch(`) must also be plain: every statement is exactly
 `[return] [await] param(<identifier or literal arguments>)` for an owner
 parameter. Any operator on the call result (`0 in read()`, `read() + 1`,

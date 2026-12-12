@@ -11668,7 +11668,7 @@ fn classify_resolved_owner_once(
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
             verdict.missing = vec![format!(
-                "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+                "The change to `{}` sits inside `{}`, and no related test call enters it: {}. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard.",
                 owner.name, guard.condition, guard.observed
             )];
             infection = Some(TsInfectionVerdict {
@@ -12552,7 +12552,7 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+            "The change to `{}` sits inside `{}`, and no related test call enters it: {}. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard.",
             context.owner.name, guard.condition, guard.observed
         )];
         return;
@@ -12570,7 +12570,7 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test whose call throws or rejects.",
+            "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test whose call throws or rejects.",
             context.owner.name
         )];
         return;

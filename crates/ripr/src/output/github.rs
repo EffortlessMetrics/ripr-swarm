@@ -111,25 +111,32 @@ pub(crate) fn render_with_config_anchored(
                 .map(|reason| reason.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
+            end_sentence(&mut message);
             message.push_str(" Stop reason: ");
             message.push_str(&reasons);
         }
         if also_covers > 0 {
+            end_sentence(&mut message);
             message.push_str(&format!(
                 " Also covers {also_covers} more {} of this change on this line.",
                 if also_covers == 1 { "probe" } else { "probes" }
             ));
         }
         if let Some(gap) = &finding.canonical_gap {
-            message.push_str(" Canonical gap: ");
+            end_sentence(&mut message);
+            message.push_str(" Canonical gap: `");
             message.push_str(&crate::output::human::cap_rendered_identity(&gap.id));
+            message.push('`');
         }
         // A folded probe's own gap id stays on the line (RIPR-SPEC-0008).
         for gap in other_gaps {
-            message.push_str(" Also canonical gap: ");
+            end_sentence(&mut message);
+            message.push_str(" Also canonical gap: `");
             message.push_str(&crate::output::human::cap_rendered_identity(gap));
+            message.push('`');
         }
         if let Some(actionability) = preview_actionability_for(finding) {
+            end_sentence(&mut message);
             message.push_str(" Preview actionability: ");
             message.push_str(&actionability.gap_state);
             message.push('/');
@@ -137,6 +144,7 @@ pub(crate) fn render_with_config_anchored(
             message.push_str(advisory_packet_suffix(actionability.repair_packet_ready));
         }
         if let Some(card) = python_repair_card(finding) {
+            end_sentence(&mut message);
             message.push_str(" Python repair card: missing discriminator `");
             message.push_str(&card.missing_discriminator);
             message.push_str("`; add or strengthen `");
@@ -153,6 +161,7 @@ pub(crate) fn render_with_config_anchored(
                 message.push_str("` (preview advisory).");
             }
         } else if let Some(no_action) = python_no_action_annotation(finding) {
+            end_sentence(&mut message);
             message.push_str(&no_action);
         } else if let Some(route) = python_repair_route(finding) {
             // #17795: a card-less weak Python finding still has the
@@ -182,6 +191,7 @@ pub(crate) fn render_with_config_anchored(
             );
         }
         if let Some(card) = typescript_preview_card(finding) {
+            end_sentence(&mut message);
             message.push_str(" TypeScript preview card: owner `");
             message.push_str(&card.owner);
             message.push_str("`, oracle ");
@@ -234,6 +244,7 @@ pub(crate) fn render_with_config_anchored(
         // proves no authority flag can flip true. Full decommissioning is the
         // post-Phase-B PR.
         if let Some(card) = perl_preview_card(finding) {
+            end_sentence(&mut message);
             message.push_str(" Perl preview card: missing discriminator `");
             message.push_str(&card.missing_discriminator);
             message.push_str("`; add `");
@@ -501,6 +512,18 @@ pub(crate) fn incomplete_outcome_limitations(
         ));
     }
     text
+}
+
+/// Close the annotation's current sentence before the next labelled segment
+/// (`Stop reason:`, `Canonical gap:`, ...) so segments do not run together on
+/// one line (#17342). A segment that already ends a sentence is left as is.
+/// Gap ids contain `.`, so the `Canonical gap:` segments quote the id in
+/// backticks, as the annotation already quotes owners and files: the closing
+/// period then follows the backtick and copying the id does not pick it up.
+fn end_sentence(message: &mut String) {
+    if !message.is_empty() && !message.ends_with(['.', '!', '?']) {
+        message.push('.');
+    }
 }
 
 /// The preview suffix must track the shared validator's own verdict, as the
