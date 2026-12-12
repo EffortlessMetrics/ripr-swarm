@@ -3782,14 +3782,22 @@ keys); do not take the next number.
   before a later guard. An array, object or function literal argument is
   truthy, is never strictly equal to a primitive literal, and is never loosely
   equal to `null` or `undefined`; other loose comparisons coerce and stay
-  unread. A non-literal argument, a rewritten parameter and every other member
-  read keep the verdict.
+  unread. A non-literal argument or a rewritten parameter keeps the verdict.
   `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
   production-path positives and negatives, with the fixture pairs
   `typescript_text_length_guard_skipped_input` /
   `typescript_text_length_guard_entered_input` and
   `typescript_null_guard_object_argument` /
   `typescript_null_guard_null_argument`.
+- #18593: for a stable parameter bound to a plain string literal, `p[n]`
+  reads one UTF-16 code unit at a nonnegative decimal index with no leading
+  zeroes. The reader leaves an out-of-range index, a surrogate code unit,
+  a computed index or an escaped string unknown. This reading requires a
+  plain argument list of literals, parameters without defaults or destructuring,
+  and no `arguments`, `eval`, `with` or escapes in the owner. Otherwise the
+  original binding or its position can be uncertain. The CLI tests in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` cover both arms of
+  the decision and a test containing calls on both sides.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,

@@ -974,3 +974,44 @@ fn a_parameter_named_like_a_literal_word_never_excludes() {
     }];
     assert!(call_excludes_arm(&call, &arms));
 }
+
+#[test]
+fn string_index_reads_one_known_utf16_code_unit_of_a_stable_argument() {
+    for (index, argument, excluded) in [
+        ("0", "'NO'", true),
+        ("0", "'HALF'", false),
+        ("1", "'éH'", false),
+        ("2", "'😀N'", true),
+        ("2", "'😀H'", false),
+        ("1", "'😀H'", false),
+        ("0", "''", false),
+        ("1", "'N'", false),
+        ("0", "['N']", false),
+        ("0", "{ 0: 'N' }", false),
+        ("0", "other", false),
+        ("0", r"'\x4e'", false),
+        ("0", "`${name}`", false),
+        ("00", "'NO'", false),
+        ("+0", "'NO'", false),
+        ("i", "'NO'", false),
+        ("0 + 1", "'NO'", false),
+        ("0", "'NO' + 'N'", false),
+    ] {
+        let source =
+            format!("function f(x) {{\n  if (x[{index}] === 'H') {{\n    a();\n  }}\n}}\n");
+        assert_eq!(
+            excludes_plain(&source, 3, "a();", &[argument]),
+            excluded,
+            "x[{index}] with {argument}"
+        );
+    }
+    let rebound = "function f(x) {\n  x = 'HALF';\n  if (x[0] === 'H') {\n    a();\n  }\n}\n";
+    assert!(!excludes_plain(rebound, 4, "a();", &["'NO'"]));
+}
+
+#[test]
+fn a_mapped_arguments_write_can_replace_the_string_before_the_guard() {
+    let source =
+        "function f(x) {\n  arguments[0] = 'HALF';\n  if (x[0] === 'H') {\n    a();\n  }\n}\n";
+    assert!(!excludes_plain(source, 4, "a();", &["'NO'"]));
+}
