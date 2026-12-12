@@ -2077,7 +2077,7 @@ evidence = [
   "docs/OUTPUT_SCHEMA.md documents the policy_operations JSON and Markdown shape",
   "docs/POLICY_OPERATIONS_WORKFLOW.md documents maintainer use from readiness through operations, history, promotion packet review, manual config review, and post-change monitoring",
   "docs/handoffs/2026-05-13-policy-operations-closeout.md records the closed Lane 2 policy operations audit and future-lane boundary",
-  "docs/policy/POLICY_OPERATIONS.md and .ripr/goals/lane2-policy-operations.toml keep the Lane 2 tracker scoped to policy operations"
+  "docs/policy/POLICY_OPERATIONS.md keeps the Lane 2 tracker scoped to policy operations"
 ]
 fixtures = []
 next = "maintenance"
@@ -2115,7 +2115,7 @@ evidence = [
   "docs/OUTPUT_SCHEMA.md documents the implemented policy_promotion_packet JSON and Markdown shape",
   "docs/POLICY_OPERATIONS_WORKFLOW.md documents promotion packet review before manual config changes",
   "docs/handoffs/2026-05-13-policy-operations-closeout.md records the closed Lane 2 policy operations audit and future-lane boundary",
-  "docs/policy/POLICY_OPERATIONS.md and .ripr/goals/lane2-policy-operations.toml keep promotion packets split from implementation without config, baseline, suppression, workflow, history, or preview-eligibility mutation"
+  "docs/policy/POLICY_OPERATIONS.md keeps promotion packets split from implementation without config, baseline, suppression, workflow, history, or preview-eligibility mutation"
 ]
 fixtures = []
 next = "maintenance"
@@ -2204,7 +2204,7 @@ evidence = [
   "docs/POLICY_OPERATIONS_WORKFLOW.md documents preview promotion review while keeping TypeScript, JavaScript, and Python evidence advisory by default",
   "docs/specs/RIPR-SPEC-0053-start-here-surface-convergence.md defines proof criteria for fixture matrix coverage, dogfood receipts, related-test accuracy, static-limit taxonomy, false-positive review, false repair packet review, surface consistency, and policy-owner signoff before preview evidence can claim stronger status",
   "docs/handoffs/2026-05-13-policy-operations-closeout.md records the closed Lane 2 policy operations audit and future-lane boundary",
-  "docs/policy/POLICY_OPERATIONS.md and .ripr/goals/lane2-policy-operations.toml keep preview promotion split from later operator workflow and CI projection without actual promotion, gate eligibility, RIPR Zero inclusion, calibrated confidence, CI blocking, or preview-eligibility mutation"
+  "docs/policy/POLICY_OPERATIONS.md keeps preview promotion split from later operator workflow and CI projection without actual promotion, gate eligibility, RIPR Zero inclusion, calibrated confidence, CI blocking, or preview-eligibility mutation"
 ]
 fixtures = []
 next = "maintenance"

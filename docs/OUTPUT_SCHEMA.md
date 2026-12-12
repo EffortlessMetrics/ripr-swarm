@@ -2189,7 +2189,7 @@ classes are:
 - an unknown top-level command;
 - an unknown flag or stray positional argument;
 - an unrecognized enum-style value rejected by the CLI's shared unknown-value
-  builder (for example `check --format yaml`), and `explain --format json`;
+  builder (for example `check --json --format yaml`), and `explain --format json`;
 - a value flag with no value or an empty one (for example `check --json
   --base` with nothing after it, or `agent status --json --attempt ""`), as
   `missing_value` with the flag as `token` (#11979, #14859);
@@ -5564,7 +5564,8 @@ Policy reports are advisory unless `--mode fail-on-new-warning` is used.
 `ripr context --format json-compact` removes insignificant JSON whitespace
 from the existing packet or structured refusal. The default and `--json` keep
 their existing presentation. Field values, source identity and exit codes do
-not change; selector misses remain prose-only errors.
+not change. A selector miss under `--format json-compact` writes the minimal
+`cli_refusal` document, as described next.
 
 Fresh `context`/`explain` selector misses remain usage-class failures: exit 2,
 the selector guidance and retry command on stderr, and stdout empty unless JSON

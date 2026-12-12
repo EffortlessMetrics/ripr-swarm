@@ -260,7 +260,8 @@ safe workflow is shrink-only.
 
 Baseline refresh guardrails:
 
-- `ripr baseline update` only supports `--remove-resolved`.
+- `ripr baseline update` only supports the shrink-only `--remove-resolved`
+  and `--migrate-legacy-identities`; it never adopts new debt.
 - `--adopt-new` is not a supported CLI argument.
 - generated CI may run `ripr baseline diff`, but it must not run
   `ripr baseline update`;

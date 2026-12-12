@@ -21,17 +21,24 @@ authority only when a repository explicitly configures a gate mode.
 ## 1. Generate Readiness Inputs
 
 Start by producing the artifacts that policy readiness and operations consume.
-Use the reports that exist for the repository; missing optional inputs stay
-visible as warnings or unknowns.
+Every input flag is optional: an input you leave out stays visible as a
+warning or unknown. A flag that names a file that is missing or unreadable is
+different: readiness writes a `config_error` report and exits 2. Pass only the
+flags whose files exist.
 
 Common inputs:
 
 - `target/ripr/reports/gate-decision.json`
 - `target/ripr/reports/baseline-debt-delta.json`
-- `target/ripr/reports/waiver-aging.json`
-- `target/ripr/reports/suppression-health.json`
+- `target/ripr/reports/waiver-aging.json`, from `ripr policy waiver-aging`
+- `target/ripr/reports/suppression-health.json`, from
+  `ripr policy suppression-health`
 - `target/ripr/reports/recommendation-calibration.json`
-- `target/ripr/reports/mutation-calibration.json`, when explicitly supplied
+- `target/ripr/reports/mutation-calibration.json`, when explicitly supplied;
+  write it with `ripr calibrate cargo-mutants --mutants-json <path>
+  --repo-exposure-json <path> --format json --out
+  target/ripr/reports/mutation-calibration.json` (the default output is
+  Markdown on stdout)
 
 Then run readiness:
 
@@ -76,7 +83,7 @@ Read `policy-operations.md` as the first-screen answer:
 | Next safe action | The first repair or review step before stricter policy. | Do this before editing config. |
 | Can promote to | Target modes that are at or below the current ceiling. | Generate a promotion packet before changing anything. |
 | Cannot promote to | Target modes blocked by readiness or input health. | Read blockers and repair ledgers first. |
-| Promotion blockers | Baseline, waiver, suppression, calibration, preview, or input issues that block stricter modes. | Fix the highest-severity blocker first. |
+| Top Blockers | Baseline, waiver, suppression, calibration, preview, or input issues that block stricter modes. | Fix the highest-severity blocker first. |
 | Input artifacts | Which supplied files were read, missing, or malformed. | Regenerate missing or malformed inputs before trusting the packet. |
 
 Keep baseline, waiver, and suppression buckets separate:
@@ -258,7 +265,7 @@ calibrated confidence unless a later explicit policy promotes a narrow
 language/class.
 
 Generate a preview packet when a maintainer wants to understand what evidence
-would be required:
+would be required. `--language` accepts `typescript` or `python`:
 
 ```bash
 ripr policy preview-promote \
