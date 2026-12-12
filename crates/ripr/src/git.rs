@@ -840,31 +840,35 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
 }
 
-/// The enclosing index entry for this checkout, even when its own
-/// administrative directory belongs to another repository. Git reports stage
-/// entries relative to the parent, so a descendant gitlink does not count.
+/// Test the exact checkout path in the enclosing index and HEAD. An
+/// independent clone can live inside another checkout, and a gitlink below
+/// the clone says nothing about ownership of the clone itself.
 #[cfg(feature = "lang-typescript")]
-pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
+pub(crate) fn enclosing_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
     let parent = checkout.parent()?;
     let name = checkout.file_name()?.to_str()?;
-    let args = ["ls-files", "--stage", "-z", "--", name];
-    let (mut command, timeout) = git_command_within(parent, &args, Some(Duration::from_secs(2)));
-    clear_repository_selectors(&mut command);
-    command
-        .env_remove("GIT_CEILING_DIRECTORIES")
-        .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
-        .env_remove("GIT_GLOB_PATHSPECS")
-        .env_remove("GIT_NOGLOB_PATHSPECS")
-        .env_remove("GIT_ICASE_PATHSPECS")
-        .env("GIT_LITERAL_PATHSPECS", "1");
-    let describe = format!("git submodule index probe in {}", parent.display());
-    let output = collect_output_with_deadline_and_limit(
-        command,
-        timeout.unwrap_or(Duration::ZERO),
-        64 * 1024,
-        &describe,
-    )
-    .ok()?;
+    let started = Instant::now();
+    let probe = |args: &[&str]| {
+        let budget = Duration::from_secs(2).checked_sub(started.elapsed())?;
+        let (mut command, timeout) = git_command_within(parent, args, Some(budget));
+        clear_repository_selectors(&mut command);
+        command
+            .env_remove("GIT_CEILING_DIRECTORIES")
+            .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
+            .env_remove("GIT_GLOB_PATHSPECS")
+            .env_remove("GIT_NOGLOB_PATHSPECS")
+            .env_remove("GIT_ICASE_PATHSPECS")
+            .env("GIT_LITERAL_PATHSPECS", "1");
+        let describe = format!("git submodule ownership probe in {}", parent.display());
+        collect_output_with_deadline_and_limit(
+            command,
+            timeout.unwrap_or(Duration::ZERO),
+            64 * 1024,
+            &describe,
+        )
+        .ok()
+    };
+    let output = probe(&["ls-files", "--stage", "-z", "--", name])?;
     if !output.status.success() {
         // In a deep path there may be no repository above the checkout.
         // A marked enclosing repository that fails to answer stays unknown.
@@ -874,13 +878,42 @@ pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -
                 .starts_with(b"fatal: not a git repository (or any of the parent directories)"))
         .then_some(false);
     }
-    Some(output.stdout.split(|byte| *byte == 0).any(|record| {
+    if output.stdout.split(|byte| *byte == 0).any(|record| {
         record.starts_with(b"160000 ")
             && record
                 .splitn(2, |byte| *byte == b'\t')
                 .nth(1)
                 .is_some_and(|path| !path.contains(&b'/'))
-    }))
+    }) {
+        return Some(true);
+    }
+    // A staged removal or type change can hide the gitlink recorded by HEAD.
+    // A cached diff works even before the enclosing repository's first commit.
+    // Without rename detection each raw record has one NUL-delimited path.
+    let staged = probe(&[
+        "diff",
+        "--cached",
+        SUBMODULE_POINTERS_ONLY,
+        "--raw",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--relative",
+        "-z",
+        "--",
+        name,
+    ])?;
+    if !staged.status.success() {
+        return None;
+    }
+    let mut records = staged.stdout.split(|byte| *byte == 0);
+    while let Some(header) = records.next().filter(|field| !field.is_empty()) {
+        let path = records.next()?;
+        if header.starts_with(b":160000 ") && !path.contains(&b'/') {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn clear_repository_selectors(command: &mut Command) {

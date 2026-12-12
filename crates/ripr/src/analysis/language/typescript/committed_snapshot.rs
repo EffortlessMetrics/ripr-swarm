@@ -1102,14 +1102,19 @@ pub(super) fn directories_above_root(root: &Path, limit: usize) -> Option<Vec<Pa
 /// walk. A submodule's `.git` file (`gitdir: ../.git/modules/x`) does not: the
 /// superproject above it owns the runner configs that reach the submodule's
 /// tests, so the walk continues to the superproject's own marker. A worktree
-/// pointer (`gitdir: .../worktrees/x`), a `.git` directory and an unreadable
-/// entry are boundaries; a `.git` directory nested in a larger repository
-/// (a vendored clone) cannot be told from the top and stays one (RIPR-SPEC-0258
+/// pointer or a nested `.git` directory is a boundary unless the checkout
+/// itself is a gitlink. Old-form submodules keep their own Git directory.
+/// A standalone vendored clone remains independent (RIPR-SPEC-0258
 /// known limits).
 fn is_repository_boundary(directory: &Path) -> bool {
     let marker = directory.join(".git");
     if !marker.exists() {
         return false;
+    }
+    if marker.is_dir() && !marker.is_symlink() {
+        return !run_cached_snapshot_superproject(directory, || {
+            checkout_has_superproject(directory)
+        });
     }
     !is_submodule_pointer(&marker)
 }
@@ -1154,11 +1159,15 @@ fn is_submodule_pointer(marker: &Path) -> bool {
     has_modules
 }
 
-/// A linked worktree added with `git submodule add` keeps its original
-/// administrative directory. The enclosing repository's index decides whether
-/// its runner configs apply. No Git process is needed without a possible
-/// enclosing index. Read failures and the depth bound leave ownership open.
+/// A linked worktree or vendored checkout can keep its original Git directory
+/// after becoming a submodule. The enclosing index and HEAD identify gitlinks.
+/// No Git process is needed without a possible enclosing repository.
 fn checkout_has_superproject(checkout: &Path) -> bool {
+    // A committed-history probe can start at "." or at a symlink. Inspect
+    // the physical checkout's parents, as the config walk does.
+    let Ok(checkout) = checkout.canonicalize() else {
+        return true;
+    };
     // The same depth as the runner-config parent walk. Its own name keeps this
     // probe independent of where that walk's limit is defined.
     const SUPERPROJECT_SEARCH_LIMIT: usize = 16;
@@ -1171,6 +1180,7 @@ fn checkout_has_superproject(checkout: &Path) -> bool {
             match std::fs::symlink_metadata(&marker) {
                 Ok(metadata) if metadata.is_dir() => Some(
                     marker.join("index").try_exists().unwrap_or(true)
+                        || marker.join("objects").try_exists().unwrap_or(true)
                         || dir.join(".gitmodules").try_exists().unwrap_or(true),
                 ),
                 Ok(_) => Some(true),
@@ -1181,7 +1191,7 @@ fn checkout_has_superproject(checkout: &Path) -> bool {
     match enclosing_index {
         Some(false) => false,
         None if ancestors.next().is_none() => false,
-        known => crate::git::enclosing_index_gitlink(checkout, known.is_some()).unwrap_or(true),
+        known => crate::git::enclosing_gitlink(&checkout, known.is_some()).unwrap_or(true),
     }
 }
 
