@@ -178,6 +178,10 @@ fn exclusions_are_weak_only_when_the_comparison_succeeds() {
         "(get(1) !== 2) !== true",
         "!(get(1) === 2) !== true",
         "Boolean(get(1) === 2) !== false",
+        "new Set([get(1)]).has(2) !== false",
+        "[get(1)].some(v => v === 2) !== false",
+        "(get(1) === 2 ? true : false) !== false",
+        "/^2$/.test(String(get(1))) !== false",
     ] {
         assert_eq!(read(observed, "true"), EXACT, "{observed}");
     }

@@ -12,6 +12,9 @@ use oxc_ast::ast::{
 enum Projection {
     Truthiness,
     Relational,
+    /// A known boolean that can still pin the value. Comparing it with
+    /// `false` using `!==` affirms it, unlike excluding one unknown value.
+    Preserve,
 }
 
 /// Return the original grade unless the entire comparison checks only
@@ -82,7 +85,7 @@ pub(crate) fn demote_boolean_projection(
     match want.and_then(|want| projection(initializer(actual, statements), want, 0)) {
         Some(Projection::Truthiness) => (OracleKind::SmokeOnly, OracleStrength::Smoke),
         Some(Projection::Relational) => (OracleKind::RelationalCheck, OracleStrength::Weak),
-        None => grade,
+        Some(Projection::Preserve) | None => grade,
     }
 }
 
@@ -178,7 +181,7 @@ fn fixed_boolean(expr: &Expression<'_>) -> Option<bool> {
 }
 
 /// A Boolean wrapper around an exact comparison keeps that comparison.
-fn wraps_equality(operand: &Expression<'_>) -> bool {
+fn truthiness(operand: &Expression<'_>) -> Projection {
     let mut operand = operand.get_inner_expression();
     loop {
         match operand {
@@ -187,18 +190,18 @@ fn wraps_equality(operand: &Expression<'_>) -> bool {
             }
             Expression::CallExpression(call) if global_name(&call.callee) == Some("Boolean") => {
                 let Some(value) = call.arguments.first().and_then(Argument::as_expression) else {
-                    return false;
+                    return Projection::Truthiness;
                 };
                 operand = value.get_inner_expression();
             }
             _ => break,
         }
     }
-    matches!(operand, Expression::BinaryExpression(b) if b.operator.is_equality())
-}
-
-fn truthiness(operand: &Expression<'_>) -> Option<Projection> {
-    (!wraps_equality(operand)).then_some(Projection::Truthiness)
+    if matches!(operand, Expression::BinaryExpression(b) if b.operator.is_equality()) {
+        Projection::Preserve
+    } else {
+        Projection::Truthiness
+    }
 }
 
 fn projection(expr: &Expression<'_>, want: bool, depth: u8) -> Option<Projection> {
@@ -225,18 +228,21 @@ fn projection(expr: &Expression<'_>, want: bool, depth: u8) -> Option<Projection
                     // An outer inequality can affirm an exact comparison:
                     // (get(x) === 2) !== false still pins 2.
                     let inner_want = if unequal { want != b } else { want == b };
-                    let inner = projection(side, inner_want, depth + 1);
-                    if !unequal || inner.is_some() || wraps_equality(side) {
-                        return inner;
+                    if let Some(inner) = projection(side, inner_want, depth + 1) {
+                        return Some(inner);
                     }
                 }
             }
             // For a value of unknown type, success only excludes one value.
             // A failed exclusion can pin it, as in (get(x) !== 2) === false.
-            (unequal && want).then_some(Projection::Relational)
+            if unequal && want {
+                Some(Projection::Relational)
+            } else {
+                op.is_equality().then_some(Projection::Preserve)
+            }
         }
         Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
-            truthiness(&u.argument)
+            Some(truthiness(&u.argument))
         }
         Expression::LogicalExpression(logical) => {
             let identity = match logical.operator {
@@ -252,7 +258,7 @@ fn projection(expr: &Expression<'_>, want: bool, depth: u8) -> Option<Projection
         Expression::ConditionalExpression(cond)
             if fixed_boolean(&cond.consequent)? != fixed_boolean(&cond.alternate)? =>
         {
-            truthiness(&cond.test)
+            Some(truthiness(&cond.test))
         }
         Expression::CallExpression(call) => predicate(call, want, depth),
         Expression::ChainExpression(chain) => match &chain.expression {
@@ -267,7 +273,7 @@ fn predicate(call: &CallExpression<'_>, want: bool, depth: u8) -> Option<Project
     match global_name(&call.callee) {
         Some("Boolean") => {
             // Boolean reads only its first argument.
-            return truthiness(call.arguments.first()?.as_expression()?);
+            return Some(truthiness(call.arguments.first()?.as_expression()?));
         }
         Some("isNaN" | "isFinite") => return Some(Projection::Truthiness),
         _ => {}
@@ -287,28 +293,31 @@ fn predicate(call: &CallExpression<'_>, want: bool, depth: u8) -> Option<Project
         {
             Some(Projection::Truthiness)
         }
-        (Expression::RegExpLiteral(regex), "test")
-            if super::error_payload_guard::plain_anchored_regex_text(regex.raw?.as_str())
-                .is_none() =>
-        {
-            Some(Projection::Truthiness)
+        (Expression::RegExpLiteral(regex), "test") => {
+            if super::error_payload_guard::plain_anchored_regex_text(regex.raw?.as_str()).is_some()
+            {
+                Some(Projection::Preserve)
+            } else {
+                Some(Projection::Truthiness)
+            }
         }
-        (Expression::NewExpression(set), "has")
-            if !want && global_name(&set.callee) == Some("Set") =>
-        {
-            Some(Projection::Relational)
+        (Expression::NewExpression(set), "has") if global_name(&set.callee) == Some("Set") => {
+            Some(if want {
+                Projection::Preserve
+            } else {
+                Projection::Relational
+            })
         }
         (Expression::ArrayExpression(_), "some" | "every") => {
-            let Expression::ArrowFunctionExpression(callback) = single_argument(call)? else {
-                return None;
-            };
-            let [Statement::ExpressionStatement(stmt)] = callback.body.statements.as_slice() else {
-                return None;
-            };
-            if !callback.expression || callback.r#async {
-                return None;
+            if let Some(Expression::ArrowFunctionExpression(callback)) = single_argument(call)
+                && callback.expression
+                && !callback.r#async
+                && let [Statement::ExpressionStatement(stmt)] = callback.body.statements.as_slice()
+                && let Some(kind) = projection(&stmt.expression, want, depth + 1)
+            {
+                return Some(kind);
             }
-            projection(&stmt.expression, want, depth + 1)
+            Some(Projection::Preserve)
         }
         _ => None,
     }
