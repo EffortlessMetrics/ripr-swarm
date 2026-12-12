@@ -47,7 +47,7 @@ pub(in crate::analysis) use value_contradiction::{
     change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    same_wrapped_literal_count, skipped_branch_change, tuple_branch_reached,
+    skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -58,6 +58,8 @@ use related_tests::{
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
+
+pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,

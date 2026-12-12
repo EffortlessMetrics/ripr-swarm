@@ -351,6 +351,46 @@ fn debug_equality_macros_folds_like_plain_equality() -> Result<(), String> {
 }
 
 #[test]
+fn only_identical_literal_count_ranges_with_a_wrapped_endpoint_agree() {
+    let source = |expression| format!("fn f(x: u8) -> u64 {{ {expression} }}");
+    for (before, after, agrees) in [
+        ("(0..44u8).count()", "(0..300u8).count()", true),
+        (
+            "(0..2).count() as u64",
+            "(0..4294967298).count() as u64",
+            true,
+        ),
+        ("(0u8..44).count()", "(0u8..0x12c).count()", true),
+        ("(44u8..=45).count()", "(300u8..=45).count()", true),
+        ("(0..128i8).count()", "(0..384i8).count()", true),
+        ("(0..44u8).count()", "(0..45u8).count()", false),
+        ("(0..44u8).count()", "(0..301u8).count()", false),
+        ("(0..44u16).count()", "(0..300u8).count()", false),
+        ("(0..44u8).count()", "(0..=300u8).count()", false),
+        (
+            "(0..44u8).count() as u8",
+            "(0..300u8).count() as u16",
+            false,
+        ),
+        ("(0..44u8).count()", "(x..300u8).count()", false),
+        ("(0..44u8).count()", "(0..300u8).sum()", false),
+        (
+            "(0..44u8).count()",
+            "{ side_effect(); (0..300u8).count() }",
+            false,
+        ),
+        ("(0..44usize).count()", "(0..300usize).count()", false),
+        ("(0..44i8).count()", "(0..-212i8).count()", false),
+    ] {
+        assert_eq!(
+            same_wrapped_literal_count(&source(after), &source(before)),
+            agrees,
+            "{before} -> {after}"
+        );
+    }
+}
+
+#[test]
 fn declared_width_overflow_is_not_evaluable() -> Result<(), String> {
     // `fn next(x: u8) -> u8 { x + 1 }` at 255 wraps in release builds;
     // the mathematical fold (256) does not describe a value the owner
@@ -1583,44 +1623,4 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
     Ok(())
-}
-
-#[test]
-fn only_identical_literal_count_ranges_with_a_wrapped_endpoint_agree() {
-    let source = |expression| format!("fn f(x: u8) -> u64 {{ {expression} }}");
-    for (before, after, agrees) in [
-        ("(0..44u8).count()", "(0..300u8).count()", true),
-        (
-            "(0..2).count() as u64",
-            "(0..4294967298).count() as u64",
-            true,
-        ),
-        ("(0u8..44).count()", "(0u8..0x12c).count()", true),
-        ("(44u8..=45).count()", "(300u8..=45).count()", true),
-        ("(0..128i8).count()", "(0..384i8).count()", true),
-        ("(0..44u8).count()", "(0..45u8).count()", false),
-        ("(0..44u8).count()", "(0..301u8).count()", false),
-        ("(0..44u16).count()", "(0..300u8).count()", false),
-        ("(0..44u8).count()", "(0..=300u8).count()", false),
-        (
-            "(0..44u8).count() as u8",
-            "(0..300u8).count() as u16",
-            false,
-        ),
-        ("(0..44u8).count()", "(x..300u8).count()", false),
-        ("(0..44u8).count()", "(0..300u8).sum()", false),
-        (
-            "(0..44u8).count()",
-            "{ side_effect(); (0..300u8).count() }",
-            false,
-        ),
-        ("(0..44usize).count()", "(0..300usize).count()", false),
-        ("(0..44i8).count()", "(0..-212i8).count()", false),
-    ] {
-        assert_eq!(
-            same_wrapped_literal_count(&source(after), &source(before)),
-            agrees,
-            "{before} -> {after}"
-        );
-    }
 }
