@@ -67,6 +67,22 @@ fn deleted_files_fact(deleted_names: &[String], other_changes: bool) -> Option<S
     Some(format!("diff deleted {count} file(s) ({listed}); {reason}"))
 }
 
+/// The deleted files an empty-scope result must name (#17931): `count` and
+/// the first path, from the run-local changed-line index. `None` when the diff
+/// deleted nothing, so an actually-empty diff keeps its own wording.
+pub(crate) fn deleted_files_scope_fact(
+    outcome: Option<&crate::analysis_outcome::AnalysisOutcome>,
+) -> Option<String> {
+    let index = outcome?.changed_lines.as_ref()?;
+    let mut names = index.deleted_files();
+    let first = names.next()?;
+    let count = 1 + names.count();
+    Some(format!(
+        "the diff deleted {count} file(s), first `{}`; deleted files are not analyzed",
+        terminal_safe(first.to_string())
+    ))
+}
+
 /// The empty-scope cause for a committed snapshot whose diff only deleted
 /// files (no changed file ripr reads), or `None` when nothing was deleted.
 /// A base retry cannot help here: the change exists, but deleted code has no

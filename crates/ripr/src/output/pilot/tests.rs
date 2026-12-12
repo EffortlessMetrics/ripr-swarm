@@ -107,6 +107,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn pilot_context_with_python<'a>(
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -1236,6 +1238,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1821,6 +1824,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1884,6 +1888,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -2385,12 +2390,59 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             new_test_target: None,
         },
         seam,
-        class: SeamGripClass::Ungripped,
+        class: SeamGripClass::Opaque,
     };
     assert_eq!(
         super::render::why_line(&entry),
-        "ungripped static seam evidence"
+        format!("{} static seam evidence", SeamGripClass::Opaque.as_str())
     );
+}
+
+/// #17340: pilot printed the producer's `Strongest oracle for seam kind
+/// `field_construction` is `strong` (kind-match true)` record as its "why",
+/// beside "tests only loosely check this". Every pilot surface now says what
+/// the related tests miss, and an unreached seam never reads "a related test
+/// checks this".
+#[test]
+fn pilot_why_reads_the_strongest_oracle_summary_in_plain_words() {
+    let raw = "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)";
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        Vec::new(),
+        vec![related_test()],
+    );
+    entry.evidence.discriminate = StageEvidence::new(StageState::Weak, Confidence::Medium, raw);
+    let plain = "related tests have strong assertions, but ripr found none that checks this comparison itself";
+    assert_eq!(super::render::why_line(&entry), plain);
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(&format!(
+            "why it matters: ripr's reading of the code: {plain}\n"
+        )),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(md.contains(&format!("- Why it matters: {plain}\n")), "{md}");
+    // The "why" lines never carry the raw record. (The detailed work order,
+    // shared with editor code actions, keeps it as its evidence line.)
+    let why_lines = terminal.lines().chain(md.lines()).filter(|line| {
+        line.contains("why it matters")
+            || line.contains("Why it matters:")
+            || line.contains("- Why:")
+    });
+    for line in why_lines {
+        assert!(!line.contains("kind-match"), "{line}");
+        assert!(!line.contains("Strongest oracle"), "{line}");
+    }
+
+    // The same record on a seam no test reaches names the missing call.
+    entry.class = SeamGripClass::Ungripped;
+    let why = super::render::why_line(&entry);
+    assert!(why.starts_with("no test is seen calling `"), "{why}");
+    assert!(!why.contains("checks this"), "{why}");
 }
 
 /// A route-ready seam related to one test per file in `test_files` (#3906).
@@ -6394,6 +6446,28 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
         "{worktree_md}"
     );
 
+    // #17423: with `pilot --base`, the follow-up check reads the same range,
+    // not the default branch check would pick on its own.
+    let based_context = PilotSummaryContext {
+        current_change: Some(&uncommitted),
+        requested_base: Some("origin/release-1"),
+        ..pilot_context(&artifacts)
+    };
+    let based_terminal = render_pilot_terminal(&entries, based_context);
+    assert!(
+        based_terminal.contains(&format!(
+            "For the change itself, run: ripr check --root {bound} --base origin/release-1 --worktree\n"
+        )),
+        "{based_terminal}"
+    );
+    let based_md = render_pilot_summary_md(&entries, based_context);
+    assert!(
+        based_md.contains(&format!(
+            "For the change itself, run `ripr check --root {bound} --base origin/release-1 --worktree`."
+        )),
+        "{based_md}"
+    );
+
     // The Inspected block names the change-first scope when there is a change.
     assert!(
         terminal.contains(
@@ -6781,6 +6855,79 @@ fn pilot_terminal_asks_an_unreached_effect_gap_to_observe_the_effect() {
         "{terminal}"
     );
     assert!(!terminal.contains("asserts the exact value"), "{terminal}");
+}
+
+/// #16230: the top pick is on the change, while `ripr check` reads another
+/// changed spot that pilot counts as gripped as a gap. Check's Start here can
+/// then name that other gap, so the current-change line says so and binds the
+/// check command; it stays silent when check's reading agrees (`Some(0)`) and
+/// never reads a check that could not run as agreement (`None`).
+#[test]
+fn pilot_change_label_names_check_reading_of_another_changed_spot() {
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/lib.rs",
+            10,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_with(
+            SeamGripClass::StronglyGripped,
+            "src/lib.rs",
+            3,
+            vec![],
+            vec![],
+        ),
+    ];
+    let artifacts = pilot_artifacts();
+    let cases = [
+        (
+            Some(1),
+            Some(
+                ". `ripr check` reads 1 other changed spot as a gap or cannot tell, though pilot's whole-spot reading sees a test notice it (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (
+            None,
+            Some(
+                ". ripr could not confirm what `ripr check` reads on the other changed spots pilot's whole-spot reading sees a test notice (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (Some(0), None),
+    ];
+    for (reading, expected) in cases {
+        let change = changed_lines(&[("src/lib.rs", 3), ("src/lib.rs", 10)])
+            .with_seams_counted(&entries, None)
+            .with_check_reads_open(reading);
+        let mut context = pilot_context(&artifacts);
+        context.current_change = Some(&change);
+        let terminal = render_pilot_terminal(&entries, context);
+        let md = render_pilot_summary_md(&entries, context);
+        let label = "current change: part of it (this gap is on a line changed since origin/main)";
+        assert!(terminal.contains(label), "{reading:?}:\n{terminal}");
+        match expected {
+            Some(clause) => {
+                assert!(
+                    terminal.contains(&format!("{label}{clause}ripr check --root ")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(
+                    md.contains(&format!(
+                        "- Current change: part of it (this gap is on a line changed since `origin/main`){clause}`ripr check --root "
+                    )),
+                    "{reading:?}:\n{md}"
+                );
+            }
+            None => {
+                assert!(
+                    terminal.contains(&format!("{label}\n")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(!md.contains("Start here can name"), "{reading:?}:\n{md}");
+            }
+        }
+    }
 }
 
 /// #15278 review: with nothing ranked, pilot's closing line follows what

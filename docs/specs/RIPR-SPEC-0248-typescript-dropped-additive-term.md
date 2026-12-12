@@ -182,6 +182,11 @@ after it sit at unknown positions and are not bound to parameters; every
 reader of an owner call's arguments (this rule, rule 1 and the other
 position-binding guards) reads each position from the first spread on as
 unreadable, neither a later argument nor an absent one (#9645).
+The same rule reads a rounding call added or removed around an unchanged
+operand (`return value;` to `return Math.trunc(value);`, or the reverse,
+#17778): the side without the call is the operand's own value, so any
+fractional fold discriminates and a whole fold does not. The missing line
+says the change only wraps the operand in the call (or removes it).
 
 ### Decisions
 
