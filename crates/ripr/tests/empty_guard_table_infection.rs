@@ -1,4 +1,5 @@
-//! End-to-end witness for the emptiness-guard rule (RIPR-SPEC-0158, #9619): a
+//! End-to-end witness for the emptiness-guard rule (RIPR-SPEC-0158, #9619) and
+//! the remainder guard that shares it (#12771): a
 //! `text.len() == 0` guard has no literal boundary operand, so its infection
 //! is read from the empty and non-empty rows the related tests feed it,
 //! whether the rows are direct calls or a literal table loop. Rows on one side
@@ -426,5 +427,116 @@ fn a_table_loop_that_propagates_an_error_stays_unknown() -> Result<(), String> {
     let plain = fallible.replace("        might_fail()?;\n", "");
     let findings = guard_findings(NEW, &plain)?;
     assert!(infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+// Remainder guards (#12771): `text.len() % K == R` reads its rows on the same
+// terms as the emptiness guard.
+
+const EVEN: &str = "    if name.len() % 2 == 0 {";
+
+#[test]
+fn a_remainder_guard_with_a_row_on_each_side_credits_infection() -> Result<(), String> {
+    // "ab" has remainder 0 and "ada" remainder 1.
+    let findings = guard_findings(EVEN, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    let findings = guard_findings(
+        "    if name.len() % 2 != 0 {",
+        &direct(&[("\"ab\"", 'A'), ("\"ada\"", '?')]),
+    )?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+#[test]
+fn a_remainder_guard_with_rows_on_one_side_stays_unknown() -> Result<(), String> {
+    for rows in [
+        [("\"ab\"", '?'), ("\"abcd\"", '?')],
+        [("\"ada\"", 'A'), ("\"b\"", 'B')],
+    ] {
+        let findings = guard_findings(EVEN, &direct(&rows))?;
+        assert!(!infection_credited(&findings), "{rows:?}: {findings:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_remainder_guard_no_row_lands_on_stays_unknown() -> Result<(), String> {
+    // Lengths 2 and 3 are both off `% 4 == 0`, and no length gives `% 2 == 2`.
+    for guard in [
+        "    if name.len() % 4 == 0 {",
+        "    if name.len() % 2 == 2 {",
+    ] {
+        let findings = guard_findings(guard, &direct(&[("\"ab\"", 'A'), ("\"ada\"", 'A')]))?;
+        assert!(!infection_credited(&findings), "{guard}: {findings:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_remainder_of_anything_but_one_plain_length_stays_unknown() -> Result<(), String> {
+    for guard in [
+        "    if (name.len() + 1) % 2 == 0 {",
+        "    if name.trim().len() % 2 == 0 {",
+        "    if name.len() % 2 == 0 && name != \"x\" {",
+        "    if name.len() % 1 == 0 {",
+    ] {
+        let findings = guard_findings(guard, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+        assert!(!infection_credited(&findings), "{guard}: {findings:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_remainder_guard_with_an_unasserted_row_stays_unknown() -> Result<(), String> {
+    let test = "use empty_guard::initial;\n\n#[test]\nfn initials() {\n    let _ = initial(\"ab\");\n    assert_eq!(initial(\"ada\"), 'A');\n}\n";
+    let findings = guard_findings(EVEN, test)?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+#[test]
+fn a_raw_string_row_is_not_read_as_its_cooked_text() -> Result<(), String> {
+    // `r"\n"` is two bytes, so both rows are even and sit on one side. Read
+    // from its first quote it would be the one-byte `"\n"` and look odd.
+    let findings = guard_findings(EVEN, &direct(&[("r\"\\n\"", '?'), ("\"ab\"", '?')]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    // A raw string that spells the same value cooked is still a row.
+    let findings = guard_findings(EVEN, &direct(&[("r\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+/// A `Result` owner, so the assertion's expected side spells `Ok(..)` and
+/// `Err(..)` after the owner call.
+fn checked_findings(test: &str) -> Result<Vec<Finding>, String> {
+    let new = "    if name.len() % 2 != 0 {";
+    let lib = format!(
+        "/// Half the length.\n///\n/// Odd lengths are refused.\npub fn checked(name: &str) -> Result<usize, usize> {{\n{new}\n        return Err(1);\n    }}\n    Ok(name.len() / 2)\n}}\n\npub fn tail() {{}}\n"
+    );
+    let findings = findings_on_changed_line(&lib, new, "    if name.len() % 2 == 1 {", test)?;
+    let predicates = findings
+        .into_iter()
+        .filter(|finding| finding.probe.family.as_str() == "predicate")
+        .collect::<Vec<_>>();
+    assert!(!predicates.is_empty(), "no predicate finding");
+    Ok(predicates)
+}
+
+#[test]
+fn an_expected_value_spelled_as_a_call_is_not_an_owner_argument() -> Result<(), String> {
+    // `Ok(1)` and `Err(1)` follow the owner call's closing parenthesis: they
+    // are the assertion's expected side, not an argument that runs a call.
+    let test = "use empty_guard::checked;\n\n#[test]\nfn halves() {\n    assert_eq!(checked(\"ab\"), Ok(1));\n    assert_eq!(checked(\"ada\"), Err(1));\n}\n";
+    let findings = checked_findings(test)?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+#[test]
+fn a_call_inside_the_owner_argument_still_stays_unknown() -> Result<(), String> {
+    let test = "use empty_guard::checked;\n\n#[test]\nfn halves() {\n    assert_eq!(checked(\"ab\"), Ok(1));\n    assert_eq!(checked(&std::env::var(\"WHO\").unwrap_or_default()), Err(1));\n}\n";
+    let findings = checked_findings(test)?;
+    assert!(!infection_credited(&findings), "{findings:?}");
     Ok(())
 }

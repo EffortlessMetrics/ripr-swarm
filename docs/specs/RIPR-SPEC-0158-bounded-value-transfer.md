@@ -93,7 +93,17 @@ exercised boundary from a missing one.
   `for` table, where a whole string literal cell is an exact input
   for this guard alone; any other string-valued column stays unread.
   Rows on one side only, a literal other than `0`, a compound condition and
-  a loop that can leave a row early keep the unknown reading. Integer owner
+  a loop that can leave a row early keep the unknown reading. A remainder
+  guard (#12771), the single comparison `text.len() % K == R` or `!= R` with
+  a plain decimal modulus of 2 or more and a plain decimal remainder below
+  it, credits on the same terms: some row's remainder is `R` and some row's
+  is not. The credit covers the guard's negation and constant `true`/`false`
+  mutants; another modulus or remainder is a neighbour the rows do not
+  separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
+  method chain before `.len()` and rows on one side only stay unknown. For
+  both guards, only the owner call's own argument list is checked for a call
+  that would hide the input: text after its closing parenthesis, such as the
+  `Err(1)` an `assert_eq!` expects, is not an argument. Integer owner
   parameters must be 32 bits or wider (`u32`, `i32`, `u64`, `i64`,
   `u128`, `i128`, `usize`, `isize`); `u8`/`i8`/`u16`/`i16` stay unknown.
   A computed or call-result argument, a generic or slice receiver and a
