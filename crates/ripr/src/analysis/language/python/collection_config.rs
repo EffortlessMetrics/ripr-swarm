@@ -551,6 +551,14 @@ const CONFIG_FILES: [(&str, ConfigFormat); 7] = [
     ("setup.cfg", ConfigFormat::Ini("tool:pytest")),
 ];
 
+/// The inifile names this pass reads, in precedence order. The editor
+/// server's watcher list (`config::PYTEST_CONFIG_FILE_NAMES`) must name the
+/// same files; a test binds the two.
+#[cfg(test)]
+pub(super) fn config_file_names() -> Vec<&'static str> {
+    CONFIG_FILES.iter().map(|(name, _)| *name).collect()
+}
+
 /// `pytest.toml` / `.pytest.toml` / `pytest.ini` / `.pytest.ini` match by
 /// presence, including when empty.
 fn inifile_matches_by_presence(name: &str) -> bool {

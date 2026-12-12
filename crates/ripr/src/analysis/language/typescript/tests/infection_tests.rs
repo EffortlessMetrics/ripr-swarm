@@ -317,6 +317,76 @@ fn switch_literal_return_controls() -> Result<(), String> {
     Ok(())
 }
 
+/// #18074: the witness reads the owner inside a real module, not only a file
+/// that is exactly the owner. `before` and `after` surround the switch owner.
+fn switch_return_in_module(label: &str, before: &str, after: &str) -> Result<Finding, String> {
+    let owner = "export function price(kind: string): number {\n  switch (kind) {\n    case 'gold':\n      return 10;\n    case 'silver':\n      return 7;\n    default:\n      return 0;\n  }\n}\n";
+    let source = format!("{before}{owner}{after}");
+    let line = 6 + before.matches('\n').count();
+    let test = "import { test, expect } from 'vitest';\nimport { price } from '../src/price';\ntest('price', () => { const result = price('silver'); expect(result).toBeLessThan(100); });\n";
+    finding_for(
+        label,
+        &source,
+        line,
+        "      return 5;",
+        "      return 7;",
+        test,
+    )
+}
+
+#[test]
+fn switch_return_witness_reads_the_owner_among_inert_siblings() -> Result<(), String> {
+    for (label, before, after) in [
+        ("switch-leading-comment", "// Prices per tier.\n", ""),
+        (
+            "switch-trailing-function",
+            "",
+            "function h() { return 7; }\n",
+        ),
+        (
+            "switch-imports-and-types",
+            "import { clamp } from './clamp';\nexport type Tier = 'gold' | 'silver';\n/** Tier price. */\n",
+            "export const RATE = 3;\nexport function scaled(n: number): number { return clamp(n * RATE); }\nexport interface Quote { tier: Tier }\nclass Book {}\n",
+        ),
+    ] {
+        let finding = switch_return_in_module(label, before, after)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn switch_return_witness_refuses_siblings_that_can_touch_the_owner() -> Result<(), String> {
+    for (label, before, after) in [
+        (
+            "switch-sibling-names-owner",
+            "",
+            "export function reset() { price = () => 0; }\n",
+        ),
+        ("switch-sibling-statement", "", "console.log('loaded');\n"),
+        (
+            "switch-sibling-eval",
+            "",
+            "export function run(code: string) { return eval(code); }\n",
+        ),
+        (
+            "switch-sibling-reexport",
+            "",
+            "export { clamp } from './clamp';\n",
+        ),
+        ("switch-sibling-default", "", "export default 1;\n"),
+        (
+            "switch-overload-signature",
+            "export function price(kind: 'gold'): number;\n",
+            "",
+        ),
+    ] {
+        let finding = switch_return_in_module(label, before, after)?;
+        assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn switch_return_direct_selector_controls() -> Result<(), String> {
     let test_for = |argument: &str| {
