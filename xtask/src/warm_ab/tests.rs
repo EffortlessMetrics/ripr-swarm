@@ -398,7 +398,7 @@ else
 fi"#;
         let same = packet_for("all-warm-match", &healthy(), &healthy())?;
         assert!(same.all_warm_reports_identical && same.findings_identical);
-        let changed = packet_for("one-warm-mismatch", &healthy(), &change_once)?;
+        let changed = packet_for("one-warm-mismatch", &healthy(), change_once)?;
         assert!(changed.passed && changed.findings_identical);
         assert!(!changed.all_warm_reports_identical);
         let value = serde_json::to_value(&changed).map_err(|error| error.to_string())?;
