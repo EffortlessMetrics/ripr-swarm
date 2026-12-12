@@ -46,6 +46,21 @@ The contract is:
 
 ## Behavior
 
+`ripr baseline create`, `diff` and `update` take `--root` and, without it,
+resolve the workspace root the way `ripr check` does (#18180). Default and
+relative `--out` / `--out-md` paths are written under that root, never the
+invocation directory. Supplied input paths, `--baseline` included, are read as
+typed from the invocation directory, so one spelling names one file across the
+three commands; `baseline update` without `--out` rewrites the `--baseline` file
+it read.
+
+When a relative input is absent as typed but the same relative path exists
+under the resolved root (the usual case after an earlier command wrote it
+there from a subdirectory), the command prints a note on stderr naming the
+flag and the path that works (#18989). The read still uses the typed path;
+nothing is redirected. `zero status`, `pr-ledger record` and `plus` print the
+same note.
+
 The command surface is:
 
 ```text
@@ -625,6 +640,9 @@ Given a missing current gate-decision input, the report produces
 `missing_current_input` instead of treating the baseline as resolved.
 
 ## Test Mapping
+
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::baseline_commands_anchor_outputs_to_the_resolved_root` pins root-anchored baseline paths from a foreign directory and a subdirectory (#18180).
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::a_relative_input_found_only_under_the_root_is_named` pins the note for a relative input that exists only under the resolved root (#18989).
 
 The implementation adds tests for:
 

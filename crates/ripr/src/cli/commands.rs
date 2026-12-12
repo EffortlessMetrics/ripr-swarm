@@ -18,6 +18,7 @@ use crate::cli::commands_timestamps::generated_at_unix_ms;
 /// Missing-required-input refusals (#14076). Each names where the value comes
 /// from, so the reader is not left at "requires X". The exact text is pinned
 /// by `tests/cli_error_message_snapshots.rs`.
+const PR_LEDGER_JSONL_COLLISION: &str = "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input";
 const ZERO_STATUS_REQUIRES_DELTA: &str = "zero status requires --delta <path>; pass the baseline debt delta JSON that `ripr baseline diff` writes, for example `--delta target/ripr/reports/baseline-debt-delta.json`";
 const CALIBRATE_REQUIRES_MUTANTS_JSON: &str = "calibrate cargo-mutants requires --mutants-json <path>; run `cargo mutants` first, then pass its `mutants.out` directory or `mutants.out/outcomes.json`";
 const CALIBRATE_REQUIRES_REPO_EXPOSURE_JSON: &str = "calibrate cargo-mutants requires --repo-exposure-json <path>; capture one with `ripr check --format repo-exposure-json > repo-exposure.json`, then pass `--repo-exposure-json repo-exposure.json`";
@@ -470,7 +471,45 @@ pub(super) fn coverage_grip(args: &[String]) -> Result<(), String> {
 }
 
 fn ripr_zero_status(args: &[String]) -> Result<(), String> {
-    let options = parse_ripr_zero_status_options(args)?;
+    let mut options = parse_ripr_zero_status_options(args)?;
+    // #18180: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and write the default and relative report paths under
+    // it. Supplied input paths are read as typed from the current directory.
+    resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    // Compare the destinations as anchored: the typed spellings are not the
+    // files the command opens and writes.
+    refuse_output_naming_input(
+        "zero status",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--baseline", options.baseline.as_deref()),
+            ("--delta", Some(&options.delta)),
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            ("--gate", options.gate.as_deref()),
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+        ],
+    )?;
+    crate::cli::commands_context::ensure_command_root(&options.root, "zero status")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", options.baseline.as_deref()),
+            ("--delta", Some(&options.delta)),
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            ("--gate", options.gate.as_deref()),
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+        ],
+    );
     let baseline_path = options
         .baseline
         .as_ref()
@@ -493,7 +532,7 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
         .map(|path| output::ripr_zero_status::display_path(path));
     let mut reads = SuppliedInputReads::default();
     let input = output::ripr_zero_status::RiprZeroStatusInput {
-        root: ".".to_string(),
+        root: options.root.display().to_string(),
         // Zero status judges review deadlines and baseline age against this
         // stamp, so it stays on the wall clock under `RIPR_GENERATED_AT`.
         generated_at: crate::cli::commands_timestamps::wall_clock_unix_ms()?,
@@ -540,7 +579,37 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
 }
 
 fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
-    let options = parse_pr_evidence_ledger_options(args)?;
+    let mut options = parse_pr_evidence_ledger_options(args)?;
+    // #18180: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and write the default and relative report paths under
+    // it. Supplied input paths are read as typed from the current directory.
+    resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    options.out_jsonl = options
+        .out_jsonl
+        .as_ref()
+        .map(|path| output::path::anchor_under_root(&options.root, path));
+    // `--history` is an input like the evidence files and is read as typed.
+    refuse_pr_ledger_output_naming_input(&options)?;
+    crate::cli::commands_context::ensure_command_root(&options.root, "pr-ledger record")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--gate", options.gate.as_deref()),
+            ("--baseline-delta", options.baseline_delta.as_deref()),
+            ("--zero-status", options.zero_status.as_deref()),
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+            ("--agent-receipt", options.agent_receipt.as_deref()),
+            ("--coverage", options.coverage.as_deref()),
+            ("--history", options.history.as_deref()),
+        ],
+    );
     let gate_path = options
         .gate
         .as_ref()
@@ -578,7 +647,7 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::pr_evidence_ledger::display_path(path));
     let input = output::pr_evidence_ledger::PrEvidenceLedgerInput {
-        root: ".".to_string(),
+        root: options.root.display().to_string(),
         generated_at: baseline_created_at()?,
         pr_number: options.pr_number,
         base: options.base,
@@ -1286,6 +1355,8 @@ fn parse_evidence_health_options(args: &[String]) -> Result<EvidenceHealthOption
 }
 
 fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptions, String> {
+    let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut baseline = None;
     let mut delta = None;
     let mut gap_ledger = None;
@@ -1298,6 +1369,16 @@ fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptio
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--root" => {
+                i += 1;
+                root = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "zero status",
+                )?;
+                root_explicit = true;
+            }
             "--baseline" => {
                 i += 1;
                 baseline = Some(non_empty_path_arg(args, i, "--baseline", "zero status")?);
@@ -1341,22 +1422,9 @@ fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptio
     }
 
     let delta = delta.ok_or_else(|| ZERO_STATUS_REQUIRES_DELTA.to_string())?;
-    refuse_output_naming_input(
-        "zero status",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--baseline", baseline.as_deref()),
-            ("--delta", Some(&delta)),
-            ("--gap-ledger", gap_ledger.as_deref()),
-            ("--gate", gate.as_deref()),
-            ("--pr-guidance", pr_guidance.as_deref()),
-            (
-                "--recommendation-calibration",
-                recommendation_calibration.as_deref(),
-            ),
-        ],
-    )?;
     Ok(RiprZeroStatusOptions {
+        root,
+        root_explicit,
         baseline,
         delta,
         gap_ledger,
@@ -1369,6 +1437,8 @@ fn parse_ripr_zero_status_options(args: &[String]) -> Result<RiprZeroStatusOptio
 }
 
 fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerOptions, String> {
+    let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut pr_number = None;
     let mut base = None;
     let mut head = None;
@@ -1389,6 +1459,16 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--root" => {
+                i += 1;
+                root = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "pr-ledger record",
+                )?;
+                root_explicit = true;
+            }
             "--pr-number" => {
                 i += 1;
                 pr_number = Some(non_empty_string_arg(
@@ -1525,53 +1605,20 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
         );
     }
 
-    refuse_output_naming_input(
-        "pr-ledger record",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--gate", gate.as_deref()),
-            ("--baseline-delta", baseline_delta.as_deref()),
-            ("--zero-status", zero_status.as_deref()),
-            ("--pr-guidance", pr_guidance.as_deref()),
-            ("--gap-ledger", gap_ledger.as_deref()),
-            (
-                "--recommendation-calibration",
-                recommendation_calibration.as_deref(),
-            ),
-            ("--agent-receipt", agent_receipt.as_deref()),
-            ("--coverage", coverage.as_deref()),
-            ("--history", history.as_deref()),
-        ],
-    )?;
-    if let Some(jsonl) = out_jsonl.as_ref() {
-        let mut forbidden = vec![&out, &out_md];
-        for input in [
-            gate.as_ref(),
-            baseline_delta.as_ref(),
-            zero_status.as_ref(),
-            pr_guidance.as_ref(),
-            gap_ledger.as_ref(),
-            recommendation_calibration.as_ref(),
-            agent_receipt.as_ref(),
-            coverage.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            forbidden.push(input);
-        }
-        if forbidden.iter().any(|path| {
+    // The two outputs anchor to the same root, so their spellings compare the
+    // same before and after anchoring; the input comparison waits for it.
+    if let Some(jsonl) = out_jsonl.as_ref()
+        && [&out, &out_md].iter().any(|path| {
             output::path::same_output_leaf(jsonl, path)
                 || output::path::output_replaces_input(jsonl, path)
-        }) {
-            return Err(
-                "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
-                    .to_string(),
-            );
-        }
+        })
+    {
+        return Err(PR_LEDGER_JSONL_COLLISION.to_string());
     }
 
     Ok(PrEvidenceLedgerOptions {
+        root,
+        root_explicit,
         pr_number: pr_number.ok_or_else(|| PR_LEDGER_REQUIRES_PR_NUMBER.to_string())?,
         base: base.ok_or_else(|| PR_LEDGER_REQUIRES_BASE.to_string())?,
         head: head.ok_or_else(|| PR_LEDGER_REQUIRES_HEAD.to_string())?,
@@ -1589,6 +1636,56 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
         out_md,
         out_jsonl,
     })
+}
+
+/// Refuse a report destination that would replace a supplied input (#18180).
+/// Runs after the outputs are anchored to the resolved root, so
+/// it compares the paths the command will actually open and write; a parse-time
+/// check would compare the typed, cwd-relative spellings.
+fn refuse_pr_ledger_output_naming_input(options: &PrEvidenceLedgerOptions) -> Result<(), String> {
+    refuse_output_naming_input(
+        "pr-ledger record",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--gate", options.gate.as_deref()),
+            ("--baseline-delta", options.baseline_delta.as_deref()),
+            ("--zero-status", options.zero_status.as_deref()),
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            (
+                "--recommendation-calibration",
+                options.recommendation_calibration.as_deref(),
+            ),
+            ("--agent-receipt", options.agent_receipt.as_deref()),
+            ("--coverage", options.coverage.as_deref()),
+            ("--history", options.history.as_deref()),
+        ],
+    )?;
+    if let Some(jsonl) = options.out_jsonl.as_ref() {
+        let mut forbidden = vec![&options.out, &options.out_md];
+        for input in [
+            options.gate.as_ref(),
+            options.baseline_delta.as_ref(),
+            options.zero_status.as_ref(),
+            options.pr_guidance.as_ref(),
+            options.gap_ledger.as_ref(),
+            options.recommendation_calibration.as_ref(),
+            options.agent_receipt.as_ref(),
+            options.coverage.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            forbidden.push(input);
+        }
+        if forbidden.iter().any(|path| {
+            output::path::same_output_leaf(jsonl, path)
+                || output::path::output_replaces_input(jsonl, path)
+        }) {
+            return Err(PR_LEDGER_JSONL_COLLISION.to_string());
+        }
+    }
+    Ok(())
 }
 
 fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptions, String> {

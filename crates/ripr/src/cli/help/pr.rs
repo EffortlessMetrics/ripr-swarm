@@ -1,6 +1,6 @@
 pub(super) const PR_LEDGER_HELP: &str = r#"Record a read-only PR evidence ledger entry over existing reports.
 
-Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV [--label LABEL]... (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV [--label LABEL]... (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--root PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
 
 At least one artifact input is required: `--gate`, `--baseline-delta`,
 `--zero-status`, `--pr-guidance`, or `--gap-ledger`. Each one below is
@@ -9,6 +9,11 @@ than guessing where artifacts live, so the paths printed in `ripr help --all`
 are examples of what to pass, not defaults that are read for you.
 
 Record options:
+  --root PATH                          Repository root. Defaults to the current directory, then walks up to
+                                       the enclosing workspace or package, or the git top level; `--root .`
+                                       pins this directory. The default and relative --out / --out-md /
+                                       --out-jsonl paths resolve against it; the artifact input paths are
+                                       read as typed from the current directory.
   --pr-number VALUE                    Pull request number or local identifier.
   --base REV                           Pull request base revision.
   --head REV                           Pull request head revision.
@@ -21,9 +26,12 @@ Record options:
   --recommendation-calibration PATH    Optional recommendation calibration JSON.
   --agent-receipt PATH                 Optional agent receipt JSON.
   --coverage PATH                      Optional coverage summary JSON.
-  --history PATH                       Optional previous PR evidence ledger JSONL history.
-  --out PATH                           JSON output path. Defaults to target/ripr/reports/pr-evidence-ledger.json.
-  --out-md PATH                        Markdown output path. Defaults to target/ripr/reports/pr-evidence-ledger.md.
+  --history PATH                       Optional previous PR evidence ledger JSONL history. Read as typed
+                                       from the current directory, like the other inputs.
+  --out PATH                           JSON output path. Defaults to target/ripr/reports/pr-evidence-ledger.json
+                                       under the root; a relative path resolves against the root.
+  --out-md PATH                        Markdown output path. Defaults to target/ripr/reports/pr-evidence-ledger.md
+                                       under the root; a relative path resolves against the root.
   --out-jsonl PATH                     Optional append-only JSONL producer. Writes one compact record per run. Generated CI does not pass this flag.
 
 The PR evidence ledger is read-only advisory history over existing RIPR
