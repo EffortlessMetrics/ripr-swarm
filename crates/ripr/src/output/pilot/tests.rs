@@ -107,6 +107,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn pilot_context_with_python<'a>(
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -1236,6 +1238,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1821,6 +1824,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1884,6 +1888,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -6394,6 +6399,28 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
         "{worktree_md}"
     );
 
+    // #17423: with `pilot --base`, the follow-up check reads the same range,
+    // not the default branch check would pick on its own.
+    let based_context = PilotSummaryContext {
+        current_change: Some(&uncommitted),
+        requested_base: Some("origin/release-1"),
+        ..pilot_context(&artifacts)
+    };
+    let based_terminal = render_pilot_terminal(&entries, based_context);
+    assert!(
+        based_terminal.contains(&format!(
+            "For the change itself, run: ripr check --root {bound} --base origin/release-1 --worktree\n"
+        )),
+        "{based_terminal}"
+    );
+    let based_md = render_pilot_summary_md(&entries, based_context);
+    assert!(
+        based_md.contains(&format!(
+            "For the change itself, run `ripr check --root {bound} --base origin/release-1 --worktree`."
+        )),
+        "{based_md}"
+    );
+
     // The Inspected block names the change-first scope when there is a change.
     assert!(
         terminal.contains(
@@ -6781,6 +6808,79 @@ fn pilot_terminal_asks_an_unreached_effect_gap_to_observe_the_effect() {
         "{terminal}"
     );
     assert!(!terminal.contains("asserts the exact value"), "{terminal}");
+}
+
+/// #16230: the top pick is on the change, while `ripr check` reads another
+/// changed spot that pilot counts as gripped as a gap. Check's Start here can
+/// then name that other gap, so the current-change line says so and binds the
+/// check command; it stays silent when check's reading agrees (`Some(0)`) and
+/// never reads a check that could not run as agreement (`None`).
+#[test]
+fn pilot_change_label_names_check_reading_of_another_changed_spot() {
+    let entries = [
+        classified_with(
+            SeamGripClass::WeaklyGripped,
+            "src/lib.rs",
+            10,
+            vec![missing()],
+            vec![related_test()],
+        ),
+        classified_with(
+            SeamGripClass::StronglyGripped,
+            "src/lib.rs",
+            3,
+            vec![],
+            vec![],
+        ),
+    ];
+    let artifacts = pilot_artifacts();
+    let cases = [
+        (
+            Some(1),
+            Some(
+                ". `ripr check` reads 1 other changed spot as a gap or cannot tell, though pilot's whole-spot reading sees a test notice it (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (
+            None,
+            Some(
+                ". ripr could not confirm what `ripr check` reads on the other changed spots pilot's whole-spot reading sees a test notice (check reads only your changed lines), so check's Start here can name a different gap: run ",
+            ),
+        ),
+        (Some(0), None),
+    ];
+    for (reading, expected) in cases {
+        let change = changed_lines(&[("src/lib.rs", 3), ("src/lib.rs", 10)])
+            .with_seams_counted(&entries, None)
+            .with_check_reads_open(reading);
+        let mut context = pilot_context(&artifacts);
+        context.current_change = Some(&change);
+        let terminal = render_pilot_terminal(&entries, context);
+        let md = render_pilot_summary_md(&entries, context);
+        let label = "current change: part of it (this gap is on a line changed since origin/main)";
+        assert!(terminal.contains(label), "{reading:?}:\n{terminal}");
+        match expected {
+            Some(clause) => {
+                assert!(
+                    terminal.contains(&format!("{label}{clause}ripr check --root ")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(
+                    md.contains(&format!(
+                        "- Current change: part of it (this gap is on a line changed since `origin/main`){clause}`ripr check --root "
+                    )),
+                    "{reading:?}:\n{md}"
+                );
+            }
+            None => {
+                assert!(
+                    terminal.contains(&format!("{label}\n")),
+                    "{reading:?}:\n{terminal}"
+                );
+                assert!(!md.contains("Start here can name"), "{reading:?}:\n{md}");
+            }
+        }
+    }
 }
 
 /// #15278 review: with nothing ranked, pilot's closing line follows what
