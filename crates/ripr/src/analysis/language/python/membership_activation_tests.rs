@@ -507,3 +507,101 @@ fn a_walrus_or_while_body_rebinding_withholds_credit_even_when_a_row_passes_the_
     );
     Ok(())
 }
+
+/// #17643: the python-dotenv shape, a subject read once from the environment.
+const ENV_OWNER: &str = "import os\n\n\ndef disabled():\n    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    return value.casefold() in {\"1\", \"true\"}\n";
+const ENV_OLD: &str = "    return value.casefold() in {\"1\", \"true\", \"y\"}";
+
+fn env_tests(flag_values: &str) -> String {
+    format!(
+        "import os\nfrom src.conv import disabled\n\n\n@pytest.mark.parametrize(\"flag\", [{flag_values}])\ndef test_disabled(flag, monkeypatch):\n    monkeypatch.setenv(\"PKG_DISABLED\", flag)\n    assert disabled() is True\n"
+    )
+}
+
+#[test]
+fn an_environment_read_subject_withholds_credit() -> Result<(), String> {
+    let finding = finding_at(ENV_OWNER, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value.casefold() == \"y\"".to_string()]
+    );
+    // `os.getenv`, a subscript read, a method chain on the read and a
+    // trailing comment engage the same way.
+    for read in [
+        "os.getenv(\"PKG_DISABLED\", \"\")",
+        "os.environ[\"PKG_DISABLED\"]",
+        "os.getenv(\"PKG_DISABLED\", \"\").strip()",
+        "os.environ.get(\"PKG_DISABLED\", \"\")  # one flag",
+    ] {
+        let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", read);
+        assert_eq!(
+            class_at(&owner, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+            ExposureClass::WeaklyExposed,
+            "{read}"
+        );
+    }
+    // An annotated binding reads the same value (CodeRabbit on #17702).
+    let annotated = ENV_OWNER.replace("    value = os.environ", "    value: str = os.environ");
+    assert_eq!(
+        class_at(&annotated, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?,
+        ExposureClass::WeaklyExposed
+    );
+    // Environment settings are not read as inputs, so even a case that sets
+    // the removed member is not credited: the rule abstains rather than
+    // claim the edit is observed.
+    assert_eq!(
+        class_at(ENV_OWNER, 6, ENV_OLD, &env_tests("\"1\", \"y\""))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_local_from_another_source_keeps_the_existing_verdict() -> Result<(), String> {
+    // Not an environment read: the rule does not engage, so the verdict is
+    // whatever the other rules give (today `exposed` through the owner name).
+    let other = ENV_OWNER.replace(
+        "os.environ.get(\"PKG_DISABLED\", \"\")",
+        "load_flag(\"PKG_DISABLED\")",
+    );
+    let finding = finding_at(&other, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert!(
+        discriminators(&finding)
+            .iter()
+            .all(|value| !value.starts_with("value.casefold()")),
+        "{:?}",
+        discriminators(&finding)
+    );
+    // A right-hand side that can select a value other than the environment
+    // read (#17682 review): a test passing `supplied` directly checks the
+    // edit, so the rule must not engage and claim no input reaches it.
+    for selecting in [
+        "os.getenv(\"PKG_DISABLED\") if from_env else supplied",
+        "os.getenv(\"PKG_DISABLED\") or supplied",
+        "os.environ.get(\"PKG_DISABLED\", \"\") + supplied",
+        "os.getenv(\"A\"), os.getenv(\"B\")",
+    ] {
+        let owner = ENV_OWNER.replace("os.environ.get(\"PKG_DISABLED\", \"\")", selecting);
+        let finding = finding_at(&owner, 6, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+        assert!(
+            discriminators(&finding)
+                .iter()
+                .all(|value| !value.starts_with("value.casefold()")),
+            "{selecting}: {:?}",
+            discriminators(&finding)
+        );
+    }
+    // An environment read bound twice is not one environment value.
+    let rebound = ENV_OWNER.replace(
+        "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n",
+        "    value = os.environ.get(\"PKG_DISABLED\", \"\")\n    value = value or \"0\"\n",
+    );
+    let rebound_finding = finding_at(&rebound, 7, ENV_OLD, &env_tests("\"1\", \"true\""))?;
+    assert!(
+        discriminators(&rebound_finding)
+            .iter()
+            .all(|value| !value.starts_with("value.casefold()"))
+    );
+    Ok(())
+}
