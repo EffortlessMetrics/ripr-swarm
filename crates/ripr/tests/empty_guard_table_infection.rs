@@ -507,6 +507,19 @@ fn a_raw_string_row_is_not_read_as_its_cooked_text() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn a_raw_string_row_is_not_on_an_ordering_boundary_its_cooked_text_would_be() -> Result<(), String>
+{
+    // `r"\n"` has length 2, off the `< 1` boundary; the cooked `"\n"` has
+    // length 1 and would sit on it.
+    let findings = guard_findings(
+        "    if name.len() < 1 {",
+        &direct(&[("r\"\\n\"", '\\'), ("\"ada\"", 'A')]),
+    )?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
 /// A `Result` owner, so the assertion's expected side spells `Ok(..)` and
 /// `Err(..)` after the owner call.
 fn checked_findings(test: &str) -> Result<Vec<Finding>, String> {
