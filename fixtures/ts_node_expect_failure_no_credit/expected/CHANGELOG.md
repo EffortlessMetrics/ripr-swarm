@@ -430,3 +430,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_node_expect_failure_no_credit (35)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless ts_node_expect_failure_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

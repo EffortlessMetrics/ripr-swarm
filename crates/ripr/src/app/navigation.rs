@@ -907,6 +907,14 @@ impl FindingNavigation {
     pub(crate) fn list_command(&self) -> String {
         format!("{} --json", self.list_prefix)
     }
+
+    /// The `ripr check --format human-full` command for the same scope, where
+    /// `explain` sends a reader for the full preview actionability record it
+    /// trims (#18348). Like [`list_command`](Self::list_command) it re-runs
+    /// the original scope, since `ripr check` has no `--from`.
+    pub(crate) fn full_record_command(&self) -> String {
+        format!("{} --format human-full", self.list_prefix)
+    }
 }
 
 /// The drill-in guidance the human surfaces print (#4321). The block must

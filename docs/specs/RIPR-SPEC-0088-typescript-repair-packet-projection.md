@@ -172,6 +172,20 @@ TypeScript repair packet (advisory)
   next capability needed: <evidence_needed_to_promote>
 ```
 
+`check --format human-full` keeps that blocked note and the full
+`Preview actionability` record. `ripr explain` is the user's drill-in, so for a
+blocked finding (#18348) it prints the `Preview actionability` block as only
+`repair packet ready`, `why not actionable`, any `unlock condition`, and a
+`full record:` pointer to `ripr check --format human-full` for the explain run's
+own scope options (the same ones its listing command carries; `ripr check` has
+no `--from`, so after `explain --from` it re-runs the scope the artifact was
+checked against). It drops the preview
+card's repeated readiness lines and the blocked repair-packet note (unless that
+note carries a non-delegatable target shape), because `next capability needed`,
+`evidence needed` and the producer's repair route name analyzer work, not a step
+the user takes.
+Actionable findings render unchanged.
+
 ### JSON output
 
 A new `typescript_repair_packet` key is added to the finding JSON when

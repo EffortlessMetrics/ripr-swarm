@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this JavaScript preview finding's repair packet is not ready (no trusted related Jest/Vitest test or observer is available for a bounded JavaScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: this JavaScript preview finding's repair packet is not ready (no trusted related test or observer is available for a bounded JavaScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: lib/negotiator.js:10
   Language: javascript
   Language status: preview
@@ -36,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_prototype_method_typeof_control/input --diff <cwd>/fixtures/javascript_prototype_method_typeof_control/diff.patch --mode fast probe:lib_negotiator.js:typescript_preview:354178fa
   ripr context --root <cwd>/fixtures/javascript_prototype_method_typeof_control/input --diff <cwd>/fixtures/javascript_prototype_method_typeof_control/diff.patch --mode fast --at probe:lib_negotiator.js:typescript_preview:354178fa
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

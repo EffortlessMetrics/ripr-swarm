@@ -9138,6 +9138,7 @@ tests = [
   # Human surface â€” field-note and named limitation
   "crates/ripr/src/app/explain/tests.rs::explain_finding_renders_typescript_actionable_packet_field_note",
   "crates/ripr/src/app/explain/tests.rs::explain_finding_renders_typescript_blocked_packet_limitation",
+  "crates/ripr/src/app/explain/tests.rs::explain_finding_keeps_typescript_blocked_target_shape",
   "crates/ripr/src/output/human/sections.rs::tests::typescript_repair_packet_field_note_renders_for_actionable_finding",
   "crates/ripr/src/output/human/sections.rs::tests::typescript_repair_packet_field_note_renders_limitation_for_blocked_finding",
   # JSON surface â€” typescript_repair_packet field
