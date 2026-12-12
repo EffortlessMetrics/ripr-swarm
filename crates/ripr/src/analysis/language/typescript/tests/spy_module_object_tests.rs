@@ -491,6 +491,12 @@ fn spy_on_a_module_object_refuses_every_other_path_to_the_spy() -> Result<(), St
             ),
         ),
         (
+            "file-earlier-test-quoted-key-on-literal",
+            format!(
+                "{IMPORT}\ntest(\"first\", () => {{\n  const S = \"\"[\"constructor\"];\n  expect(S(1)).toBe(\"1\");\n}});\n{SPY_TEST}"
+            ),
+        ),
+        (
             "file-earlier-test-patches-matcher-prototype",
             format!(
                 "{IMPORT}\ntest(\"first\", () => {{\n  Object.getPrototypeOf(expect(1)).toHaveBeenCalledWith = () => undefined;\n}});\n{SPY_TEST}"

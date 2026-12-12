@@ -492,15 +492,14 @@ fn siblings_of_spy_test_name_none(masked: &str, siblings: &SiblingNames<'_>) -> 
 }
 
 /// `true` when the `[` at `at` in masked `text` opens a computed member
-/// access (it follows a name, `)`, `]` or `?.`) whose key holds a quote or
+/// access (it follows a name, `)`, `]`, `}`, `?.` or a string or template
+/// literal) whose key holds a quote or
 /// template, or whose closing `]` cannot be found. An array literal
 /// (`toEqual(["a"])`) follows `(`, `,`, `=` or an operator and is not one.
 fn quoted_computed_key(text: &str, at: usize) -> bool {
-    let member = text[..at]
-        .trim_end()
-        .chars()
-        .next_back()
-        .is_some_and(|c| is_identifier_part(c) || matches!(c, ')' | ']' | '.'));
+    let member = text[..at].trim_end().chars().next_back().is_some_and(|c| {
+        is_identifier_part(c) || matches!(c, ')' | ']' | '}' | '.' | '"' | '\'' | '`')
+    });
     member
         && closing_offset(&text[at..], '[', ']')
             .is_none_or(|end| text[at..at + end].contains(['"', '\'', '`']))
