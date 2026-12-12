@@ -176,9 +176,9 @@ invocation is tracked as #17280's follow-up.
 
 Which related-test files count as external-language evidence is read from the
 routed TypeScript/JavaScript extension authority in
-`crates/ripr/src/analysis/language/router.rs`
+`crates/ripr-contract/src/analysis/source_kind.rs`
 (`TYPESCRIPT_SOURCE_EXTENSIONS` / `JAVASCRIPT_SOURCE_EXTENSIONS`), the same
-owner the language router dispatches on. The fail-closed cross-language gate
+constants the language router dispatches on. The fail-closed cross-language gate
 (`analysis::repair_route`) and the navigation-only external observer projection
 (`output/agent_seam_packets.rs`) both consume it, so a routed extension such as
 `.mts` or `.cts` cannot be analyzed as TypeScript while its test is still

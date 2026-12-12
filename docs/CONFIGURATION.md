@@ -53,6 +53,9 @@ missing-config and generated-config behavior that must remain advisory.
 
 ## Cargo build temporary directories
 
+This section is for contributors building the ripr repository itself. It does
+not apply to using ripr on your own project.
+
 For source builds of this repository, [`.cargo/config.toml`](../.cargo/config.toml)
 keeps `force = true` for `TEMP`, `TMP`, and `TMPDIR` so build children that
 honor those variables use the checkout's `target/` for scratch space. This
@@ -324,14 +327,15 @@ Missing `ripr.toml` is the normal first-run state; the command uses built-in
 defaults unless repo policy or explicit flags override them.
 
 ```text
-ripr pilot [--root PATH] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS]
+ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS]
            [--format human|json] [--quiet]
 ```
 
 | Flag | Default | Notes |
 | --- | --- | --- |
-| `--root PATH` | current directory | Workspace root to analyze. |
-| `--out PATH` | `target/ripr/pilot` under `--root` | Directory for `repo-exposure.{json,md}`, `agent-seam-packets.json`, and `pilot-summary.{json,md}`. A relative `--out` resolves against the current directory, not `--root`; pilot's printed retry and drill-in commands name the resulting absolute path. |
+| `--root PATH` | current directory, then the enclosing workspace or package, or the git top level | Workspace root to analyze. `--root .` pins the current directory. |
+| `--base REV` | the detected default branch | Base for the current change, as `ripr check --base` takes it. |
+| `--out PATH` | `target/ripr/pilot` under the resolved root | Directory for `repo-exposure.{json,md}`, `agent-seam-packets.json`, and `pilot-summary.{json,md}`. A relative `--out` resolves against the current directory, not `--root`; pilot's printed retry and drill-in commands name the resulting absolute path. |
 | `--mode MODE` | `ripr.toml` `analysis.mode`, otherwise `draft` | One of `instant`, `draft`, `fast`, `deep`, `ready`. |
 | `--max-seams N` | `5` | Maximum ranked seams shown in the pilot summary. Must be positive. |
 | `--timeout-ms MS` | `30000` | Maximum analysis budget in milliseconds before pilot writes a partial summary. When the default passes, the same run continues for up to 240000 more; an explicit value is a hard limit. |
@@ -344,7 +348,7 @@ Runs the static exposure analysis and renders findings.
 
 | Flag | Default | Notes |
 | --- | --- | --- |
-| `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (the file `ripr doctor` and `ripr pilot` would load from that cwd), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). |
+| `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (`ripr doctor` and `ripr pilot` walk up and skip it the same way), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). |
 | `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. An explicit `--base` is used as given and is never substituted. |
 | `--diff PATH` | _(unset)_ | Path to a unified diff file. Overrides `--base`. `--diff -` reads from stdin. |
 | `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. Mutually exclusive with `--diff` and `--base`. |
@@ -359,7 +363,7 @@ Runs the static exposure analysis and renders findings.
 | `--gap-ledger PATH` | _(unset)_ | For `repo-badge-*` formats only: render badge counts from explicit gap-decision-ledger projection targets. |
 | `--json` | _(off)_ | Shortcut for `--format json`. |
 | `--no-unchanged-tests` | `ripr.toml` `analysis.include_unchanged_tests`, otherwise tests included | Limits the source index to changed Rust files. By default unchanged tests are part of the index so `Reach` evidence can find them. |
-| `--suppression-policy PATH` | _(unset)_ | Apply a suppressions TOML (same schema as `.ripr/suppressions.toml`) to the findings-based formats. Relative paths resolve against `--root`; a missing or malformed policy fails the run. Without this flag, findings-based human, human-full, JSON, JSON-compact, GitHub and missed-txt formats leave the default file unapplied and disclose a detected `.ripr/suppressions.toml` on stderr. An unused malformed file stays nonfatal; stdout and exit semantics are unchanged. |
+| `--suppression-policy PATH` | _(unset)_ | Apply a suppressions TOML (same schema as `.ripr/suppressions.toml`) to the findings-based formats (human, human-full, json, json-compact, github, missed-txt) and to sarif and sarif-compact. Every other format (agent, json-terse, badge and repo formats) refuses the flag with exit 2. Relative paths resolve against `--root`; a missing or malformed policy fails the run. Without this flag, findings-based human, human-full, JSON, JSON-compact, GitHub and missed-txt formats leave the default file unapplied and disclose a detected `.ripr/suppressions.toml` on stderr. An unused malformed file stays nonfatal; stdout and exit semantics are unchanged. |
 | `--write-artifact PATH` | _(unset)_ | Write a full-fidelity check artifact (`ripr-check-artifact-v2`) for later `ripr explain --from PATH` / `ripr context --from PATH` reuse. Diff-scoped findings runs only. Python truthiness findings that require a live physical audit refuse `--from`; run explain/context without it. A local, disposable derivative: never a gate, badge, or proof input. |
 | `--perl-facts PATH` | _(unset)_ | Use this explicit Perl facts packet as the analysis input for Perl files. |
 | `--output-dir DIR` | _(unset)_ | With a named `--diff` file, write native `badge.json`, `detail.json` and `human.txt` from one analysis plus a `manifest.json`. `DIR` must be new (its parent must exist). Does not combine with `--format`/`--json`, scope switches, `--gap-ledger`, `--write-artifact` or `--suppression-policy`. See [Output schema](OUTPUT_SCHEMA.md). |
@@ -417,7 +421,19 @@ that needs the tuning.
 | `RIPR_REPO_EXPOSURE_LATENCY_RECEIPT_TOKEN` | unset | Only read with `RIPR_REPO_EXPOSURE_LATENCY_TRACE`. A harness that scrapes the stderr receipts sets a fresh per-xtask-process (not per-run) 1-64 character ASCII alphanumeric value; the `ripr_file_fact_cache_receipt`, `ripr_cache_family_store_receipt`, `ripr_resource_cost_receipt` and `ripr_work_counts` lines then read `<prefix> token=<value> <json>` and the phase lines read `ripr_repo_exposure_latency token=<value> phase=...`, so a line that only starts with the prefix is not trusted. It is an anti-forgery marker for text echoed from the analyzed repository, not a secret from the analyzer process itself. Unset or invalid, the lines keep the plain `<prefix> <json>` shape. It authenticates a line's origin for the harness; it changes no analysis verdict. |
 | `RIPR_PERSIST_LATENCY_TRACE` | off when unset | When present, emits diagnostic `ripr_persist_latency` wall-clock lines for repair-attempt persist spans: baseline capture (git inventory, worktree identity, index records, stability recheck, serialize, write), per-artifact staging (read, write, digest), the persist total, and after-phase state recapture (`reevaluate_*`). Presence enables tracing even if the value is empty or `0`; it does not change any verdict. Everything goes to stderr, so stdout JSON is unchanged. |
 | `RIPR_GENERATED_AT` | unset (current time) | Pins `artifact.generated_at` in `check-findings-json`, `repo-exposure-json`, `repo-seams-json` and the `ripr pilot` `repo-exposure.json` to the given stamp, so two runs over the same inputs by the same build write the same bytes, `artifact.content_sha256` included (#14230). The value must be exactly `unix_ms:<milliseconds since the Unix epoch>` (for example `unix_ms:1778179200000`); any other non-empty value refuses the run instead of stamping the current time. Unset or empty stamps the current time. Set it only for the command that needs reproducible bytes: readers that age an artifact from its stamp see the pinned time, not the time of the run. The same pin also sets `written_at` in a `ripr receipt write` receipt (truncated to whole seconds; a stamp past year 9999 is refused) and `generated_at` in the legacy `ripr agent receipt`, `ripr first-action` and `ripr assistant-loop` documents, a baseline's `created_at`, and the PR review front panel, comment publish plan, policy readiness, report packet index, gap decision ledger and TypeScript limitation reports, so each of those repeats byte for byte too. The pin sets the stamp only; it never moves a deadline judgment. `ripr zero status` judges review deadlines against its own stamp, so it stays on the current time, and `ripr policy suppression-health` still compares expiry dates with today's date, so its findings can change across a deadline under one pin. It does not affect the badge `generated_at` or a `ripr feedback` record. |
+| `RIPR_REVIEW_EVIDENCE_WINDOW_SIZE` | `32` | Seams per evaluation window in the diff-scoped Rust evidence stream that `ripr review-comments` and `ripr agent brief` read. A workload-diagnosis knob: it changes how many seams are held at once, not the classifier, ranking or omission policy. Must be a whole number from 1 to 256; any other value fails the run with an error naming the variable. |
+| `RIPR_FIRST_PR_RUN_CHAIN_STEP_TIMEOUT_SECS` | `7200` | Wall-clock bound in whole seconds for each step of `ripr first-pr --run-chain`. `0` removes the bound. A value that is not a whole number is refused rather than read as unbounded. |
+| `RIPR_TOOLCHAIN` | unset | Cache identity only. The repo seam cache key includes the toolchain name from `RUSTUP_TOOLCHAIN`; `RIPR_TOOLCHAIN` is read in its place when `RUSTUP_TOOLCHAIN` is unset. It selects no toolchain and changes no verdict: a different value only makes cached entries miss and recompute. |
+| `RIPR_CFG_FEATURES` | unset | Cache identity only. The value is hashed into the repo seam cache key so runs labeled with different feature sets do not share entries. It does not turn Cargo features or `cfg` evaluation on or off in the analysis. |
 | `GITHUB_PR_LABELS`, `PR_LABELS` | empty | Labels for `ripr impacted-evidence` and its xtask counterpart. `GITHUB_PR_LABELS` takes precedence when readable (even if empty); `PR_LABELS` is the fallback. Comma, newline, and semicolon separators are accepted. CLI `--label`/`--labels` add to these labels; the combined set is trimmed, lowercased, deduplicated, and sorted. |
+
+Variables documented with their own surface: the generated CI workflow's
+`RIPR_GATE_MODE`, `RIPR_GATE_BASELINE`, `RIPR_COMMENT_MODE`,
+`RIPR_UPLOAD_SARIF` and `RIPR_PILOT_TIMEOUT_MS` in
+[Adopting in CI](ADOPTING_IN_CI.md) and the [CLI reference](CLI_REFERENCE.md),
+and the MCP
+server's `RIPR_MCP_TOOLS_LIST` and `RIPR_MCP_TEXT_CONTENT` in
+[MCP interop](interop/mcp.md).
 
 Repo seam cache entries that exceed the encoded-byte ceiling, or the
 secondary record cap, are stored as a manifest plus shard files, with
@@ -535,13 +551,15 @@ into full repo truth.
 
 ### `ripr explain`
 
-Renders a single finding in human format.
+Renders a single finding in human format, or in the compact agent format with
+`--format agent`.
 
 ```text
-ripr explain [--root PATH] [--base REV] [--worktree | --diff PATH] [--from PATH]
+ripr explain [--root PATH] [--base REV] [--worktree | --committed | --diff PATH] [--from PATH]
              [--path GLOB] [--exclude GLOB]
              [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH]
-             [--suppression-policy PATH] [--quiet] <finding-id | file:line>
+             [--suppression-policy PATH] [--format human|agent] [--quiet]
+             [--at] <finding-id | file:line>
 ```
 
 The trailing positional argument selects the finding. Either form works:
@@ -563,19 +581,19 @@ names a `ripr check ... --worktree --json` listing for the same root and base.
 Emits a compact JSON context packet for one finding.
 
 ```text
-ripr context [--root PATH] [--base REV] [--worktree | --diff PATH] [--from PATH]
+ripr context [--root PATH] [--base REV] [--worktree | --committed | --diff PATH] [--from PATH]
              [--path GLOB] [--exclude GLOB]
              [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH]
              [--suppression-policy PATH]
              (--at | --finding) <finding-id | file:line>
-             [--max-related-tests N] [--json] [--quiet]
+             [--max-related-tests N] [--json | --format json|json-compact] [--quiet]
 ```
 
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--at SELECTOR` | _(required)_ | Same selector grammar as `explain`. `--finding` is an alias. |
 | `--max-related-tests N` | `ripr.toml` `reports.max_related_tests`, otherwise `5` | Caps the number of related tests embedded in the packet. |
-| `--json` | _(off)_ | Forces JSON; `context` already returns JSON-shaped output, this flag is for parity with `check`. |
+| `--json` | _(off)_ | Accepted for parity with `check` and changes nothing: the output is always JSON. `--format json-compact` removes JSON whitespace. |
 | `--quiet` | _(off)_ | Suppresses the stderr progress stream, like `ripr check --quiet`. `explain` accepts it too. Stdout, exit codes and errors are unchanged. |
 
 ### `ripr doctor`
@@ -845,8 +863,8 @@ so the `ripr.toml` value applies. To hold the default value against a different
 
 ### Commands
 
-The extension contributes these command IDs and titles (nine of them are
-hidden from the command palette; see the note after the table):
+The extension contributes these command IDs and titles (most are hidden
+from the command palette; see the note after the table):
 
 | Command ID | Palette title |
 | --- | --- |
@@ -891,14 +909,15 @@ hidden from the command palette; see the note after the table):
 
 These are not configured directly. They are surfaced through the command
 palette and from LSP code actions when diagnostics carry the required
-finding or seam data. Nine payload-bound commands are hidden from the command
-palette (`commandPalette` `when: "false"`, #8586) because they only work on a
-diagnostic's payload, and are reachable only from ripr code actions:
-`ripr.copySuggestedAssertion`, `ripr.copyTargetedTestBrief`,
-`ripr.openRelatedTest`, `ripr.copyAgentRepairCommand`,
-`ripr.copyAgentPacketCommand`, `ripr.copyAgentBriefCommand`,
-`ripr.copyAfterSnapshotCommand`, `ripr.copyAgentVerifyCommand` and
-`ripr.copyAgentReceiptCommand`. Repair actions such as
+finding or seam data. The command palette lists the commands that
+`editors/vscode/package.json` does not hide with a `commandPalette`
+`when: "false"` entry, among them `ripr.restartServer`,
+`ripr.refreshDiagnostics`, `ripr.selectWorkspaceRoot`, `ripr.showOutput`,
+`ripr.showStatus`, `ripr.diagnoseSetup`, `ripr.openSettings`,
+`ripr.startOrContinueRepair` and `ripr.copyRepairPacketAtCursor`. The hidden
+ones are reached from ripr code actions and other ripr surfaces; the
+payload-bound ones, such as `ripr.copySuggestedAssertion` and
+`ripr.openRelatedTest`, only work on a diagnostic's payload (#8586). Repair actions such as
 `ripr.copyAgentRepairCommand` require a repair-eligible seam; listing a
 command does not make an advisory finding repair eligible.
 
@@ -910,6 +929,9 @@ checks, and `cargo xtask check-pr` enforces that every entry has a named
 owner and a written reason.
 
 ### `.ripr/static-language-allowlist.toml`
+
+This file is read only by this repository's own `cargo xtask` checks. The
+`ripr` binary does not read it, so other projects do not need one.
 
 Files allowed to mention prohibited mutation-runtime vocabulary because they
 define the language boundary, document calibration plans, or describe agent
@@ -1047,11 +1069,11 @@ kind = "exposure_gap"
 finding_id = "probe:src/pricing.rs:88:predicate"
 reason = "Covered by integration test in tests/billing/integration.rs that ripr cannot statically inspect yet."
 owner = "billing"
-expires = "2026-09-01"
+expires = "2027-09-01"
 scope = "seam:pricing::threshold"
-created_at = "2026-01-01"
-last_seen = "2026-05-01"
-review_by = "2026-12-01"
+created_at = "2026-11-01"
+last_seen = "2026-12-01"
+review_by = "2027-03-01"
 expected_visibility = "suppressed_visible"
 static_class = "weakly_exposed"
 language = "rust"
@@ -1087,7 +1109,7 @@ path = "src/retry.rs"
 function = "retry_allowed"
 reason = "Retry policy is covered by the integration suite."
 owner = "team-retry"
-expires = "2026-12-31"
+expires = "2027-12-31"
 ```
 
 `owner` stays the team that owns the exception; `function` is the code
@@ -1228,8 +1250,14 @@ Analysis formats, diff-scoped:
 | `human` | default, or `--format human` / `--format text` | Local terminal review: one bounded `Start here:` route. |
 | `human-full` | `--format human-full` | Exhaustive evidence, including the findings `human` omits. |
 | `json` | `--json` or `--format json` | Tools, editors, CI, agents. Versioned via `schema_version`. See [Output schema](OUTPUT_SCHEMA.md). |
+| `json-compact` | `--format json-compact` | The same document as `json` with insignificant whitespace removed. |
+| `json-terse` | `--format json-terse` | The same findings with repeated evidence prose coded against a legend at the head of the document. |
+| `agent` | `--format agent` | Compact report for a coding agent. |
+| `missed-txt` | `--format missed-txt` | One sorted `path:line:col` line per actionable gap; nothing for `exposed` findings. |
 | `github` | `--format github` | GitHub Actions annotations. |
 | `sarif` | `--format sarif` | SARIF consumers, including GitHub code scanning. |
+| `sarif-compact` | `--format sarif-compact` | Bounded, minified SARIF. |
+| `check-findings-json` | `--format check-findings-json` | Identified snapshot that `ripr agent verify` reads. |
 
 Terminal behavior of `human` and `human-full`: the report on stdout is plain
 text with no ANSI color or cursor control, so `NO_COLOR`, pagers and
@@ -1251,7 +1279,8 @@ projection targets when `--gap-ledger` is supplied.
 
 Repo-scope formats, rendered against the full repo baseline rather than a diff:
 `repo-seams-json`, `repo-seams-md`, `repo-exposure-json`,
-`repo-exposure-summary-json`, `repo-exposure-md`, `repo-sarif`.
+`repo-exposure-summary-json`, `repo-exposure-md`, `repo-sarif`,
+`repo-sarif-compact`.
 
 Agent format, machine-readable repair evidence: `agent-seam-packets-json`.
 
@@ -1273,8 +1302,8 @@ boundary. Implicit `ripr check` first rebinds that selected root to the enclosin
 workspace when one exists, so a `ripr.toml` sitting in the invocation directory
 is not a candidate. `check` then warns on stderr when that closer file exists
 and differs from the loaded config, naming the skipped directory entry and
-`--root .` recovery; `doctor` and `pilot` still load from their
-`--root` (default cwd) and do not take that workspace walk. Missing config is
+`--root .` recovery; `doctor` and `pilot` take the same workspace walk and
+print the same warning. Missing config is
 normal and preserves current built-in defaults. Unknown keys are errors so
 policy typos do not silently change analysis intent.
 
