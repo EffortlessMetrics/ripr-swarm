@@ -18,7 +18,12 @@ const MAX_DEPTH: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(in super::super) enum Tree {
-    Registered(Vec<Registration>),
+    Registered {
+        rows: Vec<Registration>,
+        // A helper or unrecognized callback can register children even when
+        // no direct registration could be retained for this particular parent.
+        opaque: BTreeSet<Parent>,
+    },
     Limited(TreeLimit),
 }
 
@@ -85,6 +90,7 @@ pub(super) fn collect(
     let mut rows: Vec<Registration> = Vec::new();
     let mut bindings = BTreeMap::from([(receiver.start_byte(), (None, 0))]);
     let mut opaque = BTreeSet::new();
+    let mut uncertain_names = BTreeSet::new();
     let mut names = BTreeMap::new();
     // Independently track repeated evaluation and unowned closures. A call
     // on a captured outer parameter has the outer registration as its parent.
@@ -148,7 +154,7 @@ pub(super) fn collect(
                     | SelectorLimit::UnsupportedLiteral
                     | SelectorLimit::Slash,
                 ) => {
-                    opaque.insert(parent);
+                    uncertain_names.insert(parent);
                 }
                 _ => {}
             }
@@ -178,11 +184,12 @@ pub(super) fn collect(
         }
         extend(&mut pending, node, repeated, unowned);
     }
-    if rows.is_empty() {
+    if rows.is_empty() && opaque.is_empty() {
         return Ok(None);
     }
-    reconcile_siblings(&mut rows, &names, &opaque);
-    Ok(Some(Tree::Registered(rows)))
+    uncertain_names.extend(opaque.iter().copied());
+    reconcile_siblings(&mut rows, &names, &uncertain_names);
+    Ok(Some(Tree::Registered { rows, opaque }))
 }
 
 fn reconcile_siblings(

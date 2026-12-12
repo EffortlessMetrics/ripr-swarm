@@ -260,15 +260,17 @@ fn exercise(package: &str, child: bool, ambiguous: bool) -> TestResult {
         parent["go"]["events_sha256"] = json!(digest_bytes(events(false).as_bytes()));
         assert!(admit(&parent).is_err());
     } else {
-        let added = write_source(
-            root,
-            package,
+        for body in [
             r#"t.Log(1); if false { t.Run("edge",func(t *testing.T){t.Fatal()}) }"#,
-        )?;
-        let mut parent = claim.clone();
-        parent["go"]["source_sha256"] = json!(digest_bytes(added.as_bytes()));
-        parent["go"]["command"] = json!(select(&added)?.command);
-        assert!(admit(&parent).is_err());
+            r#"t.Log(1); if false { t.Run("edge", TestSibling) }"#,
+            r#"t.Log(1); if false { run := t.Run; run("edge", TestSibling) }"#,
+        ] {
+            let added = write_source(root, package, body)?;
+            let mut parent = claim.clone();
+            parent["go"]["source_sha256"] = json!(digest_bytes(added.as_bytes()));
+            parent["go"]["command"] = json!(select(&added)?.command);
+            assert!(admit(&parent).is_err(), "{body}");
+        }
     }
     let sibling = original.replace(
         "TestSibling(t *testing.T) {}",

@@ -146,7 +146,7 @@ fn locate(decls: &Declarations, components: &[String]) -> Result<GoTestFocus, Go
     if children.is_empty() {
         return Ok(GoTestFocus::Test(test));
     }
-    let Some(Tree::Registered(rows)) = decls.subtests.get(&test) else {
+    let Some(Tree::Registered { rows, .. }) = decls.subtests.get(&test) else {
         return Err(GoCommandLimit::UnknownSubject);
     };
     let mut parent = None;
@@ -183,10 +183,10 @@ fn own_body<'a>(
         GoTestFocus::Subtest { test, call } => (test, Some(call)),
         GoTestFocus::Package => return Err(GoCommandLimit::UnknownSubject),
     };
-    let rows = match file.subtests.get(&test) {
-        Some(Tree::Registered(rows)) => rows.as_slice(),
+    let (rows, opaque) = match file.subtests.get(&test) {
+        Some(Tree::Registered { rows, opaque }) => (rows.as_slice(), Some(opaque)),
         Some(Tree::Limited(_)) => return Err(GoCommandLimit::UnknownSubject),
-        None => &[],
+        None => (&[][..], None),
     };
     let (parent, span) = if let Some(call) = call {
         let (index, row) = rows
@@ -203,6 +203,9 @@ fn own_body<'a>(
             .ok_or(GoCommandLimit::UnknownSubject)?;
         (None, &row.body)
     };
+    if opaque.is_some_and(|parents| parents.contains(&parent)) {
+        return Err(GoCommandLimit::UnknownSubject);
+    }
     let children = rows
         .iter()
         .filter(|row| row.parent == parent)

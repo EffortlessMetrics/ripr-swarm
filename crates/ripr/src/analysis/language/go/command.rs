@@ -278,7 +278,7 @@ fn scope(
             .subtests
             .get(&test)
             .ok_or(GoCommandLimit::UnknownSubject)?;
-        let Tree::Registered(rows) = tree else {
+        let Tree::Registered { rows, .. } = tree else {
             return Err(GoCommandLimit::UnknownSubject);
         };
         let (index, row) = rows

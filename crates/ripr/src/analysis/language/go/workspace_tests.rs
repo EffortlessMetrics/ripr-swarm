@@ -21,7 +21,8 @@ fn workspace_returns_bound_subtests_with_file_currentness() -> Result<(), Box<dy
         else {
             return Err("missing file facts".into());
         };
-        let Some(Tree::Registered(rows)) = result.subtests.get(&result.rows[0].declaration.start)
+        let Some(Tree::Registered { rows, .. }) =
+            result.subtests.get(&result.rows[0].declaration.start)
         else {
             return Err("missing current subtests".into());
         };
