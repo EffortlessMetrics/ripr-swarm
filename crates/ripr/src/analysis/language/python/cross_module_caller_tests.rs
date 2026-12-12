@@ -345,7 +345,11 @@ fn given_a_cross_module_entry_six_calls_below_the_test_then_the_reading_stays_cr
     let tests =
         "from app.app import w5\n\n\ndef test_checkout_at_boundary():\n    assert w5(100) == 90\n";
     let finding = finding_with(&[("app/app.py", &wrapper)], tests)?;
-    assert_cross_module_unknown(&finding, "w5 (app/app.py)");
+    assert_cross_module_unknown(
+        &finding,
+        "w5 (app/app.py)",
+        " through w4 -> w3 -> w2 -> w1 -> checkout",
+    );
     Ok(())
 }
 

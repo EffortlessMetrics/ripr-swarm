@@ -146,11 +146,13 @@ fn given_a_test_six_calls_above_the_helper_then_it_is_reach_only_and_never_expos
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_top");
+    // #17855: the entry-point assertion is shown, never graded.
+    assert_eq!(row.oracle.as_deref(), Some("assert f6(1) == True"));
     assert_eq!(
-        row.oracle, None,
+        row.oracle_strength,
+        OracleStrength::Unknown,
         "an exact assertion on the entry point is not an oracle for the leaf"
     );
-    assert_eq!(row.oracle_strength, OracleStrength::Unknown);
     Ok(())
 }
 
@@ -344,7 +346,9 @@ fn given_a_method_that_calls_a_deep_caller_then_a_test_of_the_method_is_reach_on
     );
     let finding = chain_finding(&source, tests)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert_eq!(finding.related_tests[0].oracle, None);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.oracle.as_deref(), Some("assert Box().check(1) == True"));
+    assert_eq!(row.oracle_strength, OracleStrength::Unknown);
     Ok(())
 }
 
