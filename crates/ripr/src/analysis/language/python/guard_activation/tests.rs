@@ -660,3 +660,25 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
     assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
     Ok(())
 }
+
+#[test]
+fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
+    let owner_text = "def quote(total, rate):\n    rate = rate + 1\n    return rate\n";
+    let short = format!("{owner_text}\nNOTE = \"{}\"\n", "a".repeat(64));
+    let long = format!("{owner_text}\nOTHER = \"{}\"\n", "b".repeat(64 * 1024));
+    let owner = quote_owner(&short)?;
+    let scans = || OWNER_BINDING_SCANS.with(std::cell::Cell::get);
+    let start = scans();
+    let expected = vec![(1, "rate = rate + 1")];
+    assert_eq!(owner_binding_lines(&short, &owner, "rate"), expected);
+    // A different, much longer tail after the owner reuses the same answer:
+    // the tail is neither part of the key nor copied into the cache.
+    assert_eq!(owner_binding_lines(&long, &owner, "rate"), expected);
+    assert_eq!(scans() - start, 1);
+    assert_eq!(cached_owner_binding_source_len(), Some(owner_text.len()));
+    // Text inside the owner still keys the cache.
+    let edited = long.replace("rate = rate + 1", "pass");
+    assert!(owner_binding_lines(&edited, &owner, "rate").is_empty());
+    assert_eq!(scans() - start, 2);
+    Ok(())
+}

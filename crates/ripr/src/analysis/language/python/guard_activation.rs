@@ -1323,17 +1323,26 @@ pub(super) fn owner_binding_lines<'a>(
     // Rescanning the whole owner per line made such diffs quadratic (#16443),
     // so the last owner's answers are kept by name as byte ranges of its own
     // source text, and rebuilt as slices of the caller's identical text.
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is its whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
     LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
         let entry = match last {
             Some(entry)
                 if entry.start_line == owner.start_line
                     && entry.end_line == owner.end_line
-                    && entry.source == owner_source =>
+                    && entry.source == prefix =>
             {
                 entry
             }
             _ => last.insert(OwnerBindings {
-                source: owner_source.to_owned(),
+                source: prefix.to_owned(),
                 start_line: owner.start_line,
                 end_line: owner.end_line,
                 by_name: HashMap::new(),
@@ -1342,7 +1351,7 @@ pub(super) fn owner_binding_lines<'a>(
         let ranges = entry
             .by_name
             .entry(name.to_owned())
-            .or_insert_with(|| scan_owner_binding_lines(owner_source, owner, name));
+            .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
         ranges
             .iter()
             .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
@@ -1361,6 +1370,13 @@ thread_local! {
     static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
 }
 
 fn scan_owner_binding_lines(
