@@ -6216,7 +6216,7 @@ pub(crate) fn named_import_owner_locals<'t>(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && !owner.commonjs_whole_function
-                && contains_call_name(&test.body_text, &import.local)
+                && contains_bare_test_call(test, &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
@@ -6345,7 +6345,7 @@ pub(crate) fn default_import_owner_locals<'t>(
                 && import.imported.as_deref() == Some("default")
                 && import.local != owner.name
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && contains_call_name(&test.body_text, &import.local)
+                && contains_bare_test_call(test, &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
@@ -6813,7 +6813,7 @@ pub(crate) fn owner_path_disposition(
     if relation.uses_oracle() {
         return TypeScriptOwnerPathDisposition::TrustedOwnerPath;
     }
-    if !contains_call_name(&test.body_text, &owner.name) {
+    if !contains_bare_test_call(test, &owner.name) {
         return TypeScriptOwnerPathDisposition::HeuristicOnly;
     }
     if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
@@ -6932,9 +6932,44 @@ fn contains_call_or_jsx_name(test: &TypeScriptTest, name: &str) -> bool {
 /// A bare call of `name` in the test body, including a call with explicit
 /// type arguments (`create<State>()(...)`, #6655) in a TypeScript test file.
 pub(crate) fn contains_test_call_name(test: &TypeScriptTest, name: &str) -> bool {
-    contains_call_name(&test.body_text, name)
+    contains_bare_test_call(test, name)
         || (is_typescript_syntax_file(&test.file)
             && contains_generic_call_name(&test.body_text, name))
+}
+
+fn contains_bare_test_call(test: &TypeScriptTest, name: &str) -> bool {
+    let body = test.body_text.as_str();
+    let source_type = source_type_for(&test.file);
+    if !source_type.is_jsx() || (!body.contains("</") && !body.contains("/>")) {
+        return contains_call_name(body, name);
+    }
+    if !body.contains(name) {
+        return false;
+    }
+    // A quote in JSX text can hide a later call from the line scan. Only
+    // recover a direct child passed through an identity helper. The name
+    // `render` alone does not mean the helper returns its input (#7365).
+    let candidate = contains_call_name(body, name)
+        || test.assertions.iter().any(|assertion| {
+            assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|text| {
+                    super::literal_mask::has_rendered_child_call(
+                        text,
+                        source_type,
+                        name,
+                        &test.identity_helpers_in_file,
+                    )
+                })
+        });
+    // Conversely, JSX text itself may spell a call. Require executable
+    // code in the test's reach view just as in the observation reader.
+    candidate
+        && contains_call_name(
+            &super::classifier::ts_mask_literals_and_comments_for_source_type(body, source_type),
+            name,
+        )
 }
 
 /// `.ts` / `.tsx` / `.mts` / `.cts`: files TypeScript parses, where

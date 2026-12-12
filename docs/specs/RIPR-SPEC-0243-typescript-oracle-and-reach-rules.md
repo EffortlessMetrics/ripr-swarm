@@ -1671,6 +1671,16 @@ from owner credit when a body-local destructuring names it
 `ImportAliasOwnerCall` relation; a default import keeps its
 `ImportedOwnerCall` relation, which the import record proves.
 
+In JSX and TSX tests, bare calls must occur in code. Text such as
+`<b>price(1)</b>` and quoted attribute values do not supply that evidence
+(#7365). A quote or apostrophe in JSX text can hide a real call from the
+line scan. For example, `render(<b>{name}'s total {price(1)}</b>)` can
+still establish the call when the test declares `render` as an unchanged
+identity helper. The parser must find the call as an entire child value
+under intrinsic elements or fragments in the observed expression. This
+recovery excludes calls inside callbacks, attributes or calculations.
+The existing import, shadow and assertion rules still apply.
+
 ### Changed-line shapes
 
 **Rule 15. A changed line whose value reaches the owner's return reads as a
