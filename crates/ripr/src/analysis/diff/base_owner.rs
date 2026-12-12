@@ -1882,12 +1882,15 @@ fn binds_sysroot_name(
     tokens: &[SyntaxToken],
 ) -> bool {
     const NAMES: [&str; 2] = ["core", "std"];
+    // The item shape is checked before `select`, which may walk the node's
+    // ancestors: asking it of every node of a large changed file first made
+    // this scan quadratic in the file's size.
     let items = root.descendants().any(|node| {
-        select(&node)
-            && (ast::Use::can_cast(node.kind()) && use_leaf_binds(&node, &NAMES)
-                || ast::Module::cast(node.clone())
-                    .and_then(|module| module.name())
-                    .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
+        (ast::Use::can_cast(node.kind()) && use_leaf_binds(&node, &NAMES)
+            || ast::Module::cast(node.clone())
+                .and_then(|module| module.name())
+                .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
+            && select(&node)
     });
     items
         || tokens.windows(2).any(|pair| {
