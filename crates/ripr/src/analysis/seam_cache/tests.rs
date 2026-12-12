@@ -419,7 +419,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
     // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
     // 1.71 -> 1.72: `Err(..)` payload error-path shape for any type name (#18664).
-    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.72");
+    // 1.72 -> 1.73: method `.expect` in macro args not an `expect!` binding (#7901).
+    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.73");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
     // 1.5 -> 1.6: the #3636 reachability authority excludes

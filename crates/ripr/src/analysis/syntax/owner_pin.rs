@@ -28,7 +28,7 @@ use crate::analysis::facts::cfg_predicates::{
     attribute_introduces_only_test, attribute_test_build_availability,
 };
 use ra_ap_syntax::{
-    AstNode, SyntaxKind, SyntaxNode, TextSize,
+    AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize,
     ast::{
         self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasLoopBody, HasName,
         HasVisibility,
@@ -644,6 +644,37 @@ impl MacroBindingCandidates {
     }
 }
 
+/// In [`macro_binding_candidates`]'s widened scan only, a trusted name in the
+/// `.name(` method-call shape is not itself a macro binding (#7901). Opaque
+/// captures such as `define!(load.expect("ok"))` keep an identifier before
+/// `.` and stay ambiguous; a fragment capture such as `define!(x.expect)` has
+/// no `(` after the name and stays ambiguous too.
+///
+/// [`macro_binding_ambiguities`] does not use this filter: a `)` immediately
+/// before `.name(` does not prove a method call inside an unknown macro's
+/// arguments, so cases such as `define!(load().expect("ok"))` must stay
+/// uncertain unless the wrapper is known (#7901).
+fn macro_binding_candidate_token_may_bind_name(token: &SyntaxToken) -> bool {
+    !looks_like_dot_paren_method_token(token)
+}
+
+fn prev_non_trivia_token(token: &SyntaxToken) -> Option<SyntaxToken> {
+    std::iter::successors(token.prev_token(), |previous| previous.prev_token())
+        .find(|previous| !previous.kind().is_trivia())
+}
+
+fn next_non_trivia_token(token: &SyntaxToken) -> Option<SyntaxToken> {
+    std::iter::successors(token.next_token(), |next| next.next_token())
+        .find(|next| !next.kind().is_trivia())
+}
+
+fn looks_like_dot_paren_method_token(token: &SyntaxToken) -> bool {
+    prev_non_trivia_token(token)
+        .is_some_and(|previous| previous.kind() == ra_ap_syntax::SyntaxKind::DOT)
+        && next_non_trivia_token(token)
+            .is_some_and(|next| next.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
+}
+
 /// [`MacroBindingCandidates`] of a parser-clean file. It mirrors every site
 /// [`macro_binding_ambiguities`] can record and widens each context check:
 /// every macro call's arguments count (a trusted call is skipped only when
@@ -714,7 +745,9 @@ pub(crate) fn macro_binding_candidates(source: &ast::SourceFile) -> MacroBinding
                 if binds_any(token.text()) {
                     return MacroBindingCandidates::Any;
                 }
-                names.extend(trusted(token.text()));
+                if macro_binding_candidate_token_may_bind_name(&token) {
+                    names.extend(trusted(token.text()));
+                }
             }
         }
         if let Some(import) = ast::Use::cast(node) {

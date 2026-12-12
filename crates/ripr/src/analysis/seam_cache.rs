@@ -1689,7 +1689,10 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.72`: the sole argument call of an `Err(..)` construction carries an
 /// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
 /// give one only to payloads whose text contains `Error::`.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
+/// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
+/// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
+/// uncertain (#7901); `1.72` facts may carry the stale binding.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.73";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
