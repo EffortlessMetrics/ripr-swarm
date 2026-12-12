@@ -552,8 +552,9 @@ export function resolutionFailureRecovery(
  * Map a managed-download error string onto a resolution-failure kind.
  * A request that never got an HTTP answer is `network`. Unknown download
  * errors stay `download` (no install command) rather than `missing_binary`.
- * A missing prebuilt target is the one download-adjacent case where
- * `cargo install ripr` is the documented recovery.
+ * A missing prebuilt target, or a version whose release publishes no server
+ * manifest, are the download-adjacent cases where `cargo install ripr` is
+ * the documented recovery.
  */
 export function classifyDownloadFailureKind(message: string): ResolveFailureKind {
   if (/checksum mismatch/i.test(message) || /admitted manifest SHA-256/i.test(message)) {
@@ -566,6 +567,14 @@ export function classifyDownloadFailureKind(message: string): ResolveFailureKind
   // problem, not a malformed manifest.
   if (NETWORK_FAILURE_PATTERN.test(message)) {
     return 'network';
+  }
+  // The release host answered that this version publishes no server manifest
+  // at all (authoritative 404, no admitted RC fallback): no prebuilt server
+  // exists to download, for example before a release's assets are uploaded.
+  // That is a missing binary, and installing ripr is the recovery (#17414).
+  // A manifest that exists but is malformed stays `manifest`.
+  if (/Stable server manifest is absent/i.test(message)) {
+    return 'missing_binary';
   }
   if (/manifest/i.test(message)) {
     return 'manifest';
