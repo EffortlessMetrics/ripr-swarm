@@ -599,7 +599,13 @@ boundary without changing the guards (#4104 E):
   on a single, unchanged local may establish a direct TypeScript call
   relation when the first input resolves to an integer. In
   `const r = pick<number>(2)`, the value arguments may wrap across lines.
-  The name, type arguments and opening parenthesis must share a line.
+  The name, type arguments and opening parenthesis normally share a
+  line. One observed local may use an LF or CRLF break among these
+  tokens when the type argument is exactly `number`. The text between
+  the bare name and `(` must fit in 512 bytes and contain only
+  `<number>` and ordinary whitespace. The call must have one safe
+  decimal integer literal, optionally asserted as `number` below.
+  The general generic call scan retains its single-line restriction.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm

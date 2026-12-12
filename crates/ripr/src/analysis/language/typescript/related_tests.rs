@@ -7001,6 +7001,30 @@ fn observes_wrapped_local_call(
     })
 }
 
+/// Only a parsed call spanning the entire observed initializer can use
+/// this exception to #18650. Allow only whitespace around `<number>` and
+/// its keyword. The parser supplies the value argument boundary.
+pub(super) fn split_number_prefix(call: &str, name: &str, arguments: &str) -> bool {
+    let Some(prefix) = call
+        .strip_prefix(name)
+        .and_then(|tail| tail.strip_suffix(arguments))
+    else {
+        return false;
+    };
+    if prefix.len() > MAX_GENERIC_TYPE_ARGUMENTS_LEN
+        || !prefix.contains('\n')
+        || !arguments.starts_with('(')
+    {
+        return false;
+    }
+    let whitespace = [' ', '\t', '\r', '\n'];
+    prefix
+        .trim_matches(whitespace)
+        .strip_prefix('<')
+        .and_then(|types| types.strip_suffix('>'))
+        .is_some_and(|name| name.trim_matches(whitespace) == "number")
+}
+
 /// A bounded scan of the generic call prefix. The caller must also confirm
 /// the argument list against the parsed call, as a type can contain a '>'.
 pub(super) fn same_line_generic_arguments<'a>(value: &'a str, name: &str) -> Option<&'a str> {
