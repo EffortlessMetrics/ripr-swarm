@@ -797,6 +797,9 @@ class FocusedEvidenceTests(unittest.TestCase):
         self.assertIn('focused evidence: Focused tests', out)
         rc, out = self.run_step(rust, [self.title('xtask ripr repo-policy')])
         self.assertEqual(rc, 0, out)
+        rc, out = self.run_step(['.github/workflows/x.yml', 'tools/ci/x.py', 'policy/x.txt'],
+                                [self.title('xtask repo-policy')])
+        self.assertEqual(rc, 0, out)
         rc, out = self.run_step(['changelog.d/1-x.md'], [])
         self.assertEqual(rc, 0, out)
         self.assertIn('no package needs focused evidence', out)
@@ -809,7 +812,8 @@ class FocusedEvidenceTests(unittest.TestCase):
             'contract needs ripr': (['crates/ripr-contract/src/lib.rs'],
                                     [self.title('ripr-contract')], {}),
             'manifest needs all': (['Cargo.lock'], [self.title('ripr xtask repo-policy')], {}),
-            'workflow needs three': (['.github/workflows/x.yml'], [self.title('ripr xtask')], {}),
+            'workflow needs repo-policy': (['.github/workflows/x.yml'], [self.title('ripr xtask')], {}),
+            'fixtures need ripr': (['fixtures/x/input.rs'], [self.title('xtask repo-policy')], {}),
             'docs need xtask': (['docs/X.md'], [self.title('ripr')], {}),
             'failed run': (rust, [{**self.title('ripr'), 'conclusion': 'failure'}], {}),
             'other head': (rust, [{**self.title('ripr'), 'head_sha': 'b' * 40}], {}),
