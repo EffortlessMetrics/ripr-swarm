@@ -133,6 +133,22 @@ fn a_class_handed_on_as_a_value_does_not_keep_stock_assert_receivers() -> Result
                 "{HEAD}\n\nclass Mixin:\n    pass\n\n\n[helpers.soften(cls) for cls in (Mixin,)]\n\n\nclass AgeChecks(Mixin, TestCase):\n{BOUNDARY}"
             ),
         ),
+        (
+            "class-decorator",
+            format!("{HEAD}\n\n@helpers.soften\nclass AgeChecks(TestCase):\n{BOUNDARY}"),
+        ),
+        (
+            "type-of-self",
+            format!(
+                "{HEAD}\n\nclass AgeChecks(TestCase):\n    def setUp(self):\n        helpers.soften(type(self))\n\n{BOUNDARY}"
+            ),
+        ),
+        (
+            "mixin-inside-another-base-expression",
+            format!(
+                "{HEAD}\n\nclass Mixin:\n    pass\n\n\nclass Other(helpers.soften(Mixin)):\n    pass\n\n\nclass AgeChecks(Mixin, TestCase):\n{BOUNDARY}"
+            ),
+        ),
     ];
     for (label, test) in cases {
         let classes = classes_for(label, &test)?;
@@ -172,6 +188,12 @@ fn a_class_named_without_being_handed_on_keeps_stock_assert_receivers() -> Resul
             "comment-and-docstring",
             format!(
                 "{HEAD}\n\nclass AgeChecks(TestCase):\n    \"\"\"AgeChecks pins the boundary.\"\"\"\n\n    # AgeChecks is the only case here\n{BOUNDARY}"
+            ),
+        ),
+        (
+            "unittest-skip-decorator",
+            format!(
+                "{HEAD}\n\n@unittest.skipIf(False, \"never skipped\")\nclass AgeChecks(TestCase):\n{BOUNDARY}"
             ),
         ),
     ];

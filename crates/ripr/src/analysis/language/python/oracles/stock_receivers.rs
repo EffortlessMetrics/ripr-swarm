@@ -16,7 +16,10 @@
 //!   `patched = [T]` gives code this scan cannot see the class object, and
 //!   that code may install its own `assertTrue` on it. Naming the class as a
 //!   base, constructing it (`T("test_x")`), reading a plain attribute
-//!   (`T.LIMIT`) and `super(T, self)` hand nothing on.
+//!   (`T.LIMIT`) and `super(T, self)` hand nothing on. A decorated class,
+//!   `type(..)` or `__class__` anywhere in the file, and text the lexer cannot
+//!   follow to the end refuse too. Not covered: an instance handed on
+//!   (`soften(T("test_x"))`) and a class patched from another file.
 //!
 //! A call is judged by the innermost class statement that contains it, so a
 //! mixin with an unseen base elsewhere in the file no longer refuses every
@@ -333,7 +336,7 @@ impl<'m> Scope<'m> {
     fn name_handed_on(&self, name: &str) -> bool {
         let text = self.text;
         let mut hidden = PythonHiddenCode::new(text);
-        text.match_indices(name).any(|(at, _)| {
+        let mentioned = text.match_indices(name).any(|(at, _)| {
             let end = at + name.len();
             let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
             if text[..at].chars().next_back().is_some_and(is_word)
@@ -349,18 +352,45 @@ impl<'m> Scope<'m> {
             let is_base = self
                 .base_spans
                 .iter()
-                .any(|(start, stop)| *start <= at && end <= *stop);
+                .any(|(start, stop)| *start == at && end == *stop);
             let plain_attribute = after
                 .strip_prefix('.')
                 .is_some_and(|member| !member.trim_start().starts_with("__"));
             let super_argument = before.ends_with("super(");
             !(defines || is_base || after.starts_with('(') || plain_attribute || super_argument)
+        });
+        // Text the lexer could not follow to the end may hide a mention, and
+        // `type(self)` / `__class__` reach the class object without naming it.
+        mentioned || hidden.hides_unproven_rest() || self.reaches_class_without_name()
+    }
+
+    /// Whether code outside comments and strings reaches a class object
+    /// through its own instance (`type(self)`, `self.__class__`, `__class__`),
+    /// which `name_handed_on` cannot see. File-wide and conservative.
+    fn reaches_class_without_name(&self) -> bool {
+        let text = self.text;
+        let mut hidden = PythonHiddenCode::new(text);
+        let mut spots: Vec<usize> = ["type(self", "__class__"]
+            .iter()
+            .flat_map(|needle| text.match_indices(needle).map(|(at, _)| at))
+            .collect();
+        spots.sort_unstable();
+        spots.into_iter().any(|at| {
+            let word_before = text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+            !word_before && !hidden.hides(at)
         })
     }
 
     fn class_is_stock(&self, class: &ast::StmtClassDef, depth: usize) -> bool {
         depth <= MAX_BASE_DEPTH
             && class.keywords.is_empty()
+            // A decorator receives the class object itself and may install
+            // its own `assertTrue`; only unittest's skip family is known not
+            // to (#17880).
+            && class.decorator_list.iter().all(is_unittest_skip_decorator)
             && !self.name_handed_on(class.name.as_str())
             && class
                 .bases
@@ -462,4 +492,23 @@ fn collect_try(
     }
     collect_classes(orelse, scope, out);
     collect_classes(finalbody, scope, out);
+}
+
+/// `unittest.skip(..)`, `unittest.skipIf(..)`, `unittest.skipUnless(..)` or
+/// `unittest.expectedFailure`, spelled through the `unittest` module. These
+/// return the class unchanged or mark it skipped; they install no assertion.
+fn is_unittest_skip_decorator(decorator: &Expr) -> bool {
+    let target = match decorator {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    matches!(
+        expr_full_name(target).as_deref(),
+        Some(
+            "unittest.skip"
+                | "unittest.skipIf"
+                | "unittest.skipUnless"
+                | "unittest.expectedFailure"
+        )
+    )
 }

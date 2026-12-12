@@ -444,6 +444,11 @@ mock expectations, and custom `assert_*` helpers.
   `assertTrue`. Any mention outside comments and strings other than the
   `class` statement, a class base, a call of the class, a plain (non-dunder)
   attribute read or the first argument of `super(` counts as handing it on.
+  A class decorator other than `unittest.skip`, `skipIf`, `skipUnless` or
+  `expectedFailure` (spelled through `unittest`), `type(self` or `__class__`
+  anywhere in the file, and text the lexer cannot follow to the end refuse
+  the same way. An instance handed on (`soften(AgeChecks("test_x"))`) and a
+  class patched from another file are not detected.
   `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
