@@ -312,7 +312,8 @@ fn extract_tests_expanding_suite_factories(
                 &imports,
             )
             .with_strict_matchers(strict_equality_matchers(&ret.program.body, source))
-            .with_registers_matchers(file_may_register_matchers(source)),
+            .with_registers_matchers(file_may_register_matchers(source))
+            .with_unused_callbacks(&ret.program, source),
             admission,
             hook_calls,
             tap_arguments: super::tap::RegistrationArguments::of_program(&ret.program),
@@ -3898,7 +3899,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
 ) -> Option<TypeScriptTest> {
     let call = statement_call(stmt)?;
     let referenced = referenced_callback_function(call, functions, source);
-    let (name, assertions) = test_name_and_assertions_from_registration(
+    let (name, mut assertions) = test_name_and_assertions_from_registration(
         call,
         referenced,
         source,
@@ -3926,6 +3927,8 @@ pub(crate) fn test_from_statement<'s, 'a>(
             referenced,
             source,
             source_type_for(file),
+            bindings,
+            &mut assertions,
         ),
         assertions,
         // Populated by `extract_tests` (the only public extractor) once
@@ -3996,13 +3999,15 @@ fn preserve_mask_byte_width(source: &str, masked: &str) -> Option<String> {
 
 /// A reach-only view; the original test source remains the evidence surface.
 /// Creating a function value does not execute its body. Refuse only plain
-/// const-bound function values with no reference outside their declaration;
-/// called, aliased, returned or passed values retain the existing relation rules.
+/// const-bound function values with no reference outside their declaration
+/// and inline functions received by known synchronous value matchers.
 fn unused_function_reach_body(
     call: &oxc_ast::ast::CallExpression<'_>,
     referenced: Option<&oxc_ast::ast::Function<'_>>,
     source: &SourceText<'_>,
     source_type: SourceType,
+    bindings: &TypeScriptAssertionBindings,
+    assertions: &mut Vec<TypeScriptAssertion>,
 ) -> Option<String> {
     let call_text = &source[call.span.start as usize..call.span.end as usize];
     let (start, body, statements) = if let Some(function) = referenced {
@@ -4038,6 +4043,7 @@ fn unused_function_reach_body(
     }
     let mut ranges = Vec::new();
     collect_unused_function_ranges(statements, &code, start, &mut ranges);
+    bindings.mask_unused_callbacks(assertions, start..start + body.len(), &mut ranges);
     if ranges.is_empty() {
         return None;
     }

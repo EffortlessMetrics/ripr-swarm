@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod unused_callback;
+
 pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) {
     match matcher {
         "toBe" | "toEqual" | "toStrictEqual" => (OracleKind::ExactValue, OracleStrength::Strong),
@@ -2084,6 +2086,9 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// Whether the file may register its own matchers (`expect.extend`,
     /// `addMatchers`), which can redefine a Jasmine-only built-in name.
     registers_matchers: bool,
+    /// Received arguments whose function values are inspected, never called.
+    /// Shared by every scope. A test may use only its admitted assertions.
+    unused_callbacks: Option<std::sync::Arc<std::collections::HashMap<u32, u32>>>,
     /// Namespace binding for audited `fast-check` (`import * as fc` / default).
     pub(crate) fast_check_namespace: Option<String>,
     /// Named `assert` imports from `fast-check`.
@@ -2350,6 +2355,7 @@ impl TypeScriptAssertionBindings {
             ava_like_receiver: self.ava_like_receiver.clone(),
             strict_matchers: self.strict_matchers.clone(),
             registers_matchers: self.registers_matchers,
+            unused_callbacks: self.unused_callbacks.clone(),
             fast_check_namespace: self
                 .fast_check_namespace
                 .as_ref()
