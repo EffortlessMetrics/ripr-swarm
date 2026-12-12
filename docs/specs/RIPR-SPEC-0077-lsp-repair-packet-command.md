@@ -79,8 +79,13 @@ verification step.
    with a `reason` that names both artifact paths, says that `ripr check`
    writes neither (so the route below does not make this command answer,
    #16984), and names the per-change CLI route instead:
-   `ripr check --root .` to list the gaps, then the repair start `check`
-   prints for one (`ripr repair <id> --root .` for Rust). It does not point
+   `ripr check --root <workspace>` to list the gaps, then the repair start
+   `check` prints for one (`ripr repair <id> --root <workspace>` for Rust).
+   Both commands name the server's workspace root as a shell-quoted absolute
+   path, never the portable `--root .`, because an editor terminal need not
+   be open there (#18179). A root the editor could not copy (one carrying a
+   quote, backslash or control character) is not printed; the reason says to
+   run the same commands from the workspace root instead. It does not point
    at the whole-repo `ripr pilot` or gap-ledger recipes.
 
 ### Actionable verification provenance
