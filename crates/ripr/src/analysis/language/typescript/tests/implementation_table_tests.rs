@@ -392,3 +392,106 @@ fn an_exported_table_or_a_local_object_lends_no_reach() -> Result<(), String> {
     assert_unreached("bound-object", &pad_finding("bound-object", &local)?);
     Ok(())
 }
+
+#[test]
+fn namespace_picks_follow_a_stable_import_or_both_literal_tags() -> Result<(), String> {
+    let registration = "it('digest', () => { expect(digest('a')).toBe('a='); });";
+    for (label, suite) in [
+        (
+            "let",
+            format!("let {{ digest }} = cryptoJS; {registration}"),
+        ),
+        (
+            "const",
+            format!("const {{ digest }} = cryptoJS; {registration}"),
+        ),
+        (
+            "tagged",
+            format!(
+                "for (let type of ['js', 'node']) {{ let {{ digest }} = type === 'js' ? cryptoJS : cryptoNode; it(type + ' digest', () => {{ expect(digest('a')).toBe('a='); }}); }}"
+            ),
+        ),
+        (
+            "tagged-suite",
+            format!(
+                "for (const type of ['node', 'js']) {{ const {{ digest }} = type === 'node' ? cryptoNode : cryptoJS; describe(type, () => {{ if (type === 'node') {{ beforeEach(() => {{}}); }} {registration} }}); }}"
+            ),
+        ),
+    ] {
+        let source = format!("{HEADER}{suite}");
+        let direct = finding(label, &source, DIGEST_LINE, "digest")?;
+        assert!(
+            direct.related_tests.iter().any(|test| {
+                test.relation_reason == Some(crate::domain::RelationReason::ImportPathAffinity)
+                    && test.oracle_strength == OracleStrength::Strong
+            }),
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        assert_reached(label, &pad_finding(label, &source)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn namespace_picks_refuse_a_replaced_or_unselected_implementation() -> Result<(), String> {
+    let call = "expect(digest('a')).toBe('a=');";
+    let test = format!("it('x', () => {{ {call} }});");
+    let pick = "let { digest } = cryptoJS;";
+    let tagged = "for (let type of ['js', 'node']) { let { digest } = type === 'js' ? cryptoJS : cryptoNode;";
+    for (label, suite) in [
+        ("other", format!("let {{ digest }} = cryptoNode; {test}")),
+        (
+            "assignment",
+            format!("{pick} digest = cryptoNode.digest; {test}"),
+        ),
+        (
+            "write",
+            format!("{pick} ({{ digest }} = cryptoNode); {test}"),
+        ),
+        (
+            "shadow",
+            format!("{pick} it('x', () => {{ const {{ digest }} = cryptoNode; {call} }});"),
+        ),
+        (
+            "parameter",
+            format!("{pick} it('x', (digest) => {{ {call} }});"),
+        ),
+        (
+            "absent",
+            format!("{} {test} }}", tagged.replace("'js', ", "")),
+        ),
+        (
+            "skip",
+            format!("{tagged} if (type === 'js') continue; {test} }}"),
+        ),
+        (
+            "body",
+            format!("{tagged} it('x', () => {{ if (type === 'js') return; {call} }}); }}"),
+        ),
+        (
+            "ambiguous",
+            format!("let {{ digest }} = globalThis.flag ? cryptoJS : cryptoNode; {test}"),
+        ),
+        (
+            "default",
+            format!("let {{ missing: digest = cryptoNode.digest }} = cryptoJS; {test}"),
+        ),
+    ] {
+        let source = format!("{HEADER}{suite}");
+        let direct = finding(label, &source, DIGEST_LINE, "digest")?;
+        assert!(
+            !relation(&direct, crate::domain::RelationReason::ImportPathAffinity),
+            "{label}: {:?}",
+            direct.related_tests
+        );
+        assert!(
+            !relation(
+                &pad_finding(label, &source)?,
+                crate::domain::RelationReason::HelperOwnerCall
+            ),
+            "{label}"
+        );
+    }
+    Ok(())
+}

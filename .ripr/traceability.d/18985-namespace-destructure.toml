@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_follow_a_stable_import_or_both_literal_tags",
+  "crates/ripr/src/analysis/language/typescript/tests/implementation_table_tests.rs::namespace_picks_refuse_a_replaced_or_unselected_implementation",
+]

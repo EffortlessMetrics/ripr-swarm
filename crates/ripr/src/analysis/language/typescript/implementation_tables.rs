@@ -34,10 +34,14 @@
 use super::*;
 use oxc_ast::ast::{BindingProperty, ForOfStatement, ForStatementLeft};
 
-/// File-level `const` tables of namespace imports, by table name.
+/// Same-named exports picked at one object declaration, by bound name.
+type DeclarationMembers = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Namespace tables by name and destructured members by declaration site.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ImplementationTables {
     tables: Vec<ImplementationTable>,
+    picks: std::collections::BTreeMap<u32, DeclarationMembers>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +115,17 @@ impl ImplementationTables {
             .map(|table| table.name.clone())
             .collect();
         tables.retain(|table| !duplicated.contains(&table.name));
-        Self { tables }
+        Self {
+            tables,
+            picks: namespace_picks(statements, source, imports),
+        }
+    }
+
+    pub(super) fn declaration_members(
+        &self,
+        statement: &Statement<'_>,
+    ) -> Option<&DeclarationMembers> {
+        self.picks.get(&statement.span().start)
     }
 
     /// The names a `for...of` header binds to a member of the table's
@@ -163,7 +177,7 @@ impl ImplementationTables {
             Statement::BlockStatement(block) => block.body.as_slice(),
             single => std::slice::from_ref(single),
         };
-        if !registers_unconditionally(body) {
+        if !registers_unconditionally(body, false) {
             return None;
         }
         let table = self.tables.iter().find(|table| table.name == table_name)?;
@@ -222,6 +236,168 @@ impl ImplementationTables {
     }
 }
 
+/// #18985: an object pattern can take the same member directly from an
+/// ES namespace or select between namespaces on a literal loop. Key the
+/// results by declaration site so nested declarations still shadow a pick.
+fn namespace_picks(
+    statements: &[Statement<'_>],
+    source: &str,
+    imports: &[TypeScriptImport],
+) -> std::collections::BTreeMap<u32, DeclarationMembers> {
+    let mut picks = std::collections::BTreeMap::new();
+    let esm = |name: &str| {
+        imports
+            .iter()
+            .any(|import| import.namespace && import.imported.is_none() && import.local == name)
+    };
+    if !imports
+        .iter()
+        .any(|import| import.namespace && import.imported.is_none())
+        || super::tests_extract::file_is_opaque(source)
+    {
+        return picks;
+    }
+    let mut writes = None;
+    for statement in statements {
+        let (declaration, selection) = match statement {
+            Statement::VariableDeclaration(declaration) => (declaration, None),
+            Statement::ForOfStatement(loop_) if !loop_.r#await => {
+                let Statement::BlockStatement(block) = &loop_.body else {
+                    continue;
+                };
+                let [
+                    Statement::VariableDeclaration(declaration),
+                    registrations @ ..,
+                ] = block.body.as_slice()
+                else {
+                    continue;
+                };
+                (declaration, Some((loop_.as_ref(), registrations)))
+            }
+            _ => continue,
+        };
+        if declaration.declare
+            || !matches!(
+                declaration.kind,
+                oxc_ast::ast::VariableDeclarationKind::Let
+                    | oxc_ast::ast::VariableDeclarationKind::Const
+            )
+        {
+            continue;
+        }
+        let [declarator] = declaration.declarations.as_slice() else {
+            continue;
+        };
+        let (BindingPattern::ObjectPattern(pattern), Some(init)) =
+            (&declarator.id, &declarator.init)
+        else {
+            continue;
+        };
+        if pattern.rest.is_some() {
+            continue;
+        }
+        let Some(names) = pattern
+            .properties
+            .iter()
+            .map(shorthand_member)
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let writes = writes.get_or_insert_with(|| super::owners::identifier_writes(statements));
+        let namespaces = match (selection, init.without_parentheses()) {
+            (None, Expression::Identifier(ns)) => vec![ns.name.to_string()],
+            (Some((loop_, body)), Expression::ConditionalExpression(choice)) => {
+                let Some((selector, modules)) = selected_namespaces(loop_, choice) else {
+                    continue;
+                };
+                if writes.contains(selector)
+                    || names.iter().any(|name| name == selector)
+                    || !registers_unconditionally(body, true)
+                    || test_bodies_mention(body, source, &[selector])
+                {
+                    continue;
+                }
+                modules
+            }
+            _ => continue,
+        };
+        if namespaces
+            .iter()
+            .any(|ns| !esm(ns) || writes.contains(ns) || names.contains(ns))
+        {
+            continue;
+        }
+        let entries = names
+            .into_iter()
+            .filter(|name| !writes.contains(name))
+            .map(|name| (name, namespaces.clone()))
+            .collect();
+        picks.insert(declaration.span.start, entries);
+    }
+    picks
+}
+
+/// Both arms must run. A string tag outside the enumerated set cannot
+/// establish a call to the implementation selected by that tag.
+fn selected_namespaces<'a>(
+    loop_: &'a ForOfStatement<'_>,
+    choice: &oxc_ast::ast::ConditionalExpression<'_>,
+) -> Option<(&'a str, Vec<String>)> {
+    let ForStatementLeft::VariableDeclaration(decl) = &loop_.left else {
+        return None;
+    };
+    if !matches!(
+        decl.kind,
+        oxc_ast::ast::VariableDeclarationKind::Let | oxc_ast::ast::VariableDeclarationKind::Const
+    ) {
+        return None;
+    }
+    let [binding] = decl.declarations.as_slice() else {
+        return None;
+    };
+    let BindingPattern::BindingIdentifier(tag) = &binding.id else {
+        return None;
+    };
+    let Expression::ArrayExpression(items) = loop_.right.without_parentheses() else {
+        return None;
+    };
+    let Expression::BinaryExpression(check) = choice.test.without_parentheses() else {
+        return None;
+    };
+    let (Expression::Identifier(local), Expression::StringLiteral(value)) =
+        (&check.left, &check.right)
+    else {
+        return None;
+    };
+    if tag.name != local.name || check.operator != oxc_ast::ast::BinaryOperator::StrictEquality {
+        return None;
+    }
+    let (Expression::Identifier(yes), Expression::Identifier(no)) =
+        (&choice.consequent, &choice.alternate)
+    else {
+        return None;
+    };
+    if tag.name == yes.name || tag.name == no.name {
+        return None;
+    }
+    let mut matched = false;
+    let mut other = false;
+    for item in &items.elements {
+        let Expression::StringLiteral(literal) = item.as_expression()? else {
+            return None;
+        };
+        matched |= literal.value == value.value;
+        other |= literal.value != value.value;
+    }
+    (matched && other).then(|| {
+        (
+            tag.name.as_str(),
+            vec![yes.name.to_string(), no.name.to_string()],
+        )
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Enumeration {
     Entries,
@@ -259,14 +435,23 @@ fn iterated_table<'a>(right: &'a Expression<'a>) -> Option<(&'a str, Enumeration
 /// The statements between the loop and its tests run the same way on every
 /// iteration: only call statements and blocks, recursing into
 /// the callback of a `describe` / `context` / `suite` call. Every call on
-/// that path has a bare identifier callee. No `if`, `switch`, `continue`,
+/// that path has a bare identifier callee. No `switch`, `continue`,
 /// `break`, `return`, `try`, label or conditional expression statement
 /// (`cond && it(...)`) on that path, and no declaration: one can carry
 /// per-iteration state (`const n = counter++;`) a test body branches on.
-fn registers_unconditionally(statements: &[Statement<'_>]) -> bool {
+/// The tagged form also permits an `if` guarding sibling registrations.
+/// Its branches cannot break an iteration or return from the suite,
+/// and those registrations receive no member credit themselves.
+fn registers_unconditionally(statements: &[Statement<'_>], tagged: bool) -> bool {
     statements.iter().all(|statement| match statement {
         Statement::EmptyStatement(_) => true,
-        Statement::BlockStatement(block) => registers_unconditionally(&block.body),
+        Statement::BlockStatement(block) => registers_unconditionally(&block.body, tagged),
+        Statement::IfStatement(branch) if tagged => {
+            registers_unconditionally(std::slice::from_ref(&branch.consequent), false)
+                && branch.alternate.as_ref().is_none_or(|other| {
+                    registers_unconditionally(std::slice::from_ref(other), false)
+                })
+        }
         Statement::ExpressionStatement(expression) => {
             let Expression::CallExpression(call) = &expression.expression else {
                 return false;
@@ -282,12 +467,12 @@ fn registers_unconditionally(statements: &[Statement<'_>]) -> bool {
             }
             call.arguments.iter().all(|argument| match argument {
                 Argument::ArrowFunctionExpression(function) => {
-                    registers_unconditionally(&function.body.statements)
+                    registers_unconditionally(&function.body.statements, tagged)
                 }
                 Argument::FunctionExpression(function) => function
                     .body
                     .as_ref()
-                    .is_none_or(|body| registers_unconditionally(&body.statements)),
+                    .is_none_or(|body| registers_unconditionally(&body.statements, tagged)),
                 _ => true,
             })
         }

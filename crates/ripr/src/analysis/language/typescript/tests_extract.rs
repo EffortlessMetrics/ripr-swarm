@@ -1042,6 +1042,15 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &scope.hook_calls,
             &mut untrusted_hook_entries,
         );
+        // A proven namespace pick is a declaration in this scope. Resolve it
+        // alongside ordinary declarations so other writes and shadows win.
+        if let Some(members) = scope.implementation_tables.declaration_members(stmt) {
+            for (name, value, _) in &mut level[start..] {
+                if let Some(namespaces) = members.get(name) {
+                    *value = ScopeValue::NamespaceMember(namespaces.clone());
+                }
+            }
+        }
         // After a possible early `return`, a binding may never run.
         if returned {
             level[start..]
@@ -1624,8 +1633,7 @@ enum ScopeValue {
     Constructed(String),
     /// Anything else, including a shadowing function, class or parameter.
     Other,
-    /// A loop header's `{ name }` destructured from each entry of a table of
-    /// namespace imports: the same-named member of each listed namespace.
+    /// A same-named member destructured from one or more namespace imports.
     NamespaceMember(Vec<String>),
 }
 
@@ -1699,7 +1707,7 @@ impl TestScope {
                             .cloned()
                     }
                 };
-                // Only a loop header binds a namespace member, once.
+                // Only a single, unambiguous declaration can supply a namespace member.
                 let namespace_member_of = match writes.as_slice() {
                     [(ScopeValue::NamespaceMember(namespaces), Phase::Declaration)] => {
                         namespaces.clone()

@@ -2342,6 +2342,18 @@ reading a member or destructuring it, such as `Object.assign(lib, stubs)`,
 `const alias = lib` or `{ lib }`) no longer holds the module's export
 there, so members read off it record nothing.
 
+A file-level `let { digest } = cryptoJS` or `const` equivalent also
+binds the same-named export of `import * as cryptoJS` (#18985). The first
+statement of a file-level `for (let type of ['js', 'node'])` loop may
+instead select `type === 'js' ? cryptoJS : cryptoNode`. Both arms must
+run over the literal string list and both must name ES namespace imports.
+The resulting calls use the same imported-owner and module-entry rules
+as namespace member calls. Writes to the picked name, shadowing, opaque
+code, computed keys, defaults, rest and renamed bindings withhold this
+reading. A tagged loop also refuses a reassigned selector, a body that
+can skip iterations, or a test callback that reads the selector. A guarded
+sibling registration supplies no member credit.
+
 A loop that runs one suite over a table of namespace imports calls each
 module's export (#13592, unjs/ohash `test/crypto.test.ts`). With
 `import * as cryptoJS from "<module>"`, a file-level `const impls = { js:

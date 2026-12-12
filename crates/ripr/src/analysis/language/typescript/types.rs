@@ -401,10 +401,9 @@ pub(crate) struct TypeScriptScopeBinding {
     /// tests), is only declared, or anything else in the file could rebind
     /// the name or the class.
     pub(crate) constructed_by: Option<String>,
-    /// The namespace import locals whose same-named member `name` holds on
-    /// each iteration, when `name` is a loop header's shorthand destructure
-    /// from a file-level table of namespace imports (#13592, unjs/ohash):
-    /// `for (const [, { digest }] of Object.entries({ js: cryptoJS }))`.
+    /// The namespace imports supplying this same-named destructured binding:
+    /// a direct ES namespace pick, an enumerated string tag selecting between
+    /// two imports (#18985), or a namespace implementation table (#13592).
     /// Empty for every other binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) namespace_member_of: Vec<String>,
