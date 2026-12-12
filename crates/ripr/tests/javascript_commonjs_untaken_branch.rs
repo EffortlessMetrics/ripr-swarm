@@ -59,7 +59,7 @@ impl Workspace {
         Ok(workspace)
     }
 
-    fn class(&self) -> Result<String, String> {
+    fn finding(&self) -> Result<Value, String> {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .args(["check", "--quiet", "--format", "json", "--root"])
@@ -92,18 +92,11 @@ impl Workspace {
             finding["related_tests"][0]["oracle_strength"], "strong",
             "extraction still sees an exact assertion: {finding}"
         );
-        // #17346. Both views must name the assertion this Node test uses.
-        if finding["classification"] == "exposed" {
-            for view in ["preview_actionability", "typescript_preview_card"] {
-                let why = finding[view]["why_not_actionable"]
-                    .as_str()
-                    .ok_or_else(|| format!("missing {view} explanation"))?;
-                assert!(
-                    why.starts_with("related `assert.*` evidence"),
-                    "{view}: {why}"
-                );
-            }
-        }
+        Ok(finding.clone())
+    }
+
+    fn class(&self) -> Result<String, String> {
+        let finding = self.finding()?;
         finding["classification"]
             .as_str()
             .map(str::to_string)
@@ -126,6 +119,35 @@ fn esm_class(exports: &str, bindings: &str, body: &str) -> Result<String, String
 
 const DESTRUCTURED: &str = "const { price } = require('../lib/calc');\n";
 const NAMESPACE: &str = "const calc = require('../lib/calc');\n";
+
+// #17346. Assertion syntax alone cannot establish a runner.
+#[test]
+fn observed_assertions_use_the_same_family_label_in_both_views() -> Result<(), String> {
+    let node = format!(
+        "{RUNNER}{DESTRUCTURED}test('price', () => {{ assert.strictEqual(price(200), 600); }});\n"
+    );
+    let vitest = "import { test, expect } from 'vitest';\nimport { price } from '../lib/calc';\ntest('cost', () => { expect(price(200)).toBe(600); });\n";
+    for (first, second, label) in [
+        (node.as_str(), None, "related `assert.*` evidence"),
+        (vitest, None, "related Jest/Vitest evidence"),
+        (node.as_str(), Some(vitest), "related assertion evidence"),
+        (vitest, Some(node.as_str()), "related assertion evidence"),
+    ] {
+        let workspace = Workspace::new(COMMONJS, "module.exports = { price };\n", first)?;
+        if let Some(test) = second {
+            write_file(&workspace.0, "test/z.test.js", test)?;
+        }
+        let finding = workspace.finding()?;
+        assert_eq!(finding["classification"], "exposed");
+        for view in ["preview_actionability", "typescript_preview_card"] {
+            let why = finding[view]["why_not_actionable"]
+                .as_str()
+                .ok_or_else(|| format!("missing {view} explanation"))?;
+            assert!(why.starts_with(label), "{view}: {why}");
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn a_commonjs_test_that_never_enters_the_branch_is_not_credited() -> Result<(), String> {

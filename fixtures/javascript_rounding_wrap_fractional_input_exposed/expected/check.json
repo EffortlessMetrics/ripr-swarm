@@ -48,8 +48,8 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return Math.trunc(value);","line":4}
       ],
-      "evidence": ["owner: clamp", "typescript_oracle_observed: clamp(5.5, 0, 10)", "typescript_oracle_expected: 5.5", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/clamp.test.js:10", "gap_state: already_observed", "actionability_category: strong_oracle_observed", "why_not_actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted", "repair_route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior", "evidence_needed_to_promote: none for a repair packet; retain strong related-test evidence as non-actionable context", "raw_evidence_ref: file=src/clamp.js;line=4;kind=typescript_preview_probe;source_id=probe:src_clamp.js:typescript_preview:9bf8297c;owner=clamp", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/clamp.test.js"],
-      "missing": ["Related test reaches `clamp` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.", "TypeScript preview actionability `already_observed` / `strong_oracle_observed`: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted. Repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior"],
+      "evidence": ["owner: clamp", "typescript_oracle_observed: clamp(5.5, 0, 10)", "typescript_oracle_expected: 5.5", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/clamp.test.js:10", "gap_state: already_observed", "actionability_category: strong_oracle_observed", "why_not_actionable: related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted", "repair_route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior", "evidence_needed_to_promote: none for a repair packet; retain strong related-test evidence as non-actionable context", "raw_evidence_ref: file=src/clamp.js;line=4;kind=typescript_preview_probe;source_id=probe:src_clamp.js:typescript_preview:9bf8297c;owner=clamp", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/clamp.test.js"],
+      "missing": ["Related test reaches `clamp` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.", "TypeScript preview actionability `already_observed` / `strong_oracle_observed`: related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted. Repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior"],
       "assertion_texts": {
       },
       "activation": {
@@ -116,7 +116,7 @@
         "verify": {
           "command": "node --test tests/clamp.test.js"
         },
-        "why_not_actionable": "related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted"
+        "why_not_actionable": "related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted"
       },
       "preview_actionability": {
         "actionability_category": "strong_oracle_observed",
@@ -140,7 +140,7 @@
         "repair_packet_ready": false,
         "repair_route": "keep the finding advisory preview and verify the existing assertion still targets the changed behavior",
         "unlock_condition": null,
-        "why_not_actionable": "related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted"
+        "why_not_actionable": "related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
