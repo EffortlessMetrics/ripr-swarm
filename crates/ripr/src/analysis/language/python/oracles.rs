@@ -9,6 +9,7 @@ use rustpython_parser::text_size::TextRange;
 mod handler_types;
 pub(super) mod stock_receivers;
 pub(super) mod unittest_list;
+mod wildcard;
 
 pub(super) fn collect_assertions_from_statements(
     statements: &[Stmt],
@@ -429,7 +430,8 @@ fn bound_exception_comparison(
                 let pinned = |read: &Expr, other: &Expr| {
                     reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
                 };
-                if !same_tokens(source, left, right) && (pinned(left, right) || pinned(right, left))
+                if !pins_no_value(source, left, right)
+                    && (pinned(left, right) || pinned(right, left))
                 {
                     // The failure message observes nothing (rule 4).
                     return Some(format!(
@@ -994,7 +996,7 @@ fn iterates_captured_records(generators: &[ast::Comprehension]) -> bool {
 
 fn oracle_for_assert_expr(
     expr: &Expr,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> (OracleKind, OracleStrength, PythonOracleShape) {
     match expr {
         Expr::Compare(compare) => oracle_for_compare(compare, source),
@@ -1153,7 +1155,7 @@ fn independent_outer_callee(compare: &ast::ExprCompare, source: &str) -> Option<
 
 fn oracle_for_compare(
     compare: &ast::ExprCompare,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> (OracleKind, OracleStrength, PythonOracleShape) {
     // RIPR-SPEC-0238 rule 2: a single `is` against the `True`/`False` singleton
     // pins the value exactly like `== True|False`, whatever the owner returns.
@@ -1171,7 +1173,7 @@ fn oracle_for_compare(
         .chain(compare.comparators.iter())
         .collect::<Vec<_>>()
         .windows(2)
-        .all(|pair| same_tokens(source, pair[0], pair[1]));
+        .all(|pair| pins_no_value(source, pair[0], pair[1]));
     let (kind, strength) = if has_exact && all_exact && !tautology {
         (OracleKind::ExactValue, OracleStrength::Strong)
     } else {
@@ -1343,7 +1345,7 @@ fn expr_observes_field(expr: &Expr) -> bool {
 
 fn oracle_for_call(
     call: &ast::ExprCall,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> Option<(OracleKind, OracleStrength, PythonOracleShape)> {
     let name = expr_full_name(call.func.as_ref())?;
     let last_segment = name.rsplit('.').next().unwrap_or(name.as_str());
@@ -1352,9 +1354,11 @@ fn oracle_for_call(
         "assertEqual" | "assertDictEqual" | "assertAlmostEqual"
     ) && (last_segment != "assertAlmostEqual"
         || is_unittest_receiver(&name, "assertAlmostEqual"))
-        && compared_operands(call).is_some_and(|(first, second)| same_tokens(source, first, second))
+        && compared_operands(call)
+            .is_some_and(|(first, second)| pins_no_value(source, first, second))
     {
-        // RIPR-SPEC-0238 rule 1: comparing an expression with itself pins nothing.
+        // RIPR-SPEC-0238 rule 1: comparing an expression with itself, or with
+        // a side made only of `ANY`, pins nothing.
         return Some((
             OracleKind::RelationalCheck,
             OracleStrength::Weak,
@@ -1586,6 +1590,19 @@ fn compared_operands(call: &ast::ExprCall) -> Option<(&Expr, &Expr)> {
     let first = positional.next().or_else(|| keyword("first"))?;
     let second = positional.next().or_else(|| keyword("second"))?;
     Some((first, second))
+}
+
+/// Whether an equality between `left` and `right` pins no value: the two are
+/// the same token sequence, or one side is made only of `unittest.mock.ANY`
+/// (RIPR-SPEC-0238 rule 1).
+fn pins_no_value(source: &SourceText<'_>, left: &Expr, right: &Expr) -> bool {
+    same_tokens(source, left, right)
+        || [left, right].into_iter().any(|side| {
+            // The shape check comes first so a file is scanned for its
+            // bindings only when some side could be a wildcard at all.
+            wildcard::could_be_wildcard_only(side)
+                && wildcard::is_wildcard_only(side, source.wildcard_bindings(wildcard::scan))
+        })
 }
 
 /// Whether two expressions are the same token sequence, ignoring whitespace

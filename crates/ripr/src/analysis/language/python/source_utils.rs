@@ -20,6 +20,18 @@ pub(super) struct SourceText<'a> {
     standard_unittest_receivers:
         std::cell::OnceCell<super::oracles::stock_receivers::StockUnittestReceivers>,
     trusted_exception_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
+    /// The names this file binds to `unittest.mock.ANY`, scanned once on
+    /// first use (#17967).
+    wildcard_bindings: std::cell::OnceCell<WildcardBindings>,
+}
+
+/// The spellings that reach `unittest.mock.ANY` in one test file: bare names
+/// bound by `from unittest.mock import ANY [as X]`, and receivers bound to
+/// the mock module itself (`mock`, `unittest.mock`, an import alias).
+#[derive(Default)]
+pub(super) struct WildcardBindings {
+    pub(super) names: Vec<String>,
+    pub(super) receivers: Vec<String>,
 }
 
 impl<'a> SourceText<'a> {
@@ -35,6 +47,7 @@ impl<'a> SourceText<'a> {
             cli_receiver_names: std::cell::OnceCell::new(),
             standard_unittest_receivers: std::cell::OnceCell::new(),
             trusted_exception_names: std::cell::OnceCell::new(),
+            wildcard_bindings: std::cell::OnceCell::new(),
         }
     }
 
@@ -67,6 +80,15 @@ impl SourceText<'_> {
         scan: impl FnOnce(&str) -> std::collections::BTreeSet<String>,
     ) -> &std::collections::BTreeSet<String> {
         self.trusted_exception_names.get_or_init(|| scan(self.text))
+    }
+
+    /// The file's bindings of `unittest.mock.ANY`, computed by `scan` on the
+    /// first call and reused after.
+    pub(super) fn wildcard_bindings(
+        &self,
+        scan: impl FnOnce(&str) -> WildcardBindings,
+    ) -> &WildcardBindings {
+        self.wildcard_bindings.get_or_init(|| scan(self.text))
     }
 
     /// Computed by `scan` on the first call and reused after.
