@@ -47,7 +47,7 @@ pub(super) fn current_cache_schema_version(seam_cache_source: &str) -> Result<St
     });
     let constant = declarations.next().ok_or_else(missing)?;
     // Conditional definitions require knowing the producing build's cfg.
-    if declarations.next().is_some() || constant.attrs().next().is_some() {
+    if declarations.next().is_some() || !constant.attrs().all(|attr| is_doc_attribute(&attr)) {
         return Err(missing());
     }
     let Some(ast::Expr::Literal(literal)) = constant.body() else {
@@ -62,6 +62,19 @@ pub(super) fn current_cache_schema_version(seam_cache_source: &str) -> Result<St
         .filter(|version| !version.is_empty())
         .map(|version| version.into_owned())
         .ok_or_else(missing)
+}
+
+/// `#[doc = "text"]` is the attribute spelling of a `///` comment, and no
+/// `doc` attribute can change which declaration a build compiles. Every other
+/// attribute, including `cfg_attr(.., doc = "..")`, keeps the declaration
+/// unread.
+fn is_doc_attribute(attr: &ast::Attr) -> bool {
+    match attr.meta() {
+        Some(meta @ (ast::Meta::KeyValueMeta(_) | ast::Meta::TokenTreeMeta(_))) => {
+            meta.simple_name().is_some_and(|name| name == "doc")
+        }
+        _ => false,
+    }
 }
 
 /// Dotted numeric comparison (`1.74` < `1.146`). A version that does not parse
@@ -421,6 +434,31 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.146";
         let declaration = "pub(crate) const CACHE_SCHEMA_VERSION: &str = \"1.146\";";
         assert!(current_cache_schema_version(&format!("#[cfg(any())]\n{declaration}")).is_err());
         assert!(current_cache_schema_version(&format!("{declaration}\n{declaration}")).is_err());
+    }
+
+    #[test]
+    fn both_doc_spellings_read_the_same_schema() -> Result<(), String> {
+        let declaration = "pub(crate) const CACHE_SCHEMA_VERSION: &str = \"1.146\";";
+        for doc in [
+            "/// doc",
+            "#[doc = \"doc\"]",
+            "#[doc = r\"doc\"]\n/// more",
+            "#[doc(hidden)]",
+        ] {
+            let source = format!("{doc}\n{declaration}");
+            assert_eq!(current_cache_schema_version(&source)?, "1.146", "{doc}");
+        }
+        for refused in [
+            "#[cfg_attr(any(), doc = \"doc\")]",
+            "#[other::doc = \"doc\"]",
+            "#[doc]",
+            "#[deprecated = \"doc\"]",
+            "#[doc = \"doc\"]\n#[cfg(any())]",
+        ] {
+            let source = format!("{refused}\n{declaration}");
+            assert!(current_cache_schema_version(&source).is_err(), "{refused}");
+        }
+        Ok(())
     }
 
     #[test]
