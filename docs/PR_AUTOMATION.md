@@ -313,6 +313,7 @@ cargo xtask check-local-context
 cargo xtask check-network-policy
 cargo xtask check-no-panic-family [--propose]
 cargo xtask check-output-contracts
+cargo xtask check-parallel-build-dir
 cargo xtask check-identity-registry
 cargo xtask check-positioning-language
 cargo xtask check-pr

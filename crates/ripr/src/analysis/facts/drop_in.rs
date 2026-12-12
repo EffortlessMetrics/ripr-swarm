@@ -398,7 +398,7 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
         if config_mentions(dir, krate) {
             return None;
         }
-        match std::fs::read_to_string(dir.join("Cargo.toml")) {
+        match crate::bounded_input::read_metadata_toml(dir.join("Cargo.toml")) {
             Ok(text) => match text.parse::<toml::Table>() {
                 Ok(manifest) => manifests.push(manifest),
                 Err(_) => return None,
@@ -532,7 +532,7 @@ pub(super) fn patches(manifest: &toml::Table, krate: &str) -> bool {
 pub(super) fn config_mentions(directory: &Path, krate: &str) -> bool {
     let hyphenated = krate.replace('_', "-");
     ["config.toml", "config"].iter().any(|name| {
-        match std::fs::read_to_string(directory.join(".cargo").join(name)) {
+        match crate::bounded_input::read_metadata_toml(directory.join(".cargo").join(name)) {
             Ok(text) => {
                 text.contains(krate)
                     || text.contains(&hyphenated)

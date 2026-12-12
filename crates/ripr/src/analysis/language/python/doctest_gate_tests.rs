@@ -53,6 +53,32 @@ fn an_example_both_functions_satisfy_is_not_a_test() -> Result<(), String> {
 }
 
 #[test]
+fn module_doctest_points_at_real_prompt_without_inventing_a_pytest_node() -> Result<(), String> {
+    let (old, new) = pair("text[:n]", "text[:n + 1]", EXAMPLE);
+    let root = root("real-location", ENABLED)?;
+    let tests = doctest_tests(Path::new("src/texts.py"), &new, &old, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    let [test] = tests.as_slice() else {
+        return Err(format!("expected one prompt: {tests:?}"));
+    };
+    assert_eq!(test.file, Path::new("src/texts.py"));
+    assert_eq!(
+        new.lines().nth(test.line - 1).map(str::trim),
+        Some(">>> clip('abcdef', 3)")
+    );
+    assert!(super::related_tests::verify_command_for_test(test).is_none());
+    let sibling_source = format!("{new}\ndef other():\n    return 8\n");
+    let facts = super::source_facts::extract_source_facts(&test.file, &sibling_source);
+    let sibling = facts
+        .owners
+        .iter()
+        .find(|owner| owner.name == "other")
+        .ok_or_else(|| "missing sibling owner".to_string())?;
+    assert!(!super::related_tests::same_stem_related(test, sibling));
+    Ok(())
+}
+
+#[test]
 fn doctests_not_collected_yield_nothing() -> Result<(), String> {
     let (old, new) = pair("text[:n]", "text[:n + 1]", EXAMPLE);
     for config in [

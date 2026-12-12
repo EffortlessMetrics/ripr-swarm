@@ -101,7 +101,7 @@ head it analyzed.
   tree), not `<base>...HEAD`, and do not suggest `--worktree`.
 - **Analyzed base and head.** Every diff-scoped live-repository run names its
   base ref and commit and its head, either `HEAD <sha>` or
-  `working tree (uncommitted changes on HEAD <sha>)`; when the merge base
+  `working tree (HEAD <sha> plus any uncommitted changes)`; when the merge base
   the diff started from differs from the base tip, the human and GitHub
   labels also name it. Human and human-full print `base:`/`head:` header
   lines; JSON adds `base_commit`, optional `merge_base_commit`, and
@@ -454,7 +454,7 @@ that untracked source was analyzed.
 - `crates/ripr/tests/cli_smoke.rs::check_default_base_with_uncommitted_edit_analyzes_the_working_tree`
   - dirty default equals `--worktree`, names base/head in human and JSON, and
     `--committed` restores the committed read with its disclosure.
-- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_keeps_no_scope_note_only`
+- `crates/ripr/tests/cli_smoke.rs::check_default_base_with_clean_worktree_names_the_empty_range`
   - clean default names `head: HEAD <sha>` and `head.source: "commit"`.
 - `crates/ripr/tests/cli_smoke.rs::check_base_reads_tests_as_committed_and_notes_only_source_changes`
   - with an explicit `--base`, an edited test moves the default result while
