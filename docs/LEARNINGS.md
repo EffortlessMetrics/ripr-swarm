@@ -3741,3 +3741,26 @@ work, and name the wait in the message. Keep two operands that name one
 directory spelled alike. Give a fixture's later Git commands the configuration
 its first one had, and prove it under a simulated host setting on every
 platform.
+
+## 2026-12-10: The doctor's repository reads were outside the bounded reader (#18877, #18897)
+
+`ripr doctor` never returned when the checkout had a FIFO at `.mcp.json`,
+`.vscode/mcp.json` or `.cursor/mcp.json`. `output::doctor_binary::ripr_config_dependents`
+read each launch config with `std::fs::read_to_string`, and opening a FIFO for
+reading waits for a writer, so the run waited on a read that can never
+complete. The config decides whether a project starts `ripr` by name, so the
+read sits on the default doctor screen. The same shape reached the Perl
+framework detectors, which read every `t/*.t` and `t2/*.t` file with
+`std::fs::read_to_string` once a CPAN layout made Perl a detected language.
+
+This is the same shape as the 2026-10-04 note above: a repository artifact
+must be read through `bounded_input::read_repository_artifact`, which refuses a
+path that is not a regular file before it opens it. The plain
+`bounded_input::read_to_string` is not the bounded reader for this purpose; it
+opens FIFOs. An unreadable launch config already counted as "not a
+dependent", and an unreadable Perl test file is not evidence of a framework,
+so refusing a non-regular file changes no advisory for the inputs that were
+readable before.
+
+Audit every site that reads a repository-controlled path for the reader it
+uses, not only for a size bound: a bounded size limit still blocks on a FIFO.
