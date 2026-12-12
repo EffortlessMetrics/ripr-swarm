@@ -1777,7 +1777,11 @@ fn rebind_definition_names(stmt: &Stmt, imports: &mut [PythonImport]) {
             (_, None) => return,
             _ => None,
         },
-        Stmt::Delete(_)
+        // Mixed suites cannot establish a runner alias, but an import in
+        // the chosen suite still overwrites the name it binds.
+        Stmt::Import(_)
+        | Stmt::ImportFrom(_)
+        | Stmt::Delete(_)
         | Stmt::AugAssign(_)
         | Stmt::FunctionDef(_)
         | Stmt::AsyncFunctionDef(_)
