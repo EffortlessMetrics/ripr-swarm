@@ -56,6 +56,7 @@ mod fallible_check;
 mod fixture_receiver;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
+mod persisted_macro_scan;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -5036,6 +5037,11 @@ fn scan_macro_sites(
         }
     }
     let names = assertion_context_macros();
+    // #11613: a stored scan of the same text replays instead of reparsing.
+    let reuse = index
+        .drop_in_manifests
+        .root()
+        .map(persisted_macro_scan::macro_site_scan_cache);
     let scan_file = |(path, source, candidates): &MacroScanFile<'_>| {
         // Composition established that this parser-refused text cannot be
         // compiled. Its fallback cannot make a real test's macro ambiguous.
@@ -5057,7 +5063,8 @@ fn scan_macro_sites(
                 .copied()
                 .filter(|name| candidates.is_none_or(|c| c.may_bind(name)))
                 .collect();
-            let (union, singleton) = trusted_macro_binding_site_sets(
+            let (union, singleton) = persisted_macro_scan::trusted_macro_binding_site_sets_reused(
+                reuse.as_deref(),
                 source,
                 index.macro_scope_crates(),
                 &names,
