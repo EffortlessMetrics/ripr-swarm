@@ -2068,16 +2068,23 @@ mutant calibrates the rule; ripr reports only the static shape.
     other way (`return inner`, `register(inner)` and `x = inner` let a caller
     run it later) anywhere in the enclosing body, deferred lambda and
     sibling-def bodies included, the nested function's result reaches
-    nothing the enclosing function returns. The downgrade also needs the
-    changed `return` line, and the line it replaced, to be free of calls,
-    `await`, `yield` and `lambda`, since a call in
-    the returned expression can have an effect a test observes. So a strong assertion on the
-    enclosing function's result gives a changed `return` in the nested body no
-    direct return-value credit: the finding is `weakly_exposed` with the
-    missing discriminator "an assertion on a value computed from the result of
-    `outer.inner`". A call whose value may be returned, bound, passed or
-    asserted keeps the credit, and so does a related test that calls the
-    nested name itself.
+    nothing the enclosing function returns. For a plain return with no
+    calls, binding, suspension or yield on either side of the edit, the
+    finding is `weakly_exposed`. The missing discriminator asks for an
+    assertion on a value computed from the result of `outer.inner`.
+
+    When the source is available, the guarded-arm reader also checks the
+    nested call sites against the **enclosing** function's observed inputs
+    (#19169). If every call site is excluded, the gap names the input
+    condition. An entering call that passes its result on keeps its credit.
+    Calls that only discard their result or bind it to an unread local
+    can also leave predicate and assignment edits unobserved. This check
+    accepts simple local assignments, conditionals and returns, including
+    `isinstance` checks against intact scalar builtins. It declines unknown
+    calls and possible writes through shared objects on either side of the
+    edit. The call-site reader requires direct references and handles up to
+    sixteen calls. A related test that calls the nested name itself keeps
+    its existing reading.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s

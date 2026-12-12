@@ -1,4 +1,4 @@
-//! Pins for the nested-result gate's effect-free `return` requirement (#12182).
+//! Nested-call activation and observation (#12182, #19169).
 
 use super::nested_result::is_effect_free_return;
 
@@ -28,4 +28,103 @@ fn returns_that_may_run_code_are_not_effect_free() {
     ] {
         assert!(!is_effect_free_return(line), "{line} {why}");
     }
+}
+
+use super::classify::classify_change_with_source;
+use super::owners_tests::{extract_owners, extract_tests};
+use super::{ExposureClass, Finding};
+use std::path::Path;
+
+fn nested_finding(body: &str, old: &str, tail: &str, assertion: &str) -> Result<Finding, String> {
+    let file = Path::new("src/nested.py");
+    let source = format!("def render(value):\n    def _name(v):\n        {body}\n    {tail}\n");
+    let test =
+        format!("from src.nested import render\n\ndef test_render():\n    assert {assertion}\n");
+    let owners = extract_owners(file, &source);
+    let tests = extract_tests(Path::new("tests/test_nested.py"), &test);
+    classify_change_with_source(
+        file,
+        3,
+        source.lines().nth(2).ok_or("missing changed line")?,
+        Some(&format!("        {old}")),
+        &owners,
+        &tests,
+        Some(&source),
+    )
+    .ok_or_else(|| format!("nested edit produced no finding: {source}"))
+}
+
+const NEW_KIND: &str = "return 'string' if not isinstance(v, str) else 'other'";
+const OLD_KIND: &str = "return 'string' if isinstance(v, str) else 'other'";
+
+#[test]
+fn nested_call_in_an_untaken_parent_arm_needs_a_matching_input() -> Result<(), String> {
+    let tail = "if value is None:\n        return _name(value)\n    return 'x'";
+    let finding = nested_finding(NEW_KIND, OLD_KIND, tail, "render('a') == 'x'")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(finding.missing.iter().any(|s| s.contains("value is None")));
+    let entering = nested_finding(NEW_KIND, OLD_KIND, tail, "render(None) == 'other'")?;
+    assert_eq!(entering.class, ExposureClass::Exposed);
+    let other_path = nested_finding(
+        NEW_KIND,
+        OLD_KIND,
+        "if value is None:\n        return _name(value)\n    return _name(value)",
+        "render('a') == 'string'",
+    )?;
+    assert_eq!(other_path.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn ignored_nested_results_include_predicates_and_local_edits() -> Result<(), String> {
+    for (new, old) in [
+        (NEW_KIND, OLD_KIND),
+        (
+            "if v != 'a':\n            return 1\n        return 0",
+            "if v == 'a':",
+        ),
+        ("label = 'other'\n        return label", "label = 'string'"),
+    ] {
+        let finding = nested_finding(
+            new,
+            old,
+            "_name(value)\n    return 'x'",
+            "render('a') == 'x'",
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{new}");
+        assert!(
+            finding.missing.iter().any(|s| s.contains("result")),
+            "{new}"
+        );
+    }
+    for tail in [
+        "return _name(value)",
+        "result = _name(value)\n    return result",
+        "_name(value)\n    return _name(value)",
+    ] {
+        let finding = nested_finding(NEW_KIND, OLD_KIND, tail, "render('a') == 'string'")?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{tail}");
+    }
+    for tail in [
+        "result = _name(value)\n    return 'x'",
+        "_name(value)\n    if value is None:\n        return _name(value)\n    return 'x'",
+    ] {
+        let finding = nested_finding(NEW_KIND, OLD_KIND, tail, "render('a') == 'x'")?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tail}");
+    }
+    let side_effect = nested_finding(
+        "return values.append(2)",
+        "return values.append(1)",
+        "values = []\n    _name(value)\n    return values",
+        "render('a') == [1]",
+    )?;
+    assert_eq!(side_effect.class, ExposureClass::Exposed);
+    let old_effect = nested_finding(
+        "return 0",
+        "return values.append(1)",
+        "values = []\n    _name(value)\n    return values",
+        "render('a') == [1]",
+    )?;
+    assert_eq!(old_effect.class, ExposureClass::Exposed);
+    Ok(())
 }
