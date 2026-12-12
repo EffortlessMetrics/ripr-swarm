@@ -2159,7 +2159,10 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             "corpus inventory drift: direct_through_module={direct_through_module}"
         ));
     }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 49, 5) {
+    // #17642: `python_normalizing_wrapper_type_only_absorbs` keeps a
+    // container-type-only edit under `list(...)` weakly exposed; its card
+    // reads the wrapper as a different sink, one more orthogonal card.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 37, 50, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));

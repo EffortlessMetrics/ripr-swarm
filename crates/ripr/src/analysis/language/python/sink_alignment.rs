@@ -1,5 +1,7 @@
 use super::assertion_selection::PythonAssertionFocus;
-use super::coarse_projection::{element_only_change, owner_call_only_in_coarse_projection};
+use super::coarse_projection::{
+    container_type_only_change, element_only_change, owner_call_only_in_coarse_projection,
+};
 use super::effect_alignment::{
     ChangedEffect, EffectReads, calls_owner_through_module, expected_computed_through_owner,
 };
@@ -1690,6 +1692,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !owner.term_facts.may_yield()))
     };
     let element_only_edit = element_only_change(old_line_text, line_text);
+    let container_type_only_edit = container_type_only_change(old_line_text, line_text);
     // The module-call branch names the owner by the spellings its test imports
     // (`f`, `m.f`), which the identity tokens do not carry.
     let coarse_owner_names = |unit: &AlignmentUnit<'_>| {
@@ -1709,6 +1712,7 @@ pub(super) fn sink_alignment_and_rows(
                 &unit.text,
                 &coarse_owner_names(unit),
                 element_only_edit,
+                container_type_only_edit,
             )
             && !assertion_calls_stand_in(unit, owner)
     };

@@ -1,7 +1,9 @@
-use super::{element_only_change, owner_call_only_in_coarse_projection};
+use super::{
+    container_type_only_change, element_only_change, owner_call_only_in_coarse_projection,
+};
 
 fn coarse(text: &str, element_only: bool) -> bool {
-    owner_call_only_in_coarse_projection(text, &["f".to_string()], element_only)
+    owner_call_only_in_coarse_projection(text, &["f".to_string()], element_only, false)
 }
 
 #[test]
@@ -139,4 +141,69 @@ fn element_only_change_reads_yield_and_comprehension_edits() {
     assert!(!element_only_change(Some("yield from a"), "yield from b"));
     assert!(!element_only_change(None, "yield 3"));
     assert!(!element_only_change(Some("yield 3"), "yield 3"));
+}
+
+/// #17642: a normalizing wrapper hides an edit that changes only the
+/// container type of the owner's result.
+#[test]
+fn a_normalizing_wrapper_is_coarse_for_a_container_type_only_edit() {
+    let coarse_type =
+        |text: &str| owner_call_only_in_coarse_projection(text, &["f".to_string()], false, true);
+    for text in [
+        "assert list(f(2, (3, 2, 1))) == list((2, 1))",
+        "assert tuple(f(3)) == (0, 3, 6)",
+        "self.assertEqual(sorted(f(3)), [0, 3, 6])",
+        "assert set(f(3)) == {0, 3, 6}",
+        "assert frozenset(f(3)) == frozenset({0})",
+    ] {
+        assert!(coarse_type(text), "{text}");
+    }
+    // The bare result still sees the type change.
+    for text in [
+        "assert f(3) == [0, 3, 6]",
+        "assert list(f(3)) == [0, 3, 6] and f(3) == [0, 3, 6]",
+        "assert isinstance(f(3), list)",
+        // The wrapper reads a concatenation, which does see the type:
+        // `f(3) + [9]` raises when `f` returns a tuple.
+        "assert list(f(3) + [9]) == [0, 3, 6, 9]",
+        "assert sorted([*f(3)] + f(3)) == [0, 0, 3, 3, 6, 6]",
+    ] {
+        assert!(!coarse_type(text), "{text}");
+    }
+    // Without a type-only edit the wrapper stays transparent.
+    assert!(!coarse("assert list(f(3)) == [0, 3, 6]", false));
+}
+
+#[test]
+fn container_type_only_change_reads_conversions_and_display_swaps() {
+    for (old, new) in [
+        ("return seq[-n:]", "return tuple(seq[-n:])"),
+        ("    return tuple(seq[-n:])", "    return seq[-n:]"),
+        ("return list(items)", "return items"),
+        ("return [a, b]", "return (a, b)"),
+        ("result = (a, b, c)", "result = [a, b, c]"),
+        ("return f(x, y)", "return list(f(x, y))"),
+    ] {
+        assert!(container_type_only_change(Some(old), new), "{old} -> {new}");
+    }
+    for (old, new) in [
+        // Dedupe or reorder changes the elements.
+        ("return items", "return set(items)"),
+        ("return items", "return sorted(items)"),
+        // A parenthesised value is not a tuple; a subscript is not a display.
+        ("return [x]", "return (x)"),
+        ("return a[i, j]", "return a(i, j)"),
+        // A name that merely ends in a keyword is still a subscripted operand.
+        ("return myreturn[a, b]", "return myreturn(a, b)"),
+        // A name that merely ends in `list`, and any other edit.
+        ("return items", "return mylist(items)"),
+        ("return seq[-n:]", "return tuple(seq[-n + 1:])"),
+        ("return seq", "return seq"),
+    ] {
+        assert!(
+            !container_type_only_change(Some(old), new),
+            "{old} -> {new}"
+        );
+    }
+    assert!(!container_type_only_change(None, "return tuple(x)"));
 }
