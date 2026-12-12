@@ -3,18 +3,19 @@ mode: fast
 root: fixtures/rust_adversarial_shared_error_variant_proximity/input
 
 Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
-Terms: exposed = tests appear to notice the change; weakly_exposed = tests reach it but check it
-  only loosely; reachable_unrevealed = tests reach it but nothing appears to notice a change;
-  no_static_path = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr
-  could not tell from the code (analysis limited, not a verdict); finding = one reported gap;
-  unsuppressed = not hidden by your suppression policy
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
 
 Shared evidence and guidance
   E1 [findings 1, 2]: reach yes: Related tests appear to reach deposit_cap: a_small_deposit_is_accepted
-  E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E2 [findings 1, 2]: infection weak: Every related test that can run the owner calls it with arguments that select another branch than the changed line
   E3 [findings 1, 2]: propagation yes: Complete propagation witness reaches error variant: Result::Err(PayError::Limit)
   E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
   E5 [findings 1, 2]: discriminator weak: Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed error variant; a test that only shares its file or module pins that variant on another function's result
@@ -38,7 +39,7 @@ Change type
   owner:  src/lib.rs::deposit_cap
   gap id (for scripts): gap:rust:src/lib.rs:deposit_cap:error_variant:error_path:err<i64_payerror>payerror_limit
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 Evidence
   shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12
 Weakness
@@ -62,7 +63,7 @@ Change type
   owner:  src/lib.rs::deposit_cap
   gap id (for scripts): gap:rust:src/lib.rs:deposit_cap:return_value:return_value:err<i64_payerror>payerror_limit
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 Evidence
   shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9, E10, E11, E12
 Weakness

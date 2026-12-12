@@ -1,0 +1,9 @@
+# Registers the post-debounce workspace-root read (#17025) under RIPR-SPEC-0139.
+[[extend]]
+id = "RIPR-SPEC-0139"
+tests = [
+  "crates/ripr/src/lsp/backend/interactive_debounce_fold_tests.rs::root_reselected_during_the_debounce_reaches_the_scheduler_request",
+]
+code = [
+  "crates/ripr/src/lsp/backend.rs",
+]

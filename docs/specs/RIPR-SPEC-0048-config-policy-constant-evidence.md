@@ -324,7 +324,10 @@ only when all of these hold:
   occurs exactly twice: once on the declaration and once in the reader's
   returned `format!`. The walk skips only the root's own `.git` and
   `target` directories, so `fixtures`, `tests/fixtures` and a nested
-  `src/target/` module directory are read. Any other occurrence refuses: a
+  `src/target/` module directory are read. Each Cargo manifest encountered
+  must be readable and parseable. Each explicitly named target source or
+  build script must be among the Rust files the walk read. A missing target
+  keeps the changed declaration unknown. Any other occurrence refuses: a
   test, a test helper, a doc test written in the file, a `use .. as` alias,
   a path-qualified read (`crate::fx::BANNER`), a copy into another constant,
   a macro body or a comment. Such a mention may carry the constant's value
@@ -602,7 +605,7 @@ not create a headline user test gap.
    related test observes the selected behavior, RIPR emits one actionable
    canonical item with actionability `add_behavior_discriminator`. The repair
    names the missing discriminator or target assertion shape when known.
-5. Opaque config lookup. Given a changed constant whose flow passes through an
+5. [abstain] Opaque config lookup. Given a changed constant whose flow passes through an
    unsupported helper, registry, macro, generated output, dynamic dispatch, or
    untraceable cross-file formatting, RIPR emits a static limitation. The
    limitation category is `config_policy_flow_unknown`,

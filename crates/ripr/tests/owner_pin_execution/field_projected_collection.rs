@@ -12,6 +12,7 @@ const CASES: &[(&str, bool, bool, bool)] = &[
     ("tuple", true, true, true),
     ("named", true, true, true),
     ("plain", true, true, true),
+    ("plain_rebound", false, false, false),
     ("wrong_field", false, false, false),
     ("wrong_receiver", false, false, false),
     ("unrelated", false, false, false),
@@ -76,6 +77,9 @@ fn field_projected_collection_public_check_pins_exact_observation() -> Result<()
                 finding.class,
                 if credited {
                     ExposureClass::Exposed
+                } else if case == "unrelated" {
+                    // #14968: `assert_eq!(11, 11)` reads no value at all.
+                    ExposureClass::ReachableUnrevealed
                 } else {
                     ExposureClass::WeaklyExposed
                 },

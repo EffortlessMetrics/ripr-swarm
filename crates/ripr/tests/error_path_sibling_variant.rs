@@ -706,3 +706,134 @@ fn spec_0227_uncompared_unwrap_err_reads_broad_error_only_off_the_owner_call() -
     }
     Ok(())
 }
+
+#[test]
+fn an_ok_pattern_and_a_panic_message_observe_different_parts_of_the_result() -> Result<(), String> {
+    let tests = r#"use error_path_sibling_variant::withdraw;
+
+#[test]
+fn matches_ok() {
+    assert!(matches!(withdraw(10, 2), Ok(_)));
+}
+
+#[test]
+#[should_panic(expected = "Limit")]
+fn checks_error_message() {
+    assert_eq!(withdraw(10, 20).unwrap(), 0);
+}
+
+#[test]
+fn propagates_the_error() -> Result<(), error_path_sibling_variant::PayError> {
+    let remaining = withdraw(10, 2)?;
+    assert_eq!(remaining, 8);
+    Ok(())
+}
+"#;
+    let diff = single_line_diff(PAY_SOURCE, PAY_CHANGED_LINE, PAY_OLD_LINE);
+    let repo = TempRepo::create(PAY_SOURCE, tests, &diff)?;
+    let output = repo.check()?;
+    let finding = changed_error_path(&output, PAY_CHANGED_LINE, "PayError::Insufficient")?;
+    for (name, expected) in [
+        ("matches_ok", "assertion_not_observing"),
+        ("checks_error_message", "assertion_inert"),
+        ("propagates_the_error", "missing_exact_assertion"),
+    ] {
+        let row = finding
+            .related_tests
+            .iter()
+            .find(|row| row.name == name)
+            .ok_or_else(|| format!("missing related test {name}"))?;
+        assert_eq!(row.miss.map(|miss| miss.as_str()), Some(expected), "{name}");
+    }
+    Ok(())
+}
+
+/// #18602: rustfmt splits a long `return Err(..)` so the payload sits on its
+/// own line. A payload-only edit there (`Code(7)` to `Code(8)`) leaves no
+/// `Err(` on the changed line; the sibling-variant gate must still bind the
+/// changed variant through the enclosing construction, as it does for the
+/// one-line spelling. Each test below passes on both versions.
+const MULTI_LINE_SOURCE: &str = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Code(u32),
+}
+
+pub fn pay(amount: u32) -> Result<u32, PayError> {
+    if amount == 0 {
+        return Err(
+            PayError::Other,
+        );
+    }
+    if amount > 1000 {
+        return Err(
+            PayError::Code(8),
+        );
+    }
+    Ok(amount)
+}
+"#;
+const MULTI_LINE_CHANGED_LINE: usize = 15;
+const MULTI_LINE_OLD_LINE: &str = "            PayError::Code(7),";
+
+#[test]
+fn a_multi_line_err_payload_edit_is_not_exposed_by_a_sibling_or_wildcard_pin() -> Result<(), String>
+{
+    let diff = single_line_diff(
+        MULTI_LINE_SOURCE,
+        MULTI_LINE_CHANGED_LINE,
+        MULTI_LINE_OLD_LINE,
+    );
+    for assertion in [
+        "assert!(matches!(pay(0), Err(PayError::Other)));",
+        "assert_eq!(pay(0), Err(PayError::Other));",
+        "assert!(matches!(pay(2000), Err(PayError::Code(_))));",
+    ] {
+        let test = format!(
+            "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn pay_error_is_pinned() {{\n    {assertion}\n}}\n"
+        );
+        let repo = TempRepo::create(MULTI_LINE_SOURCE, &test, &diff)?;
+        let output = repo.check()?;
+        let finding = changed_error_path(&output, MULTI_LINE_CHANGED_LINE, "PayError::Code(8)")?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{assertion}: discriminator={:?}",
+            finding.ripr.reveal.discriminate
+        );
+        let exposed = exposed_on_line(&output, MULTI_LINE_CHANGED_LINE);
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+/// #18602: reading the multi-line construction keeps the credit an exact pin
+/// earns. `assert_eq!(pay(2000), Err(PayError::Code(8)))` fails on the old
+/// `Code(7)`, and the owner's other exit builds a sibling variant, so the
+/// RIPR-SPEC-0197 early error-variant pin observes the changed return.
+#[test]
+fn a_multi_line_err_payload_edit_keeps_its_exact_pin_credit() -> Result<(), String> {
+    let diff = single_line_diff(
+        MULTI_LINE_SOURCE,
+        MULTI_LINE_CHANGED_LINE,
+        MULTI_LINE_OLD_LINE,
+    );
+    for assertion in [
+        "assert_eq!(pay(2000), Err(PayError::Code(8)));",
+        "assert_eq!(pay(2000).unwrap_err(), PayError::Code(8));",
+    ] {
+        let test = format!(
+            "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn pay_error_is_pinned() {{\n    {assertion}\n}}\n"
+        );
+        let repo = TempRepo::create(MULTI_LINE_SOURCE, &test, &diff)?;
+        let output = repo.check()?;
+        let finding = changed_error_path(&output, MULTI_LINE_CHANGED_LINE, "PayError::Code(8)")?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{assertion}: discriminator={:?}",
+            finding.ripr.reveal.discriminate
+        );
+    }
+    Ok(())
+}

@@ -9,6 +9,13 @@ build-lld = [
 xtask = "run -p xtask --"
 policy = "run --locked -p repo-policy --"
 
+# Windows MSVC dev/test links use the toolchain-bundled LLD: MSVC link.exe
+# plus PDB generation is the slow tail on ~100-400 MB debug artifacts.
+# rust-lld ships with rustup toolchains, so no extra install is needed on
+# dev machines or windows-latest runners. Other targets are unaffected.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+
 [env]
 # A job or agent owns its prepared temp directory. Do not override it with a
 # second scratch tree in the checkout. Raw Cargo uses this local fallback only

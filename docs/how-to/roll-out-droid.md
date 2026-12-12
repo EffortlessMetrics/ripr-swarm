@@ -1,15 +1,14 @@
-# Roll Out Factory Droid Review
+# Historical Factory Droid Rollout
 
-Use this guide when copying `ripr`'s Factory Droid setup to another repository.
-The goal is rollout discipline, not new bot behavior: keep the working MiniMax
-BYOK bridge, preserve the trust boundaries, add repo-specific review context,
-and pilot the setup before broad enablement.
+Automatic review (#5086) and mention review (#4984/#4842) are retired.
+Development review belongs in the owning session; only the separate security
+scan remains in `.github/workflows/droid-security-scan.yml`. The MiniMax BYOK
+setup, permissions and rollback steps below are historical evidence, not
+instructions to install an external reviewer or restore event subscriptions.
 
-Automatic PR review was retired in `ripr-swarm` under #5086. This guide
-covers the retained manual and scheduled workflows only; it does not authorize
-re-enabling the retired automatic lane.
+## Archived rollout procedure
 
-## Rollout Posture
+### Former rollout posture
 
 `ripr` is the source template for this setup. Carry forward these defaults for
 the first rollout wave:
@@ -83,7 +82,6 @@ MiniMax key should be the Token Plan key used by the working `ripr` BYOK setup.
 Most repositories should receive these workflow lanes:
 
 ```text
-.github/workflows/droid.yml
 .github/workflows/droid-security-scan.yml
 ```
 
@@ -240,6 +238,10 @@ Also state:
 Start with three to five low-risk repositories that already use GitHub Actions,
 have enough PR traffic to test the setup, do not have unusual fork workflows,
 and are not release-critical that week.
+
+Steps 2 to 6 used the mention workflow (`droid.yml`), which is retired and no
+longer in this repository, so `@droid review` and `@droid security` comments do
+nothing today. Only step 7 can still be run.
 
 After merging each pilot rollout:
 

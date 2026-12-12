@@ -44,6 +44,7 @@ const APP_TEST: &str = "use app::checkout;\n\n#[test]\nfn checkout_discounts() {
 const NOTICED: &str = "1 appear noticed by tests";
 const NOT_NOTICED: &str = "0 appear noticed by tests";
 const NO_PATH: &str = "1 no test path";
+const UNCLEAR: &str = "1 unclear";
 
 /// The files of one workspace on `main`; `wscore/src/lib.rs` changes on
 /// `feature` from `WSCORE_OLD` to `WSCORE_NEW`.
@@ -351,15 +352,22 @@ fn boundary_pin_through_another_crates_function_is_noticed_by_check() -> Result<
 
 #[test]
 fn narrow_check_modes_that_leave_the_test_out_claim_nothing() -> Result<(), String> {
-    // The unchanged `app` test is outside these modes' evidence, so they keep
-    // the earlier no-path reading and, as always, offer no start.
+    // The unchanged `app` test is outside these modes' evidence, so they must
+    // not read it as noticed, and must not claim a definite no-path either: the
+    // search never ran there, so the honest reading is unclear (#5316). As
+    // always, they offer no start.
     for extra in [&["--no-unchanged-tests"][..], &["--mode", "instant"][..]] {
         let repo = Repo::create(&Case::audit())?;
         let check = repo.check(extra)?;
         assert_changed_subject(&format!("audit {extra:?}"), &check)?;
-        if check.contains(NOTICED) || !check.contains(NO_PATH) {
+        if check.contains(NOTICED) || check.contains(NO_PATH) || !check.contains(UNCLEAR) {
             return Err(format!(
-                "{extra:?}: the unread test must not read as noticed:\n{check}"
+                "{extra:?}: the unread test must read as unclear, neither noticed nor no-path:\n{check}"
+            ));
+        }
+        if !check.contains("partial index reach abstains") {
+            return Err(format!(
+                "{extra:?}: the unclear reading must name the partial-index limit:\n{check}"
             ));
         }
         assert_no_repair_start(&format!("audit {extra:?}"), &repo, &check)?;
@@ -1293,4 +1301,370 @@ fn a_re_export_of_a_private_module_is_not_followed() -> Result<(), String> {
         .with("app/src/lib.rs", APP_LIB),
         NO_PATH,
     )
+}
+
+/// The public check wire contract for an indexed test in a direct dependent,
+/// a facade with a specific unresolved-path witness, and an independent crate.
+fn dependent_host_evidence(
+    dependency: &str,
+    facade_lib: &str,
+) -> Result<serde_json::Value, String> {
+    let before = "pub fn bump_counter(buf: &mut Vec<u8>, byte: u8) -> usize {\n    buf.push(byte);\n    buf.len()\n}\n";
+    let case = Case {
+        files: vec![
+            ("Cargo.toml", "[workspace]\nmembers = [\"inner\", \"facade\"]\nresolver = \"2\"\n".into()),
+            ("inner/Cargo.toml", "[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2024\"\n".into()),
+            ("inner/src/lib.rs", before.into()),
+            ("facade/Cargo.toml", format!("[package]\nname = \"facade\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{dependency}")),
+            ("facade/src/lib.rs", facade_lib.into()),
+            ("facade/tests/t.rs", "use facade::*;\n\n#[test]\nfn payload() {\n    let mut buf = Vec::new();\n    WRITE(&mut buf, 7);\n    assert_eq!(buf, [7]);\n}\n".into()),
+        ],
+        changed: ("inner/src/lib.rs", before.replace("push(byte)", "push(byte + 1)")),
+        location: "./inner/src/lib.rs:2",
+    };
+    let repo = Repo::create(&case)?;
+    let output = repo.ripr(&["check", "--base", "main", "--mode", "ready", "--json"])?;
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("check JSON: {e}\n{}", text(&output)))?;
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|rows| {
+            rows.iter().find(|row| {
+                let probe = &row["probe"];
+                probe["family"] == "call_deletion"
+                    && probe["file"] == "./inner/src/lib.rs"
+                    && probe["line"] == 2
+                    && probe["expression"] == "buf.push(byte + 1)"
+            })
+        })
+        .ok_or("missing rendered call-deletion finding")?;
+    let evidence: Vec<_> = finding["evidence"]
+        .as_array()
+        .ok_or("missing rendered evidence")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| {
+            line.contains("hosts indexed tests")
+                || line.starts_with("For example, the test `payload`")
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "classification": finding["classification"],
+        "static_limit_kind": finding["static_limit_kind"],
+        "related_tests": finding["related_tests"],
+        "has_canonical_gap": !finding["canonical_gap"].is_null(),
+        "stop_reasons": finding["stop_reasons"],
+        "host_evidence": evidence,
+    }))
+}
+
+#[test]
+fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String> {
+    let dependency = "\n[dependencies]\ninner = { path = \"../inner\" }\n";
+    let pointer = "pub const WRITE: fn(&mut Vec<u8>, u8) -> usize = inner::bump_counter;\n";
+    let dependent = dependent_host_evidence(dependency, pointer)?;
+    let facade = dependent_host_evidence(dependency, &format!("pub use inner::*;\n{pointer}"))?;
+    let independent = dependent_host_evidence(
+        "",
+        "pub const WRITE: fn(&mut Vec<u8>, u8) -> usize = |buf, byte| { buf.push(byte); buf.len() };\n",
+    )?;
+    let actual = serde_json::json!({
+        "dependent": dependent,
+        "facade": facade,
+        "independent": independent,
+    });
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/dependent-test-host.check.json"))
+            .map_err(|e| e.to_string())?;
+    assert_eq!(actual, expected);
+    Ok(())
+}
+
+#[test]
+fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
+    for (module, expected) in [
+        ("pub mod sub { pub use super::discount; }", NOTICED),
+        ("pub mod sub { pub use super::*; }", NOTICED),
+        ("pub mod sub;", NOTICED),
+        (
+            "pub mod sub { pub use super::*; pub use super::other as r#discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub;\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::*; pub const discount: fn(u32) -> u32 = super::other; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+        (
+            "pub mod sub {\n    #[cfg(feature = \"owner\")] pub use super::discount;\n    #[cfg(not(feature = \"owner\"))] pub use super::other as discount;\n}",
+            NOT_NOTICED,
+        ),
+        (
+            "#[cfg(feature = \"owner\")] pub mod sub { pub use super::discount; }\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
+            NOT_NOTICED,
+        ),
+    ] {
+        let core =
+            |owner: &str| format!("{owner}pub fn other(price: u32) -> u32 {{ price }}\n{module}\n");
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            // The same file is live, conditional, or unused according to
+            // the module declaration in this row.
+            .with("wscore/src/sub.rs", "pub use super::discount;\n")
+            .with("wscore/Cargo.toml", &format!("{WSCORE_TOML}\n[features]\nowner = []\n"))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at(module, &check, case.location)?;
+        assert!(check.contains(expected), "{module}: {check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(), String> {
+    for alias in [
+        "pub use internal as sub;",
+        "pub use crate::internal::{self as sub};",
+    ] {
+        let core = |owner: &str| format!("pub mod internal {{ {owner}}}\n{alias}\n");
+        let mut case = Case::audit()
+        .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+        .with("app/src/lib.rs", "")
+        .with("app/tests/t.rs", "use wscore::sub::discount;\n#[test]\nfn boundary() {\n    assert_eq!(discount(100), 100);\n}\n");
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("module alias", &check, case.location)?;
+        assert!(check.contains(NOTICED), "{check}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
+    for (path, export, nested_import, expected) in [
+        ("wscore::sub::discount", "discount", None, NOT_NOTICED),
+        ("wscore::sub::discount", "discount", Some(""), NOTICED),
+        (
+            "wscore::sub::discount",
+            "discount",
+            Some("use super::wscore;"),
+            NOT_NOTICED,
+        ),
+        ("::wscore::sub::discount", "discount", None, NOTICED),
+        ("::{wscore::sub::discount}", "discount", None, NOTICED),
+        ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
+        (
+            "::wscore::sub::discount",
+            "other as discount",
+            None,
+            NOT_NOTICED,
+        ),
+    ] {
+        let core = |owner: &str| {
+            format!(
+                "{owner}pub fn other(price: u32) -> u32 {{ price }}\npub mod sub {{ pub use super::{export}; }}\n"
+            )
+        };
+        let test = format!(
+            "use {path};\n#[test]\nfn boundary() {{\n    assert_eq!(discount(100), 100);\n}}\n"
+        );
+        let test = match nested_import {
+            Some(import) => format!("mod nested {{\n{import}\n{test}}}\n"),
+            None => test,
+        };
+        let test = format!(
+            "mod wscore {{ pub mod sub {{ pub use ::wscore::other as discount; }} }}\n{test}"
+        );
+        let mut case = Case::audit()
+            .with("wscore/src/lib.rs", &core(WSCORE_OLD))
+            .with("app/src/lib.rs", "")
+            .with("app/tests/t.rs", &test);
+        case.changed.1 = core(WSCORE_NEW);
+        let check = Repo::create(&case)?.check(&[])?;
+        assert_changed_subject_at("consumer shadow", &check, case.location)?;
+        assert!(check.contains(expected), "{path} with {export}: {check}");
+    }
+    Ok(())
+}
+
+/// #17527: a hand-written test tree named `tests/gen/` (as in
+/// `regex-automata/tests/gen/`) is ordinary test code. The directory-name
+/// convention for generated Rust applies only below `src`, so the pin still
+/// notices the change.
+#[test]
+fn a_pin_under_a_tests_gen_directory_is_noticed() -> Result<(), String> {
+    let case = Case::audit()
+        .without("app/tests/t.rs")
+        .with("app/tests/gen/main.rs", APP_TEST);
+    assert_noticed("tests/gen pin", case)
+}
+
+/// #17527: a workspace member crate that sits in a directory named `gen`
+/// (a tool crate at `tools/gen/`, say) is hand-written source: its change is
+/// analyzed and noticed like any other member's, instead of being skipped as
+/// generated and leaving the whole run incomplete.
+#[test]
+fn a_member_crate_in_a_gen_directory_is_analyzed() -> Result<(), String> {
+    let mut case = Case::audit()
+        .without("wscore/Cargo.toml")
+        .without("wscore/src/lib.rs")
+        .with(
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"tools/gen\", \"app\"]\nresolver = \"2\"\n",
+        )
+        .with("tools/gen/Cargo.toml", WSCORE_TOML)
+        .with("tools/gen/src/lib.rs", WSCORE_OLD)
+        .with(
+            "app/Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nwscore = { path = \"../tools/gen\" }\n",
+        );
+    case.changed = ("tools/gen/src/lib.rs", WSCORE_NEW.to_string());
+    case.location = "./tools/gen/src/lib.rs:2";
+    assert_noticed("member crate in tools/gen", case)
+}
+
+/// #17528: `mk` is a member of a virtual workspace at `crates/mk`; its
+/// `is_event` comparison changes from `== 1` to `== 3`.
+const MEMBER_ROOT_TOML: &str =
+    "[workspace]\nresolver = \"2\"\nmembers = [\"crates/mk\", \"crates/other\"]\n";
+const MEMBER_MK_TOML: &str = "[package]\nname = \"mk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nother = { path = \"../other\" }\n";
+/// `mk`'s manifest with a dependency on `other` keyed by the library's own
+/// name as well: the manifests alone then say `mk` is not the member's library
+/// for the test crate (`MemberCrates::resolve` reads it as a shadow).
+const MEMBER_MK_TOML_REBOUND: &str = "[package]\nname = \"mk\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dev-dependencies]\nother = { path = \"../other\" }\nmk = { path = \"../other\", package = \"other\" }\n";
+const MEMBER_OTHER_TOML: &str =
+    "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+
+fn member_meta_lib(kind: u8) -> String {
+    format!(
+        "pub struct Meta {{\n    kind: u8,\n}}\n\nimpl Meta {{\n    pub fn new(kind: u8) -> Self {{\n        Meta {{ kind }}\n    }}\n\n    pub fn is_event(&self) -> bool {{\n        self.kind == {kind}\n    }}\n}}\n"
+    )
+}
+
+/// `other` declares `type_name` with its own `new` and `is_event`.
+fn member_other_lib(type_name: &str) -> String {
+    format!(
+        "pub struct {type_name} {{\n    kind: u8,\n}}\n\nimpl {type_name} {{\n    pub fn new(kind: u8) -> Self {{\n        {type_name} {{ kind }}\n    }}\n\n    pub fn is_event(&self) -> bool {{\n        self.kind > 0\n    }}\n}}\n"
+    )
+}
+
+fn member_method_case(other_lib: String, test: &str) -> Case {
+    member_method_case_with_manifest(other_lib, test, MEMBER_MK_TOML)
+}
+
+fn member_method_case_with_manifest(other_lib: String, test: &str, mk_manifest: &str) -> Case {
+    Case {
+        files: vec![
+            ("Cargo.toml", MEMBER_ROOT_TOML.to_string()),
+            ("crates/mk/Cargo.toml", mk_manifest.to_string()),
+            ("crates/mk/src/lib.rs", member_meta_lib(1)),
+            ("crates/mk/tests/it.rs", test.to_string()),
+            ("crates/other/Cargo.toml", MEMBER_OTHER_TOML.to_string()),
+            ("crates/other/src/lib.rs", other_lib),
+        ],
+        changed: ("crates/mk/src/lib.rs", member_meta_lib(3)),
+        location: "./crates/mk/src/lib.rs:11",
+    }
+}
+
+/// The `is_event` finding's reach state and the relation reason of the test
+/// named `test_name`, after asserting the fixture produced exactly that owner.
+fn member_method_reach(case: &Case, test_name: &str) -> Result<(String, String), String> {
+    let repo = Repo::create(case)?;
+    let output = repo.ripr(&["check", "--base", "main", "--format", "json"])?;
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("{e}: {}", text(&output)))?;
+    let findings = json["findings"].as_array().cloned().unwrap_or_default();
+    let Some(finding) = findings.iter().find(|finding| {
+        finding["canonical_gap"]["owner"] == "impl Meta::is_event"
+            && finding["canonical_gap"]["file"] == "crates/mk/src/lib.rs"
+            && finding["probe"]["expression"] == "self.kind == 3"
+    }) else {
+        return Err(format!(
+            "the fixture must produce the changed `self.kind == 3` in mk:\n{}",
+            text(&output)
+        ));
+    };
+    let reach = finding["ripr"]["reach"]["state"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let reason = finding["related_tests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|related| related["name"] == test_name)
+        .and_then(|related| related["relation_reason"].as_str())
+        .unwrap_or("unrelated")
+        .to_string();
+    Ok((reach, reason))
+}
+
+#[test]
+fn a_member_integration_test_calling_a_method_on_its_own_crate_type_reaches_the_owner()
+-> Result<(), String> {
+    // The same test reaches `is_event` when the crate sits at the analysis
+    // root; at `crates/mk` it must read the same.
+    let case = member_method_case(
+        member_other_lib("Flag"),
+        "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n    assert!(!mk::Meta::new(2).is_event());\n}\n",
+    );
+    let (reach, reason) = member_method_reach(&case, "method_call")?;
+    assert_eq!(
+        (reach.as_str(), reason.as_str()),
+        ("yes", "direct_owner_call")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_member_integration_test_calling_another_crates_receiver_does_not_reach_the_owner()
+-> Result<(), String> {
+    // Each test calls `is_event` only on a value of `other`'s type: a
+    // same-named `Meta`, a differently named `Flag`, and `mk::Meta` where the
+    // test file rebinds `mk` to `other`, whose `Meta` is a renamed re-export
+    // of `Flag` (no second `Meta` declaration, so only the crate-name
+    // shadow reading refuses it). The last is the same rebinding written in
+    // the member's own manifest, where the test file spells nothing unusual:
+    // only the manifests say `mk` is not the member's library there.
+    let renamed = format!(
+        "{}\npub use self::Flag as Meta;\n",
+        member_other_lib("Flag")
+    );
+    let rebound = "#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n}\n";
+    for (other_lib, test, mk_manifest) in [
+        (
+            member_other_lib("Meta"),
+            "#[test]\nfn method_call() {\n    let m = other::Meta::new(1);\n    assert!(m.is_event());\n}\n",
+            MEMBER_MK_TOML,
+        ),
+        (
+            member_other_lib("Flag"),
+            "#[test]\nfn method_call() {\n    let m = other::Flag::new(1);\n    assert!(m.is_event());\n}\n",
+            MEMBER_MK_TOML,
+        ),
+        (
+            renamed.clone(),
+            "use other as mk;\n\n#[test]\nfn method_call() {\n    let m = mk::Meta::new(1);\n    assert!(m.is_event());\n}\n",
+            MEMBER_MK_TOML,
+        ),
+        (renamed, rebound, MEMBER_MK_TOML_REBOUND),
+    ] {
+        let case = member_method_case_with_manifest(other_lib, test, mk_manifest);
+        let (reach, reason) = member_method_reach(&case, "method_call")?;
+        assert!(
+            reach != "yes" && reason != "direct_owner_call",
+            "{test}: reach {reach}, relation {reason}"
+        );
+    }
+    Ok(())
 }

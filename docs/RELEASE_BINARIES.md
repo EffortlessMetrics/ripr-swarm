@@ -154,9 +154,14 @@ The `package-smoke` matrix installs that artifact on each native runner
 (Linux x64 on Ubuntu 22.04 for the glibc 2.34 floor, Linux ARM64, macOS Intel,
 macOS ARM64, Windows x64), with no ripr on `PATH`:
 
-- `pip install --no-index --pre --find-links wheels ripr-rs` from the full five-wheel
-  directory, so pip must select the wheel whose tag matches the host; the job
-  fails if it picks any other tag;
+- `pip install --no-index --pre --find-links wheels --report pip-report.json ripr-rs`
+  from the full five-wheel directory. Before launching ripr, the verifier checks
+  the selected wheel's exact filename (including the host tag), SHA-256,
+  distribution name, and normalized version against the same-run native wheel
+  receipt. The receipt must name the requested source, version, and target and
+  bind the raw qualified payload identity bytes. The verifier separately checks
+  the installed executable against that payload identity; a mismatch stops
+  the smoke test even if the other checks agree;
 - `npm install --offline` of the launcher tarball plus the host's own native
   package, with scripts disabled and an empty cache;
 - both installed commands must print `ripr <version> (<commit>)` and run
@@ -167,9 +172,25 @@ macOS ARM64, Windows x64), with no ripr on `PATH`:
 
 The wheel tags live in `wheel_platform_tag` in `policy/distribution.toml` and
 are pinned by `check-release-targets`. Nothing here uploads to a registry.
-Publication stays with the release operator in `EffortlessMetrics/ripr`: upload
-the five wheels to PyPI, and publish the five native npm packages before the
-launcher that references them, all with a non-`latest` tag for a prerelease.
+Publication stays with the release operator in `EffortlessMetrics/ripr`.
+The [source PyPI publisher](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/.github/scripts/pypi_admission.py)
+admits one `py3-none-manylinux_2_34_x86_64` wheel from a source-owned
+qualification run and attempt, for an alpha, beta or release candidate. Shipping
+a stable version or the five-wheel family requires a reviewed publisher change
+and qualification of the exact source candidate under that contract.
+The [source npm runbook](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/docs/NPM_BOOTSTRAP.md)
+covers one qualified Linux x86-64 native `@effortlessmetrics/ripr` tarball.
+The workflow stages those exact bytes for `next`. A maintainer separately
+inspects and approves the staged package before it becomes public.
+For a future five-platform npm release, publish the five exact-version native
+packages first, then the launcher that depends on them.
+
+Each publisher checks which top-level workflow was dispatched on public
+`EffortlessMetrics/ripr` main. PyPI requires `python-wheel-qualification.yml`.
+npm requires `npm-package-qualification.yml`. The npm workflow calls the Python
+workflow in the same run and attempt. Its top-level identity remains npm, so
+that run cannot qualify a PyPI upload. The swarm rehearsal supplies install
+evidence only. Both publishers require their own public-source run.
 
 ## Exact-candidate qualification (read-only)
 
@@ -227,12 +248,26 @@ ripr-server-v<VERSION>-<target>.zip
 ripr-server-v<VERSION>-<target>.tar.gz
 ripr-server-manifest-v<VERSION>.json
 SHA256SUMS
+ripr-server-v<VERSION>-<target>.zip.sha256
+ripr-server-v<VERSION>-<target>.tar.gz.sha256
 ```
 
-The `SHA256SUMS` sidecar is `sha256sum -c SHA256SUMS`-compatible (one
-`<sha256>  <file_name>` line per asset). Releases through `v0.7.0` published the
-same manifest under the legacy name `checksums.txt`; the content format is
-unchanged.
+Each per-archive `.sha256` file holds only the bare lowercase digest and a
+newline, not `<sha256>  <file_name>`, so `sha256sum -c <archive>.sha256` fails
+with "no properly formatted checksum lines". Check one with
+`echo "$(cat <archive>.sha256)  <archive>" | sha256sum -c -` (the quickstart
+snippet), or use the release's combined checksum file. The archives are flat
+(members are `./ripr`, `./LICENSE-MIT`, ...), so extract into a newly created,
+empty directory (`mkdir <dir> && tar xzf <archive> -C <dir>`, which stops if
+`<dir>` already exists) rather than into a repository or a reused directory,
+where existing files with those names would be replaced.
+
+The current producer writes the combined checksum file as `SHA256SUMS`, which
+is `sha256sum -c SHA256SUMS`-compatible (one `<sha256>  <file_name>` line per
+asset). Published releases up to and including `v0.10.0` carry it under the
+legacy name `checksums.txt` (same format; `v0.10.0` has `checksums.txt` and no
+`SHA256SUMS`, read back from the release download URLs on 2026-11-19), so use
+`checksums.txt` for the release the quickstart pins.
 
 ### RC placement and the embedded manifest digest (#3798)
 

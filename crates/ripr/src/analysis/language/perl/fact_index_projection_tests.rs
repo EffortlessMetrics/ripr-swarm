@@ -31,9 +31,10 @@ fn digest(packet: &PerlFactPacket) -> (String, usize) {
     let findings = packet_to_findings_with_currentness(packet, &BTreeMap::new(), |_, _| {
         crate::domain::SourceCurrentness::UnresolvedSubject
     });
-    // These snapshots predate `analysis_scope` (#9941), `confidence_basis` (#10700), the absent related-test
-    // support field (#5564) and the related-test `role` (#5563). Retain their
-    // original field set.
+    // These snapshots predate `analysis_scope` (#9941), `confidence_basis`
+    // (#10700), the absent related-test support field (#5564), the related-test
+    // `role` (#5563) and the absent optional fields in `LATER_ABSENT_FIELDS`.
+    // Retain their original field set.
     let rendered = historical_projection_debug(&findings);
     let mut hasher = Sha256::new();
     hasher.update(rendered.as_bytes());
@@ -59,35 +60,68 @@ fn historical_projection_debug(findings: &[crate::domain::Finding]) -> String {
     pre_index_debug(&format!("{historical:#?}"))
 }
 
+/// Optional fields added after the pre-index recording, keyed by the struct
+/// that owns them. Each is `#[serde(default)]` and reads as `None` from older
+/// artifacts, and the Perl preview producer leaves every one unset: it has no
+/// old-file line or old condition for a removal, no Python family override, and
+/// no typed stage limitation beyond its summaries. The rendering at `9473e16adc`
+/// (the last commit these digests passed under `lang-perl`) and at `0cb91422`
+/// differ only by these lines (#17207). A `Some` value, and a same-named line
+/// owned by another struct (for example `Finding.static_limit_kind`, which
+/// predates the recording), stay observable.
+const LATER_ABSENT_FIELDS: [(&str, &str); 4] = [
+    // #14965 (#15702): a producer-owned category on each stage.
+    ("StageEvidence", "static_limit_kind: None,"),
+    // #15420 (#16015): the old condition of a whole old line.
+    ("Probe", "before_condition: None,"),
+    // #6910 (#12539): the alignment reason a family selection replaced.
+    ("Finding", "superseded_alignment_reason: None,"),
+    // #15335 (#16531): the old-file line of a removal finding.
+    ("Finding", "base_line: None,"),
+];
+
 // Ignore later default metadata while retaining the original projection bytes.
 // A row's absent support and its default `role: Contributing` (the
 // compatibility value older artifacts read as, and the only role the Perl
 // projection produces) are additive fields the pre-index implementation did not
-// have. `Some` support, `ExaminedOnly` and equally named text outside
-// RelatedTest direct fields stay observable. The indentation is the derived pretty-Debug layout, not a parser
-// for arbitrary source or user text.
+// have, as are the `LATER_ABSENT_FIELDS`. `Some` support, `ExaminedOnly` and
+// equally named text outside the owning struct's direct fields stay observable.
+// The indentation is the derived pretty-Debug layout, not a parser for
+// arbitrary source or user text: an opener is a line ending in ` {`, `(` or
+// `[`, its direct fields sit four columns deeper, and it closes at its own
+// indentation.
 fn pre_index_debug(rendered: &str) -> String {
-    let mut related_test_indent = None;
+    // (indent, struct name) of each open brace, bracket or paren.
+    let mut open: Vec<(usize, &str)> = Vec::new();
     let mut lines = Vec::new();
     for line in rendered.lines() {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
-        if trimmed == "RelatedTest {" {
-            related_test_indent = Some(indent);
+        if open.last().is_some_and(|&(open_indent, _)| {
+            open_indent == indent && matches!(trimmed, "}," | "}" | ")," | ")" | "]," | "]")
+        }) {
+            open.pop();
+            lines.push(line);
+            continue;
         }
-        let absent_support = related_test_indent.is_some_and(|item_indent| {
-            indent == item_indent + 4 && trimmed == "miss_support: None,"
+        let owner = open
+            .last()
+            .filter(|&&(open_indent, _)| indent == open_indent + 4)
+            .map(|&(_, name)| name);
+        let later_default = owner.is_some_and(|owner| {
+            matches!(
+                (owner, trimmed),
+                ("RelatedTest", "miss_support: None," | "role: Contributing,")
+            ) || LATER_ABSENT_FIELDS.contains(&(owner, trimmed))
         });
-        if related_test_indent == Some(indent) && matches!(trimmed, "}," | "}") {
-            related_test_indent = None;
+        if let Some(head) = trimmed.strip_suffix(" {") {
+            open.push((indent, head.rsplit(": ").next().unwrap_or(head)));
+        } else if trimmed.ends_with('(') || trimmed.ends_with('[') {
+            open.push((indent, ""));
         }
-        let default_role = related_test_indent.is_some_and(|item_indent| {
-            indent == item_indent + 4 && trimmed == "role: Contributing,"
-        });
         if trimmed != "analysis_scope: Diff,"
             && trimmed != "confidence_basis: [],"
-            && !absent_support
-            && !default_role
+            && !later_default
         {
             lines.push(line);
         }
@@ -448,6 +482,147 @@ fn pre_index_debug_normalizes_only_default_related_test_role() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_ne!(broad_strip, expected);
+}
+
+#[test]
+fn pre_index_debug_normalizes_only_owned_absent_later_fields() {
+    let rendered = r#"[
+    Finding {
+        base_line: None,
+        superseded_alignment_reason: None,
+        static_limit_kind: None,
+        probe: Probe {
+            before_condition: None,
+            base_line: None,
+            detail: OtherRecord {
+                before_condition: None,
+            },
+        },
+        ripr: RiprEvidence {
+            static_limit_kind: None,
+            reach: StageEvidence {
+                static_limit_kind: None,
+                state: Yes,
+                summary: "static_limit_kind: None,",
+            },
+            infect: StageEvidence {
+                static_limit_kind: Some(
+                    DynamicDispatch,
+                ),
+                state: Unknown,
+            },
+        },
+        notes: [
+            "base_line: None,",
+        ],
+        other: OtherRecord {
+            base_line: None,
+            superseded_alignment_reason: None,
+        },
+    },
+    Finding {
+        base_line: Some(
+            7,
+        ),
+        superseded_alignment_reason: Some(
+            "replaced",
+        ),
+    },
+]"#;
+    let expected = r#"[
+    Finding {
+        static_limit_kind: None,
+        probe: Probe {
+            base_line: None,
+            detail: OtherRecord {
+                before_condition: None,
+            },
+        },
+        ripr: RiprEvidence {
+            static_limit_kind: None,
+            reach: StageEvidence {
+                state: Yes,
+                summary: "static_limit_kind: None,",
+            },
+            infect: StageEvidence {
+                static_limit_kind: Some(
+                    DynamicDispatch,
+                ),
+                state: Unknown,
+            },
+        },
+        notes: [
+            "base_line: None,",
+        ],
+        other: OtherRecord {
+            base_line: None,
+            superseded_alignment_reason: None,
+        },
+    },
+    Finding {
+        base_line: Some(
+            7,
+        ),
+        superseded_alignment_reason: Some(
+            "replaced",
+        ),
+    },
+]"#;
+    assert_eq!(pre_index_debug(rendered), expected);
+}
+
+#[test]
+fn historical_projection_keeps_set_later_fields_observable() -> Result<(), String> {
+    let packet = duplicates_packet()?;
+    let findings = packet_to_findings_with_currentness(&packet, &BTreeMap::new(), |_, _| {
+        crate::domain::SourceCurrentness::UnresolvedSubject
+    });
+    let first = findings.first().ok_or("expected a finding")?;
+    // Control: the produced findings leave every later field unset, which is
+    // what the pinned digest describes.
+    assert!(findings.iter().all(|finding| {
+        let stages = [
+            &finding.ripr.reach,
+            &finding.ripr.infect,
+            &finding.ripr.propagate,
+            &finding.ripr.reveal.observe,
+            &finding.ripr.reveal.discriminate,
+        ];
+        finding.base_line.is_none()
+            && finding.superseded_alignment_reason.is_none()
+            && finding.probe.before_condition.is_none()
+            && stages.iter().all(|stage| stage.static_limit_kind.is_none())
+    }));
+    let baseline = historical_projection_debug(&findings);
+    assert!(baseline.contains("static_limit_kind: None,"));
+    for field in [
+        "base_line",
+        "superseded_alignment_reason",
+        "before_condition",
+        "static_limit_kind",
+    ] {
+        let mut changed = findings.clone();
+        let target = changed.first_mut().ok_or("expected a finding")?;
+        match field {
+            "base_line" => target.base_line = Some(first.probe.location.line),
+            "superseded_alignment_reason" => {
+                target.superseded_alignment_reason = Some("replaced".to_string())
+            }
+            "before_condition" => target.probe.before_condition = Some("x > 0".to_string()),
+            "static_limit_kind" => {
+                target.ripr.infect.static_limit_kind =
+                    Some(crate::domain::StaticLimitKind::DynamicDispatch)
+            }
+            _ => return Err("unknown later field".to_string()),
+        }
+        let rendered = historical_projection_debug(&changed);
+        assert!(rendered.contains(&format!("{field}: Some(")), "{field}");
+        assert_ne!(
+            rendered, baseline,
+            "{field} must remain observable when set"
+        );
+    }
+    Ok(())
 }
 
 fn first_related(

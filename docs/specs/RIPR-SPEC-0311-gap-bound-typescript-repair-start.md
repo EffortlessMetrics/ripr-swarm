@@ -60,12 +60,33 @@ existed with no way to begin the attempt.
    and no workflow artifacts. The printed start line replays only `--base`
    and `--root`; a static-limited finding is refused here too, as `ripr check`
    would not offer it.
-3. Flags are exclusive: `--gap-id` excludes `--seam-id`, requires `--base` and
-   `--phase before`, accepts only a canonical TypeScript preview gap id or a
-   canonical Python gap id (item 9), refuses other non-Rust gaps with their
-   existing terminal reason, and refuses the Python repair-trust flags: a
+3. Flags are exclusive: `--gap-id` excludes `--seam-id` and belongs to
+   `--phase before`. Inside this TypeScript/Python gap-bound protocol it
+   requires `--base` and accepts only a canonical TypeScript preview gap id
+   or a canonical Python gap id (item 9); other non-Rust gaps keep their
+   terminal refusal and the Python repair-trust flags stay seam-scoped: a
    gap-bound start is the unbound flow for both languages, and the governed
-   Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped.
+   Python repair-trust binding (RIPR-SPEC-0176) stays seam-scoped. A canonical
+   Rust producer gap id is outside this snapshot protocol and is routed by
+   RIPR-SPEC-0458 through the existing seam repair loop instead.
+   A finding id (`probe:...`, the id `ripr explain` and `ripr context` take) is
+   refused as a finding id, not a gap id, and the refusal points to the
+   start command `ripr check` prints for that finding (a gap-bound start
+   for a ready TypeScript or Python gap, or a `ripr repair <id> ...` line
+   for a Rust finding), or its manual route when none is printed. It does
+   not claim the finding has no repair start. The TypeScript not-ready
+   refusal points to `ripr check`'s Next step, never to a gap, test node or
+   verify command `ripr check` does not print (#16326); the Python not-ready
+   refusal keeps pointing to the gap, test node and verify command, which
+   Python check output does print. Symmetrically, `ripr check`
+   for a TypeScript or JavaScript preview finding it will not route names the
+   preview authority's packet state (`why_not_actionable`) instead of "no gap
+   ID", since the finding carries its canonical gap. Pinned by
+   `crates/ripr/tests/typescript_preview_refusal_circle.rs`. Python preview
+   findings with no canonical gap and no complete repair packet likewise name
+   their packet state (static limitation or no-repair-card reason) and point at
+   `Safe next action` instead of claiming "no gap ID" (#17046). Pinned by
+   `crates/ripr/tests/python_preview_refusal_circle.rs`.
 4. Acceptance writes `before.check-findings.json` and `gap-repair-packet.json`
    (packet `seam_id` is the gap id) and a manifest with `seam_id` = gap id and
    `gap_binding.base`. The edit cage is derived from the packet's test
@@ -78,7 +99,10 @@ existed with no way to begin the attempt.
    after the workflow artifacts were written) leaves no attempt manifest and
    restores the shared workflow artifacts to the bytes they had before the
    invocation: prior files survive byte-identical and only files the
-   invocation created are removed.
+   invocation created are removed. Each prior file is put back by atomic
+   replacement, never rewritten in place, so an interrupted restore leaves
+   either the complete prior file or the file the refused start wrote, never
+   a truncated one (#15444).
 5. Status and recovery text for a gap attempt name the gap start and never
    `--seam-id`.
 6. `agent repair --phase after` for a gap-bound attempt writes
@@ -186,6 +210,24 @@ existed with no way to begin the attempt.
     `seam_id_unknown` status are unchanged, a truly unknown or Rust-shaped
     stale id keeps its prior wording, and the start stays conditional on
     `ripr check` printing it, so no readiness claim is added.
+13. Disabled-Python Disclosure On An Empty Brief (#13571): when the selected
+    scope's changed code is Python only (every changed file the shared
+    language router routes is a Python file) and Python is not enabled —
+    the flat-layout repo with no root marker and no `ripr.toml` — an empty
+    `ripr agent brief` replaces its "under the current config" warning with
+    one line that names Python, says Python is not enabled in
+    `ripr.toml [languages]` and ripr did not analyze the change, gives the
+    enabling step (add `"python"` to `[languages] enabled` in `ripr.toml`),
+    and only then names the `ripr check --format agent` route for the
+    brief's own input. For a `--files` brief that route reads the current
+    diff, so the line qualifies it as the current diff's findings (that
+    diff need not match the `--files` selection) rather than presenting
+    it as analyzing the selected files. It never says no config change
+    adds a seam, because here a config change is exactly the fix.
+    A Python-enabled scope keeps
+    item 12's preview wording, a Rust-only or mixed-language scope keeps
+    the generic wording, and no verdict, exit code, or diff-driven
+    auto-enable behavior changes.
 
 ## Required Evidence
 
@@ -225,6 +267,15 @@ existed with no way to begin the attempt.
   controls for a truly unknown seam id and a Rust-shaped stale finding id;
   unit cases for the preview-only scope predicate (Rust, mixed, other
   language and disabled adapter scopes stay generic).
+- Disabled-Python disclosure on an empty brief (#13571): a CLI case for a
+  flat-layout Python scope (`lib/*.py` plus `t/test_*.py`, no root marker,
+  no `ripr.toml`) naming Python, the not-analyzed disclosure and the
+  enabling `[languages]` step before the `check` route, plus a `--files`
+  case asserting the current-diff qualifier on that route, with negative
+  controls for the same layout with Python enabled (item 12 wording) and
+  for a Rust-only scope (generic wording); unit cases for the
+  disabled-Python scope predicate (enabled Python, Rust, TypeScript, Perl,
+  JavaScript, unrouted-only and empty scopes stay empty).
 
 ## Non-Goals
 
@@ -294,6 +345,11 @@ existed with no way to begin the attempt.
   `crates/ripr/src/app/agent_status.rs` and
   `crates/ripr/src/output/agent_seam_packets.rs` unit tests named in the
   traceability entry.
+- #13571 (item 13): `crates/ripr/src/app/task_first.rs`
+  (`disabled_python_scope_languages_requires_all_routed_python_and_disabled`)
+  and `crates/ripr/tests/cli_smoke/agent_seam_preview_route.rs`
+  (`python_disabled_flat_layout_brief_names_the_enable_step`), listed in
+  `.ripr/traceability.d/13571-agent-brief-disabled-python.toml`.
 - #13790 (item 11): `crates/ripr/tests/task_first_facade.rs`
   (`repair_with_changed_non_rust_code_says_rust_only`,
   `agent_repair_refusal_names_a_multi_comparison_predicate`,

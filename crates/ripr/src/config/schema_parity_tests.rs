@@ -394,3 +394,260 @@ fn shipped_example_config_parses() -> Result<(), String> {
     let example = include_str!("../../../../ripr.toml.example");
     parse_config(example).map(|_| ())
 }
+
+/// #14441: the source-free summary keeps the parser's reason in a form that
+/// carries no file content: an unknown key is dropped but the accepted keys
+/// stay, grammar reasons keep their fixed wording, and a wrong-type value
+/// never passes through.
+#[test]
+fn source_free_summary_keeps_the_reason_without_file_content() {
+    let unknown_table = parse_config("[check]\nmode = \"draft\"\n")
+        .err()
+        .unwrap_or_default();
+    let summary = config_error_summary(&unknown_table);
+    assert!(
+        summary.contains("; unknown key, expected one of `analysis`"),
+        "{summary}"
+    );
+    assert!(!summary.contains("`check`"), "{summary}");
+
+    let unknown_key = parse_config("[analysis]\nsecret_canary_key = 1\n")
+        .err()
+        .unwrap_or_default();
+    let summary = config_error_summary(&unknown_key);
+    assert!(summary.contains("; unknown key, expected "), "{summary}");
+    assert!(!summary.contains("secret_canary_key"), "{summary}");
+
+    let unclosed = parse_config("[analysis\nmode = \"draft\"\n")
+        .err()
+        .unwrap_or_default();
+    let summary = config_error_summary(&unclosed);
+    assert!(
+        summary.contains("; unclosed table, expected `]`"),
+        "{summary}"
+    );
+
+    let wrong_type =
+        parse_config("[analysis]\ninclude_unchanged_tests = \"secret_canary_value\"\n")
+            .err()
+            .unwrap_or_default();
+    let summary = config_error_summary(&wrong_type);
+    assert!(!summary.contains("secret_canary_value"), "{summary}");
+
+    // A quoted key can put a raw newline into serde's unknown-field line;
+    // the forged second line must not pass as a reason.
+    let newline_key = parse_config("[analysis]\n\"a\\nexpected secret_canary_word\" = 1\n")
+        .err()
+        .unwrap_or_default();
+    let summary = config_error_summary(&newline_key);
+    assert!(!summary.contains("secret_canary_word"), "{summary}");
+
+    // A newline-split message is refused whole, whichever forged line a
+    // writer aims at the reason filters: a lowercase middle line, a trailing
+    // line, or a punctuation-only backticked token (review of #14449).
+    for key in [
+        "a\\nexpected hunter\\nz",
+        "a\\nexpected correct horse battery staple",
+        "a\\nexpected `!@#$`\\nz",
+        "a\\nunclosed table, expected hunter\\nz",
+    ] {
+        let error = parse_config(&format!("[analysis]\n\"{key}\" = 1\n"))
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("TOML parse error at line "), "{error}");
+        let summary = config_error_summary(&error);
+        for canary in ["hunter", "horse", "!@#$"] {
+            assert!(!summary.contains(canary), "{key}: {summary}");
+        }
+        assert!(!summary.contains("; expected"), "{key}: {summary}");
+        assert!(!summary.contains("; unclosed"), "{key}: {summary}");
+    }
+
+    // With the fixed layout, a lone safe reason passes; a second message
+    // line, even one that is itself safe, drops the reason.
+    let layout = "invalid ripr.toml: TOML parse error at line 1, column 1\n  |\n1 | x\n  | ^\n";
+    assert_eq!(
+        config_error_summary(&format!("{layout}expected `]`\n")),
+        "invalid ripr.toml: TOML parse error at line 1, column 1; expected `]`"
+    );
+    assert_eq!(
+        config_error_summary(&format!("{layout}junk\nexpected `]`\n")),
+        "invalid ripr.toml: TOML parse error at line 1, column 1"
+    );
+
+    // A forged header that does not end in toml's own location is refused,
+    // and a CRLF file keeps the excerpt on one line.
+    assert_eq!(
+        config_error_summary(
+            "x: `TOML parse error at line 1, column 1` is not supported\n|\n1 | x\n| ^\nexpected `]`\n"
+        ),
+        "x: `TOML parse error at line 1, column 1` is not supported"
+    );
+    // The worktree and candidate loaders append fixed recovery lines after
+    // the parser's message; the reason still reads through them.
+    let unclosed_error = parse_config("[analysis\nmode = \"draft\"\n")
+        .err()
+        .unwrap_or_default();
+    for wrapped in [
+        config_load_parse_error_for_host(Path::new("repo/ripr.toml"), &unclosed_error, false),
+        format!("candidate tree ripr.toml: {unclosed_error}\n{CANDIDATE_CONFIG_PARSE_HINT}"),
+    ] {
+        assert!(
+            config_error_summary(&wrapped).ends_with("; unclosed table, expected `]`"),
+            "{wrapped}"
+        );
+    }
+
+    let crlf = parse_config("[analysis\r\nmode = \"draft\"\r\n")
+        .err()
+        .unwrap_or_default();
+    assert!(
+        config_error_summary(&crlf).contains("; unclosed table, expected `]`"),
+        "{crlf}"
+    );
+
+    // A semantic diagnostic echoes a value in backticks; a value that forges
+    // the whole header and excerpt layout still cannot supply the reason.
+    let forged_value = "invalid ripr.toml: TOML parse error at line 1, column 1\\n  |\\n1 | x\\n  | ^\\nexpected secret words `/..";
+    let semantic = parse_config(&format!("[suppressions]\npath = \"{forged_value}\"\n"))
+        .err()
+        .unwrap_or_default();
+    assert!(semantic.starts_with("suppressions.path `"), "{semantic}");
+    let summary = config_error_summary(&semantic);
+    assert!(!summary.contains("secret words"), "{summary}");
+    // The review's repro: a bare-location value with a lowercase tail.
+    let bare = parse_config(
+        "[suppressions]\npath = \"TOML parse error at line 1, column 1\\na\\nb\\nc\\nexpected secret words `/..\"\n",
+    )
+    .err()
+    .unwrap_or_default();
+    assert!(bare.contains("must stay within the repository"), "{bare}");
+    let summary = config_error_summary(&bare);
+    assert!(!summary.contains("secret words"), "{summary}");
+
+    // Lines that merely look like reasons are refused.
+    for forged in [
+        "invalid ripr.toml: bad\nunknown field `x`, expected `secret value`",
+        "invalid ripr.toml: bad\nexpected `secretword`",
+        "invalid ripr.toml: bad\nexpected Secret",
+    ] {
+        assert_eq!(
+            config_error_summary(forged),
+            "invalid ripr.toml: bad",
+            "{forged}"
+        );
+    }
+}
+
+/// #17771: `analysis.base_ref` parses into the typed config and rejects
+/// shapes no Git revision has, without echoing the configured value.
+#[test]
+fn analysis_base_ref_parses_and_rejects_non_revisions_without_echo() -> Result<(), String> {
+    let config = parse_config("[analysis]\nbase_ref = \"origin/develop\"\n")?;
+    assert_eq!(config.analysis.base_ref(), Some("origin/develop"));
+    assert_eq!(
+        parse_config("[analysis]\nmode = \"draft\"\n")?
+            .analysis
+            .base_ref(),
+        None
+    );
+
+    for bad in [
+        "",
+        "-secret_canary",
+        "two words_secret_canary",
+        "tab\\tsecret_canary",
+        "bidi\\u202Esecret_canary",
+        "zw\\u200Bsecret_canary",
+    ] {
+        let error = parse_config(&format!("[analysis]\nbase_ref = \"{bad}\"\n"))
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("analysis.base_ref"), "{bad}: {error}");
+        assert!(!error.contains("secret_canary"), "{bad}: {error}");
+        assert!(
+            !config_error_summary(&error).contains("secret_canary"),
+            "{bad}: {error}"
+        );
+    }
+
+    let wrong_type = parse_config("[analysis]\nbase_ref = 3\n")
+        .err()
+        .unwrap_or_default();
+    assert!(wrong_type.contains("base_ref"), "{wrong_type}");
+    Ok(())
+}
+
+/// #17771: a near-miss spelling of the new key gets the did-you-mean hint.
+#[test]
+fn analysis_base_typo_suggests_base_ref() {
+    let error = parse_config("[analysis]\nbase = \"develop\"\n")
+        .err()
+        .unwrap_or_default();
+    assert!(error.contains("base_ref"), "{error}");
+}
+
+/// Decodes the `\uXXXX` characters and ranges of one schema character class.
+fn schema_class_members(class: &str) -> Result<Vec<(u32, u32)>, String> {
+    fn unit(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<u32, String> {
+        if chars.next() != Some('\\') || chars.next() != Some('u') {
+            return Err("class entry is not a \\uXXXX escape".to_string());
+        }
+        let hex: String = chars.by_ref().take(4).collect();
+        u32::from_str_radix(&hex, 16).map_err(|e| format!("{hex}: {e}"))
+    }
+    let mut chars = class.chars().peekable();
+    let mut members = Vec::new();
+    while chars.peek().is_some() {
+        let start = unit(&mut chars)?;
+        let end = if chars.peek() == Some(&'-') {
+            chars.next();
+            unit(&mut chars)?
+        } else {
+            start
+        };
+        members.push((start, end));
+    }
+    Ok(members)
+}
+
+/// #17771: the schema's `base_ref` pattern rejects exactly the control and
+/// invisible format characters the runtime rejects (whitespace is covered by
+/// `\s` in the same pattern), so an editor cannot validate a file `ripr`
+/// refuses. Plane-0 characters are compared one by one; the Tags block is
+/// pinned through its surrogate-pair spelling.
+#[test]
+fn base_ref_schema_pattern_matches_the_runtime_character_rejections() -> Result<(), String> {
+    let schema = schema()?;
+    let pattern = schema["properties"]["analysis"]["properties"]["base_ref"]["pattern"]
+        .as_str()
+        .ok_or("base_ref has no pattern")?;
+    let class_start = pattern.find("(?!.*[").ok_or("no rejection class")? + "(?!.*[".len();
+    let class_end = pattern[class_start..]
+        .find("]|")
+        .ok_or("rejection class is not closed")?
+        + class_start;
+    let members = schema_class_members(&pattern[class_start..class_end])?;
+    let in_schema = |c: u32| members.iter().any(|(lo, hi)| (*lo..=*hi).contains(&c));
+    for code in 0u32..=0xFFFF {
+        let Some(c) = char::from_u32(code) else {
+            continue;
+        };
+        let runtime = c.is_control() || is_format_char(c);
+        assert_eq!(
+            in_schema(code),
+            runtime,
+            "U+{code:04X}: schema class vs runtime rejection"
+        );
+    }
+    assert!(
+        pattern.contains("\\uDB40[\\uDC01\\uDC20-\\uDC7F]"),
+        "Tags block U+E0001 and U+E0020..E007F: {pattern}"
+    );
+    // The accepted control cases.
+    assert!(!in_schema('d' as u32) && !in_schema('/' as u32));
+    validate_base_ref_value("develop")?;
+    assert!(validate_base_ref_value("dev\u{200B}elop").is_err_and(|m| !m.is_empty()));
+    assert!(validate_base_ref_value("dev\u{0}elop").is_err_and(|m| !m.is_empty()));
+    Ok(())
+}

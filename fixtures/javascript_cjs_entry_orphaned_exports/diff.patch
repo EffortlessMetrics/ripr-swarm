@@ -1,0 +1,13 @@
+diff --git a/cli/src/command.js b/cli/src/command.js
+index c6a67e9..6421733 100644
+--- a/cli/src/command.js
++++ b/cli/src/command.js
+@@ -5,7 +5,7 @@ class Command {
+ 
+   name(value) {
+     if (value === undefined) return this._name;
+-    this._name = value;
++    this._name = value.toUpperCase();
+     return this;
+   }
+ }

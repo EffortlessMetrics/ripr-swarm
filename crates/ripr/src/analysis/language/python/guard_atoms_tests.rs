@@ -166,6 +166,7 @@ fn the_reader_prefers_the_call_row_over_a_constant_it_is_handed() -> Result<(), 
             },
         )]),
         elements: BTreeMap::new(),
+        dict_keys: BTreeMap::new(),
     };
     let constant = |value: &str| {
         vec![PythonModuleConstant {
@@ -278,7 +279,11 @@ fn a_shadowed_isinstance_is_not_read_as_the_builtin() -> Result<(), String> {
     // The owner's own `isinstance` parameter is what runs, so the builtin
     // reading of `isinstance(3, str)` must not demote the arm.
     let shadowed = "def label(x, isinstance):\n    if isinstance(x, str):\n        return 'text'\n";
-    assert_eq!(
+    let test = "def check(value, kind):\n    return True\n\n".to_owned()
+        + &test_of("label(3, check)", "'text'");
+    assert_eq!(classify(shadowed, OLD_NIL, &test)?, ExposureClass::Exposed);
+    // Without that binding the test raises NameError before the guard runs.
+    assert_ne!(
         classify(shadowed, OLD_NIL, &test_of("label(3, check)", "'text'"))?,
         ExposureClass::Exposed
     );
@@ -589,4 +594,41 @@ fn a_parenthesized_scalar_is_not_a_one_element_container() -> Result<(), String>
         ExposureClass::WeaklyExposed
     );
     Ok(())
+}
+
+// #14273: a call is a `(` after a name, `)` or `]`. A keyword before the
+// parenthesis (`in (...)`, `not (...)`) and a parenthesis inside a string are
+// not calls, so the membership and grouping forms stay readable.
+#[test]
+fn a_parenthesis_after_a_keyword_or_inside_a_string_is_not_a_call() {
+    use super::guard_activation::{conjunct_can_rebind, conjunct_has_call_or_walrus};
+    for (text, call) in [
+        ("fill(items)", true),
+        ("fill (items)", true),
+        ("items.pop()", true),
+        ("handlers[0](items)", true),
+        ("make()(items)", true),
+        ("(n := items)", true),
+        ("kind in ('a', 'b')", false),
+        ("kind not in ('a', 'b')", false),
+        ("not (kind)", false),
+        ("(kind is None)", false),
+        ("kind == 'f(x)'", false),
+        ("kind == \"it's\" and (kind)", false),
+        ("kind in ('a(', fill(kind))", true),
+        ("spin(kind)", true),
+    ] {
+        assert_eq!(conjunct_has_call_or_walrus(text), call, "{text}");
+    }
+    // The two atoms the guard reader evaluates itself are exempt; a call
+    // inside or after them is not.
+    for (text, rebinds) in [
+        ("len(items) > 0", false),
+        ("isinstance(kind, (int, str))", false),
+        ("len(fill(items)) > 0", true),
+        ("len(items) > count(items)", true),
+        ("lenient(items)", true),
+    ] {
+        assert_eq!(conjunct_can_rebind(text), rebinds, "{text}");
+    }
 }

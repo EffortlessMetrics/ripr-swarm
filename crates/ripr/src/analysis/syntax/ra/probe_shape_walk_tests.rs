@@ -1,4 +1,6 @@
 //! Frozen nine-walk oracle from main 14afcde1c; do not optimize this oracle.
+//! Behavior changes follow production: #18664 added the `Err(..)` payload
+//! error-path shape (`call_is_err_payload`).
 use super::*;
 
 #[test]
@@ -129,7 +131,11 @@ pub(super) fn reference_probe_shapes(
     if let Some(tail_expr) = body.as_ref().and_then(|body| body.tail_expr()) {
         let range = tail_expr.syntax().text_range();
         let tail_text = slice_text(text, range.start(), range.end());
-        if is_tail_return_value_text(&tail_text) {
+        // #15459: mirrors the unit statement-block tail refusal.
+        let unit_statement_block = function.ret_type().is_none()
+            && ast::BlockExpr::cast(tail_expr.syntax().clone())
+                .is_some_and(|block| block.tail_expr().is_none());
+        if !unit_statement_block && is_tail_return_value_text(&tail_text) {
             push_probe_shape(
                 &mut shapes,
                 line_index,
@@ -151,6 +157,14 @@ pub(super) fn reference_probe_shapes(
                 );
             }
         }
+        // #14385: tail `if`/`else` branch values; one shared helper, not a walk.
+        super::probe_shapes::push_tail_if_branch_return_values(
+            &mut shapes,
+            line_index,
+            text,
+            source,
+            &tail_expr,
+        );
     }
 
     for call_expr in function
@@ -172,7 +186,7 @@ pub(super) fn reference_probe_shapes(
                 range.end(),
             );
         }
-        if has_error_path_text(&call_text) {
+        if has_error_path_text(&call_text) || call_is_err_payload(&call_expr) {
             push_probe_shape(
                 &mut shapes,
                 line_index,
@@ -524,6 +538,14 @@ fn probe_walk_resolves_unchecked_assumption_through_use_bindings() -> Result<(),
             "use std::hint::unreachable_unchecked;\nfn f(unreachable_unchecked: fn()) { unsafe { unreachable_unchecked() }; }\n",
         ),
         (
+            "raw-spelled parameter shadows an import",
+            "use std::hint::unreachable_unchecked;\nfn f(r#unreachable_unchecked: fn()) { unsafe { r#unreachable_unchecked() }; }\n",
+        ),
+        (
+            "raw-spelled parameter shadows a plain call",
+            "use std::hint::unreachable_unchecked;\nfn f(r#unreachable_unchecked: fn()) { unsafe { unreachable_unchecked() }; }\n",
+        ),
+        (
             "absolute path to another crate",
             "fn f() { unsafe { ::other::hint::unreachable_unchecked() }; }\n",
         ),
@@ -570,6 +592,56 @@ fn outer(x: i32) -> Result<i32, String> {
             .probe_shapes
             .iter()
             .any(|s| s.kind == ProbeShapeKind::ReturnValue && s.text.contains("inner"))
+    );
+    Ok(())
+}
+
+#[test]
+fn err_payload_call_gets_an_error_path_shape_whatever_its_type_name() -> Result<(), String> {
+    // #18664: the payload call inside `Err(..)` is the error payload whether
+    // or not its type's name contains `Error`.
+    for name in ["PayError", "E", "Oops"] {
+        let text = format!(
+            "pub enum {name} {{ Code(u32) }}\nfn spaced(x: u32) -> Result<u32, {name}> {{\n    if x > 9 {{\n        return Err(\n            {name}::Code(8),\n        );\n    }}\n    Err::<u32, {name}>({name}::Code(x))\n}}\nfn qualified(x: u32) -> Result<u32, {name}> {{\n    Result::Err({name}::Code(x))\n}}\n"
+        );
+        let facts = equivalent_file_facts(&text)?;
+        for payload in [format!("{name}::Code(8)"), format!("{name}::Code(x)")] {
+            let error_paths = facts
+                .probe_shapes
+                .iter()
+                .filter(|s| s.kind == ProbeShapeKind::ErrorPath && &*s.text == payload.as_str())
+                .count();
+            assert!(
+                error_paths >= 1,
+                "{name}: missing error-path shape on payload `{payload}`"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_outside_an_err_construction_gets_no_payload_shape() -> Result<(), String> {
+    // Controls: an `Ok(..)` payload, a second argument, a non-`Err` callee
+    // ending in `Err` and another enum's `Err` variant stay without an
+    // error-path shape of their own.
+    let text = "pub enum E { Code(u32) }\nfn ok(x: u32) -> Result<E, u32> {\n    Ok(E::Code(x))\n}\nfn two(x: u32) -> (u32, E) {\n    pair(x, E::Code(x))\n}\nfn wrap(x: u32) -> E {\n    MyErr(E::Code(x))\n}\nfn other(x: u32) -> Outcome {\n    Outcome::Err(E::Code(x))\n}\n";
+    let facts = equivalent_file_facts(text)?;
+    // The fixture parsed: all four functions are present, so the absence
+    // below is not vacuous.
+    assert_eq!(facts.functions.len(), 4);
+    assert!(
+        !facts
+            .probe_shapes
+            .iter()
+            .any(|s| s.kind == ProbeShapeKind::ErrorPath && &*s.text == "E::Code(x)"),
+        "no control may give E::Code(x) an error-path shape: {:?}",
+        facts
+            .probe_shapes
+            .iter()
+            .filter(|s| s.kind == ProbeShapeKind::ErrorPath)
+            .map(|s| s.text.to_string())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }
@@ -677,8 +749,81 @@ fn probe_walk_full_facts_equal_sort_keys_keep_first_span() -> Result<(), String>
         .collect();
     assert_eq!(calls.len(), 1);
     let start = text.find("notify()").ok_or("missing literal call")?;
-    assert_eq!(calls[0].start_byte, start);
-    assert_eq!(calls[0].end_byte, start + "notify()".len());
+    assert_eq!(calls[0].start_byte(), start);
+    assert_eq!(calls[0].end_byte(), start + "notify()".len());
     assert!(!calls[0].value_consumed);
+    Ok(())
+}
+
+// #15459: a unit owner's tail block of `;`-terminated statements is not a
+// returned value; a value-ending tail block or a typed owner keeps it.
+#[test]
+fn probe_walk_unit_tail_statement_block_has_no_return_value() -> Result<(), String> {
+    let text = r#"
+fn unit_unsafe(buf: &mut [u8], p: *const u8) {
+    unsafe {
+        buf[0].write(*p);
+        buf[1].write(*p);
+    }
+}
+fn unit_plain(buf: &mut Vec<u8>) {
+    {
+        buf.push(1);
+        buf.push(2);
+    }
+}
+async fn unit_async_labelled(buf: &mut Vec<u8>) {
+    'done: {
+        buf.push(3);
+        break 'done;
+    }
+}
+fn value_unsafe(p: *const u8) -> u8 {
+    unsafe { *p }
+}
+fn typed_owner(buf: &mut Vec<u8>) -> () {
+    {
+        buf.push(1);
+    }
+}
+"#;
+    let facts = equivalent_file_facts(text)?;
+    let returned: Vec<&str> = facts
+        .probe_shapes
+        .iter()
+        .filter(|shape| shape.kind == ProbeShapeKind::ReturnValue)
+        .map(|shape| shape.text.as_str())
+        .collect();
+    assert_eq!(returned.len(), 2, "{returned:?}");
+    assert!(returned.iter().any(|t| t.contains("*p")), "{returned:?}");
+    assert!(
+        returned.iter().any(|t| t.contains("buf.push(1)")),
+        "{returned:?}"
+    );
+    assert!(
+        !returned.iter().any(|t| t.contains("buf[0].write")),
+        "{returned:?}"
+    );
+    assert!(
+        !returned.iter().any(|t| t.contains("buf.push(2)")),
+        "{returned:?}"
+    );
+    assert!(
+        !returned.iter().any(|t| t.contains("buf.push(3)")),
+        "{returned:?}"
+    );
+    let statement_kinds: Vec<ProbeShapeKind> = facts
+        .probe_shapes
+        .iter()
+        .filter(|shape| shape.text.as_str().contains("buf[0].write"))
+        .map(|shape| shape.kind)
+        .collect();
+    assert!(
+        statement_kinds.iter().any(|kind| matches!(
+            kind,
+            ProbeShapeKind::SideEffect | ProbeShapeKind::CallDeletion
+        )),
+        "statements keep their own probes: {statement_kinds:?}"
+    );
     Ok(())
 }

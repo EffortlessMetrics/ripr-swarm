@@ -1,0 +1,117 @@
+{
+    "data": {
+        "repository": {
+            "id": "R_kgDOSiSx0Q",
+            "nameWithOwner": "EffortlessMetrics/ripr-swarm",
+            "milestones": {
+                "totalCount": 5,
+                "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "Y3Vyc29yOnYyOpIAzgEGas8="
+                },
+                "nodes": [
+                    {
+                        "id": "MI_kwDOSiSx0c4BBmrI",
+                        "number": 1,
+                        "title": "0.11.0 (in-flight)",
+                        "description": "The current release programme. Source: #2379 + children. Workspace version still 0.10.0."
+                    },
+                    {
+                        "id": "MI_kwDOSiSx0c4BBmrM",
+                        "number": 2,
+                        "title": "0.11.1 candidate",
+                        "description": "Compatibility-preserving patch. Source: #3004. Candidate qualification in `ripr-swarm`; completion does not authorize or establish source publication."
+                    },
+                    {
+                        "id": "MI_kwDOSiSx0c4BBmrN",
+                        "number": 3,
+                        "title": "0.12.0 candidate",
+                        "description": "One durable repair transaction. Source: #3005. Candidate qualification in `ripr-swarm`; completion does not authorize or establish source publication."
+                    },
+                    {
+                        "id": "MI_kwDOSiSx0c4BBmrO",
+                        "number": 4,
+                        "title": "0.13.0 candidate",
+                        "description": "Agent-native LSP. Source: #3006. Candidate qualification in `ripr-swarm`; completion does not authorize or establish source publication."
+                    },
+                    {
+                        "id": "MI_kwDOSiSx0c4BBmrP",
+                        "number": 5,
+                        "title": "Rolling (unversioned)",
+                        "description": "No committed version. Will get versioned when scheduled into a release candidate."
+                    }
+                ]
+            },
+            "issues": {
+                "totalCount": 7104,
+                "pageInfo": {
+                    "hasNextPage": true,
+                    "endCursor": "Y3Vyc29yOnYyOpK0MjAyNi0wNS0yMFQwNTozNDo1NlrPAAAAAQs8Spc="
+                },
+                "nodes": [
+                    {
+                        "id": "I_kwDOSiSx0c8AAAABCzxGMQ",
+                        "number": 17,
+                        "closed": true,
+                        "milestone": null,
+                        "labels": {
+                            "totalCount": 0,
+                            "pageInfo": {
+                                "hasNextPage": false
+                            },
+                            "nodes": []
+                        }
+                    },
+                    {
+                        "id": "I_kwDOSiSx0c8AAAABCzxKlw",
+                        "number": 18,
+                        "closed": true,
+                        "milestone": null,
+                        "labels": {
+                            "totalCount": 0,
+                            "pageInfo": {
+                                "hasNextPage": false
+                            },
+                            "nodes": []
+                        }
+                    }
+                ]
+            },
+            "pullRequests": {
+                "totalCount": 284,
+                "pageInfo": {
+                    "hasNextPage": true,
+                    "endCursor": "Y3Vyc29yOnYyOpHPAAAAAS_QShM="
+                },
+                "nodes": [
+                    {
+                        "id": "PR_kwDOSiSx0c8AAAABIjV_EA",
+                        "number": 8082,
+                        "closed": false,
+                        "milestone": null,
+                        "closingIssuesReferences": {
+                            "totalCount": 0,
+                            "pageInfo": {
+                                "hasNextPage": false
+                            },
+                            "nodes": []
+                        }
+                    },
+                    {
+                        "id": "PR_kwDOSiSx0c8AAAABL9BKEw",
+                        "number": 11471,
+                        "closed": false,
+                        "milestone": null,
+                        "closingIssuesReferences": {
+                            "totalCount": 0,
+                            "pageInfo": {
+                                "hasNextPage": false
+                            },
+                            "nodes": []
+                        }
+                    }
+                ]
+            }
+        }
+    }
+}

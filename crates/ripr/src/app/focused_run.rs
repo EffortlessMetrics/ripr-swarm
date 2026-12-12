@@ -14,7 +14,10 @@
 //! a `started` test with no terminal event, and unclosed or mismatched suites
 //! are refused. The retained record is the normalized record, not the caller's
 //! bytes. It states what was checked and what was not: ripr did not observe the
-//! run, and the result does not gate finish.
+//! run. Whether a result is required to finish is decided by the caller of
+//! this module: only an attempt that follows a new-test proposal needs one.
+
+pub(crate) mod edit_coverage;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -149,6 +152,9 @@ pub(crate) struct FocusedRunScope<'a> {
     pub(crate) file_source: &'a str,
     /// The governed inline module name when the target is an inline module.
     pub(crate) inline_module: Option<&'a str>,
+    /// That file's text when the attempt began, when it is recoverable
+    /// exactly (#16311); `None` reads the edited-test coverage as unknown.
+    pub(crate) baseline_source: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -166,10 +172,17 @@ pub(crate) struct FocusedRunRecord {
     failed: usize,
     /// Tests that ran but are not defined in the file or module; not counted.
     uncounted_ran: usize,
+    /// Whether a ran test is one the attempt's edit added or changed
+    /// (#16311): `covered`, `not_covered` or `unknown`.
+    edited_test: &'static str,
     claim: &'static str,
 }
 
 impl FocusedRunRecord {
+    pub(crate) fn failed_count(&self) -> usize {
+        self.failed
+    }
+
     pub(crate) fn counted(&self) -> usize {
         self.ran_tests.len()
     }
@@ -181,6 +194,19 @@ impl FocusedRunRecord {
         Ok(bytes)
     }
 
+    /// The counts status and the finish summary report for this record
+    /// (#14079): the same reading `read_retained_focused_run` gives back
+    /// from the retained text.
+    pub(crate) fn reported(&self) -> crate::output::agent_receipt::ReportedTestRun {
+        crate::output::agent_receipt::ReportedTestRun {
+            file: self.file.clone(),
+            ran: self.counted(),
+            passed: self.passed,
+            failed: self.failed,
+            edited_test: Some(self.edited_test),
+        }
+    }
+
     pub(crate) fn summary(&self) -> String {
         format!(
             "{} test(s) ran in `{}` ({} passed, {} failed)",
@@ -190,6 +216,67 @@ impl FocusedRunRecord {
             self.failed
         )
     }
+}
+
+/// Read back a retained focused run record for status (#14079). The record
+/// is the canonical text the finish committed for `attempt_id`; a record of
+/// another schema, kind or attempt, or one whose counts do not parse, reads
+/// as absent, so status never reports a run it cannot attribute.
+pub(crate) fn read_retained_focused_run(
+    record: &str,
+    attempt_id: &str,
+) -> Option<crate::output::agent_receipt::ReportedTestRun> {
+    let value: Value = serde_json::from_str(record).ok()?;
+    let text = |key: &str| value.get(key).and_then(Value::as_str);
+    let count = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|count| usize::try_from(count).ok())
+    };
+    if text("schema_version") != Some(FOCUSED_RUN_SCHEMA_VERSION)
+        || text("kind") != Some(FOCUSED_RUN_RECORD_KIND)
+        || text("attempt_id") != Some(attempt_id)
+    {
+        return None;
+    }
+    Some(crate::output::agent_receipt::ReportedTestRun {
+        file: text("file")?.to_string(),
+        ran: value.get("ran_tests").and_then(Value::as_array)?.len(),
+        passed: count("passed")?,
+        failed: count("failed")?,
+        // A record from before #16311 carries no coverage reading.
+        edited_test: text("edited_test")
+            .and_then(edit_coverage::EditedTestCoverage::parse)
+            .map(edit_coverage::EditedTestCoverage::as_str),
+    })
+}
+
+/// Whether a supplied focused-run record makes the same claim as the pending
+/// record an interrupted finish retained. Equal bytes match. A pending record
+/// written before #16311 carries no `edited_test` reading, which is derived
+/// from the same inputs, so it matches a supplied record that differs only by
+/// that reading; every other field must still be equal.
+pub(crate) fn same_focused_claim(supplied: &str, pending: &str) -> bool {
+    if supplied == pending {
+        return true;
+    }
+    let (Ok(mut supplied), Ok(pending)) = (
+        serde_json::from_str::<Value>(supplied),
+        serde_json::from_str::<Value>(pending),
+    ) else {
+        return false;
+    };
+    if pending.get("edited_test").is_some() {
+        return false;
+    }
+    match supplied.as_object_mut() {
+        Some(object) => {
+            object.remove("edited_test");
+        }
+        None => return false,
+    }
+    supplied == pending
 }
 
 /// Validate a caller-supplied focused result against the attempt's scope.
@@ -334,6 +421,18 @@ pub(crate) fn validate_focused_run(
         ));
     }
     let failed = failed_in_scope.len();
+    let ran_tests: Vec<String> = ran_in_scope.into_iter().collect();
+    let edited = scope
+        .baseline_source
+        .and_then(|before| edit_coverage::edited_tests(scope.file, before, scope.file_source));
+    // The coverage reading attributes each counted test exactly as the gate
+    // above counted it, so a declared test target outside `tests/` reads the
+    // same as a conventional one.
+    let ran_internal: Vec<&str> = ran_tests
+        .iter()
+        .filter_map(|name| file_internal_name(name, &name_scope))
+        .collect();
+    let edited_test = edit_coverage::coverage(edited.as_ref(), &ran_internal).as_str();
     Ok(FocusedRunRecord {
         schema_version: FOCUSED_RUN_SCHEMA_VERSION,
         kind: FOCUSED_RUN_RECORD_KIND,
@@ -341,10 +440,11 @@ pub(crate) fn validate_focused_run(
         head: scope.head.to_string(),
         file: scope.file.to_string(),
         module: scope.inline_module.map(str::to_string),
-        passed: ran_in_scope.len() - failed,
+        passed: ran_tests.len() - failed,
         failed,
         uncounted_ran: uncounted.len(),
-        ran_tests: ran_in_scope.into_iter().collect(),
+        edited_test,
+        ran_tests,
         claim: "caller-supplied; ripr checked shape, attempt and HEAD binding, file membership, per-test outcomes and reported completion; ripr did not run or observe the tests",
     })
 }
@@ -355,6 +455,15 @@ pub(crate) fn validate_focused_run(
 /// `tests/` file); nothing is then counted rather than guessed. A `#[path]`
 /// module is not detectable from the file alone and stays a caller's claim.
 fn inline_scope_path(file: &str, module: &str) -> Option<Vec<String>> {
+    let mut path = file_module_path(file)?;
+    path.push(module.to_string());
+    Some(path)
+}
+
+/// The module path `file` itself contributes to a libtest name: empty for a
+/// crate root or an integration-test file, `a::b` for `src/a/b.rs`. `None`
+/// when it cannot be derived from the file alone.
+fn file_module_path(file: &str) -> Option<Vec<String>> {
     let parts: Vec<&str> = file.split('/').collect();
     let mut path: Vec<String> = Vec::new();
     if let Some(at) = parts.iter().position(|part| *part == "src") {
@@ -375,8 +484,19 @@ fn inline_scope_path(file: &str, module: &str) -> Option<Vec<String>> {
             _ => return None,
         }
     }
-    path.push(module.to_string());
     Some(path)
+}
+
+/// A libtest name with the file's own module path removed: the
+/// file-internal path `analysis::executable_test_function_names` reports
+/// (`tests::adds`). `None` when the name does not carry that prefix.
+fn file_internal_path<'a>(name: &'a str, file_prefix: &str) -> Option<&'a str> {
+    if file_prefix.is_empty() {
+        Some(name)
+    } else {
+        name.strip_prefix(file_prefix)
+            .and_then(|rest| rest.strip_prefix("::"))
+    }
 }
 
 enum NameScope {
@@ -403,6 +523,19 @@ fn name_scope(scope: &FocusedRunScope<'_>) -> Result<NameScope, String> {
     }
 }
 
+/// The file-internal name `analysis::executable_test_function_names` reports
+/// for a counted libtest name, under the attribution `name_is_in_scope` used.
+fn file_internal_name<'a>(name: &'a str, scope: &NameScope) -> Option<&'a str> {
+    match scope {
+        NameScope::AnyPath => Some(name),
+        NameScope::Prefix(prefix) => {
+            let (_, file_parts) = prefix.split_last()?;
+            file_internal_path(name, &file_parts.join("::"))
+        }
+        NameScope::Nothing => None,
+    }
+}
+
 fn name_is_in_scope(name: &str, defined: &BTreeSet<String>, scope: &NameScope) -> bool {
     match scope {
         NameScope::Prefix(prefix) => {
@@ -412,13 +545,7 @@ fn name_is_in_scope(name: &str, defined: &BTreeSet<String>, scope: &NameScope) -
                 return false;
             };
             let file_prefix = file_parts.join("::");
-            let path = if file_prefix.is_empty() {
-                Some(name)
-            } else {
-                name.strip_prefix(&file_prefix)
-                    .and_then(|rest| rest.strip_prefix("::"))
-            };
-            path.is_some_and(|path| {
+            file_internal_path(name, &file_prefix).is_some_and(|path| {
                 path.strip_prefix(module)
                     .is_some_and(|rest| rest.starts_with("::"))
                     && defined.contains(path)
@@ -429,334 +556,154 @@ fn name_is_in_scope(name: &str, defined: &BTreeSet<String>, scope: &NameScope) -
     }
 }
 
+/// The flag a proposal attempt's printed after-phase command carries (#16164):
+/// `FILE` is a placeholder the caller replaces with the focused result it
+/// produced, the same placeholder the refusal recovery names.
+pub(crate) const PROPOSAL_FOCUSED_RESULT_FLAG: &str = " --test-result FILE";
+
+/// How a caller produces `FILE` for [`PROPOSAL_FOCUSED_RESULT_FLAG`]. One
+/// source for the up-front requirement (start, status, continue) and the
+/// gate's missing-result refusal, so the two cannot drift apart (#16164).
+/// Libtest JSON output is unstable, so the run needs a nightly toolchain, and
+/// it must select the proposed file's own package and target: from a
+/// workspace root a bare `cargo test` runs only the default members.
+const PROPOSAL_FOCUSED_RESULT_HOW_TO: &str = "run the new test on a nightly toolchain, selecting its package and target (`cargo +nightly test -p PACKAGE --test TARGET -- -Z unstable-options --format json`, or `--lib` in place of `--test TARGET` for an inline test), and pass its events with `--test-result FILE`";
+
+/// The shape of `FILE`, named once so the requirement says how to build it.
+const PROPOSAL_FOCUSED_RESULT_FILE_SHAPE: &str = "FILE is a JSON document saved outside the checkout with schema_version `0.1`, kind `focused_test_result`, attempt_id, head, test_file and libtest_events";
+
+/// The requirement a new-test proposal attempt must meet to finish, stated for
+/// `subject` (an attempt id in backticks, or "this attempt").
+///
+/// `resolved_run` is the command resolved for the proposed file's own package
+/// and target (#16186, from `app::test_stub::focused_result_run_command`),
+/// with the proposed file exactly as the result's `test_file` must spell it.
+/// When present it replaces the generic placeholder form; `None` (an inline
+/// test, an unresolved target, or a surface without the proposed file) keeps
+/// the generic guidance.
+pub(crate) fn proposal_focused_result_requirement(
+    subject: &str,
+    resolved_run: Option<(&str, &str)>,
+) -> String {
+    match resolved_run {
+        Some((command, test_file)) => format!(
+            "{subject} follows a new-test proposal, so finishing needs a focused test result; run the new test file's target on a nightly toolchain (`{command}`) and pass its events with `--test-result FILE`. {PROPOSAL_FOCUSED_RESULT_FILE_SHAPE}; its test_file is `{test_file}`"
+        ),
+        None => format!(
+            "{subject} follows a new-test proposal, so finishing needs a focused test result; {PROPOSAL_FOCUSED_RESULT_HOW_TO}. {PROPOSAL_FOCUSED_RESULT_FILE_SHAPE}"
+        ),
+    }
+}
+
+/// The full-proof finish gate for an attempt that follows a new-test proposal
+/// (#13203 slice C): a finish needs a recorded focused result with at least one
+/// counted test and no failed test. The result's attribution stays the
+/// caller's claim; a failed test counts as having run, so it is refused here.
+pub(crate) fn require_passing_run(
+    record: Option<&FocusedRunRecord>,
+    attempt_id: &str,
+    baseline: Option<&ProposalBaseline>,
+) -> Result<(), String> {
+    let Some(record) = record else {
+        return Err(proposal_focused_result_requirement(
+            &format!("attempt `{attempt_id}`"),
+            None,
+        ));
+    };
+    if record.counted() == 0 {
+        return Err(format!(
+            "attempt `{attempt_id}` has a focused test result with no counted test; run the new test and pass its events with `--test-result FILE`"
+        ));
+    }
+    if record.failed_count() > 0 {
+        return Err(format!(
+            "the focused test result reports {} failed test(s) for attempt `{attempt_id}`; fix the test or the code, rerun it and pass the new events with `--test-result FILE`",
+            record.failed_count()
+        ));
+    }
+    require_new_test(&record.ran_tests, attempt_id, baseline)
+}
+
+/// The selected file's tests when an inline-proposal attempt began: the input
+/// of the inline-proposal gate, which must not credit a test that already
+/// existed.
+#[derive(Debug)]
+pub(crate) struct ProposalBaseline {
+    /// The module path the file contributes to libtest names; `None` when it
+    /// cannot be derived, and then no ran test is credited as new.
+    file_prefix: Option<String>,
+    /// File-internal test paths (`tests::adds`).
+    tests: BTreeSet<String>,
+}
+
+/// Test names defined by the selected file when the attempt began.
+pub(crate) fn baseline_test_names(file: &str, source: &str) -> Result<ProposalBaseline, String> {
+    Ok(ProposalBaseline {
+        file_prefix: file_module_path(file).map(|parts| parts.join("::")),
+        tests: executable_test_names(file, source)?,
+    })
+}
+
+/// An inline proposal adds a test to a file that already holds tests, so a
+/// passing run must include a test the baseline did not define. A ran name is
+/// new only when, with the file's module path removed, its file-internal path
+/// is not a baseline path; a name whose path cannot be derived is not new.
+fn require_new_test(
+    ran: &[String],
+    attempt_id: &str,
+    baseline: Option<&ProposalBaseline>,
+) -> Result<(), String> {
+    let Some(baseline) = baseline else {
+        return Ok(());
+    };
+    let is_new = |name: &str| {
+        baseline.file_prefix.as_deref().is_some_and(|prefix| {
+            file_internal_path(name, prefix).is_some_and(|path| !baseline.tests.contains(path))
+        })
+    };
+    if !ran.iter().any(|name| is_new(name)) {
+        return Err(format!(
+            "attempt `{attempt_id}` follows an inline new-test proposal, but every counted test already existed in the file when the attempt began; run the newly added test and pass its events with `--test-result FILE`"
+        ));
+    }
+    Ok(())
+}
+
+/// Apply C's gate to a normalized claim committed by an older B producer.
+/// This checks the retained claim's outcome; it does not attest execution.
+pub(crate) fn require_passing_recorded_run(
+    raw: &str,
+    attempt_id: &str,
+    baseline: Option<&ProposalBaseline>,
+) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Outcome {
+        schema_version: String,
+        kind: String,
+        attempt_id: String,
+        ran_tests: Vec<String>,
+        passed: usize,
+        failed: usize,
+    }
+    let outcome: Outcome = serde_json::from_str(raw).map_err(|error| {
+        format!("the retained focused result cannot be read: {error}; inspect the retained attempt")
+    })?;
+    if outcome.schema_version != FOCUSED_RUN_SCHEMA_VERSION
+        || outcome.kind != FOCUSED_RUN_RECORD_KIND
+        || outcome.attempt_id != attempt_id
+        || outcome.ran_tests.is_empty()
+        || outcome.failed != 0
+        || outcome.passed != outcome.ran_tests.len()
+    {
+        return Err("the retained focused result is not a counted passing run; inspect the retained attempt and start a new attempt".to_string());
+    }
+    require_new_test(&outcome.ran_tests, attempt_id, baseline)
+}
+
 fn executable_test_names(file: &str, source: &str) -> Result<BTreeSet<String>, String> {
     crate::analysis::executable_test_function_names(std::path::Path::new(file), source)
         .map_err(|error| format!("read the test functions of `{file}` failed: {error}; fix the file so it parses, then rerun `ripr agent repair --phase after --test-result FILE`"))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SOURCE: &str = "#[test]\nfn adds() {}\n\n#[test]\nfn subtracts() {}\n\nfn helper() {}\n";
-
-    fn scope<'a>(inline_module: Option<&'a str>) -> FocusedRunScope<'a> {
-        FocusedRunScope {
-            attempt_id: "attempt-1",
-            head: "abc123",
-            file: "tests/math.rs",
-            file_source: SOURCE,
-            inline_module,
-        }
-    }
-
-    fn document(attempt: &str, head: &str, file: &str, events: Value) -> Vec<u8> {
-        serde_json::to_vec(&serde_json::json!({
-            "schema_version": "0.1",
-            "kind": "focused_test_result",
-            "attempt_id": attempt,
-            "head": head,
-            "test_file": file,
-            "libtest_events": events,
-        }))
-        .unwrap_or_default()
-    }
-
-    fn refusal(raw: &[u8], scope: &FocusedRunScope) -> String {
-        match validate_focused_run(raw, scope) {
-            Ok(record) => format!("unexpectedly accepted: {record:?}"),
-            Err(error) => error,
-        }
-    }
-
-    fn ok(name: &str) -> Value {
-        serde_json::json!({"type": "test", "event": "ok", "name": name})
-    }
-
-    #[test]
-    fn a_ran_test_defined_in_the_file_is_counted() {
-        let raw = document(
-            "attempt-1",
-            "abc123",
-            "tests/math.rs",
-            serde_json::json!([ok("adds")]),
-        );
-        let record = validate_focused_run(&raw, &scope(None));
-        assert_eq!(
-            record.as_ref().map(FocusedRunRecord::counted),
-            Ok(1),
-            "{record:?}"
-        );
-    }
-
-    #[test]
-    fn zero_in_scope_tests_are_not_counted() {
-        let events = serde_json::json!([
-            {"type": "test", "event": "started", "name": "adds"},
-            {"type": "test", "event": "ignored", "name": "subtracts"},
-            ok("elsewhere"),
-            ok("helper"),
-        ]);
-        let raw = document("attempt-1", "abc123", "tests/math.rs", events);
-        let error = refusal(&raw, &scope(None));
-        assert!(error.contains("no test ran"), "{error}");
-    }
-
-    #[test]
-    fn duplicates_do_not_pad_the_count() {
-        let raw = document(
-            "attempt-1",
-            "abc123",
-            "tests/math.rs",
-            serde_json::json!([ok("adds"), ok("adds"), ok("adds")]),
-        );
-        let record = validate_focused_run(&raw, &scope(None));
-        assert_eq!(
-            record.as_ref().map(FocusedRunRecord::counted),
-            Ok(1),
-            "{record:?}"
-        );
-    }
-
-    #[test]
-    fn another_attempt_head_file_or_shape_is_refused() {
-        let events = serde_json::json!([ok("adds")]);
-        for (raw, needle) in [
-            (
-                document("other", "abc123", "tests/math.rs", events.clone()),
-                "bound to attempt",
-            ),
-            (
-                document("attempt-1", "def456", "tests/math.rs", events.clone()),
-                "bound to HEAD",
-            ),
-            (
-                document("attempt-1", "abc123", "tests/other.rs", events.clone()),
-                "selected test file",
-            ),
-            (b"not json".to_vec(), "not a valid"),
-            (
-                br#"{"schema_version":"0.1","kind":"focused_test_result"}"#.to_vec(),
-                "not a valid",
-            ),
-            (
-                document(
-                    "attempt-1",
-                    "abc123",
-                    "tests/math.rs",
-                    serde_json::json!([42]),
-                ),
-                "not a JSON object",
-            ),
-            (
-                document(
-                    "attempt-1",
-                    "abc123",
-                    "tests/math.rs",
-                    serde_json::json!([{"type": "test", "event": "maybe", "name": "adds"}]),
-                ),
-                "unknown test event",
-            ),
-        ] {
-            let error = refusal(&raw, &scope(None));
-            assert!(error.contains(needle), "{needle}: {error}");
-        }
-    }
-
-    #[test]
-    fn an_inline_module_counts_only_tests_through_that_module() {
-        let source =
-            "fn production() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {}\n}\n";
-        let inline = FocusedRunScope {
-            attempt_id: "attempt-1",
-            head: "abc123",
-            file: "src/lib.rs",
-            file_source: source,
-            inline_module: Some("tests"),
-        };
-        let counted = document(
-            "attempt-1",
-            "abc123",
-            "src/lib.rs",
-            serde_json::json!([ok("tests::adds")]),
-        );
-        let record = validate_focused_run(&counted, &inline);
-        assert_eq!(
-            record.as_ref().map(FocusedRunRecord::counted),
-            Ok(1),
-            "{record:?}"
-        );
-        let wrong_module = document(
-            "attempt-1",
-            "abc123",
-            "src/lib.rs",
-            serde_json::json!([ok("other::adds"), ok("adds")]),
-        );
-        let error = refusal(&wrong_module, &inline);
-        assert!(error.contains("no test ran"), "{error}");
-    }
-
-    #[test]
-    fn inline_result_requires_the_named_test_to_be_in_the_governed_module() {
-        let source = "#[test] fn outside() {}\n#[cfg(test)] mod tests { #[test] fn inside() {} mod nested { #[test] fn deeper() {} } }\n";
-        let inline = FocusedRunScope {
-            attempt_id: "attempt-1",
-            head: "abc123",
-            file: "src/lib.rs",
-            file_source: source,
-            inline_module: Some("tests"),
-        };
-        for name in [
-            "tests::outside",
-            "tests::nested::inside",
-            "tests::inside::deeper",
-        ] {
-            let raw = document(
-                "attempt-1",
-                "abc123",
-                "src/lib.rs",
-                serde_json::json!([ok(name)]),
-            );
-            assert!(refusal(&raw, &inline).contains("no test ran"), "{name}");
-        }
-        for name in ["tests::inside", "tests::nested::deeper"] {
-            let raw = document(
-                "attempt-1",
-                "abc123",
-                "src/lib.rs",
-                serde_json::json!([ok(name)]),
-            );
-            assert_eq!(
-                validate_focused_run(&raw, &inline).map(|r| r.counted()),
-                Ok(1),
-                "{name}"
-            );
-        }
-    }
-
-    fn inline_counted(file: &str, name: &str) -> Result<usize, String> {
-        let source =
-            "fn production() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {}\n}\n";
-        let inline = FocusedRunScope {
-            attempt_id: "attempt-1",
-            head: "abc123",
-            file,
-            file_source: source,
-            inline_module: Some("tests"),
-        };
-        let raw = document("attempt-1", "abc123", file, serde_json::json!([ok(name)]));
-        validate_focused_run(&raw, &inline).map(|record| record.counted())
-    }
-
-    #[test]
-    fn an_inline_module_is_attributed_through_the_files_own_module_path() {
-        for (file, name) in [
-            ("src/foo.rs", "foo::tests::adds"),
-            ("src/a/b.rs", "a::b::tests::adds"),
-            ("src/a/mod.rs", "a::tests::adds"),
-            ("src/lib.rs", "tests::adds"),
-            ("src/main.rs", "tests::adds"),
-            ("crates/x/src/foo.rs", "foo::tests::adds"),
-            ("tests/it.rs", "tests::adds"),
-        ] {
-            assert_eq!(inline_counted(file, name), Ok(1), "{file} {name}");
-        }
-        // A same-named module in another file does not count.
-        for (file, name) in [
-            ("src/foo.rs", "bar::tests::adds"),
-            ("src/foo.rs", "tests::adds"),
-            ("src/a/b.rs", "a::tests::adds"),
-            ("src/lib.rs", "foo::tests::adds"),
-        ] {
-            let error = inline_counted(file, name).err().unwrap_or_default();
-            assert!(error.contains("no test ran"), "{file} {name}: {error}");
-        }
-    }
-
-    #[test]
-    fn an_inline_module_whose_path_cannot_be_derived_counts_nothing() {
-        for file in [
-            "src/bin/tool.rs",
-            "build.rs",
-            "examples/demo.rs",
-            "tests/common/mod.rs",
-        ] {
-            let error = inline_counted(file, "tests::adds")
-                .err()
-                .unwrap_or_default();
-            assert!(error.contains("no test ran"), "{file}: {error}");
-        }
-    }
-
-    #[test]
-    fn a_timeout_event_is_not_terminal_and_never_counts_by_itself() {
-        let timeout = serde_json::json!({"type": "test", "event": "timeout", "name": "adds"});
-        let raw = document(
-            "attempt-1",
-            "abc123",
-            "tests/math.rs",
-            serde_json::json!([timeout.clone(), ok("adds")]),
-        );
-        let record = validate_focused_run(&raw, &scope(None));
-        assert_eq!(
-            record.as_ref().map(FocusedRunRecord::counted),
-            Ok(1),
-            "{record:?}"
-        );
-        let alone = document(
-            "attempt-1",
-            "abc123",
-            "tests/math.rs",
-            serde_json::json!([timeout]),
-        );
-        let error = refusal(&alone, &scope(None));
-        assert!(error.contains("no test ran"), "{error}");
-    }
-
-    #[test]
-    fn a_failure_the_file_does_not_explain_is_refused() {
-        let foreign = document(
-            "attempt-1",
-            "abc123",
-            "tests/math.rs",
-            serde_json::json!([
-                ok("adds"),
-                {"type": "test", "event": "failed", "name": "elsewhere_breaks"}
-            ]),
-        );
-        let error = refusal(&foreign, &scope(None));
-        assert!(
-            error.contains("not defined in `tests/math.rs`") && error.contains("elsewhere_breaks"),
-            "{error}"
-        );
-        // An unattributed `ok` still never blocks (it simply is not counted).
-        let foreign_ok = document(
-            "attempt-1",
-            "abc123",
-            "tests/math.rs",
-            serde_json::json!([ok("adds"), ok("elsewhere_fine")]),
-        );
-        let record = validate_focused_run(&foreign_ok, &scope(None));
-        assert_eq!(
-            record.as_ref().map(FocusedRunRecord::counted),
-            Ok(1),
-            "{record:?}"
-        );
-    }
-
-    #[test]
-    fn a_non_rust_selected_file_is_refused_up_front() {
-        let raw = document(
-            "attempt-1",
-            "abc123",
-            "tests/test_math.py",
-            serde_json::json!([ok("test_adds")]),
-        );
-        let python = FocusedRunScope {
-            file: "tests/test_math.py",
-            ..scope(None)
-        };
-        let error = refusal(&raw, &python);
-        assert!(error.contains("Rust test files only"), "{error}");
-    }
-}
+mod tests;
