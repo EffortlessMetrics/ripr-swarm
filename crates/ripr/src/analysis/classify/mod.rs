@@ -185,7 +185,7 @@ pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
-    ambiguous_helper_entry_called_by_tests, callee_is_unique, chain_entry_pin_admits,
+    ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_return_to_observed_hops, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, helper_only_reach,
     hop_reach_keeps_weak_oracle_gap, resolve_chain, returned_ledger,

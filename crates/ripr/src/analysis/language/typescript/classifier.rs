@@ -10664,6 +10664,14 @@ fn classify_resolved_owner_once(
     } else {
         &context.related_candidates
     };
+    // #17990: a test that replaces the changed member of an object-literal
+    // owner (`vi.spyOn(api, "rate").mockReturnValue(..)`) runs the
+    // replacement, so it is not related to this line.
+    let object_member_gate =
+        super::object_member_replacement::withhold(owner, line, related_candidates, workspace_root);
+    let related_candidates = object_member_gate
+        .as_ref()
+        .map_or(related_candidates, |gate| &gate.kept);
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
     // `ts_oracle_kind_matches_seam` filter that `strongest_family_matching_oracle`
@@ -11330,6 +11338,34 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
         );
+    // #17554: a changed field of a literal handed to a call outside the
+    // workspace (`fetch(url, { headers })`) goes to that callee, not into the
+    // owner's return; an exact assertion on the return does not observe it.
+    let call_argument_callee =
+        if strong_oracle_present && probe_shape.family == ProbeFamily::FieldConstruction {
+            sources
+                .and_then(|sources| sources.get(file))
+                .and_then(|source| {
+                    super::call_argument_field::changed_field_call_callee(file, source, line)
+                })
+        } else {
+            None
+        };
+    let call_argument_field_unobserved = call_argument_callee.as_deref().is_some_and(|callee| {
+        // A related `toHaveBeenCalledWith` on that callee's mock whose
+        // literal arguments spell the changed property with its new value
+        // observes the argument itself.
+        !old_line_text.is_some_and(|old_line_text| {
+            related_candidates.iter().any(|candidate| {
+                super::call_argument_field::called_with_spells_changed_property(
+                    &candidate.test.body_text,
+                    callee,
+                    old_line_text,
+                    line_text,
+                )
+            })
+        })
+    });
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
     let unwitnessed_input_class = if strong_oracle_present {
@@ -11349,6 +11385,7 @@ fn classify_resolved_owner_once(
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && !returned_expression_unexercised
+        && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
             || ts_changed_value_is_observed(
@@ -11571,6 +11608,11 @@ fn classify_resolved_owner_once(
                         owner.name
                     )
                 })
+        } else if call_argument_field_unobserved {
+            format!(
+                "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
         } else if boundary_witnessed {
             ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
         } else {
@@ -12195,6 +12237,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
+    } else if call_argument_field_unobserved {
+        "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
@@ -12470,6 +12514,7 @@ fn classify_resolved_owner_once(
         .chain(named_limitations_from_ownership.iter())
         .chain(alias_gap.iter().map(|gap| &gap.limitation))
         .chain(named_limitations_from_spy.iter())
+        .chain(object_member_gate.iter().map(|gate| &gate.limitation))
         .chain(named_limitations_from_relative_import.iter())
         .chain(named_limitations_from_listed_field.iter())
     {
