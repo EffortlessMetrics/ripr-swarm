@@ -732,7 +732,25 @@ fn marks_fate(value: &Expr, scope: ParametrizeScope<'_>) -> Option<RowFate> {
     };
     let fates: Vec<RowFate> = marks
         .into_iter()
-        .filter_map(|mark| mark_fate(mark, scope))
+        .filter_map(|mark| {
+            // marks=skip already resolves the name above. An inline list or
+            // tuple can contain that same called mark (#17963). Leave named
+            // containers alone: a list can change before the decorator runs.
+            if matches!(value, Expr::List(_) | Expr::Tuple(_))
+                && matches!(mark, Expr::Name(_))
+                && let assigned @ Expr::Call(call) = scope.resolve(mark)
+            {
+                // The ordinary mark reader allows a canonical spelling in
+                // isolation. A new alias needs an actual import for its root.
+                let name = expr_full_name(&call.func)?;
+                let root = name.split('.').next()?;
+                if !scope.imports.iter().any(|import| import.alias == root) {
+                    return None;
+                }
+                return mark_fate(assigned, scope).filter(|fate| *fate == RowFate::Skipped);
+            }
+            mark_fate(mark, scope)
+        })
         .collect();
     if fates.contains(&RowFate::Skipped) {
         Some(RowFate::Skipped)

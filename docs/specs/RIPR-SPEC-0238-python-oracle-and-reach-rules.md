@@ -1647,7 +1647,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     limit, and a finding no other test relates to is a gap (`weakly_exposed`,
     with `related_test_never_runs` evidence and a missing check that says to
     remove the control or add an active test), the way an `#[ignore]`d Rust
-    test is. Gap cases: `py-trap-skipped-test`, `py-idioms-skipped-test`,
+    test is.
+    The parameter table reader also applies this rule when each
+    `pytest.param` row carries an unconditional skip (#17845). An inline
+    list or tuple in `marks=` can name a module-level call to
+    `pytest.mark.skip` with an optional reason (#17963). The assignment
+    must precede the decorator, the name must remain unshadowed and the
+    pytest import must resolve. In a mixed table only the skipped rows
+    drop out. Conditional marks and named containers gain no new reading.
+    Gap cases: `py-trap-skipped-test`, `py-idioms-skipped-test`,
     `py-trap-empty-table`, `py-trap-shadowed-test`, and the `py-unrun-*`
     module-level `pytest.skip` and empty tuple table. The exception is narrowed
     wherever the test could still run: a unittest-style test counts only

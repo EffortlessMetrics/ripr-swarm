@@ -218,6 +218,56 @@ fn given_a_table_whose_every_row_is_skipped_then_the_test_is_activation_controll
     }
 }
 
+/// #17963: the same module-level skip object works alone, in a list or
+/// in a tuple. Only the marked rows are removed from a mixed table.
+#[test]
+fn a_named_skip_in_pytest_param_marks_controls_only_its_rows() {
+    for marks in ["skip", "[skip]", "(skip,)", "[pt.mark.slow, skip]"] {
+        let row = format!("pt.param(2, marks={marks})");
+        let module = "import pytest as pt\nskip = pt.mark.skip(reason='disabled')\n";
+        let read = |table: &str| {
+            first(&format!(
+                "{module}@pt.mark.parametrize('n', [{table}])\ndef test_price(n):\n    assert price(n) == 6\n"
+            ))
+        };
+        assert_eq!(
+            activation_control(&read(&row)),
+            Some("pytest.mark.skip"),
+            "{marks}"
+        );
+        let mixed = read(&format!("{row}, 3"));
+        assert_eq!(activation_control(&mixed), None, "{marks}");
+        let arguments = mixed.parametrize.as_ref().map(|table| {
+            table
+                .cases
+                .iter()
+                .filter_map(|case| case.get("n").map(String::as_str))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(arguments, Some(vec!["3"]), "{marks}");
+    }
+}
+
+#[test]
+fn a_rebound_shadowed_or_conditional_param_mark_is_not_an_unconditional_skip() {
+    for binding in [
+        "skip = pytest.mark.skip(reason='disabled')\nskip = pytest.mark.slow",
+        "skip = pytest.mark.skipif(False, reason='active')",
+        "skip = pytest.mark.xfail(reason='expected')",
+        "skip = other.mark.skip(reason='different library')",
+    ] {
+        let test = first(&format!(
+            "import pytest\n{binding}\n@pytest.mark.parametrize('n', [pytest.param(2, marks=[skip])])\ndef test_price(n):\n    assert price(n) == 6\n"
+        ));
+        assert_eq!(activation_control(&test), None, "{binding}");
+        assert!(test.parametrize.is_none(), "{binding}");
+    }
+    let shadow = first(
+        "import pytest\nskip = pytest.mark.skip(reason='disabled')\nclass TestPrice:\n    skip = pytest.mark.slow\n    @pytest.mark.parametrize('n', [pytest.param(2, marks=[skip])])\n    def test_price(self, n):\n        assert price(n) == 6\n",
+    );
+    assert_eq!(activation_control(&shadow), None);
+}
+
 #[test]
 fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlled() {
     for header in [

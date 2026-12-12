@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::a_named_skip_in_pytest_param_marks_controls_only_its_rows",
+  "crates/ripr/src/analysis/language/python/unreachable_assertion_tests.rs::a_rebound_shadowed_or_conditional_param_mark_is_not_an_unconditional_skip",
+]
+code = ["crates/ripr/src/analysis/language/python/parametrize.rs"]
