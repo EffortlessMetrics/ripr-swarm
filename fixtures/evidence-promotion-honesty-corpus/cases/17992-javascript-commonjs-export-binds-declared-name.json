@@ -1,0 +1,13 @@
+{
+  "id": "javascript_commonjs_export_binds_declared_name_control",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_commonjs_export_binds_declared_name",
+  "vector": "export_name_bound_to_the_same_named_declaration_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    { "type": "must_promote" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "expected_class", "class": "exposed" }
+  ]
+}

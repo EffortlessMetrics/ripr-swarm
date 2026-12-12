@@ -48,6 +48,7 @@ Linked issues:
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
+- #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -2213,6 +2214,21 @@ under the same whole-write rule, so the private helpers and module values it
 reads relate to the tests that call it (`static_unknown` at most). A slot
 written more than once, a name already taken by a declared function or a
 binding the file rebinds is no entry.
+Amended 2026-12-10 (#17992): a named binding or namespace member `N` reads
+the value the module exports under `N`, so it relates to a top-level
+declaration named `N` only when every top-level write of the slot binds it to
+that same identifier. Any write of another value rebinds the slot: an object
+whole-export entry (`module.exports = { price: flat }`, an inline function or
+arrow, a method or getter, a conditional), `exports.N = ...`,
+`module.exports.N = ...`, a literal `exports['N'] = ...` or a chained
+`exports.a = exports.b = ...`, whatever the order of the writes. In an ES
+module, `export { local as N }` with another local, and `export { x as N }
+from '...'`, rebind `N`. The declaration then reads `no_static_path` from such
+a test, as a whole-export sibling does. Before, the relation matched the
+imported name against the declaration name and read `exposed` while the test
+called the other function. Spreads, computed keys, `Object.assign` /
+`defineProperty` writes and writes inside functions or branches are not read
+for this rule.
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
@@ -3568,6 +3584,17 @@ keys); do not take the next number.
   the rebinds that withdraw them. Fixtures
   `javascript_commonjs_inline_export_private_value_reached` and
   `_reassigned` hold the same pair end to end.
+- #17992 (rule 19, rebound export names):
+  `crates/ripr/src/analysis/language/typescript/tests/commonjs_rebound_export_tests.rs`
+  runs `analyze_diff` on an edited `function price` whose export name is
+  bound to another value (object entry, later member write, second `exports`
+  write, inline arrow, whole object after a named write, conditional, ESM
+  specifier): each reads `no_static_path` with no related test, while an
+  export bound to `price` itself (shorthand, explicit entry, named write, two
+  writes of itself, a rebound sibling, an ESM specifier) stays `exposed`.
+  `rebound_export_names/tests.rs` pins which writes rebind a name. Fixtures
+  `javascript_commonjs_export_rebinds_declared_name` and its control
+  `javascript_commonjs_export_binds_declared_name`.
 - #16370 (runner bound by `import x = require()`):
   `crates/ripr/src/analysis/language/typescript/tests/import_equals_runner_tests.rs`
   runs `analyze_diff` on a TypeScript test file whose runner is

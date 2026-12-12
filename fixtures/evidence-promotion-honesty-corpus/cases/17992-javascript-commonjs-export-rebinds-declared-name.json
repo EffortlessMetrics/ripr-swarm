@@ -1,0 +1,13 @@
+{
+  "id": "javascript_commonjs_export_rebinds_declared_name",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_commonjs_export_rebinds_declared_name",
+  "vector": "export_name_bound_to_another_function_must_not_credit_the_same_named_declaration",
+  "assertions": [
+    { "type": "must_not_report_clean" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "must_not_promote" },
+    { "type": "expected_class", "class": "no_static_path" }
+  ]
+}

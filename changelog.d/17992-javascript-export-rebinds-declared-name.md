@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a test that imports an export name the module binds to another value (`module.exports = { price: flat }`, a later `exports.price = ...` write, an inline arrow, a conditional, or ESM `export { flat as price }`) no longer credits the same-named `function price` declaration. An edit to that declaration read `exposed` while the test passed before and after it; it now reads `no_static_path`. An export bound to the declaration itself keeps its credit (#17992).

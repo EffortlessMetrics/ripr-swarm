@@ -79,7 +79,9 @@ pub(crate) struct TypeScriptOwner {
     /// `k.f`) is a property of the function, never the owner. Also set on the
     /// other top-level functions of a module whose whole export is one
     /// identifier and that adds no named property (#16366): a named import
-    /// or member reads a property of that export, never the sibling.
+    /// or member reads a property of that export, never the sibling. Also
+    /// set on a top-level declaration whose export name the module binds to
+    /// another value (#17992, `module.exports = { price: flat }`).
     pub(crate) commonjs_whole_function: bool,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
