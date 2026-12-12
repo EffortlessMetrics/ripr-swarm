@@ -360,7 +360,9 @@ line, ripr does not run Git in that repository (Unix proof).
 
 The same reset covers the programs a partial clone's on-demand fetch of a
 missing object reads (#17489): a repository-defined `core.sshCommand` becomes
-the user's value or plain `ssh`, `core.askPass` the user's value or none, and
+the user's value, else the user's exported `GIT_SSH` program (single-quoted for
+the shell, since `core.sshCommand` outranks `GIT_SSH`), else plain `ssh`;
+`core.askPass` becomes the user's value or none, and
 repository credential helpers are cleared before the user's own
 `credential.helper` and `credential.<url>.helper` entries are added back in
 their original order. Every call also sets `GIT_ALLOW_PROTOCOL=https:http:ssh`
