@@ -148,6 +148,26 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         dependency_edges,
         candidate_index,
     );
+    // #16041: an owner no relation reaches may still run under a test that
+    // calls a generic entry with a typed argument, through the trait method
+    // the entry's body calls on it. Those tests reach the owner; nothing
+    // here establishes propagation (see `generic_dispatch_only_reach`).
+    let mut generic_dispatch_only_reach = false;
+    if let Some(owner) = owner_fn
+        && !related_tests
+            .iter()
+            .any(|(_, reason)| reason.establishes_reach(true))
+    {
+        let positions = candidate_index
+            .generic_dispatch(index, workspace_complete)
+            .tests_reaching(owner);
+        for &position in positions {
+            let test = index.test_at(position);
+            related_tests.retain(|(existing, _)| !std::ptr::eq(*existing, test));
+            related_tests.push((test, RelationReason::HelperOwnerCall));
+            generic_dispatch_only_reach = true;
+        }
+    }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
     // constant read as "no static test path". Relate the tests that call a
@@ -318,6 +338,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     .with_diff_touched(candidate_index.diff_touched());
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
+    context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
@@ -456,6 +477,30 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         &probe.expression,
     )
     .unwrap_or(&probe.expression);
+    // #18602: a change confined to the payload line of a multi-line
+    // `Err(\n    E::V(..),\n)` reveals against the whole construction, as
+    // the one-line spelling does, so the RIPR-SPEC-0106 sibling-variant gate
+    // binds the changed variant.
+    let enclosing_err = if matches!(
+        probe.family,
+        ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+    ) && super::classify::changed_error_variant(reveal_expression).is_none()
+    {
+        owner_fn.and_then(|owner| {
+            super::classify::enclosing_err_construction(
+                &owner.body,
+                owner.start_line,
+                probe.location.line,
+                &probe.expression,
+            )
+        })
+    } else {
+        None
+    };
+    // The construction spans lines (`Err(\n    E::V(8),\n)`); a test spells
+    // it on one line (`Err(E::V(8))`), so reveal reads the one-line form.
+    let enclosing_err = enclosing_err.map(|text| super::classify::one_line_call_text(&text));
+    let reveal_expression = enclosing_err.as_deref().unwrap_or(reveal_expression);
     let mut evidence =
         ClassifiedProbeEvidence::gather(&context, reveal_expression, transitive_reach);
     #[cfg(feature = "lang-rust")]

@@ -2544,7 +2544,8 @@ fn scan_signature_open_line(
 /// another added body line carries the behavior. A signature has no runtime
 /// behavior of its own (Rust has no default arguments), so probing it, once
 /// per physical line for a wrapped one, only repeats the body findings. One-line
-/// bodies keep their probes.
+/// bodies keep their probes. Type-bound lines keep theirs (#8999) unless base
+/// source holds no function of that name at all (#17431).
 fn opens_new_function_with_added_body(
     index: &RustIndex,
     changed: &ChangedFile,
@@ -2566,7 +2567,10 @@ fn opens_new_function_with_added_body(
     };
     line <= open_line
         && function.end_line > open_line
-        && !is_signature_type_bound(index, changed, added_index, cx)
+        // #17431: a bound keeps its probe so a changed bound is disclosed
+        // (#8999). A function base source does not hold has no bound to
+        // change; its behavior is carried by its body probes.
+        && (absent_at_base || !is_signature_type_bound(index, changed, added_index, cx))
         && changed
             .added_lines
             .iter()
@@ -3041,13 +3045,20 @@ fn build_probe(
     // #9080: no value or effect assertion observes a memory-ordering swap, so
     // a call whose only edit is an atomic `Ordering` variant has no honest
     // value/effect family; it stays an explicit unknown.
-    let family = if matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
-        && before
+    // A value family (a returned `x.compare_exchange(..).is_ok()`) is demoted
+    // only when each changed variant is an argument of an atomic operation:
+    // an `Ordering` that is itself the value can be asserted exactly.
+    let ordering_only = |rule: fn(&str, &str) -> bool| {
+        before
             .as_deref()
             .zip(after.as_deref())
-            .is_some_and(|(before, after)| {
-                super::path_only_argument::only_atomic_ordering_differs(before, after)
-            }) {
+            .is_some_and(|(before, after)| rule(before, after))
+    };
+    let family = if (matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
+        && ordering_only(super::path_only_argument::only_atomic_ordering_differs))
+        || (family != ProbeFamily::StaticUnknown
+            && ordering_only(super::path_only_argument::only_atomic_operation_ordering_differs))
+    {
         ProbeFamily::StaticUnknown
     } else {
         family
@@ -3139,19 +3150,41 @@ pub(crate) fn resolve_probe_source_currentness(
 /// location, and every line of one removed run shares that coordinate. The
 /// old line is read back from the diff: the removed line at the probe's
 /// coordinate whose trimmed text is the probe's `before`. Two removed lines
-/// with the same text in one run cannot be told apart from the probe, so
-/// that case, a candidate-side probe and a probe with no match all return
-/// `None` instead of guessing.
-pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+/// with the same text in one run cannot be told apart from the probe alone,
+/// so a probe with no twins, a candidate-side probe and a probe with no match
+/// return `None` instead of guessing.
+///
+/// #18014: a probe that has `twins` removed-only probes of the same file,
+/// family, coordinate and text, `rank` of them (zero-based) before it in
+/// production order, names its identical removed line by position.
+///
+/// Probes are produced in removed-line order, so the `rank`th twin belongs to
+/// the `rank`th identical removed line, but only when the count of identical
+/// removed lines equals the count of twins. A family that skipped one of the
+/// identical lines leaves the pairing undetermined and the answer `None`.
+pub(crate) fn resolve_probe_base_line(
+    changed: &ChangedFile,
+    probe: &Probe,
+    rank: usize,
+    twins: usize,
+) -> Option<usize> {
     if probe.after.is_some() {
         return None;
     }
     let before = probe.before.as_deref()?.trim();
-    let mut matches = changed.removed_lines.iter().filter(|removed| {
-        removed.new_side_line == probe.location.line && removed.text.trim() == before
-    });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first.line)
+    let matches: Vec<usize> = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            removed.new_side_line == probe.location.line && removed.text.trim() == before
+        })
+        .map(|removed| removed.line)
+        .collect();
+    match matches.as_slice() {
+        [only] => Some(*only),
+        many if many.len() == twins => many.get(rank).copied(),
+        _ => None,
+    }
 }
 
 // A removed line and an added line are considered a plausible pairing only
