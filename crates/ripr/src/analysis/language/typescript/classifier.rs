@@ -6777,33 +6777,13 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
     (const_value, false)
 }
 
-/// #4104-E1: the argument lists of the owner call that a bare-local observed
-/// expression aliases through its single initializer — `const result =
-/// applyDiscount(100); expect(result).toBe(90)`. One hop only, and the
-/// initializer must BE the owner call: `await` is stripped, a receiver-
-/// qualified call must resolve through `owner_receivers`, the call must start
-/// at the initializer and span it whole (a wrapper around the owner call, or
-/// a derivation like `applyDiscount(50) * 2`, fails closed), and exactly one
-/// declaration of the local may exist — a `let` that is later reassigned also
-/// fails closed. All owner-identity rules (shadow guard, receiver resolution)
-/// run inside the reused [`owner_call_arguments`].
-///
-/// Lexical visibility (#4213 review thread PRRT_kwDOSiSx0c6mUkkO): the sole
-/// declaration binds the assertion's read only when the read sits inside the
-/// declaration's own scope, with the SAME scope semantics as the landed
-/// #4117 shadow walk — a top-level declaration binds the whole body, a
-/// declaration inside a nested block binds only that block's interval. An
-/// outer assertion on an imported `result` is therefore never attributed to
-/// a nested helper's same-named `const result = applyDiscount(100)`.
-///
-/// #7497: a local the test rewrites or escapes ([`ts_test_local_is_mutated`])
-/// observes the test's own write, so the one-hop credit stays unavailable.
-fn ts_observed_local_owner_call_arguments(
+/// The initializer of the one visible, unchanged local read by the assertion.
+/// The generic call relation and the boundary witness must follow the same
+/// binding, including the reassignment and escape checks (#19354).
+pub(super) fn observed_local_initializer(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
-    owner_name: &str,
-    owner_receivers: &[String],
-) -> Option<Vec<String>> {
+) -> Option<String> {
     let observed = assertion.observed_expression.as_deref()?;
     let ident = observed.trim();
     let ident_bytes = ident.as_bytes();
@@ -6835,7 +6815,38 @@ fn ts_observed_local_owner_call_arguments(
     {
         return None;
     }
-    let initializer = observed_without_comments(&init.initializer);
+    Some(init.initializer)
+}
+
+/// #4104-E1: the argument lists of the owner call that a bare-local observed
+/// expression aliases through its single initializer — `const result =
+/// applyDiscount(100); expect(result).toBe(90)`. One hop only, and the
+/// initializer must BE the owner call: `await` is stripped, a receiver-
+/// qualified call must resolve through `owner_receivers`, the call must start
+/// at the initializer and span it whole (a wrapper around the owner call, or
+/// a derivation like `applyDiscount(50) * 2`, fails closed), and exactly one
+/// declaration of the local may exist — a `let` that is later reassigned also
+/// fails closed. All owner-identity rules (shadow guard, receiver resolution)
+/// run inside the reused [`owner_call_arguments`].
+///
+/// Lexical visibility (#4213 review thread PRRT_kwDOSiSx0c6mUkkO): the sole
+/// declaration binds the assertion's read only when the read sits inside the
+/// declaration's own scope, with the SAME scope semantics as the landed
+/// #4117 shadow walk — a top-level declaration binds the whole body, a
+/// declaration inside a nested block binds only that block's interval. An
+/// outer assertion on an imported `result` is therefore never attributed to
+/// a nested helper's same-named `const result = applyDiscount(100)`.
+///
+/// #7497: a local the test rewrites or escapes ([`ts_test_local_is_mutated`])
+/// observes the test's own write, so the one-hop credit stays unavailable.
+fn ts_observed_local_owner_call_arguments(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+    owner_name: &str,
+    owner_receivers: &[String],
+) -> Option<Vec<String>> {
+    let value = observed_local_initializer(test, assertion)?;
+    let initializer = observed_without_comments(&value);
     let stripped = initializer
         .trim()
         .strip_prefix("await ")
