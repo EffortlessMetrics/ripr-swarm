@@ -571,10 +571,7 @@ impl ReExportIndex {
                 closure: entry.closure,
             });
         }
-        let mut best: std::collections::BTreeMap<
-            (String, String, Option<String>, bool),
-            TypeScriptModuleEntry,
-        > = std::collections::BTreeMap::new();
+        let mut best = std::collections::BTreeMap::<_, TypeScriptModuleEntry>::new();
         while let Some(frame) = frontier.pop_front() {
             let target_module = normalized_module_path(&frame.stand_in.file);
             let mut imported_names: BTreeSet<&str> = BTreeSet::from([frame.stand_in.name.as_str()]);

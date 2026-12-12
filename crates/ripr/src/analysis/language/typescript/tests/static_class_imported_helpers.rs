@@ -211,3 +211,21 @@ fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Resu
         ),
     )
 }
+
+#[test]
+fn a_plain_export_does_not_continue_a_same_named_static_method_path() -> Result<(), String> {
+    let module = format!("{CLASS}export function normalize(s: string) {{ return s; }}");
+    assert_related("class-with-plain-namesake", &cases(&module, TEST))?;
+    let test = TEST
+        .replace(
+            "{ Codec as C } from '../src/b'",
+            "{ wrapped } from '../src/wrapper'",
+        )
+        .replace("C.normalize", "wrapped");
+    let files = with(
+        cases(&module, &test),
+        "src/wrapper.ts",
+        "import { normalize } from './b';\nexport function wrapped(s: string) { return normalize(s); }".to_owned(),
+    );
+    assert_no_static_path("plain-namesake-wrapper", &files)
+}
