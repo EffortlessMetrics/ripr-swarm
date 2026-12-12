@@ -31,11 +31,13 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::{RustIndex, TestSummary};
+use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::{AstNode, ast, ast::HasArgList, ast::HasGenericArgs, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasName,
+};
 use std::{
     cell::OnceCell,
     collections::{BTreeMap, BTreeSet},
@@ -152,6 +154,167 @@ enum Sink {
     Payload,
 }
 
+/// The column of a proven read when an overwrite follows on the same line.
+/// Boundary pairing already accepts a byte-column cutoff for helper calls.
+/// Reuse the owner-value proof before narrowing its ordinary assertion scan.
+pub(super) fn initial_boolean_read_column(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &str,
+) -> Option<usize> {
+    let line = test
+        .body
+        .lines()
+        .nth(assertion.line.checked_sub(test.start_line)?)?;
+    let (_, tail) = line.split_once(';')?;
+    if tail.trim().is_empty() || !line.contains("assert_eq") {
+        return None;
+    }
+    // Byte columns are meaningful only in the original, unwrapped source.
+    let tree = parse_clean_source_file_memoized(&test.body)?.tree();
+    let call =
+        super::builder_override::assertion_macro_at_line(&tree, &test.body, test, assertion)?;
+    let end = usize::from(call.syntax().text_range().end());
+    let start = usize::from(call.path()?.syntax().text_range().start());
+    if test.body.get(start..end)?.contains('\n') {
+        return None;
+    }
+    let column = test.body.get(..end)?.rsplit('\n').next()?.len();
+    // A later statement is separated from this macro by its semicolon.
+    if line
+        .get(column..)?
+        .trim_start()
+        .strip_prefix(';')?
+        .trim()
+        .is_empty()
+    {
+        return None;
+    }
+    let args = macro_arguments(&call)?;
+    let [left, right] = args.as_slice() else {
+        return None;
+    };
+    let name = if matches!(right.as_str(), "true" | "false") {
+        left
+    } else {
+        right
+    };
+    let mut bindings = tree.syntax().descendants().filter_map(ast::LetStmt::cast).filter(|binding| {
+        matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_some() && p.ref_token().is_none() && p.pat().is_none() && p.name().is_some_and(|n| n.text() == name.as_str()))
+    });
+    let (Some(binding), None) = (bindings.next(), bindings.next()) else {
+        return None;
+    };
+    initial_boolean_at_call(test, owner, &call, &binding, name)?.then_some(column)
+}
+
+/// Decide whether the compared mutable local still holds this owner's direct result.
+fn initial_boolean_at_call(
+    test: &TestSummary,
+    owner: &str,
+    call: &ast::MacroCall,
+    binding: &ast::LetStmt,
+    name: &str,
+) -> Option<bool> {
+    let ast::Expr::CallExpr(initializer) = binding.initializer()? else {
+        return None;
+    };
+    if initializer.expr()?.syntax().text().to_string() != owner
+        || !initializer
+            .arg_list()?
+            .args()
+            .all(|arg| matches!(arg, ast::Expr::Literal(_)))
+        || binding.attrs().next().is_some()
+        || test.generated.is_some()
+        || super::reveal::test_is_should_panic(test)
+    {
+        return None;
+    }
+    let spelling = call.path()?.syntax().text().to_string();
+    if !matches!(
+        spelling.as_str(),
+        "assert_eq"
+            | "std::assert_eq"
+            | "core::assert_eq"
+            | "::std::assert_eq"
+            | "::core::assert_eq"
+    ) {
+        return None;
+    }
+    let args = macro_arguments(call)?;
+    let [left, right] = args.as_slice() else {
+        return None;
+    };
+    if !((left == name && matches!(right.as_str(), "true" | "false"))
+        || (right == name && matches!(left.as_str(), "true" | "false")))
+    {
+        return None;
+    }
+
+    let function = binding.syntax().ancestors().find_map(ast::Fn::cast)?;
+    let block = function.body()?.stmt_list()?;
+    if binding.syntax().parent().as_ref() != Some(block.syntax())
+        || call.syntax().text_range().start() < binding.syntax().text_range().end()
+    {
+        return None;
+    }
+    // A block item, including a use after the assertion, can shadow
+    // the apparent callee throughout the block. Macro item expansions
+    // may introduce such a binding as well.
+    if block
+        .syntax()
+        .children()
+        .filter_map(ast::Item::cast)
+        .any(|item| item.syntax() != call.syntax())
+    {
+        return Some(false);
+    }
+    // A nested expression, loop or closure can execute its read later.
+    // Require a statement directly in this test function.
+    let mut node = call.syntax().clone();
+    loop {
+        // Attributes can remove an entire assertion. The parser attaches
+        // them to the invocation or to the surrounding expression.
+        if node
+            .children()
+            .any(|child| ast::Attr::can_cast(child.kind()))
+        {
+            return Some(false);
+        }
+        if node.parent().as_ref() == Some(block.syntax()) {
+            break;
+        }
+        node = node.parent()?;
+        if !ast::MacroExpr::can_cast(node.kind()) && !ast::ExprStmt::can_cast(node.kind()) {
+            return None;
+        }
+    }
+    for statement in block.statements() {
+        if statement.syntax().text_range().start() >= node.text_range().start() {
+            break;
+        }
+        if statement.syntax() == binding.syntax() {
+            continue;
+        }
+        // A call or macro, even before the binding, can leave the test.
+        // Only other literal locals can precede this read in our proof.
+        let ast::Stmt::LetStmt(other) = statement else {
+            return Some(false);
+        };
+        let Some(ast::Pat::IdentPat(pattern)) = other.pat() else {
+            return Some(false);
+        };
+        if other.attrs().next().is_some()
+            || other.let_else().is_some()
+            || pattern.name()?.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+            || !matches!(other.initializer(), Some(ast::Expr::Literal(_)))
+        {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
 fn boolean_literal(mut expr: ast::Expr) -> Option<bool> {
     while let ast::Expr::ParenExpr(paren) = &expr {
         expr = paren.expr()?;
@@ -171,7 +334,7 @@ impl Sink {
     }
 }
 
-/// The owner-value reading of `assertion_text` in `test`, for a call of the
+/// The owner-value reading of `assertion` in `test`, for a call of the
 /// function named `owner`.
 ///
 /// #14562: `kept_field` names the one field of the record the owner returns
@@ -184,7 +347,7 @@ impl Sink {
 /// the rest of the operand is read as with no kept field.
 pub(in crate::analysis) fn owner_field_value_flow(
     test: &TestSummary,
-    assertion_text: &str,
+    assertion: &OracleFact,
     owner: &str,
     kept_field: Option<&str>,
     test_index: Option<&RustIndex>,
@@ -193,7 +356,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
-    let Some(operands) = assertion_oracle_text(assertion_text) else {
+    let Some(operands) = assertion_oracle_text(&assertion.text) else {
         return OwnerValueFlow::Absent;
     };
     // The operand text is the assertion macro with its message arguments
@@ -214,6 +377,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         credit: false,
         strict: false,
         test_index,
+        assertion: Some(assertion),
         helper_ignores_argument,
         owner_aliases: OnceCell::new(),
     };
@@ -265,6 +429,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         credit: false,
         strict: true,
         test_index: None,
+        assertion: None,
         helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
     };
@@ -359,6 +524,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         credit: true,
         strict: false,
         test_index: None,
+        assertion: None,
         helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
     };
@@ -760,6 +926,7 @@ struct Reader<'a> {
     /// cannot follow to one `let` is not read as unrelated.
     strict: bool,
     test_index: Option<&'a RustIndex>,
+    assertion: Option<&'a OracleFact>,
     /// #17066: whether a bare one-argument call of this name runs a helper
     /// that never reads its argument ([`helper_ignores_its_argument`]).
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -1560,9 +1727,23 @@ impl Reader<'_> {
         // Repo grading already relates this test to the owner. Losing the
         // initial value must therefore withhold credit, rather than return
         // Absent and leave the original oracle grade in place.
-        // A mutable local can also be written by an implicit mutable
-        // receiver (e.g. clone_from), with no assignment or borrow node.
-        // Without receiver resolution, only follow immutable locals here.
+        if initial.reaches()
+            && mutable_binding
+            && depth == 0
+            && let Some(assertion) = self.assertion
+            && let Some(call) = super::builder_override::assertion_macro_at_line(
+                &parse.tree(),
+                &self.test.body,
+                self.test,
+                assertion,
+            )
+            && let Some(stable) =
+                initial_boolean_at_call(self.test, self.owner, &call, &statement, &name)
+        {
+            return if stable { initial } else { Sink::Masked };
+        }
+        // Other mutable locals may be changed by a receiver method such as
+        // clone_from without an assignment or an explicit borrow node.
         if self.test_index.is_some() {
             if initial.reaches() && (mutable_binding || write_possible()) {
                 return Sink::Masked;
