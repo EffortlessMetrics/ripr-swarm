@@ -356,8 +356,12 @@ pub(super) fn oracle_observes_changed_dict_element(
     changed_keys: &[String],
     changed_values: &[String],
 ) -> bool {
-    // A whole-collection comparison (`== {...}` / `== [...]`) observes every element.
-    if oracle_compares_whole_collection(oracle) {
+    // A whole-collection comparison (`== {...}` / `== [...]`) observes every
+    // element, unless what it compares is one unchanged sibling key's value
+    // (`build()["errors"] == []` after only `"items"` changed, #18851).
+    if oracle_compares_whole_collection(oracle)
+        && !compared_operand_solely_subscripts_unchanged_dict_key(oracle, changed_keys)
+    {
         return true;
     }
     // Observes a changed value literal (e.g. the new `9090` / `"failure"`), but
@@ -395,6 +399,20 @@ fn oracle_solely_subscripts_unchanged_dict_key(oracle: &str, changed_keys: &[Str
         && !changed_keys
             .iter()
             .any(|key| oracle_subscripts_dict_key(oracle, key))
+}
+
+/// [`oracle_solely_subscripts_unchanged_dict_key`] for the operand left of the
+/// first `==` only, so string elements of the compared display (`== ["a"]`)
+/// are not read as subscripts.
+fn compared_operand_solely_subscripts_unchanged_dict_key(
+    oracle: &str,
+    changed_keys: &[String],
+) -> bool {
+    let blanked = blank_quoted_strings(oracle);
+    blanked
+        .find("==")
+        .and_then(|at| oracle.get(..at))
+        .is_some_and(|left| oracle_solely_subscripts_unchanged_dict_key(left, changed_keys))
 }
 
 /// `text` with the contents of its quoted strings blanked out; keeps byte offsets so the

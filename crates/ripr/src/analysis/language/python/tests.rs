@@ -12223,6 +12223,36 @@ fn changed_value_is_observed_only_as_a_whole_literal_token() {
 }
 
 #[test]
+fn a_collection_compare_of_an_unchanged_sibling_key_is_not_whole_output_evidence() {
+    // #18851: `["errors"] == []` compares one key's value, not the dict.
+    let changed = vec!["items".to_string()];
+    let values = vec!["[value * 3 for value in values]".to_string()];
+    for oracle in [
+        "assert build([1, 2])[\"errors\"] == []",
+        "assert build([1, 2])['errors'] == ['a']",
+        "assert build([1, 2]).get(\"errors\") == []",
+        "assert build([1, 2])[\"errors\"] == {}",
+    ] {
+        assert!(
+            !oracle_observes_changed_dict_element(oracle, &changed, &values),
+            "{oracle}"
+        );
+    }
+    for oracle in [
+        "assert build([1, 2])[\"items\"] == [2, 4]",
+        "assert build([1, 2]).get('items') == [2, 4]",
+        "assert build([1, 2]) == {\"items\": [2, 4], \"errors\": []}",
+        "assert build([1, 2]) == {\"items\": [2, 4], \"errors\": [\"a\"]}",
+        "assert build([1, 2])[\"errors\"] == [] and build([3])[\"items\"] == [6]",
+    ] {
+        assert!(
+            oracle_observes_changed_dict_element(oracle, &changed, &values),
+            "{oracle}"
+        );
+    }
+}
+
+#[test]
 fn whole_collection_credit_needs_a_literal_display_compared_to_a_result() {
     let dict_keys = vec!["high".to_string()];
     let dict_values = vec!["80".to_string()];
