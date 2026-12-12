@@ -2546,7 +2546,8 @@ number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
 and it is the only `return` of a function or arrow owner, written directly
 in the owner's body, a strong assertion whose subject is exactly one owner
 call under `.length`, `[n]`, `.at(n)`, `.includes(<literal>)` or a `<`, `<=`,
-`>`, `>=` comparison with a number literal is computed for both literals.
+`>`, `>=` comparison with a number literal is computed for both literals. Whitespace
+around the comparison operator is optional (#18256).
 Equal results (`role("bo").length` for `"user"` and `"mate"`,
 `tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
 value the change does not move, so it does not confirm the observation and

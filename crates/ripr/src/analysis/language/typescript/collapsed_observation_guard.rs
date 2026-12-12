@@ -243,10 +243,10 @@ fn split_projection(observed: &str) -> Option<(&str, Projection)> {
         return scalar(needle).map(|needle| (base, Projection::Includes(needle)));
     }
     [
-        (" >= ", Comparison::GreaterOrEqual),
-        (" <= ", Comparison::LessOrEqual),
-        (" > ", Comparison::Greater),
-        (" < ", Comparison::Less),
+        (">=", Comparison::GreaterOrEqual),
+        ("<=", Comparison::LessOrEqual),
+        (">", Comparison::Greater),
+        ("<", Comparison::Less),
     ]
     .into_iter()
     .find_map(|(operator, comparison)| {

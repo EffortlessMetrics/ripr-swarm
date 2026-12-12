@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = ["crates/ripr/src/analysis/language/typescript/collapsed_observation_guard.rs::split_projection"]
+tests = ["crates/ripr/tests/typescript_collapsed_observation.rs::comparison_spacing_preserves_the_observed_boolean"]
