@@ -1705,6 +1705,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     (`def skip(...)`, `skip = ...`, at any block depth) is not counted, nor
     is a module-level `pytest.skip` called through a root the file rebinds
     or patches through an attribute (`pytest.skip = ...`).
+    The following limits apply to local mark aliases. The separate
+    optional-import rule above checks the handler statement itself.
     A skip, skipif or xfail mark reached through a name controls the same
     tests as its inline spelling (#17963): a module-level name bound exactly
     once, by a plain single-target assignment, to a recognized mark
