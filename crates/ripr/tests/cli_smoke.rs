@@ -18944,6 +18944,9 @@ fn init_agents_without_mcp_offers_copyable_client_setup() -> Result<(), String> 
     assert!(!workspace.join(".mcp.json").exists());
     assert!(!workspace.join(".cursor/mcp.json").exists());
     assert!(!workspace.join("docs/AGENT_QUICKSTART.md").exists());
+    // #17342: agent wiring alone does not create repo policy that would pin
+    // every built-in default.
+    assert!(!workspace.join("ripr.toml").exists());
     for file in ["CLAUDE.md", "AGENTS.md", ".cursor/rules/ripr.mdc"] {
         let instructions =
             std::fs::read_to_string(workspace.join(file)).map_err(|e| e.to_string())?;

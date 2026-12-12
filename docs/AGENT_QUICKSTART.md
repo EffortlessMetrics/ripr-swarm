@@ -37,7 +37,8 @@ The seam-based `ripr repair` and `--seam-id` routes are Rust only.
 A repo with Rust plus another language keeps the Rust block and adds a short
 note. The Cursor rule's `globs` and description follow the detected languages.
 Detection looks at the root and its immediate children only. A detected language
-counts only when `[languages].enabled` in `ripr.toml` turns it on; otherwise the block
+counts only when `ripr check` enables it (`[languages].enabled` in `ripr.toml`,
+or project-marker detection when there is no `ripr.toml`); otherwise the block
 says those files are not analyzed and points at `ripr doctor` instead of
 promising a loop. `--force` also refreshes the Cursor front matter, but only
 when it is exactly the one ripr wrote; your own front matter is kept.
@@ -58,8 +59,10 @@ variant requires a full JSON report for ordinary completion.
   text.
 - A symlinked file, a file that is not valid UTF-8 text, or a start marker with
   no end marker is refused and nothing is written.
-- `ripr.toml` is created only if it is missing, as with `--mcp`; an existing one
-  is kept.
+- `--agents` on its own does not create `ripr.toml`, so `ripr check` keeps its
+  built-in defaults; run plain `ripr init` when you want a policy file. With
+  `--ci` or `--mcp`, a missing `ripr.toml` is created. An existing one is
+  always kept.
 
 ## The block
 
