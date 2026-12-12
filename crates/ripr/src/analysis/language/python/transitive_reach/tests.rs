@@ -552,3 +552,78 @@ class Table:
         Some(true)
     );
 }
+
+const SETUP_TABLE_TESTS: &str = "import unittest\nfrom src.table import Table\n\n\nclass TestTable(unittest.TestCase):\n    def setUp(self):\n        self.table = Table()\n\n    def test_render(self):\n        self.assertEqual(self.table.__rich_console__(None, None), 1)\n";
+
+/// #18160: a unittest `setUp` that builds the owner's class constructs it for
+/// the test, as `table = Table()` in the body does (jmespath's
+/// `self.parser = parser.Parser()`). The witness keeps the smallest entry
+/// name, so the class (`Table` sorts before `__rich_console__`) is named.
+#[test]
+fn setup_hook_construction_and_attribute_call_names_limitation() -> Result<(), String> {
+    let finding = padding_finding(SETUP_TABLE_TESTS)?;
+    assert_named_limitation(&finding);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("entry `Table`")),
+        "the setUp construction should be the entry: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn setup_hook_module_qualified_construction_names_limitation() -> Result<(), String> {
+    let finding = padding_finding(
+        "import unittest\nimport src.table as table\n\n\nclass TestTable(unittest.TestCase):\n    def setUp(self):\n        self.subject = table.Table()\n\n    def test_render(self):\n        self.assertEqual(self.subject.__rich_console__(None, None), 1)\n",
+    )?;
+    assert_named_limitation(&finding);
+    Ok(())
+}
+
+#[test]
+fn setup_hook_same_named_other_module_class_stays_silent() -> Result<(), String> {
+    let finding = padding_finding(&SETUP_TABLE_TESTS.replace(
+        "from src.table import Table",
+        "from other.models import Table",
+    ))?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+/// pytest never runs `setUp` on a plain class, so it constructs nothing there.
+#[test]
+fn setup_hook_pytest_does_not_run_stays_silent() -> Result<(), String> {
+    let finding = padding_finding(
+        &SETUP_TABLE_TESTS.replace("class TestTable(unittest.TestCase):", "class TestTable:"),
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn setup_hook_attribute_rebound_in_body_stays_silent() -> Result<(), String> {
+    let finding = padding_finding(&SETUP_TABLE_TESTS.replace(
+        "    def test_render(self):\n",
+        "    def test_render(self):\n        self.table = object()\n",
+    ))?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+/// #18160: `from src import table`, then `table.Table()`, names the owner's
+/// class through a submodule receiver, as the direct-reach rule reads it.
+#[test]
+fn submodule_receiver_construction_names_limitation() -> Result<(), String> {
+    let finding = padding_finding(
+        "from src import table\n\ndef test_print_table():\n    value = table.Table()\n    assert value is not None\n",
+    )?;
+    assert_named_limitation(&finding);
+    let in_setup = padding_finding(
+        "import unittest\nfrom src import table\n\n\nclass TestTable(unittest.TestCase):\n    def setUp(self):\n        self.subject = table.Table()\n\n    def test_render(self):\n        self.assertEqual(self.subject.__rich_console__(None, None), 1)\n",
+    )?;
+    assert_named_limitation(&in_setup);
+    Ok(())
+}

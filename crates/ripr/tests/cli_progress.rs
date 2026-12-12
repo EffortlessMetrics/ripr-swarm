@@ -1302,6 +1302,88 @@ fn pilot_projects_repo_stages_on_stderr_and_keeps_packet_bytes_unchanged() -> Re
     Ok(())
 }
 
+// --- #15616: a whole-repository repair start shows it is working ---
+
+/// A committed fixture repository, so `ripr repair --base HEAD` reads no
+/// change and selects from the whole-repository inventory.
+fn repair_progress_root(tag: &str) -> Result<PathBuf, String> {
+    let root = repo_fixture_root(tag)?;
+    std::fs::write(root.join(".gitignore"), "/target/\n")
+        .map_err(|error| format!("write .gitignore: {error}"))?;
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "user.name", "Repair Progress"])?;
+    fixture_git_ok(
+        &root,
+        &["config", "user.email", "repair-progress@example.invalid"],
+    )?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["add", "Cargo.toml", "src/lib.rs", ".gitignore"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "fixture"])?;
+    Ok(root)
+}
+
+fn run_repair(command: &mut Command, root: &Path, extra: &[&str]) -> Result<Output, String> {
+    let root_arg = root.display().to_string();
+    let mut args = vec!["repair", "--root", root_arg.as_str(), "--base", "HEAD"];
+    args.extend_from_slice(extra);
+    command
+        .args(&args)
+        .output()
+        .map_err(|error| format!("run ripr repair: {error}"))
+}
+
+#[test]
+fn repair_start_projects_repo_inventory_stages_before_its_decision() -> Result<(), String> {
+    let root = repair_progress_root("repair-progress")?;
+    let output = run_repair(&mut ripr(), &root, &[])?;
+    let stderr = stderr_text(&output);
+    let analyzing = stderr
+        .find("ripr progress: analyzing [repo]")
+        .ok_or_else(|| format!("missing repo-scope analyzing stage: {stderr}"))?;
+    let completed = stderr
+        .find("ripr progress: completed [repo]")
+        .ok_or_else(|| format!("missing repo-scope completed stage: {stderr}"))?;
+    assert!(analyzing < completed, "stages out of order: {stderr}");
+    // The start decision (a start, a menu or a refusal) is a result of a
+    // finished analysis: it follows `completed` and never reads as `failed`.
+    let first_other = stderr
+        .lines()
+        .position(|line| !line.starts_with("ripr progress:"))
+        .unwrap_or(usize::MAX);
+    let completed_line = stderr
+        .lines()
+        .position(|line| line.starts_with("ripr progress: completed [repo]"))
+        .unwrap_or(usize::MAX);
+    assert!(
+        completed_line < first_other,
+        "the decision must follow the completed stage: {stderr}"
+    );
+    assert!(
+        !stderr.contains("ripr progress: failed") && !stderr.contains("ripr progress: cancelled"),
+        "a repair decision is not a failed analysis: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("ripr progress:"),
+        "progress leaked onto stdout"
+    );
+
+    // `--quiet`, and `--json` on a pipe by default, keep the stream off.
+    let quiet = run_repair(&mut ripr(), &root, &["--quiet"])?;
+    assert!(
+        !stderr_text(&quiet).contains("ripr progress:"),
+        "--quiet must drop repair progress: {}",
+        stderr_text(&quiet)
+    );
+    let json = run_repair(&mut ripr_default(), &root, &["--json"])?;
+    assert!(
+        !stderr_text(&json).contains("ripr progress:"),
+        "--json on a pipe must stay silent by default: {}",
+        stderr_text(&json)
+    );
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
 // --- #10727: verbose pilot prints a per-stage timing table on stderr only ---
 
 #[test]
