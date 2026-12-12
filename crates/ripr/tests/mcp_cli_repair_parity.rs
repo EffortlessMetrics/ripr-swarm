@@ -1987,6 +1987,103 @@ fn called_unreached_proposal_cannot_prepare_a_repair_over_stdio() -> Result<(), 
     Ok(())
 }
 
+/// #18063: a re-check after a test edit says what changed. The first refresh
+/// carries no `since_previous`; a worktree refresh after adding a direct test
+/// of the changed owner reports the item's class or related-test change
+/// against the previous snapshot, and an unchanged re-check says the snapshot
+/// is identical instead of leaving only a new snapshot id to compare.
+#[test]
+fn recheck_refresh_reports_what_changed_since_the_previous_snapshot() -> Result<(), String> {
+    let lib = |op: &str| {
+        format!(
+            "pub fn discount(qty: u32) -> u32 {{\n    if qty {op} 10 {{ 5 }} else {{ 0 }}\n}}\n"
+        )
+    };
+    let fixture = Fixture::create(
+        "recheck-delta",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib(">=")),
+            (
+                "tests/discount.rs",
+                "use fx::discount;\n#[test]\nfn total_positive() {\n    assert!(discount(12) > 0);\n}\n".to_string(),
+            ),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib(">"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let first = mcp.tool("ripr_refresh", json!({}))?;
+    assert_eq!(first["attempt"]["state"], "completed", "{first}");
+    assert!(
+        first.get("since_previous").is_none(),
+        "a first refresh has nothing to compare: {first}"
+    );
+    let before = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = before["items"].as_array().ok_or("list omitted items")?;
+    assert!(
+        !items.is_empty(),
+        "precondition: the weak test leaves a gap: {before}"
+    );
+
+    // Unchanged re-check: identical snapshot, said so.
+    let same = mcp.tool("ripr_refresh", json!({}))?;
+    let delta = &same["since_previous"];
+    assert_eq!(delta["identical"], true, "{same}");
+    assert_eq!(delta["class_changed_total"], 0, "{same}");
+    assert_eq!(delta["unchanged"], json!(items.len()), "{same}");
+    assert!(
+        delta["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("identical"),
+        "{same}"
+    );
+
+    // Saved test edit: pin the boundary exactly.
+    std::fs::write(
+        fixture.0.join("tests/discount.rs"),
+        "use fx::discount;\n#[test]\nfn total_positive() {\n    assert!(discount(12) > 0);\n}\n#[test]\nfn boundary() {\n    assert_eq!(discount(10), 0);\n    assert_eq!(discount(11), 5);\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let after = mcp.tool("ripr_refresh", json!({ "source": "worktree" }))?;
+    assert_eq!(after["attempt"]["state"], "completed", "{after}");
+    let delta = &after["since_previous"];
+    assert_eq!(delta["identical"], false, "{after}");
+    assert_eq!(
+        delta["previous_snapshot_id"], same["snapshot"]["snapshot_id"],
+        "{after}"
+    );
+    assert_eq!(
+        delta["comparable"], true,
+        "committed then worktree is a re-check: {delta}"
+    );
+    assert_eq!(delta["previous_source"], "committed", "{delta}");
+    // The edited item must be the one that moved, as a class change, a
+    // related-test count change, or a removal (the gap closed).
+    let gap_id = items[0]["canonical_id"].clone();
+    let named = |list: &str, key: Option<&str>| {
+        delta[list].as_array().is_some_and(|entries| {
+            entries.iter().any(|entry| match key {
+                Some(key) => entry[key] == gap_id,
+                None => *entry == gap_id,
+            })
+        })
+    };
+    assert!(
+        named("class_changed", Some("canonical_id"))
+            || named("related_tests_changed", Some("canonical_id"))
+            || named("removed", None),
+        "the edited gap {gap_id} must show as moved: {delta}"
+    );
+
+    // Another base is a different subject, not a re-check.
+    let other = mcp.tool("ripr_refresh", json!({ "base": "HEAD" }))?;
+    assert_eq!(other["attempt"]["state"], "completed", "{other}");
+    assert_eq!(other["since_previous"]["comparable"], false, "{other}");
+    Ok(())
+}
+
 /// #18039: a changed arm whose only test reaches it through a helper the
 /// analysis does not trace resolves to a seam the shared repair gate refuses,
 /// and the card read binds no seam for it. The card refusal must say what

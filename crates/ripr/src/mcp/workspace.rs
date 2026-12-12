@@ -1048,6 +1048,162 @@ pub(crate) struct WorkspaceSession {
     /// tombstone is oldest; the queue makes cap eviction drop the oldest
     /// tombstone first and never a recent one (#6291).
     pub(crate) superseded_order: std::collections::VecDeque<String>,
+    /// Compact per-item facts of the snapshot the latest successful refresh
+    /// replaced (#18063), so the refresh document can say what a re-check
+    /// changed. `None` until a second refresh succeeds.
+    pub(crate) previous_good: Option<SnapshotDigest>,
+}
+
+/// The per-item facts a re-check compares (#18063): class, related-test count
+/// and the producer static limitation, keyed by canonical id. Kept instead of
+/// the whole previous snapshot so the session holds one snapshot's evidence.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SnapshotDigest {
+    pub(crate) snapshot_id: String,
+    /// The analyzed base (a later refresh over another base is a different
+    /// subject, not a re-check) and the capture source, reported beside it.
+    pub(crate) base: Option<String>,
+    pub(crate) source: RefreshSource,
+    pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ItemDigest {
+    pub(crate) class: String,
+    pub(crate) related_tests_total: Option<u64>,
+    pub(crate) static_limitation: Option<String>,
+}
+
+impl SnapshotDigest {
+    pub(crate) fn of(snapshot: &Snapshot) -> Self {
+        let items = snapshot
+            .items
+            .iter()
+            .map(|item| {
+                let core = &item.evidence_core;
+                (
+                    item.canonical_id.clone(),
+                    ItemDigest {
+                        class: item.class.clone(),
+                        related_tests_total: core["related_tests_total"].as_u64(),
+                        static_limitation: core["static_limitation"].as_str().map(str::to_string),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            snapshot_id: snapshot.snapshot_id.clone(),
+            base: snapshot.base.clone(),
+            source: snapshot.source,
+            items,
+        }
+    }
+}
+
+/// Most entries each `since_previous` list carries; the totals stay exact.
+const SINCE_PREVIOUS_LIST_LIMIT: usize = 20;
+
+/// What a successful refresh changed relative to the snapshot it replaced
+/// (#18063): items added or removed, class changes and related-test count
+/// changes, plus how many items kept their class. Agents re-check after a
+/// test edit; without this the only visible change was the snapshot id, so
+/// an unchanged verdict could not be told from an edit ripr never saw.
+/// Static facts only: it never says a test catches the change.
+fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
+    since_previous_digests(previous, &SnapshotDigest::of(current))
+}
+
+/// The comparison itself, over two digests, so it is testable without
+/// building whole snapshots.
+fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Value {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut class_changed = Vec::new();
+    let mut related_changed = Vec::new();
+    let mut unchanged = 0_usize;
+    let mut unchanged_limited = Vec::new();
+    for (id, item) in &now.items {
+        match previous.items.get(id) {
+            None => added.push(json!(id)),
+            Some(before) => {
+                if before.class != item.class {
+                    class_changed.push(json!({
+                        "canonical_id": id,
+                        "before": before.class,
+                        "after": item.class,
+                    }));
+                } else {
+                    unchanged += 1;
+                    if let Some(limit) = &item.static_limitation {
+                        unchanged_limited.push(json!({
+                            "canonical_id": id,
+                            "static_limitation": limit,
+                        }));
+                    }
+                }
+                if before.related_tests_total != item.related_tests_total {
+                    related_changed.push(json!({
+                        "canonical_id": id,
+                        "before": before.related_tests_total,
+                        "after": item.related_tests_total,
+                    }));
+                }
+            }
+        }
+    }
+    for id in previous.items.keys() {
+        if !now.items.contains_key(id) {
+            removed.push(json!(id));
+        }
+    }
+    let capped = |mut list: Vec<Value>| {
+        let total = list.len();
+        list.truncate(SINCE_PREVIOUS_LIST_LIMIT);
+        (list, total)
+    };
+    // A worktree capture analyzes the same base diff plus saved edits, so a
+    // committed-then-worktree pair is the ordinary re-check; only another base
+    // makes it a different subject.
+    let comparable = previous.base == now.base;
+    let moved = !(class_changed.is_empty()
+        && added.is_empty()
+        && removed.is_empty()
+        && related_changed.is_empty());
+    let note = if !comparable {
+        "the previous refresh analyzed a different base (see previous_base), so these differences compare two subjects, not a re-check of one"
+    } else if previous.snapshot_id == now.snapshot_id {
+        "the snapshot is identical to the previous refresh: no item's evidence changed. Either the edit was outside what this refresh read (an untracked or unsaved file, or a committed-source refresh over a worktree edit; check requested_source and captured_source), or ripr read it and related no new test to the changed code"
+    } else if !moved {
+        "no item changed class, appeared, disappeared or changed its related-test count; the snapshot differs only in facts this summary does not compare, such as other item evidence, the capture source or the analyzed scope (read an item with ripr_get_gap). An item with a static_limitation keeps its class while that limitation holds. ripr reads tests statically: this is not evidence that a test fails or passes"
+    } else if class_changed.is_empty() && added.is_empty() && removed.is_empty() {
+        "no item changed class since the previous refresh. An item with a static_limitation keeps its class while that limitation holds, whatever a test does. ripr reads tests statically: this is not evidence that a test fails or passes"
+    } else {
+        "class changes are static readings of the new snapshot, not test results; ripr reads tests statically and executes nothing"
+    };
+    let (added, added_total) = capped(added);
+    let (removed, removed_total) = capped(removed);
+    let (class_changed, class_changed_total) = capped(class_changed);
+    let (related_changed, related_changed_total) = capped(related_changed);
+    let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
+    json!({
+        "previous_snapshot_id": previous.snapshot_id,
+        "previous_base": previous.base,
+        "previous_source": previous.source.as_str(),
+        "comparable": comparable,
+        "identical": previous.snapshot_id == now.snapshot_id,
+        "added": added,
+        "added_total": added_total,
+        "removed": removed,
+        "removed_total": removed_total,
+        "class_changed": class_changed,
+        "class_changed_total": class_changed_total,
+        "related_tests_changed": related_changed,
+        "related_tests_changed_total": related_changed_total,
+        "unchanged": unchanged,
+        "unchanged_with_static_limitation": unchanged_limited,
+        "unchanged_with_static_limitation_total": unchanged_limited_total,
+        "note": note,
+    })
 }
 
 impl WorkspaceSession {
@@ -2346,6 +2502,13 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     }
     if let Some(hint) = worktree_base_hint(session) {
         document["worktree_base_hint"] = hint;
+    }
+    // #18063: only after a successful refresh that replaced a snapshot; a
+    // failed attempt leaves the earlier comparison out rather than restating it.
+    if session.last_failure.is_none()
+        && let (Some(previous), Some(current)) = (&session.previous_good, &session.last_good)
+    {
+        document["since_previous"] = since_previous(previous, current);
     }
     // #7357: requested and captured source are distinct facts. Both appear
     // only once a worktree source is involved, so source-less callers keep

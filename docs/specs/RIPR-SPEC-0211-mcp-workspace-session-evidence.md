@@ -274,6 +274,20 @@ official SDK transport:
     and a failed committed request never relabels a retained worktree one.
     Callers that pass no `source` on a clean tree see the unchanged v1
     shapes.
+  - `since_previous` (#18063) is added to a successful refresh result that
+    replaces an earlier snapshot in the same session; the first refresh and
+    a failed one omit it. The server keeps only a per-item digest of the
+    replaced snapshot (canonical id, class, related-test count, static
+    limitation), never its evidence. The block names the previous snapshot
+    id, base and source, `comparable` (false when the previous snapshot
+    analyzed another base; a committed-then-worktree pair over one base is
+    comparable, since the worktree capture adds saved edits to the same base
+    diff; the base is compared as requested, so an omitted base and the same
+    branch named explicitly read as not comparable), `identical`, the ids added and removed, each class change and
+    related-test count change, the count of items that kept their class
+    (`unchanged`) and those that still carry a static limitation, each list capped at 20 beside an
+    exact total, and a `note`. It compares static readings only and never
+    states that a test fails or kills the change.
   - A zero-item empty-scope snapshot (`no_scope`,
     `no_changed_lines`, `no_behavioral_candidates`) examined no behavior, so
     its `last_completed_snapshot` summary adds `analysis_status:

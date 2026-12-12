@@ -1906,6 +1906,30 @@ fn refresh_output_schema() -> Value {
                         "properties": { "owner_opt_outs": owner_opt_outs_schema() }
                     },
                     "last_known_good": { "type": ["object", "null"] },
+                    "since_previous": {
+                        "type": "object",
+                        "properties": {
+                            "previous_snapshot_id": { "type": "string" },
+                            "previous_base": { "type": ["string", "null"] },
+                            "previous_source": { "type": "string", "enum": ["committed", "worktree"] },
+                            "comparable": { "type": "boolean" },
+                            "identical": { "type": "boolean" },
+                            "added": { "type": "array", "items": { "type": "string" } },
+                            "added_total": { "type": "integer", "minimum": 0 },
+                            "removed": { "type": "array", "items": { "type": "string" } },
+                            "removed_total": { "type": "integer", "minimum": 0 },
+                            "class_changed": { "type": "array", "items": { "type": "object" } },
+                            "class_changed_total": { "type": "integer", "minimum": 0 },
+                            "related_tests_changed": { "type": "array", "items": { "type": "object" } },
+                            "related_tests_changed_total": { "type": "integer", "minimum": 0 },
+                            "unchanged": { "type": "integer", "minimum": 0 },
+                            "unchanged_with_static_limitation": { "type": "array", "items": { "type": "object" } },
+                            "unchanged_with_static_limitation_total": { "type": "integer", "minimum": 0 },
+                            "note": { "type": "string" }
+                        },
+                        "required": ["previous_snapshot_id", "previous_base", "previous_source", "comparable", "identical", "added", "added_total", "removed", "removed_total", "class_changed", "class_changed_total", "related_tests_changed", "related_tests_changed_total", "unchanged", "unchanged_with_static_limitation", "unchanged_with_static_limitation_total", "note"],
+                        "additionalProperties": false
+                    },
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",
