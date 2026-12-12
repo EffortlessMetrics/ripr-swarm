@@ -43,7 +43,11 @@
 //! often a call whose arguments the expectation observes (and a `Medium`
 //! mock never credits `exposed` alone). `Predicate` is also
 //! `classify_probe_shape`'s fallback for unrecognized lines, guards raises
-//! and calls as often as values, and so admits every observer.
+//! and calls as often as values, and so admits every observer. One reading
+//! narrows that: when the classifier has the owner source and nothing from
+//! the changed statement to the end of its function can raise
+//! (`later_raise.rs`, #17974), an exception observer pins a raise that ended
+//! the call earlier and is not applicable.
 //!
 //! An `UnknownCustomHelper` is applicable to every family but carries
 //! `Unknown` strength, so it is selected only when nothing graded applies; it
@@ -51,6 +55,7 @@
 //! the authority on whether the test asserts at all.
 
 use super::caplog_text::is_message_only_log_call_edit;
+use super::later_raise::no_raise_can_follow;
 use super::sink_alignment::{
     dict_changed_keys_and_values, oracle_is_pure_len_aggregate,
     oracle_observes_changed_dict_element, oracle_text_observes_token,
@@ -72,6 +77,10 @@ pub(super) struct PythonAssertionFocus {
     /// (`caplog_text::is_message_only_log_call_edit`, #15250). A value
     /// assertion on the owner's result cannot notice it, however exact.
     message_only_log_call: bool,
+    /// Nothing from the changed statement to the end of its function can
+    /// raise (`later_raise::no_raise_can_follow`, #17974), so an exception
+    /// observer pins a raise that ends the call before the changed line.
+    no_raise_follows: bool,
 }
 
 /// The field a `FieldConstruction` change writes, when the changed line names
@@ -108,7 +117,18 @@ impl PythonAssertionFocus {
             changed_field,
             error_handler_line,
             message_only_log_call,
+            no_raise_follows: false,
         }
+    }
+
+    /// Reads the owner source around the changed `line`: when no raise can
+    /// follow the changed statement inside its function, an exception
+    /// observer is not applicable to this change (#17974). Without a source
+    /// the focus is unchanged.
+    pub(super) fn with_owner_source(mut self, owner_source: Option<&str>, line: usize) -> Self {
+        self.no_raise_follows = !self.error_handler_line
+            && owner_source.is_some_and(|source| no_raise_can_follow(source, line));
+        self
     }
 
     #[cfg(test)]
@@ -118,6 +138,7 @@ impl PythonAssertionFocus {
             changed_field: None,
             error_handler_line: false,
             message_only_log_call: false,
+            no_raise_follows: false,
         }
     }
 
@@ -139,6 +160,12 @@ impl PythonAssertionFocus {
         if self.message_only_log_call
             && !assertion.text.contains("caplog")
             && is_result_pin_shape(assertion.oracle_shape)
+        {
+            return false;
+        }
+        // An exception pin on a raise that ends the call before the changed
+        // statement runs cannot observe it (#17974).
+        if self.no_raise_follows && assertion.oracle_shape == PythonOracleShape::ExceptionAssertion
         {
             return false;
         }

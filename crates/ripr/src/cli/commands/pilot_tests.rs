@@ -1063,6 +1063,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
             seam_limit: None,
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
+            requested_base: None,
         },
     )?;
 

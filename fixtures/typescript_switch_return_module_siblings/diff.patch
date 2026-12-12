@@ -1,0 +1,13 @@
+diff --git a/src/price.ts b/src/price.ts
+index 1f3eb83..58c7632 100644
+--- a/src/price.ts
++++ b/src/price.ts
+@@ -6,7 +6,7 @@ export function price(kind: string): number {
+     case 'gold':
+       return 10;
+     case 'silver':
+-      return 5;
++      return 7;
+     default:
+       return 0;
+   }

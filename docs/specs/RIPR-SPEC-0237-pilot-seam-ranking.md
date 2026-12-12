@@ -214,6 +214,12 @@ One seam per owner per round (cap 1).
    (`top_actionable_seams[]` order and `next.repair_command` change; the
    fields do not).
 
+6. When the Rust inventory skips an unreadable path, pilot withholds the
+   ranking. The terminal and Markdown identify each skipped path the portable
+   report can name and disclose when a name is unavailable. If no Rust file
+   was readable, the report still directs the user to restore access and rerun
+   pilot. An empty Rust inventory remains distinguishable from a skipped path.
+
 ### "Also in this function" line
 
 `pilot-summary.md` adds one line under a listed seam when both hold:
