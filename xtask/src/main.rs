@@ -14883,7 +14883,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
