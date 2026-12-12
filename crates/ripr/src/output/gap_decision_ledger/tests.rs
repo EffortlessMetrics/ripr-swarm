@@ -2165,7 +2165,10 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
     // `python_bool_owner_*` fixtures lose their no-strong-oracle cards; the
     // new `python_uncredited_bool_assert_off_boundary` control keeps one.
     // Nine fewer no-strong cards.
-    if (direct, no_strong, orthogonal, family_selection) != (45, 28, 49, 5) {
+    // #17435: the container-return control keeps one no-strong-oracle
+    // card. The membership-key test already checks the changed key and
+    // carries no card.
+    if (direct, no_strong, orthogonal, family_selection) != (45, 29, 49, 5) {
         return Err(format!(
             "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
         ));
