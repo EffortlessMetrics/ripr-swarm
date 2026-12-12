@@ -1342,6 +1342,11 @@ struct TopGapSelection {
     /// decision `ripr check` uses to print that start. `None` leaves the
     /// by-hand verify/receipt route as the only route (fail closed).
     recommended_repair_command: Option<String>,
+    /// Why the recommended start above was withheld (#15488): a repair
+    /// attempt starts only at the exact Git top-level, so under a `--root`
+    /// below it the start would refuse at its before phase. Uses the
+    /// `ripr check` wording for the same refusal.
+    repair_start_withheld: Option<String>,
 }
 
 impl TopGapSelection {
@@ -1392,6 +1397,9 @@ impl TopGapSelection {
         }
         if let Some(command) = &self.recommended_repair_command {
             value["recommended_repair_command"] = Value::String(command.clone());
+        }
+        if let Some(reason) = &self.repair_start_withheld {
+            value["repair_start_withheld"] = Value::String(reason.clone());
         }
         if let Some(command) = &self.analysis_outcome_command {
             value["analysis_outcome_command"] = Value::String(command.clone());
@@ -2329,6 +2337,7 @@ fn top_gap_from_review_card(card: &Value, options: &FirstPrOptions) -> Option<To
         repair_command: Some(repair_command),
         static_recheck_command: None,
         recommended_repair_command: None,
+        repair_start_withheld: None,
     })
 }
 
@@ -2770,7 +2779,14 @@ fn top_gap_from_record(
     } else {
         None
     };
-    let recommended_repair_command = recommended_gap_repair_command(record, gap_ledger, options);
+    let (recommended_repair_command, repair_start_withheld) =
+        match recommended_gap_repair_command(record, gap_ledger, options) {
+            Some(command) => match subdirectory_root_refusal(options) {
+                Some(reason) => (None, Some(reason)),
+                None => (Some(command), None),
+            },
+            None => (None, None),
+        };
     let repair_route_kind = string_from_sources(&[(repair_route, &["route_kind"])])
         .unwrap_or_else(|| "RepairRouteUnavailable".to_string());
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
@@ -2827,6 +2843,7 @@ fn top_gap_from_record(
         repair_command: None,
         static_recheck_command,
         recommended_repair_command,
+        repair_start_withheld,
         agent_packet_command: Some(format!(
             "ripr agent packet --root {} --gap-ledger {} --gap-id {} --json > {}",
             shell_arg(&options.command_root()),
@@ -2918,6 +2935,20 @@ fn recommended_gap_repair_command(
         shell_arg(&options.base),
         shell_arg(&options.command_root())
     ))
+}
+
+/// The `ripr check` refusal for a root below the exact Git top-level (#15488).
+/// `ripr agent repair` refuses such a root before writing anything, so
+/// first-pr names that top-level instead of printing a start that cannot run.
+/// `None` at the top-level itself or when Git cannot place the root.
+fn subdirectory_root_refusal(options: &FirstPrOptions) -> Option<String> {
+    let top = crate::edit_cage::exact_git_top_level_above(Path::new(&options.root))?;
+    Some(
+        crate::app::RepairRouteRefusal::SubdirectoryRoot {
+            top_level: crate::agent::loop_commands::root_path_display(&top),
+        }
+        .advisory("ripr check"),
+    )
 }
 
 /// The TypeScript-family wording, with JavaScript named for JavaScript records.

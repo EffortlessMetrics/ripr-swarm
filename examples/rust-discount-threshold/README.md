@@ -7,7 +7,8 @@ check 9,999 and 10,001, so they pass with either comparison.
 
 ## See the finding
 
-From this directory:
+From this directory of a `ripr-swarm` clone (`examples/rust-discount-threshold`; see
+[Starter examples](../README.md)):
 
 ```bash
 ripr check --root project --diff change.diff
@@ -40,3 +41,4 @@ The summary now reads `1 appear noticed by tests` and the finding is `exposed`.
 To run the tests themselves: `cargo test --manifest-path project/Cargo.toml`.
 
 Restore the starting point with `git checkout -- project/tests/pricing.rs`.
+Running the tests also writes `project/Cargo.lock`, which Git ignores.
