@@ -40,7 +40,7 @@ fn function(body: &str) -> String {
     format!("{HEADER}def test_threshold():\n{body}\n")
 }
 
-const DEAD_BODIES: [(&str, &str, &str); 9] = [
+const DEAD_BODIES: [(&str, &str, &str); 11] = [
     (
         "    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
@@ -74,6 +74,20 @@ const DEAD_BODIES: [(&str, &str, &str); 9] = [
     ),
     (
         "    if\tsys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    // A logged skip is still a skip: a bare call before the exit is not an
+    // assertion of the branch (review on #18189).
+    (
+        "    if not os.environ.get(\"RUN_SLOW\"):\n        print(\"skipping\")\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    // A branch that asserts and leaves, with nothing after it, asserts only
+    // under the guard.
+    (
+        "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n        return",
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
     ),
@@ -280,6 +294,10 @@ fn honest_conditional_shapes_keep_their_credit() -> Result<(), String> {
         "    if sys.version_info >= (3, 8):\n        assert is_adult(18) is True",
         "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
         "    assert is_adult(18) is True\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        // The branch asserts before it leaves, so the code after it is its
+        // implicit `else` and an assertion runs either way (review on #18189).
+        "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        "    if sys.platform == \"plan9\":\n        self_check = is_adult(18)\n        assert self_check is True\n        return\n    elif os.name == \"nt\":\n        assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
     ] {
         assert_eq!(
             class_with_tests(&function(body))?,

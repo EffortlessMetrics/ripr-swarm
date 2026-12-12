@@ -353,11 +353,40 @@ fn exits_quietly(statement: &Stmt) -> bool {
 /// not a guard (review on #18189).
 fn chain_exits_outside(branch: &ast::StmtIf, own: &[String]) -> bool {
     reads_only_outside_names(&branch.test, own)
-        && (branch.body.iter().any(exits_quietly)
+        && (exits_without_asserting(&branch.body)
             || match branch.orelse.as_slice() {
                 [Stmt::If(next)] => chain_exits_outside(next, own),
-                other => other.iter().any(exits_quietly),
+                other => exits_without_asserting(other),
             })
+}
+
+/// A branch that leaves the test is a guard over the code after it only when
+/// it leaves without checking anything first. `if sys.platform == "plan9":
+/// assert ...; return` asserts on one side and leaves the rest as its
+/// implicit `else`, so an assertion runs either way (review on #18189).
+fn exits_without_asserting(statements: &[Stmt]) -> bool {
+    statements.iter().any(exits_quietly) && !asserts_directly(statements)
+}
+
+/// An `assert`, an `.assert*(...)` call or an asserting `with` block among the
+/// branch's own statements. A bare helper call such as `print("skip")` does
+/// not count, so a logged skip stays a guard and the reading fails closed.
+fn asserts_directly(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::Assert(_) => true,
+        Stmt::Expr(expr) => matches!(
+            expr.value.as_ref(),
+            Expr::Call(call) if matches!(
+                call.func.as_ref(),
+                Expr::Attribute(attribute) if attribute.attr.as_str().starts_with("assert")
+            )
+        ),
+        Stmt::With(node) => node
+            .items
+            .iter()
+            .any(|item| context_asserts(&item.context_expr)),
+        _ => false,
+    })
 }
 
 /// Methods that mutate their receiver in place (`os.environ.update(..)`).
