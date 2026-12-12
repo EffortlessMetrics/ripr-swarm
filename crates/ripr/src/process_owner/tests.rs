@@ -1302,6 +1302,28 @@ fn descendants_follow_the_parent_chain_and_exclude_everything_else() {
     assert!(descendants_of(10, &[]).is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn sweep_refuses_a_snapshot_that_places_its_own_owner_under_the_root() {
+    // Reversed columns turn "descendants of the child" into "ancestors of
+    // the child": this process, its launcher and init. Such a snapshot must
+    // yield no signal targets at all, not a filtered subset.
+    let owner = 500;
+    let reversed = [(500, 600), (400, 500), (1, 400), (0, 1)];
+    assert_eq!(sweep_targets(600, owner, &reversed), None);
+    assert_eq!(sweep_targets(600, owner, &[(1, 600)]), None);
+    assert_eq!(sweep_targets(600, owner, &[(0, 600)]), None);
+    let ordinary = [(600, 500), (601, 600), (602, 601), (500, 400), (400, 1)];
+    assert_eq!(
+        sweep_targets(600, owner, &ordinary),
+        Some(std::collections::BTreeSet::from([601, 602]))
+    );
+    assert_eq!(
+        sweep_targets(600, owner, &[]),
+        Some(std::collections::BTreeSet::new())
+    );
+}
+
 /// A wrapper-style child: `sh` starts a `sleep` that would outlive a kill of
 /// `sh` alone, prints the `sleep`'s PID, then waits on it. Returns the owner
 /// and that descendant PID.

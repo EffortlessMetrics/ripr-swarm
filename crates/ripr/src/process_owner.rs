@@ -928,13 +928,30 @@ fn descendants_of(root: u32, links: &[(u32, u32)]) -> std::collections::BTreeSet
     tree
 }
 
+/// The processes one sweep round may signal, or `None` when the snapshot
+/// cannot be trusted. A snapshot that places this process, or PID 0 or 1,
+/// under `root` contradicts the fact that `root` is this process's own
+/// child (a recycled PID or a misread listing), so the round refuses to
+/// signal anything rather than stop its own ancestors.
+#[cfg(unix)]
+fn sweep_targets(
+    root: u32,
+    owner: u32,
+    links: &[(u32, u32)],
+) -> Option<std::collections::BTreeSet<u32>> {
+    let found = descendants_of(root, links);
+    let untrusted = [0, 1, owner].iter().any(|pid| found.contains(pid));
+    (!untrusted).then_some(found)
+}
+
 /// Best-effort Unix descendant termination for an ungrouped owner (#19412,
 /// #19417): stop `root`, repeatedly stop every process whose parent chain
 /// reaches it until no new one appears, then terminate the stopped
 /// descendants. `root` itself is left stopped for the caller's own kill and
 /// reap. `parent_links` supplies one process-table snapshot per round; an
-/// empty or partial snapshot and refused signals are skipped, and the
-/// caller's direct kill still runs.
+/// empty or partial snapshot and refused signals are skipped, a snapshot
+/// that [`sweep_targets`] refuses ends discovery, and the caller's direct
+/// kill still runs.
 #[cfg(unix)]
 fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u32, u32)>) {
     use rustix::process::{Pid, Signal, kill_process};
@@ -947,7 +964,10 @@ fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u
     let mut stopped = std::collections::BTreeSet::new();
     for _ in 0..DESCENDANT_SWEEP_ROUNDS {
         let mut found_new = false;
-        for pid in descendants_of(root, &parent_links()) {
+        let Some(found) = sweep_targets(root, std::process::id(), &parent_links()) else {
+            break;
+        };
+        for pid in found {
             if stopped.insert(pid) {
                 signal(pid, Signal::STOP);
                 found_new = true;
