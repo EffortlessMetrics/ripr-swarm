@@ -33,7 +33,7 @@
       "file_id": "file:t/pricing.t",
       "path": "t/pricing.t",
       "role": ["test"],
-      "digest": "sha256:0c3456804f8f20c99372d9b55344c4907f8082f07a460e92d0e54423aebf5aed",
+      "digest": "sha256:bc69ef09917fed20e6a24c2ef7333851d33f352038fea787703950ac92360507",
       "package_names": [],
       "provenance_refs": ["prov:file-index:test"]
     }
@@ -81,7 +81,7 @@
       "kind": "exact_return_assertion",
       "strength": "strong_exact",
       "target_owner_id": "perl:lib/Pricing.pm::Pricing::calculate_discount",
-      "expression": "is(calculate_discount(100), 90, 'discount is 10% at threshold')",
+      "expression": "is(Pricing::calculate_discount(100), 90, 'discount is 10% at threshold')",
       "observed_sink": "$amount >= 100",
       "expected_expression": "90",
       "range": {"start_line": 11, "start_column": 1, "end_line": 11, "end_column": 60},

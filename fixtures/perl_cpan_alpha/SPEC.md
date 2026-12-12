@@ -12,6 +12,10 @@ a diff that changes a predicate boundary from `>=` to `>`.
 Fixture:
 - `input/lib/Pricing.pm`: package with `calculate_discount` + `dynamic_method`
 - `input/t/pricing.t`: Test::More with `ok()` (weak) + `is()` (exact)
+  calling the package-qualified `Pricing::calculate_discount`, so the test
+  runs under `prove -l` (the package exports nothing) and matches the
+  packets' `direct_owner_call` relations (#6619). With `diff.patch` applied,
+  the `is()` fails and the `ok()` still passes.
 - `input/diff.patch`: changes `>=` to `>` in `calculate_discount`
 
 ## When
@@ -23,13 +27,13 @@ The consumer (`ripr check --perl-facts`) reads it and produces honest results.
 
 ### Outcome 1: Actionable
 
-The `ok(calculate_discount(100))` oracle reaches the changed boundary but
+The `ok(Pricing::calculate_discount(100))` oracle reaches the changed boundary but
 does not pin it. ripr produces a `WeaklyExposed` Finding with a concrete
 missing discriminator (`$amount > 100`).
 
 ### Outcome 2: Already observed
 
-The `is(calculate_discount(100), 90)` oracle pins the exact boundary. No
+The `is(Pricing::calculate_discount(100), 90)` oracle pins the exact boundary. No
 repair packet is needed.
 
 ### Outcome 3: Limited
