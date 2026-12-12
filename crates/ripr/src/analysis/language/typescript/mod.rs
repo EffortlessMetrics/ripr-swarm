@@ -65,12 +65,15 @@ mod assertion_selection_tests;
 mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
+mod boundary_input_one_line_tests;
+#[cfg(test)]
 mod boundary_input_tests;
 #[cfg(test)]
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
 mod bun_bridge;
+mod call_argument_field;
 mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
