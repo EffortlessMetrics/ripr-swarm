@@ -1732,6 +1732,49 @@ impl MemberCrates {
         library || build_script
     }
 
+    /// Whether `file` (root-relative, directly beside `bin_root`) can only be
+    /// a module of the explicit `[[bin]]` target rooted at `bin_root` (#19001).
+    /// The nearest package manifest turns `autobins` off, so Cargo discovers
+    /// no `src/bin/*.rs` root of its own, and names `file` as no target path,
+    /// library or build script. Any unreadable manifest answers no.
+    pub(crate) fn is_flat_bin_module_of(&self, file: &Path, bin_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root = lexical(read_root);
+        let file_abs = lexical(&root.join(file));
+        if file.parent() != bin_root.parent()
+            || !self.is_declared_entry_of(bin_root, &["bin"])
+            || self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+            || self.is_library_or_build_script_entry(file)
+        {
+            return false;
+        }
+        file_abs
+            .parent()
+            .and_then(|directory| committed_package(read_root, &root, directory))
+            .is_some_and(|(_, manifest)| {
+                let autobins_off = manifest
+                    .get("package")
+                    .and_then(|package| package.get("autobins"))
+                    .and_then(toml::Value::as_bool)
+                    == Some(false);
+                // A `[[bin]]` with no `path` whose name is the file's stem
+                // makes Cargo root a target at `src/bin/<name>.rs` too.
+                let stem = file.file_stem().and_then(|stem| stem.to_str());
+                let inferred_bin_root = manifest
+                    .get("bin")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|targets| {
+                        targets.iter().any(|target| {
+                            target.get("path").is_none()
+                                && target.get("name").and_then(toml::Value::as_str) == stem
+                        })
+                    });
+                autobins_off && !inferred_bin_root
+            })
+    }
+
     fn is_declared_entry_of(&self, file: &Path, kinds: &[&str]) -> bool {
         self.is_declared_entry_matching(file, kinds, false, |_| true)
     }
