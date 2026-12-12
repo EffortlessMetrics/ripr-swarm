@@ -588,6 +588,18 @@ fn is_known_non_relocating_preset(name: &str) -> bool {
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains(['/', '.'])))
 }
 
+fn json_preset_is_unread(preset: Option<&serde_json::Value>) -> bool {
+    preset.is_some_and(|value| !value.as_str().is_some_and(is_known_non_relocating_preset))
+}
+
+/// An escaped JSON property name can still decode to `jest`.
+fn manifest_preset_is_unread(text: &str) -> bool {
+    (text.contains("jest") || text.contains("\\u"))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|manifest| {
+            json_preset_is_unread(manifest.get("jest").and_then(|config| config.get("preset")))
+        })
+}
+
 /// JS line terminators: LF, CR, U+2028 and U+2029 (#8895).
 fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
@@ -879,7 +891,8 @@ fn root_inherits_unread_keys(text: &str) -> bool {
 /// not read. A Jest config whose only such key is a plain inline `projects`
 /// array (#10139) does not: the walk reads that array itself.
 fn delegates_beyond_plain_projects(file_name: &str, text: &str) -> bool {
-    if config_admission::exported_config_is_unread(text) {
+    let jest = file_name.split(['.', '-', '_']).any(|part| part == "jest");
+    if config_admission::exported_config_is_unread(text, jest) {
         return true;
     }
     if let Some(rest) = file_name
@@ -1051,7 +1064,8 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
             // Vitest reads `update` from its own config only; a
             // `package.json` script may be named `update`.
             || (file_name != "package.json" && mentions_update_key(&text))
-            || (file_name == "package.json" && passes_config_by_path(&text))
+            || (file_name == "package.json"
+                && (passes_config_by_path(&text) || manifest_preset_is_unread(&text)))
             // A Jest/Vitest config that names other configs is not walked.
             || (file_name != "package.json" && delegates_beyond_plain_projects(file_name, &text))
         {
