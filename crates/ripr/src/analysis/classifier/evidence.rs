@@ -11,11 +11,11 @@ use crate::analysis::classify::{
     call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
     confidence_score, constructor_starts_empty, contains_as_whole_word,
-    current_path_witness_with_operators, direct_collection_mutation_receiver, error_path_arm_probe,
-    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
+    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    infection_evidence_for_owner, is_drop_destructor, local_flow_sinks, method_cannot_store,
+    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
@@ -321,7 +321,11 @@ impl ClassifiedProbeEvidence {
         } else {
             const_reader_reach(context)
         };
-        let mut flow_sinks = local_flow_sinks(context.probe, context.owner_fn);
+        let mut flow_sinks = diff_flow_sinks(
+            context.probe,
+            context.owner_fn,
+            context.whole_function_arm.is_some(),
+        );
         // #10875: std's `Ord::min`/`clamp` pins the returned value to one
         // literal, so the changed condition cannot reach it.
         if let Some(sink) = crate::analysis::classify::absorbing_tail_sink(
@@ -1177,7 +1181,16 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
-                let pin = OwnerReturnPin::establish(context.probe, owner, context.index)?;
+                use crate::analysis::probes::WholeFunctionArm;
+                let old = match context.whole_function_arm {
+                    Some(WholeFunctionArm::RepeatedValue) => return None,
+                    Some(WholeFunctionArm::UniqueValue) => {
+                        Some(context.owner_sole_change.as_deref()?)
+                    }
+                    None => None,
+                };
+                let pin =
+                    OwnerReturnPin::establish_for_diff(context.probe, owner, context.index, old)?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1432,7 +1445,8 @@ impl ClassifiedProbeEvidence {
                             )
                     })
             });
-        let map_callback_pin_required = inline_tail_if_arm_pin_required
+        let map_callback_pin_required = context.whole_function_arm.is_some()
+            || inline_tail_if_arm_pin_required
             || matches!(
                 &propagation_witness,
                 Some(PropagationWitnessDiagnostic::Valid(witness))

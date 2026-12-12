@@ -24745,6 +24745,30 @@
       ]
     },
     {
+      "id": "rust_return_value_whole_function_other_branch",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_return_value_whole_function_other_branch",
+      "vector": "pinning_the_unchanged_threshold_arm_of_a_whole_function_cannot_expose_the_changed_return_value",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_return_value_inline_tail_if_arm_repeated_value",
       "language": "rust",
       "tier": "pure",

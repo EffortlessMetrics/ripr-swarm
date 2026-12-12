@@ -5924,6 +5924,15 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        Self::establish_for_diff(probe, owner, index, None)
+    }
+
+    pub(in crate::analysis) fn establish_for_diff(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        paired_old_function: Option<&str>,
+    ) -> Option<Self> {
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
         if owner_trusted_macro_may_be_rebound(owner, index) {
@@ -5987,6 +5996,15 @@ impl OwnerReturnPin {
             probe.before.as_deref(),
             changed_line,
         ) {
+            _ if let Some(old_line) = paired_old_function => ReturnPathGate::ClosedGuardReturn {
+                change: super::owner_value::ClosedChange::read(
+                    &owner.body,
+                    name,
+                    changed_line,
+                    old_line,
+                )?,
+                old_line: old_line.to_owned(),
+            },
             Some(path) => path,
             // #9870: an exact Result.map rewrite needs an Ok pin, which
             // establishes that its callback ran. SPEC-0265's iterator tail

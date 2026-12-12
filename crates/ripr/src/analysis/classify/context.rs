@@ -6,6 +6,7 @@ use crate::domain::{Probe, RelationReason};
 
 pub(in crate::analysis) struct ProbeContext<'a> {
     pub propagation_origin: Option<&'a crate::analysis::diff::ChangedLine>,
+    pub whole_function_arm: Option<crate::analysis::probes::WholeFunctionArm>,
     pub probe: &'a Probe,
     pub owner_fn: Option<&'a FunctionSummary>,
     /// Related tests paired with their relation reason so `reveal_evidence`
@@ -139,6 +140,7 @@ impl<'a> ProbeContext<'a> {
     ) -> Self {
         Self {
             propagation_origin: None,
+            whole_function_arm: None,
             probe,
             owner_fn,
             related_tests,

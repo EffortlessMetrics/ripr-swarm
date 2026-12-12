@@ -981,7 +981,9 @@ pub(crate) fn probes_for_file_with_relations(
                 if let Some(removed_arm) = &shape.removed_arm {
                     probe.location.column = removed_arm.column;
                 }
-                probes.push(SeededProbe::maybe_with_span(probe, parser_span));
+                let mut seeded = SeededProbe::maybe_with_span(probe, parser_span);
+                seeded.whole_function_arm = shape.removed_arm.and_then(|arm| arm.whole_function);
+                probes.push(seeded);
             }
             continue;
         }

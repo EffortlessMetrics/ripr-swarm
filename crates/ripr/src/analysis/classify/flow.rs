@@ -135,6 +135,23 @@ fn integrated_direct_family(family: &ProbeFamily) -> bool {
     )
 }
 
+/// A paired whole-function arm already carries the parser's return location.
+pub(in crate::analysis) fn diff_flow_sinks(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    paired_whole_function_arm: bool,
+) -> Vec<FlowSinkFact> {
+    if paired_whole_function_arm && !constructs_result_error(&probe.expression) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner.map(|function| function.id.clone()),
+        )];
+    }
+    local_flow_sinks(probe, owner)
+}
+
 pub(in crate::analysis) fn local_flow_sinks(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -594,7 +611,13 @@ fn return_value_reading(
         // #15274: an arm value of a one-line tail `if` (`if c { None } else
         // { None }`) is itself the returned value, as it is when rustfmt puts
         // the arm on a line of its own; the whole `if` on the line is not.
+        // A whole function on the line is read here only as a standalone
+        // `if`: its paired arm edit already carries the arm's sink
+        // (`diff_flow_sinks`), and an unpaired probe spelled like an arm (a
+        // guard operand `Some(3)` beside a `{ Some(3) }` arm) must not borrow
+        // that arm's sink (#15529).
         if return_fact.line == probe.location.line
+            && return_fact.text.trim_start().starts_with("if ")
             && inline_tail_if_has_arm(&return_fact.text, &probe.expression)
         {
             return (

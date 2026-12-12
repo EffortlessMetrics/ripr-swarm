@@ -3638,6 +3638,7 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            seeded.whole_function_arm,
                                             Some(changed),
                                         )
                                     }));

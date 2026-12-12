@@ -57,6 +57,13 @@ pub(crate) use repo::probes_for_repo_file;
 pub(crate) use repo::probes_for_repo_file_seeded;
 pub(crate) use verification_erased::changed_verification_only_lines;
 
+/// The diff paired exactly one changed arm in a whole-function line.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WholeFunctionArm {
+    UniqueValue,
+    RepeatedValue,
+}
+
 /// One seeded probe plus optional parser origin and #3294 binding relation.
 #[derive(Clone, Debug)]
 pub(crate) struct SeededProbe {
@@ -65,6 +72,7 @@ pub(crate) struct SeededProbe {
     /// RIPR-SPEC-0357: the changed binding reaches the returned expression.
     pub binding_return: Option<ChangedBindingReturnFlow>,
     pub parser_span: Option<ParserByteSpan>,
+    pub whole_function_arm: Option<WholeFunctionArm>,
     /// Original changed closing line; canonical identity alone cannot confirm activation.
     pub propagation_origin: Option<crate::analysis::diff::ChangedLine>,
     /// #11400: a returned expression that reads a changed `const`, standing
@@ -85,6 +93,7 @@ impl SeededProbe {
             binding_return: None,
             propagation_origin: None,
             parser_span: None,
+            whole_function_arm: None,
             const_reader: false,
             enclosing_unsafe_obligation: false,
         }
@@ -97,6 +106,7 @@ impl SeededProbe {
             binding_return: None,
             propagation_origin: None,
             parser_span: Some(parser_span),
+            whole_function_arm: None,
             const_reader: false,
             enclosing_unsafe_obligation: false,
         }
@@ -116,6 +126,7 @@ impl SeededProbe {
             binding_return: None,
             propagation_origin: None,
             parser_span: None,
+            whole_function_arm: None,
             const_reader: false,
             enclosing_unsafe_obligation: false,
         }

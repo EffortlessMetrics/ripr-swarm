@@ -195,6 +195,8 @@ pub(crate) struct ParserProbeShape<'a> {
 pub(crate) struct RemovedArm {
     pub(crate) text: String,
     pub(crate) column: usize,
+    /// #15529: set when the whole owner function shares the arm's line.
+    pub(crate) whole_function: Option<super::WholeFunctionArm>,
 }
 
 pub(crate) fn parser_probe_shapes_for_changed_line<'a>(
@@ -392,6 +394,7 @@ pub(crate) fn parser_probe_shapes_for_changed_line_against<'a>(
                     removed_arm: Some(RemovedArm {
                         text: arm.removed,
                         column,
+                        whole_function: arm.whole_function,
                     }),
                 },
                 None,
@@ -423,6 +426,7 @@ struct ChangedInlineArm {
     range: Range<usize>,
     /// The old arm value's text.
     removed: String,
+    whole_function: Option<super::WholeFunctionArm>,
 }
 
 struct InlineTailIfArmEdit {
@@ -497,7 +501,14 @@ fn inline_tail_if_arm_edit(
     let standalone =
         prefix.trim().is_empty() && (suffix_rest.is_empty() || suffix_rest.starts_with("//"));
     let owner_range = function.syntax().text_range();
-    let whole_owner = usize::from(owner_range.start()) == offset
+    // Attributes and doc comments on earlier lines are part of the
+    // function's syntax range (#15529). Start at a complete signature token
+    // on this line; a partial visibility or attribute cannot stand alone.
+    let starts_at_item = function.syntax().children_with_tokens().any(|child| {
+        !child.kind().is_trivia() && usize::from(child.text_range().start()) == offset
+    });
+    let whole_owner = starts_at_item
+        && usize::from(function.fn_token()?.text_range().start()) >= offset
         && usize::from(owner_range.end()) <= line_range.end
         && function.body()?.stmt_list()?.statements().next().is_none()
         && suffix_rest
@@ -571,6 +582,19 @@ fn inline_tail_if_arm_edit(
         changed_arms.push(ChangedInlineArm {
             range: usize::from(range.start())..usize::from(range.end()),
             removed: old_text,
+            whole_function: (!prefix.trim().is_empty()).then(|| {
+                // Only the other returned arm can repeat the value. The
+                // condition (`n > 7` beside a new `7`) and a digit inside
+                // another literal are never returned.
+                let repeated = new_arms.iter().any(|arm| {
+                    arm.syntax().text_range() != range && arm.syntax().text() == new_text.as_str()
+                });
+                if repeated {
+                    super::WholeFunctionArm::RepeatedValue
+                } else {
+                    super::WholeFunctionArm::UniqueValue
+                }
+            }),
         });
     }
     // Two changed arms (`{ a } else { b }` to `{ b } else { a }`) can be one
