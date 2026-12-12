@@ -1,7 +1,8 @@
 //! Same-class receiver-call facts for Python method owners.
 //!
 //! Collects `self.helper(` / `cls.helper(` and bound-method aliases
-//! (`fn = self.helper` then `fn(`). Nested functions and classes are not
+//! (`fn = self.helper` then `fn(`), also through a local bound to the
+//! receiver's class (`cls = type(self)` then `cls.helper(`, #17472). Nested functions and classes are not
 //! walked. `getattr`, `super()`, and non-receiver attributes are ignored.
 //! Used only to name a Python transitive-reach limitation (#4765).
 
@@ -30,9 +31,57 @@ pub(super) fn same_class_callees_from_body(body: &[Stmt], receiver: Option<&str>
     collect_bound_method_aliases(body, receiver, &mut aliases);
     let mut callees = Vec::new();
     collect_receiver_calls(body, receiver, &aliases, &mut callees);
+    // #17472: `cls = type(self)` or `cls = self.__class__` names the class, so
+    // `cls._helper(..)` is a same-class call too (python-semver
+    // `bump_prerelease` -> `_increment_prerelease`). Only a top-level
+    // assignment of the method body is read. These facts only name a "may"
+    // limitation, never credit.
+    for class_alias in class_receiver_aliases(body, receiver) {
+        let mut alias_methods = Vec::new();
+        collect_bound_method_aliases(body, &class_alias, &mut alias_methods);
+        collect_receiver_calls(body, &class_alias, &alias_methods, &mut callees);
+    }
     callees.sort();
     callees.dedup();
     callees
+}
+
+/// Local names a top-level statement binds to the receiver's class:
+/// `name = type(receiver)` or `name = receiver.__class__` (#17472).
+fn class_receiver_aliases(body: &[Stmt], receiver: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for stmt in body {
+        let (target, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Name(target)] => (target, assign.value.as_ref()),
+                _ => continue,
+            },
+            Stmt::AnnAssign(assign) if assign.simple => {
+                match (assign.target.as_ref(), assign.value.as_deref()) {
+                    (Expr::Name(target), Some(value)) => (target, value),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let names_class = match value {
+            Expr::Call(call) => {
+                matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == "type")
+                    && call.keywords.is_empty()
+                    && matches!(call.args.as_slice(), [Expr::Name(arg)] if arg.id.as_str() == receiver)
+            }
+            Expr::Attribute(attribute) => {
+                attribute.attr.as_str() == "__class__"
+                    && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == receiver)
+            }
+            _ => false,
+        };
+        let name = target.id.to_string();
+        if names_class && name != receiver && !aliases.contains(&name) {
+            aliases.push(name);
+        }
+    }
+    aliases
 }
 
 fn collect_bound_method_aliases(
