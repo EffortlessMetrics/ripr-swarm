@@ -11,6 +11,7 @@ one says nothing about workloads it does not measure (#12906).
 | Output size | `cli_smoke::agent_output_budget` | one five-gap Rust diff through the outputs an agent reads | bytes and lines per output (#13673) | with the `ripr` test suite |
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
+| Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
 | Run time, this repository | [warm-ab](SIZE_SCALING.md#warm-check-ab-on-riprs-own-diffs-10639) | pinned diffs, baseline build against candidate build on one runner | candidate over baseline ratio | nightly `size-scaling.yml` |
 | Run time, consumers | [dx-scoreboard](METRICS.md) | pinned external repositories | warm-check ceilings | nightly `dx-scoreboard.yml` |
@@ -162,3 +163,53 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- parse_work_budget --nocapture` prints
 one `parse-work-budget` line per language.
+
+## Agent loop work budget
+
+The guards above judge one `ripr check`. An agent keeps going after it, and
+every later command analyzes again, so a change that makes `context` reparse
+per gap or `ripr continue` stop reusing the cache slows every agent loop
+without moving a check-only count. This guard runs two fixed sequences on one
+worker with `RIPR_REPO_EXPOSURE_LATENCY_TRACE` and `RIPR_PROBE_READ_TRACE`
+set, and reads each step's `ripr_work_counts` line and probe-read rows.
+
+| Subject | Step | Rust file parses | Syntax parses | Floor | Ceiling (file / syntax) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| five-gap diff | cold `check --format agent` | 149 | 153 | 75 | 186 / 191 |
+| five-gap diff | warm `check --format agent` | 133 | 137 | 67 | 166 / 171 |
+| five-gap diff | `explain` first gap | 91 | 95 | 46 | 114 / 119 |
+| five-gap diff | `context --at` first gap | 92 | 96 | 46 | 115 / 120 |
+| repair route | `agent card` | 8 | 8 | 4 | 12 / 12 |
+| repair route | `agent repair --phase before` | 2 | 2 | 1 | 4 / 4 |
+| repair route | `ripr continue` after one added test | 10 | 10 | 5 | 14 / 14 |
+
+It also fails when:
+
+- `explain`, `context` or the warm check runs more classifier calls or more
+  indexed reads than the cold check (measured: 8 calls and 1,114 reads in each
+  of the four diff steps), or a call does not complete;
+- the warm check parses more files than the cold check;
+- `ripr continue` does not record an improvement, which would mean the repair
+  subject no longer closes its gap;
+- any step's line or rows are missing or malformed, or another language's
+  parse count is not zero.
+
+Measured on 2026-12-08 (Linux x86_64, dev profile): identical counts in every
+run from fresh fixtures, on one or four CPUs, and with an inherited
+`RIPR_CACHE_DIR`: each step points `RIPR_CACHE_DIR` at its own workspace's
+`target/ripr/cache`, so a shared cache cannot make a cold step warm. A single-gap step costs as much classifier work as
+the whole check today, because `explain` and `context` classify every probe in
+the diff before selecting one; the relation pins that as a ceiling rather than
+an aim.
+
+Limits:
+
+- Rust only. TypeScript and Python agent loops, MCP and LSP sessions are not
+  covered.
+- Probe-read relations cover the diff steps only; the repair-route steps go
+  through seam analysis and report no probe-read rows.
+- Small fixtures. Costs that appear only with many gaps or many tests are left
+  to the nightly lanes.
+
+`cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
+prints one `agent-loop-work-budget` line per step.

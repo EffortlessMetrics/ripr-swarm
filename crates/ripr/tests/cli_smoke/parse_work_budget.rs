@@ -30,15 +30,15 @@ use std::path::Path;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-const TRACE_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_TRACE";
+pub(super) const TRACE_ENV: &str = "RIPR_REPO_EXPOSURE_LATENCY_TRACE";
 const LINE_PREFIX: &str = "ripr_work_counts ";
 const CACHE_ENV: &str = "RIPR_CACHE_DIR";
 
 /// One bounded count: `(field, floor, ceiling)`. Every other parse field must
 /// be zero, so a subject cannot quietly start parsing another language.
-type Bound = (&'static str, u64, u64);
+pub(super) type Bound = (&'static str, u64, u64);
 
-const FIELDS: [&str; 5] = [
+pub(super) const FIELDS: [&str; 5] = [
     "rust_file_parses",
     "rust_syntax_parses",
     "typescript_parse_jobs",
@@ -76,7 +76,7 @@ const PYTHON_BOUNDS: [Bound; 1] = [("python_module_parses", 26, 65)];
 /// The single `ripr_work_counts` line on `stderr`, as field values in
 /// [`FIELDS`] order. A missing, repeated or malformed line is an error: a
 /// count that was not reported is never read as zero.
-fn counts_from_stderr(stderr: &str) -> Result<[u64; 5], String> {
+pub(super) fn counts_from_stderr(stderr: &str) -> Result<[u64; 5], String> {
     let mut lines = stderr
         .lines()
         .filter_map(|line| line.strip_prefix(LINE_PREFIX));
@@ -98,7 +98,7 @@ fn counts_from_stderr(stderr: &str) -> Result<[u64; 5], String> {
 }
 
 /// The verdict for one subject's counts. The only place a bound is applied.
-fn judge(subject: &str, counts: [u64; 5], bounds: &[Bound]) -> Result<(), String> {
+pub(super) fn judge(subject: &str, counts: [u64; 5], bounds: &[Bound]) -> Result<(), String> {
     for (field, count) in FIELDS.into_iter().zip(counts) {
         match bounds.iter().find(|(name, _, _)| *name == field) {
             None if count != 0 => {

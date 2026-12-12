@@ -7,6 +7,7 @@ import {
   statusBarColors,
   statusText,
   workspaceStatusDeliveryBudgetLines,
+  type FirstUsefulActionStatus,
   type RiprStatusKind
 } from '../../src/statusRender';
 import { compatibleLspEvidence } from './testCompatibility';
@@ -91,7 +92,45 @@ suite('Passive stale status presentation (#5319)', () => {
       reportPath: '/tmp/report.json',
       warningCount: 0
     });
-    assert.strictEqual(text, '$(warning) ripr: first action');
+    assert.strictEqual(text, '$(warning) ripr: first action needs attention');
+  });
+
+  test('no two status states share their words (#17835)', () => {
+    // The icon and background repeat the state; they must not be the only
+    // thing that tells two states apart.
+    const words = (text: string): string => text.replace(/\$\([^)]*\)\s*/g, '');
+    const firstAction = (status: string): FirstUsefulActionStatus => ({
+      status,
+      actionKind: 'write_focused_test',
+      title: 'Add test',
+      reportPath: '/tmp/report.json',
+      warningCount: 0
+    });
+    const seen = new Map<string, string>();
+    const record = (label: string, text: string): void => {
+      const spoken = words(text);
+      assert.ok(spoken.startsWith('ripr: '), `${label} must carry words: ${text}`);
+      const earlier = seen.get(spoken);
+      assert.strictEqual(earlier, undefined, `${label} and ${earlier} both read "${spoken}"`);
+      seen.set(spoken, label);
+    };
+    for (const kind of Object.keys(MAIN_STATUS_BAR_VISIBILITY) as RiprStatusKind[]) {
+      if (kind === 'stopped') {
+        assert.strictEqual(statusText(kind), 'ripr: stopped');
+        continue;
+      }
+      record(kind, statusText(kind));
+    }
+    record('first action: stale', statusText('analysisReady', firstAction('stale')));
+    record('first action: already_improved', statusText('analysisReady', firstAction('already_improved')));
+    record('first action: actionable', statusText('analysisReady', firstAction('actionable')));
+    assert.strictEqual(
+      words(statusText('analysisReady', firstAction('missing_required_artifact'))),
+      'ripr: first action needs attention'
+    );
+    assert.strictEqual(words(statusText('analysisReady', firstAction('waived'))), 'ripr: no repair needed');
+    assert.strictEqual(words(statusText('analysisReady', firstAction('actionable'))), 'ripr: first action ready');
+    assert.strictEqual(words(statusText('circuitOpen')), 'ripr: server stopped');
   });
 });
 
@@ -267,6 +306,10 @@ suite('Show Status command (#5319)', () => {
                 omitted: [{ reason: 'document_item_limit' }],
                 continuation_or_inspect_route: 'ripr/listActionableItems',
               },
+              top_limitation: {
+                limitation_category: 'canonical_static_limitation',
+                repair_route: 'inspect_full_evidence',
+              },
             };
           }
           throw new Error(`unexpected request ${method}`);
@@ -299,6 +342,20 @@ suite('Show Status command (#5319)', () => {
     await controller.showStatus();
     assert.ok(
       outputLines.some((line) => line.includes('50 selected, 1 omitted')),
+      outputLines.join('\n')
+    );
+    // #17414: the limit line names its next step inline, because Show Main
+    // Analysis Limit is hidden from the Command Palette (#17161).
+    assert.ok(
+      outputLines.some((line) => line.startsWith('ripr top limitation: Some findings hit a static analysis limit')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      outputLines.some((line) => line.includes('What to do: Hover the affected finding')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      !outputLines.some((line) => line.includes('Show Main Analysis Limit for what to do')),
       outputLines.join('\n')
     );
     await controller.stop();
