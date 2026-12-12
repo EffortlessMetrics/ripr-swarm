@@ -5,6 +5,8 @@ use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 
+mod nullish_param_guard;
+
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
 /// Tokenize an expression string into identifier tokens longer than 3 chars.
@@ -2851,7 +2853,9 @@ pub(crate) fn changed_return_runs_unconditionally(
 /// assertion passes on both versions, so crediting it would be a false
 /// discriminator (a clamp's untouched lower arm, a ternary's other branch).
 /// Fail-closed toward the existing verdict: any assertion, call or argument
-/// the evaluator cannot decide, any parameter reassignment in the owner, or
+/// the evaluator cannot decide, any parameter reassignment in the owner
+/// (except inside a leading nullish guard that every asserted call skips,
+/// #18981), or
 /// any mock / class-pin credit leaves the finding as it was, so this check
 /// can only withdraw credit, never add it.
 #[allow(
@@ -2877,12 +2881,31 @@ pub(crate) fn ts_returned_expression_unexercised(
     // accumulates across calls, so every owner call in a test must be one of
     // the evaluated assertions' calls.
     let plain = changed_return_expressions(line, line_text, old_line_text, owner, workspace_root);
-    let state_operands = match plain {
+    // #18981: an owner that writes parameters only inside leading nullish
+    // guards is read on calls that skip every guard.
+    let guarded = match plain {
         Some(_) => None,
-        None => returned_state_operands(line_text, old_line_text, owner),
+        None => nullish_param_guard::guarded_one_line_return(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            workspace_root,
+        ),
     };
-    let Some((old_expression, new_expression)) =
-        plain.or_else(|| state_operands.map(|(old, new)| (old.to_string(), new.to_string())))
+    let state_operands = match (&plain, &guarded) {
+        (None, None) => returned_state_operands(line_text, old_line_text, owner),
+        _ => None,
+    };
+    let mut guarded_params = Vec::new();
+    let Some((old_expression, new_expression)) = plain
+        .or_else(|| {
+            guarded.map(|(old, new, guards)| {
+                guarded_params = guards;
+                (old, new)
+            })
+        })
+        .or_else(|| state_operands.map(|(old, new)| (old.to_string(), new.to_string())))
     else {
         return false;
     };
@@ -2983,6 +3006,9 @@ pub(crate) fn ts_returned_expression_unexercised(
                 }
             }
             for arguments in argument_lists {
+                if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
+                    return false;
+                }
                 match literal_eval::return_expressions_agree(
                     &owner.file,
                     &old_expression,
