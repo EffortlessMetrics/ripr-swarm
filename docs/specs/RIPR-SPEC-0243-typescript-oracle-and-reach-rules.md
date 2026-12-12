@@ -210,8 +210,9 @@ Arbitrary factory results and mutable bindings are not treated as runners.
 Method signatures in interfaces and type literals are erased (#19312).
 Their names supply neither execution nor observation evidence. For example,
 `expect(0 as unknown as { f(n: number): number }).toBe(0)` cannot observe
-the result of a separate `f(1)`. An actual call in the received expression
-still counts, even when its type annotation contains a method signature.
+the result of a separate `f(1)`. The same applies to the initializer of a
+local used as the received value. An actual call still counts, even when
+its type annotation contains a method signature.
 
 A plain `const` function value with no reference outside its declaration
 does not execute its body. Relation discovery masks that initializer in a

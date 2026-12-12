@@ -94,6 +94,12 @@ fn erased_signatures_cannot_observe_other_calls() -> Result<(), Box<dyn Error>> 
     let mixed = check("f", &format!("it('x', () => {{ f(1); {constant} }});"))?;
     assert_eq!(mixed.class, ExposureClass::WeaklyExposed);
     assert_eq!(mixed.related_tests.len(), 1);
+    let local = check(
+        "f",
+        "it('x', () => { f(1); const v = 0 as unknown as { f(n: number): number }; expect(v).toBe(0); });",
+    )?;
+    assert_eq!(local.class, ExposureClass::WeaklyExposed);
+    assert_eq!(local.related_tests.len(), 1);
     Ok(())
 }
 
@@ -103,6 +109,7 @@ fn executable_calls_survive_neighboring_signatures() -> Result<(), Box<dyn Error
         "interface I { f(n: number): number } expect(f(1)).toBe(3);",
         "type A = { f(n: number): number }; const v = f(1); expect(v).toBe(3);",
         "expect(f(1) as unknown as { f(n: number): number }).toBe(3);",
+        "const v = f(1) as unknown as { f(n: number): number }; expect(v).toBe(3);",
         "interface Café { f(\r\n  π: number\r\n): number } expect(f(1)).toBe(3);",
     ] {
         let finding = check("f", &format!("it('x', () => {{ {body} }});"))?;
@@ -125,5 +132,11 @@ fn a_signature_preserves_the_original_registration_for_file_checks() -> Result<(
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.related_tests.len(), 1);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|message| message.contains("rounding mode is not discriminated"))
+    );
     Ok(())
 }

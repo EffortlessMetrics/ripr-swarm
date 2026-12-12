@@ -1800,7 +1800,10 @@ fn ts_observed_local_aliases_owner_with_mutation(
     if !ident_is_bare {
         return false;
     }
-    let test_body = test.body_text.as_str();
+    // A local initialized with a cast can mention the owner only in an
+    // erased method signature. Read the same calls as direct observations,
+    // while keeping the original test for the mutation check below.
+    let test_body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
     let body = test_body.as_bytes();
     let mut search_from = 0;
     while let Some(pos) = test_body
