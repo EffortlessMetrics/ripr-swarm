@@ -113,3 +113,40 @@ fn a_semicolon_inside_a_literal_is_not_a_second_statement() {
     assert!(is_single_statement("choice.unwrap_or(\";\") // a; b"));
     assert!(!is_single_statement("s.len(); let end = end.min(4)"));
 }
+
+#[test]
+fn a_binding_that_is_one_tuple_tail_element_is_a_tuple_element_flow() -> Result<(), String> {
+    let body = "pub fn byte2hex(byte: u8) -> (u8, u8) {\n    let high = TABLE[((byte & 0xf0) >> 4) as usize];\n    let low = TABLE[(byte & 0x0f) as usize];\n\n    (high, low)\n}\n";
+    let flow = resolve(body, "low", 2).ok_or("expected a tuple-element flow")?;
+    assert_eq!(flow.kind, ReturnFlowKind::TupleElement);
+    assert_eq!(flow.return_expression, "(high, low)");
+    assert_eq!(flow.kind.label(), "tuple element");
+    let three = "fn f(a: u8) -> (u8, u8, u8) {\n    let low = a;\n    (a, low, 1)\n}\n";
+    assert_eq!(
+        resolve(three, "low", 1).map(|flow| flow.kind),
+        Some(ReturnFlowKind::TupleElement)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tuple_tail_that_transforms_or_repeats_the_binding_is_not_a_flow() {
+    for tail in [
+        "(high, low + 1)",
+        "(high, f(low))",
+        "(low, low)",
+        "(high, (low, 1))",
+        "(low)",
+        "f(high, low)",
+        "(high, low).0",
+        "(high, low) == (1, 2)",
+        "(high,)",
+    ] {
+        let body = format!("fn f(high: u8) -> (u8, u8) {{\n    let low = high;\n    {tail}\n}}\n");
+        assert_ne!(
+            resolve(&body, "low", 1).map(|flow| flow.kind),
+            Some(ReturnFlowKind::TupleElement),
+            "{tail}"
+        );
+    }
+}
