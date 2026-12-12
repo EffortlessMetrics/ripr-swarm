@@ -53,6 +53,7 @@ result means.
 
 ## Contributing and repository operation
 
+- [Semantic evidence inventory](semantic-evidence-inventory.md) lists retained judgments, output contracts, runtime evidence and sources for corpus authors.
 - [Contributing](../CONTRIBUTING.md) — development setup and validation.
 - [Agent instructions](../AGENTS.md) and [repository agent workflows](AGENT_WORKFLOWS.md) — skill routing, bounded claims, review and delivery for agents developing RIPR itself; distinct from using RIPR in another project.
 - [Scoped PR contract](SCOPED_PR_CONTRACT.md) — keep one coherent change and evidence denominator.

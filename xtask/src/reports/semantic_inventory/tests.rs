@@ -64,6 +64,7 @@ fn absent_moved_duplicate_and_noncanonical_paths_have_distinct_stable_errors() -
         (r"src\main.rs", "unsafe"),
         ("./Cargo.toml", "unsafe"),
         ("src//main.rs", "unsafe"),
+        ("src/line\nbreak", "unsafe"),
     ] {
         let expected = format!(
             "{class} artifact{}: {path}",
@@ -81,6 +82,23 @@ fn absent_moved_duplicate_and_noncanonical_paths_have_distinct_stable_errors() -
         != Some("duplicate artifact: Cargo.toml")
     {
         return Err("duplicate physical owner was accepted".into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_parent_cannot_redirect_inventory_reads() -> Checked<()> {
+    use std::os::unix::fs::symlink;
+    let root = std::env::temp_dir().join(format!("ripr-inventory-link-{}", std::process::id()));
+    fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let link = root.join("alias");
+    symlink(env!("CARGO_MANIFEST_DIR"), &link).map_err(|e| e.to_string())?;
+    let result = Collector::new(&root).require("alias/Cargo.toml");
+    fs::remove_file(link).map_err(|e| e.to_string())?;
+    fs::remove_dir(root).map_err(|e| e.to_string())?;
+    if result.err().as_deref() != Some("symlinked artifact path: alias/Cargo.toml") {
+        return Err("linked ancestor bypassed inventory path checks".into());
     }
     Ok(())
 }

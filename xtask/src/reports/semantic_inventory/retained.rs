@@ -128,7 +128,10 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
                     .ok_or_else(|| format!("missing source locator in {reference}"))?;
                 c.require(path)?;
                 let source_corpus = c.json(path)?;
-                if !entries(&source_corpus, "cases", path)?.iter().any(|case| case["id"] == source_case) {
+                if !entries(&source_corpus, "cases", path)?
+                    .iter()
+                    .any(|case| case["id"] == source_case)
+                {
                     return Err(format!("absent source case {reference}"));
                 }
                 source = reference.into();

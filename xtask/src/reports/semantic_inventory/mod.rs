@@ -109,7 +109,8 @@ impl<'a> Collector<'a> {
 
     fn require(&mut self, path: &str) -> Checked<PathBuf> {
         if !self.checked.contains(path) {
-            if path.contains(['\\', ':', '\0', '#'])
+            if path.chars().any(char::is_control)
+                || path.contains(['\\', ':', '#'])
                 || path.split('/').any(|part| matches!(part, "" | "." | ".."))
             {
                 return Err(format!("unsafe artifact path: {path}"));
@@ -119,6 +120,14 @@ impl<'a> Collector<'a> {
                 prefix.push(part);
                 let info = fs::symlink_metadata(&prefix)
                     .map_err(|_| format!("missing or unreadable artifact: {path}"))?;
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                    if info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return Err(format!("reparse point in artifact path: {path}"));
+                    }
+                }
                 if info.is_symlink() {
                     return Err(format!("symlinked artifact path: {path}"));
                 }
@@ -229,7 +238,7 @@ fn markdown(report: &Inventory) -> String {
     for (kind, count) in counts {
         text.push_str(&format!("| {kind} | {count} |\n"));
     }
-    text.push_str(&format!("\n{} source identities have multiple claimed truth owners. See \x60overlapping_truth_owners\x60 in \x60inventory.json\x60.\n",
+    text.push_str(&format!("\n{} source identities have multiple claimed truth owners. See `overlapping_truth_owners` in `inventory.json`.\n",
         report.overlapping_truth_owners.len()));
     for limitation in &report.limitations {
         text.push_str(&format!("\n- {limitation}"));
@@ -244,6 +253,9 @@ pub(super) fn run(args: &[String]) -> Checked<()> {
         [option, dir] if option == "--out" => PathBuf::from(dir),
         _ => return Err("usage: cargo xtask verdict-corpus inventory [--out DIRECTORY]".into()),
     };
+    if out.as_os_str().is_empty() {
+        return Err("inventory output directory must be nonempty".into());
+    }
     let report = inventory(Path::new("."))?;
     let mut json = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     json.push(b'\n');
