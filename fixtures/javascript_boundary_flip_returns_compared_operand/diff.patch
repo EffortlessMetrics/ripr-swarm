@@ -1,0 +1,11 @@
+diff --git a/src/clamp.js b/src/clamp.js
+index 50e9aad..135b45b 100644
+--- a/src/clamp.js
++++ b/src/clamp.js
+@@ -1,5 +1,5 @@
+ export function clamp(value, lo, hi) {
+-  if (value < lo) return lo;
++  if (value <= lo) return lo;
+   if (value > hi) return hi;
+   return value;
+ }

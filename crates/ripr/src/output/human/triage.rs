@@ -418,49 +418,49 @@ pub(crate) fn render_human_triage(
     provenance: CheckDiffProvenance,
 ) {
     out.push_str("Start here:\n");
+    let preview_label;
     // #8165: the default (bounded) human render speaks plain language only;
     // the `HumanTriageState` schema token stays in machine surfaces.
     // The canonical decision (#6304) selects the line family, so the decision
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
     let all_noticed = reads_all_clear_for_case(check_case, output);
-    let state_label = if all_noticed {
-        "no test gap found"
-    } else if triage.selected.is_none()
-        && triage.state == HumanTriageState::NoActionableGap
-        && removal_action::is_removal_only(&triage.omitted)
-    {
-        // #15335: name why nothing is selected for a removal-only run.
-        removal_action::REMOVAL_ONLY_STATE
-    } else if triage.state == HumanTriageState::TopGap
-        && triage.selected.is_some_and(|finding| {
-            super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
-        })
-    {
-        // #15336: the selected finding's reach is not established, so it
-        // is a possible gap. The `top_gap` state id and the canonical
-        // next action are unchanged; only the words are.
-        UNCONFIRMED_REACH_TOP_GAP_LABEL
-    } else {
-        triage.state.plain_label()
-    };
-    out.push_str("  State: ");
-    if triage.state == HumanTriageState::PreviewLimited
-        && let Some(finding) = triage.selected
-    {
-        let verdict = if super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+    out.push_str(&format!(
+        "  State: {}\n",
+        if all_noticed {
+            "no test gap found"
+        } else if triage.selected.is_none()
+            && triage.state == HumanTriageState::NoActionableGap
+            && removal_action::is_removal_only(&triage.omitted)
         {
-            "ripr could not confirm a test reaches this change"
-        } else if finding.class == ExposureClass::WeaklyExposed {
-            "partly noticed by tests"
+            // #15335: name why nothing is selected for a removal-only run.
+            removal_action::REMOVAL_ONLY_STATE
+        } else if triage.state == HumanTriageState::TopGap
+            && triage.selected.is_some_and(|finding| {
+                super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr)
+            })
+        {
+            // #15336: the selected finding's reach is not established, so it
+            // is a possible gap. The `top_gap` state id and the canonical
+            // next action are unchanged; only the words are.
+            UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if triage.state == HumanTriageState::PreviewLimited
+            && let Some(finding) = triage.selected
+        {
+            let verdict =
+                if super::sections::reach_claim_is_unsupported(&finding.class, &finding.ripr) {
+                    "ripr could not confirm a test reaches this change"
+                } else if finding.class == ExposureClass::WeaklyExposed {
+                    "partly noticed by tests"
+                } else {
+                    finding.class.plain_gloss()
+                };
+            preview_label = format!("{verdict} ({})", triage.state.plain_label());
+            &preview_label
         } else {
-            finding.class.plain_gloss()
-        };
-        out.push_str(&format!("{verdict} ({state_label})"));
-    } else {
-        out.push_str(state_label);
-    }
-    out.push('\n');
+            triage.state.plain_label()
+        }
+    ));
     // #10709: the one recommended route is stated only when the Safe next
     // action line and the `Next` block can both name it, so they cannot
     // disagree about which command is recommended.
@@ -540,9 +540,25 @@ pub(crate) fn render_human_triage(
                             .selected
                             .is_some_and(|finding| finding.static_limit_kind.is_some()) =>
                 {
-                    out.push_str(
-                        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
-                    );
+                    // #17693: a limit raised from the changed production code is
+                    // not resolved by a test change, so a rerun does not clear it.
+                    let production_side = triage.selected.is_some_and(|finding| {
+                        matches!(
+                            finding.language,
+                            Some(LanguageId::TypeScript | LanguageId::JavaScript)
+                        ) && finding
+                            .static_limit_kind
+                            .is_some_and(|kind| kind.is_production_side_in_typescript())
+                    });
+                    if production_side {
+                        out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n",
+                        );
+                    } else {
+                        out.push_str(
+                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
+                        );
+                    }
                 }
                 not_ready => match triage.selected {
                     Some(finding) if finding.language == Some(LanguageId::Python) => {
@@ -622,6 +638,17 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
                     super::escape_terminal_display(&changes.summary()),
                     super::escape_terminal_display(&changes.command())
+                ));
+            } else if let Some(base) = output.base.as_deref()
+                && let Some(deleted) =
+                    crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+            {
+                // #17931: a deletion is a change. Never tell the reader that
+                // nothing changed; name what was deleted and that ripr cannot
+                // analyze it.
+                out.push_str(&format!(
+                    "  Safe next action: against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand, or change a remaining file and re-run\n",
+                    super::escape_terminal_display(&deleted)
                 ));
             } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)

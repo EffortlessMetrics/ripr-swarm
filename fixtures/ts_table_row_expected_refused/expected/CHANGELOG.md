@@ -198,6 +198,18 @@ Updated:
 ## Pending — ts_table_row_expected_refused (18)
 
 Reason:
+RIPR-SPEC-0147: a scope ripr does not analyze by design, where nothing failed, carries recovery verify_separately instead of inspect_failure (#17623)
+
+Command:
+`cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — ts_table_row_expected_refused (19)
+
+Reason:
 RIPR-SPEC-0243: hosted formatting-only re-bless (renderer prose drift; PR #18418 merge 634b9c34baee15240a139d092bfe5d2d0cb2cc12; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/48418678811); note: RIPR-SPEC-0122: print the selected preview verdict on the first State line
 
 Command:

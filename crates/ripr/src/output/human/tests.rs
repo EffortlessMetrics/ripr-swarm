@@ -212,6 +212,13 @@ fn a_base_that_already_contains_head_names_that_cause_in_the_headline() -> Resul
             render_full_with_config(output, &config),
         ] {
             assert!(rendered.contains(headline), "{label}: {rendered}");
+            if (headline == CONTAINED || headline == EMPTY_DIFF)
+                && rendered.contains("submodule pointer changes")
+            {
+                return Err(format!(
+                    "{label}: skipped-file caveat on an empty range: {rendered}"
+                ));
+            }
             for other in [CONTAINED, EMPTY_DIFF, NO_LANGUAGE] {
                 if other != headline {
                     assert!(!rendered.contains(other), "{label}: {rendered}");
@@ -252,14 +259,16 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // #13036: a Git range whose base commit is HEAD is empty by
             // construction, so the headline names the empty diff.
             "Nothing to check: the diff against the comparison base is empty",
+            false,
         ),
         (
             &worktree,
             "Note: the working tree has no analyzable changed files against `HEAD`, so there was nothing to analyze.",
             "Nothing to check: no changed source file in a language ripr analyzes was available",
+            true,
         ),
     ];
-    for (output, expected, headline) in cases {
+    for (output, expected, headline, needs_caveat) in cases {
         for rendered in [
             render_with_config(output, &config),
             render_full_with_config(output, &config),
@@ -269,10 +278,9 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // not open with an all-clear style "No findings".
             assert!(rendered.contains(headline), "{rendered}");
             assert!(!rendered.contains("No findings:"), "{rendered}");
-            assert!(
-                rendered.contains("does NOT mean no behavior changed"),
-                "{rendered}"
-            );
+            if rendered.contains("submodule pointer changes") != needs_caveat {
+                return Err(format!("unexpected skipped-file caveat: {rendered}"));
+            }
             assert!(
                 !rendered.contains("contains no changed files"),
                 "{rendered}"
@@ -4048,7 +4056,7 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
     let rendered = render(&output);
     assert!(
-        rendered.contains("head: working tree (uncommitted changes on HEAD 1a2b3c4)\n"),
+        rendered.contains("head: working tree (HEAD 1a2b3c4 plus any uncommitted changes)\n"),
         "{rendered}"
     );
     assert!(
@@ -5009,6 +5017,24 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
     ));
     assert!(!rendered.contains("complete the missing repair-packet fields before acting"));
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
+}
+
+// #17693: a TypeScript limit raised from the changed production code is not
+// cleared by a test change, so the triage line must not say "rerun". A
+// test-side kind (MockedModule above) keeps the rerun wording.
+#[test]
+fn preview_limited_safe_action_says_test_cannot_clear_production_side_limit() {
+    let mut finding = typescript_preview_finding(false);
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("missing_actionability_fields: "));
+    finding.static_limit_kind = Some(crate::domain::StaticLimitKind::DynamicDispatch);
+    let rendered = render(&single_finding_output(finding));
+
+    assert!(rendered.contains(
+        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n"
+    ), "{rendered}");
+    assert!(!rendered.contains("resolve the limitation and rerun preview evidence"));
 }
 
 // Guard against over-crediting the limitation arm: the same blocked
