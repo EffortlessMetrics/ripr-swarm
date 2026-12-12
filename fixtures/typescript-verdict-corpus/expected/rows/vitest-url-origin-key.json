@@ -1,0 +1,40 @@
+{
+  "case_id": "vitest-url-origin-key",
+  "subject_id": "authored-ts-vitest-origin",
+  "origin": "authored",
+  "anchor": "src/url.ts:5",
+  "behavior_family": "return_value",
+  "test_shape": "vitest_tomatchobject_literal_getter_key",
+  "hard_case": false,
+  "truth": "not_discriminated",
+  "ideal_verdict": "gap",
+  "observed_verdict": "gap",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "weakly_exposed"
+  ],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {},
+  "oracle": {
+    "expected": {
+      "kind": "relational_check",
+      "strength": "weak",
+      "test": "reports the URL origin",
+      "spec": "RIPR-SPEC-0250#8"
+    },
+    "observed_kind": "relational_check",
+    "observed_strength": "weak",
+    "observed_all": [
+      {
+        "test": "reports the URL origin",
+        "kind": "relational_check",
+        "strength": "weak"
+      }
+    ],
+    "outcome": "match"
+  }
+}
