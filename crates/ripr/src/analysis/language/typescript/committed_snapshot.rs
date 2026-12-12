@@ -1076,10 +1076,6 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
     Some(mentions_vitest)
 }
 
-/// How many directories above `root` the walk reads while it looks for the
-/// repository boundary.
-const ABOVE_ROOT_LIMIT: usize = 16;
-
 /// The directories above `root` to read, or `None` when the repository
 /// boundary cannot be established.
 ///
@@ -1237,7 +1233,11 @@ fn registered_worktree_pointer(marker: &Path, target: &Path) -> bool {
 /// a committed-history run) differs from `HEAD`, or the boundary is not
 /// found within reach.
 fn runner_configs(root: &Path, directory: &Path) -> Option<RunnerConfigs> {
-    runner_configs_within(root, directory, ABOVE_ROOT_LIMIT)
+    runner_configs_within(
+        root,
+        directory,
+        crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,
+    )
 }
 
 /// [`runner_configs`] with an explicit look-up limit above the root.

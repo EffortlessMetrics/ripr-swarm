@@ -21,7 +21,7 @@ use crate::output::python_repair_card::{
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use crate::output::typescript_preview_card::{
     TypeScriptPreviewCard, bun_cross_language_advisory_packet, stable_byte_proof_mode,
-    typescript_preview_card,
+    typescript_preview_card, unactivated_typescript_input,
 };
 use std::path::Path;
 use unicode_segmentation::UnicodeSegmentation;
@@ -278,6 +278,10 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
         })
     };
     unresolved_fixture_hint(finding)
+        .or_else(|| {
+            unactivated_typescript_input(finding)
+                .map(|reason| trim_field_period(reason).to_string())
+        })
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
