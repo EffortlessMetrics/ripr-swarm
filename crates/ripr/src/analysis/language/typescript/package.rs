@@ -39,6 +39,22 @@ pub(crate) struct PackageDiscovery {
     /// other scripts or a build tool (`pnpm run /^test:/`, `ng test`), which
     /// forward the file argument to the wrong command or reject it (#15624).
     pub(crate) test_script_rejects_file_arg: bool,
+    /// A test framework named in this package's OWN manifest dependencies
+    /// (jest / vitest / mocha / ava). The bare `node --test` and Bun signals
+    /// do not count: `@types/node` and `bun-types` are typings, and the
+    /// runner they imply is the analyzer's fallback rather than evidence that
+    /// this package can run a test file (#17529).
+    pub(crate) own_manifest_framework: Option<TsFramework>,
+    /// A test framework named in this package's OWN config files
+    /// (`jest.config.*`, `vitest.config.*`). The enclosing package's config
+    /// may not collect this package's test, so a package that only configures
+    /// a framework does not borrow the enclosing package's route (#17529).
+    pub(crate) own_config_framework: Option<TsFramework>,
+    /// This package's `scripts.test` exists, is not the npm-init placeholder
+    /// and can take a file argument. This is distinct from
+    /// `test_script_rejects_file_arg`, which is also true when the manifest
+    /// names no test script at all (#15624, #17529).
+    pub(crate) own_test_script_runs_file: bool,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -238,6 +254,9 @@ pub(crate) fn resolve_package_discovery(
                 framework_hint: None,
                 runner_hint: None,
                 test_script_rejects_file_arg: false,
+                own_manifest_framework: None,
+                own_config_framework: None,
+                own_test_script_runs_file: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -253,6 +272,9 @@ pub(crate) fn resolve_package_discovery(
             framework_hint: None,
             runner_hint: None,
             test_script_rejects_file_arg: false,
+            own_manifest_framework: None,
+            own_config_framework: None,
+            own_test_script_runs_file: false,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -275,6 +297,9 @@ pub(crate) fn resolve_package_discovery(
                 framework_hint: None,
                 runner_hint: None,
                 test_script_rejects_file_arg: false,
+                own_manifest_framework: None,
+                own_config_framework: None,
+                own_test_script_runs_file: false,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -333,6 +358,11 @@ pub(crate) fn resolve_package_discovery(
     let rel_pkg_root = to_relative(&pkg_root, workspace_root);
     let rel_ws_root = to_relative(&ws_root, workspace_root);
 
+    // The manifest is parsed once here and the facts are shared by the two
+    // own-tooling fields below, so a package's own framework and its own
+    // runnable test script are read from one parse of the same bytes.
+    let manifest_facts = parse_manifest_facts(&pkg_json_text);
+
     PackageDiscovery {
         package_root: Some(rel_pkg_root),
         workspace_root: Some(rel_ws_root),
@@ -340,9 +370,52 @@ pub(crate) fn resolve_package_discovery(
         runner_hint,
         test_script_rejects_file_arg: manifest_test_script_is_placeholder(&pkg_json_text)
             || manifest_test_script_cannot_forward_file(&pkg_json_text),
+        own_manifest_framework: manifest_facts
+            .as_ref()
+            .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
+        own_config_framework: detect_config_file_framework(&pkg_root),
+        own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
         confidence,
         limitations,
     }
+}
+
+/// A test framework named in this package's OWN manifest dependencies.
+///
+/// The bare `node --test` and Bun signals do not count: `@types/node` and
+/// `bun-types` are typings, and the runner they imply is the analyzer's
+/// fallback rather than evidence that this package can run a test file
+/// (#17529).
+fn own_framework_from_dependencies(dep_names: &[String]) -> Option<TsFramework> {
+    let has = |name: &str| dep_names.iter().any(|dep| dep == name);
+    if has("jest") || has("@types/jest") || has("ts-jest") || has("babel-jest") {
+        Some(TsFramework::Jest)
+    } else if has("vitest") {
+        Some(TsFramework::Vitest)
+    } else if has("mocha") || has("@types/mocha") {
+        Some(TsFramework::Mocha)
+    } else if has("ava") {
+        Some(TsFramework::Ava)
+    } else {
+        None
+    }
+}
+
+/// Does this manifest's `scripts.test` exist and can it take a file
+/// argument? Distinct from `test_script_rejects_file_arg`, which is also
+/// true when the manifest names no test script at all, and which is `false`
+/// for a manifest that does not parse: here an unparseable or script-less
+/// manifest names no runnable script (#15624, #17529).
+///
+/// The facts are the manifest parsed once by the caller, so the package's own
+/// framework and its own runnable script are read from one parse of the same
+/// bytes.
+fn own_test_script_runs_file(facts: Option<&ManifestFacts>) -> bool {
+    facts.is_some_and(|facts| {
+        facts.test_script.as_ref().is_some_and(|script| {
+            !test_script_is_placeholder(script) && !test_script_cannot_forward_file(script)
+        })
+    })
 }
 
 /// Is `scripts.test` the placeholder `npm init` writes
@@ -351,18 +424,21 @@ pub(crate) fn resolve_package_discovery(
 fn manifest_test_script_is_placeholder(pkg_json: &str) -> bool {
     parse_manifest_facts(pkg_json)
         .and_then(|facts| facts.test_script)
-        .is_some_and(|script| {
-            // Only the complete npm-init script counts (the manifest reader
-            // lowercases it). Any other script, including one that runs a
-            // real command before a placeholder-like fallback
-            // (`echo "running tests" && node test.js || (echo "..." && exit 1)`),
-            // may run tests and stays runnable.
-            matches!(
-                script.trim(),
-                r#"echo "error: no test specified" && exit 1"#
-                    | r#"echo 'error: no test specified' && exit 1"#
-            )
-        })
+        .is_some_and(|script| test_script_is_placeholder(&script))
+}
+
+/// Is this `scripts.test` command the npm-init placeholder? Only the
+/// complete npm-init script counts (the manifest reader lowercases it). Any
+/// other script, including one that runs a real command before a
+/// placeholder-like fallback
+/// (`echo "running tests" && node test.js || (echo "..." && exit 1)`),
+/// may run tests and stays runnable.
+fn test_script_is_placeholder(script: &str) -> bool {
+    matches!(
+        script.trim(),
+        r#"echo "error: no test specified" && exit 1"#
+            | r#"echo 'error: no test specified' && exit 1"#
+    )
 }
 
 /// Does `scripts.test` hand a trailing file argument to something other than
@@ -694,6 +770,24 @@ pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
     {
         return Some(framework);
     }
+    if let Some(framework) = detect_config_file_framework(root) {
+        return Some(framework);
+    }
+    // Both bun lockfile names count, matching the adapter's runner
+    // detection: bun.lockb (binary) and bun.lock (text) (#2106 review).
+    if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
+        return Some(TsFramework::Bun);
+    }
+    None
+}
+
+/// A test framework named in this directory's OWN config files.
+///
+/// The enclosing package's config may not collect a nested package's test, so
+/// a package that only configures a framework still names tooling of its own
+/// and does not borrow the enclosing package's route (#17529). The Bun
+/// lockfile is not a config file: it is the runner fallback, not tooling.
+fn detect_config_file_framework(root: &Path) -> Option<TsFramework> {
     if [
         "jest.config.js",
         "jest.config.ts",
@@ -710,11 +804,6 @@ pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
         .any(|file| root.join(file).exists())
     {
         return Some(TsFramework::Vitest);
-    }
-    // Both bun lockfile names count, matching the adapter's runner
-    // detection: bun.lockb (binary) and bun.lock (text) (#2106 review).
-    if root.join("bun.lockb").exists() || root.join("bun.lock").exists() {
-        return Some(TsFramework::Bun);
     }
     None
 }
@@ -1037,6 +1126,131 @@ fn detect_runner_from_lockfile(workspace_root: &Path, pkg_root: &Path) -> Option
 /// monorepo root. Fail-closed: `false` for unparseable manifests.
 fn json_declares_workspace(pkg_json: &str) -> bool {
     parse_manifest_facts(pkg_json).is_some_and(|facts| facts.declares_workspace)
+}
+
+// ─── Verify-route ownership ───────────────────────────────────────────────────
+
+/// Which package names the verify route for a related test (#17529).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VerifyRoute {
+    /// The changed file's own package names the route.
+    ChangedPackage,
+    /// The related test's own package names the route.
+    TestPackage,
+    /// No package names a runnable route for the related test.
+    NoRoute,
+}
+
+/// The terms of the verify-route rule.
+///
+/// Production applies every term. A removal control switches one term off
+/// alone and observes exactly the rows that term governs, so each term is
+/// load-bearing rather than decorative (#17529).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RouteTerms {
+    /// A framework in the related test's own manifest dependencies counts as
+    /// that package's tooling.
+    pub(crate) manifest_tooling: bool,
+    /// A framework in the related test's own config files counts as that
+    /// package's tooling.
+    pub(crate) config_tooling: bool,
+    /// A `scripts.test` that can take the file argument counts as that
+    /// package's tooling.
+    pub(crate) script_tooling: bool,
+    /// The changed file's package keeps the route while the related test is
+    /// inside its root.
+    pub(crate) containment: bool,
+}
+
+impl RouteTerms {
+    /// Every term of the rule, as production applies it.
+    pub(crate) const ALL: RouteTerms = RouteTerms {
+        manifest_tooling: true,
+        config_tooling: true,
+        script_tooling: true,
+        containment: true,
+    };
+}
+
+/// Decide which package names the verify route for `test_file` (#17529).
+pub(crate) fn verify_route(
+    changed: &PackageDiscovery,
+    test_package: &PackageDiscovery,
+    test_file: &Path,
+    root: &Path,
+) -> VerifyRoute {
+    verify_route_with_terms(changed, test_package, test_file, root, RouteTerms::ALL)
+}
+
+/// [`verify_route`] with the rule's terms spelled out, so a removal control
+/// can switch one term off alone.
+///
+/// The related test's package names the route when it names tooling of its
+/// own: a framework in its manifest or in its own config files, or a
+/// `scripts.test` that can take the file argument. Otherwise the changed
+/// file's package keeps the route while the related test is inside its root,
+/// so a nested package with only a bare manifest does not take the route away
+/// from the package that collects its test. A related test in a package that
+/// stands alone and names no tooling keeps its own facts and names no
+/// command: the changed file's package is not its working directory, and a
+/// path relative to that package does not exist there.
+pub(crate) fn verify_route_with_terms(
+    changed: &PackageDiscovery,
+    test_package: &PackageDiscovery,
+    test_file: &Path,
+    root: &Path,
+    terms: RouteTerms,
+) -> VerifyRoute {
+    // The related test lives in the changed file's own package: the same
+    // route, unchanged.
+    if test_package.package_root == changed.package_root {
+        return VerifyRoute::ChangedPackage;
+    }
+    // No manifest above the related test: the changed file's package keeps the
+    // route, as before. The related test's path then stays relative to the
+    // workspace root (#17529 residual).
+    if test_package.package_root.is_none() {
+        return VerifyRoute::ChangedPackage;
+    }
+    // The related test's package can run the file itself.
+    let own_tooling = (terms.manifest_tooling && test_package.own_manifest_framework.is_some())
+        || (terms.config_tooling && test_package.own_config_framework.is_some())
+        || (terms.script_tooling && test_package.own_test_script_runs_file);
+    if own_tooling {
+        return VerifyRoute::TestPackage;
+    }
+    match changed.package_root.as_deref() {
+        // The related test is inside the changed file's package root: the
+        // enclosing package collects it and keeps the route.
+        Some(changed_root)
+            if terms.containment && path_is_inside(test_file, changed_root, root) =>
+        {
+            VerifyRoute::ChangedPackage
+        }
+        // The related test's package stands alone and names no tooling: it
+        // keeps its own facts and names no command.
+        _ => VerifyRoute::NoRoute,
+    }
+}
+
+/// Is `file` inside `package_root`? Both are resolved against `root`. The
+/// workspace-root package (`.`) encloses every path under it, so the
+/// containment check compares resolved paths instead of raw prefixes
+/// (`Path::new("child").starts_with(".")` is false).
+fn path_is_inside(file: &Path, package_root: &Path, root: &Path) -> bool {
+    let owner = if package_root.is_absolute() {
+        package_root.to_path_buf()
+    } else if package_root.as_os_str().is_empty() || package_root == Path::new(".") {
+        root.to_path_buf()
+    } else {
+        root.join(package_root)
+    };
+    let file = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        root.join(file)
+    };
+    file.starts_with(owner)
 }
 
 // ─── Verify-command inference ─────────────────────────────────────────────────

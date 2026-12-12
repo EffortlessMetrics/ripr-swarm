@@ -226,6 +226,30 @@ request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
 
+### Focused tests before enqueue
+
+The `ripr` lib test does not build in a 15 GB cloud session container, so a
+change that touches it can otherwise reach the merge queue with its unit tests
+never run. A failing test there ejects the entry and rebuilds every entry behind
+it. Before the final review and enqueue, run the tests the change touches on a
+GitHub-hosted runner with the manual `Focused Tests` workflow
+(`focused-tests.yml`) on the pushed branch:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+```
+
+`packages` is a space-separated list of workspace packages (default `ripr`), and
+`filter` is a nextest filterset (default `all()`). A filter that matches no test
+fails rather than passing. Read the run with
+`actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
+`head_sha` is the head you will enqueue. The branch must contain the workflow
+file, so a branch cut before it landed merges main first. This run is
+development evidence only: it is not qualification, not a required check and not
+merge authority, and the queue's `Ripr Rust Small Result` stays the proof of
+record.
+
 Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
 composition) and M (actual landed commit/tree) distinct. A green P does not prove
 compatibility with a later base. Bind G to its base, ordered constituent heads,

@@ -2596,9 +2596,10 @@ impl OwnerPinSyntax {
         match refusal {
             AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition)) => {
                 match value_guard_subject(&condition, &assertion.text) {
-                    Some(subject) => AssertionRefusal::ValueGuard {
+                    Some((subject, fires_at_expected)) => AssertionRefusal::ValueGuard {
                         condition,
                         subject: subject.to_string(),
+                        fires_at_expected,
                     },
                     None => {
                         AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition))
@@ -4233,8 +4234,15 @@ pub(in crate::analysis) enum AssertionRefusal {
     /// whose condition compares `subject` (the call the assertion compares)
     /// with a literal and does not hold for the value the assertion
     /// expects: the assertion runs for that value, and whether it runs for
-    /// another depends on a value ripr does not evaluate.
-    ValueGuard { condition: String, subject: String },
+    /// another depends on a value ripr does not evaluate. With
+    /// `fires_at_expected`, the condition is `subject == e` instead (#7044):
+    /// it returns only at the expected value, so every wrong value reaches
+    /// the assertion, which ripr still does not evaluate.
+    ValueGuard {
+        condition: String,
+        subject: String,
+        fires_at_expected: bool,
+    },
     /// A sole expected-panic matches assertion can invert its check, but
     /// another panic in its owner, arguments or destructor is unresolved.
     ExpectedPanicUnresolved,
@@ -4440,8 +4448,19 @@ impl AssertionRefusal {
                     "the test's source changed while ripr was reading it".into()
                 }
             },
-            Self::ValueGuard { condition, subject } => format!(
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: false,
+            } => format!(
                 "an earlier `if {condition} {{ return; }}` spares the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
+            ),
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: true,
+            } => format!(
+                "an earlier `if {condition} {{ return; }}` returns only at the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
             ),
             Self::ExpectedPanicUnresolved => "the expected-panic matches check has an unresolved panic source or expected diagnostic, which ripr cannot establish".into(),
             Self::MacroBinding {
@@ -5905,6 +5924,11 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        // #6900: a crate's own binding of a trusted macro name the owner
+        // invokes may hide a `return`, so no return path is established.
+        if owner_trusted_macro_may_be_rebound(owner, index) {
+            return None;
+        }
         if matches!(probe.family, ProbeFamily::FieldConstruction) {
             // A `clone` owner is #6692's alone: which `Clone` impl a call
             // runs is that path's question, not one this one asks.
@@ -10815,6 +10839,112 @@ fn is_bounded_macro(name: &str) -> bool {
         // check, so a local `macro_rules! include_str` there could hide a
         // `return`; the include pair is trusted in assertion context only.
         && !matches!(name, "include_bytes" | "include_str")
+}
+
+/// #6900: whether a trusted non-returning macro the owner body invokes
+/// (`vec!`, `format!`, ..) may be rebound where the owner is compiled.
+/// [`has_unbounded_macro`] trusts those names by spelling alone, so a
+/// crate's own `macro_rules! vec` that expands to `return` would hide a
+/// second source of the pinned value. A binding site counts when it is
+/// scoped around the owner in the owner's file, or unscoped in a file that
+/// shares a crate root with the owner's file; a file with no established
+/// module context shares every crate (fails closed).
+fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let masked = mask_comments_and_strings(&owner.body);
+    let names: BTreeSet<&str> = macro_invocations(&masked)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| is_bounded_macro(name))
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let owner_roots = OnceCell::new();
+    let mut relevant = owner_macro_binding_sites(index)
+        .iter()
+        .filter(|site| names.contains(site.name.as_str()));
+    relevant.any(|site| match site.site.scope {
+        Some((first, last)) => {
+            site.file == owner.file && first <= owner.end_line && owner.start_line <= last
+        }
+        None => {
+            let owner_roots = owner_roots.get_or_init(|| {
+                index
+                    .execution_context(&owner.file)
+                    .map(|context| context.roots)
+            });
+            match (owner_roots, &site.roots) {
+                (Some(owner_roots), Some(roots)) => !roots.is_disjoint(owner_roots),
+                _ => true,
+            }
+        }
+    })
+}
+
+/// One workspace binding site of a trusted non-returning macro name, with
+/// the crate roots of its file's module context (`None` when the context is
+/// not established), resolved once per index.
+pub(super) struct OwnerMacroBindingSite {
+    file: PathBuf,
+    name: String,
+    site: MacroBindingSite,
+    roots: Option<BTreeSet<PathBuf>>,
+}
+
+/// Every workspace binding site of a trusted non-returning macro name, with
+/// its file and name. Memoized per index. Module declarations resolve
+/// through the composition's approved parents, so a `#[macro_use] mod m;`
+/// adds no unseen binding; an unresolved one stays ambiguous for every name.
+fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
+    index
+        .call_identity_memos
+        .owner_macro_binding_sites
+        .get_or_init(|| {
+            let resolved: BTreeSet<(PathBuf, usize, String)> = index
+                .execution_module_parents
+                .as_ref()
+                .into_iter()
+                .flat_map(|parents| parents.values())
+                .flatten()
+                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
+                .collect();
+            let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
+                index.files().iter().collect();
+            map_scans(&files, |(file, facts)| {
+                if facts.macro_candidates.as_deref().is_some_and(|candidates| {
+                    !NON_RETURNING_MACROS
+                        .iter()
+                        .any(|name| candidates.may_bind(name))
+                }) {
+                    return Vec::new();
+                }
+                let module_resolved = |line: usize, declaration: &str| {
+                    module_declaration_resolved(&resolved, index, file, line, declaration)
+                };
+                trusted_macro_binding_sites(
+                    &facts.source,
+                    index.macro_scope_crates(),
+                    NON_RETURNING_MACROS,
+                    &module_resolved,
+                    &|_| false,
+                )
+                .into_iter()
+                .map(|(name, site)| OwnerMacroBindingSite {
+                    file: (*file).clone(),
+                    name,
+                    roots: site
+                        .scope
+                        .is_none()
+                        .then(|| index.execution_context(file).map(|context| context.roots))
+                        .flatten(),
+                    site,
+                })
+                .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        })
 }
 
 fn has_unbounded_macro(masked: &str) -> bool {
@@ -15820,10 +15950,12 @@ pub(in crate::analysis) fn direct_call_name(subject: &str) -> Option<&str> {
 /// `assert_eq!(subject, e)` (either order, `e` an integer literal) and
 /// `condition` is `subject <op> k` or `k <op> subject` (one comparison,
 /// `k` an integer literal) that does not hold at `e`, so an
-/// `if condition { return; }` before it spares the expected value. `None`
-/// when the guard fires at `e` (left to the guarded-return refusal) or
-/// either shape is anything else.
-fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a str> {
+/// `if condition { return; }` before it spares the expected value, with
+/// `false`. #7044: a guard `subject == e` fires at `e` alone, so every wrong
+/// value reaches the assertion; it is returned with `true` (fires at the
+/// expected value). `None` when any other guard fires at `e` (left to the
+/// guarded-return refusal) or either shape is anything else.
+fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<(&'a str, bool)> {
     let integer = |text: &str| -> Option<i128> {
         let text = text.trim();
         let digits = text.strip_prefix('-').unwrap_or(text);
@@ -15923,6 +16055,13 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
     ];
     let below = expected >= 1 || (expected < 0 && !minima.contains(&expected));
     let above = !maxima.contains(&expected);
+    // #7044: `== e` returns only when the owner yields the expected value;
+    // every wrong value runs the assertion. Unlike the other guards that
+    // hold at `e` (`< 1000` at 18, trap-steps-early-return), it returns
+    // for no wrong value, so a missed check is not established.
+    if operator == "==" && bound == expected {
+        return Some((subject, true));
+    }
     let spares_wrong = match operator {
         // Fires only at `k`: every other wrong value runs the assertion.
         "==" => bound != expected,
@@ -15934,7 +16073,7 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
         "<=" => expected > bound && (expected.checked_sub(1)? > bound || above),
         _ => false,
     };
-    spares_wrong.then_some(subject)
+    spares_wrong.then_some((subject, false))
 }
 
 /// cell-0094: whether `owner` declares a primitive scalar return type that

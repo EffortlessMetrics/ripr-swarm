@@ -123,6 +123,51 @@ pub(crate) fn try_extract_tests_with_expansion(
     file: &Path,
     source: &str,
 ) -> Result<Extraction, String> {
+    // #17557: a test's inline `require("<literal>").member` becomes a
+    // file-level namespace binding appended after the last line, so the
+    // ordinary import reader links it. No line moves.
+    let hoisted = if source.contains("require(") {
+        match parse_on_worker(file, source, move |file, source, allocator| {
+            let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+            if !ret.errors.is_empty() {
+                return None;
+            }
+            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
+            // A rewrite that fails to parse degrades to the original source.
+            Parser::new(allocator, &hoisted, source_type_for(file))
+                .parse()
+                .errors
+                .is_empty()
+                .then_some(hoisted)
+        }) {
+            Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
+            Ok(hoisted) => hoisted,
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let Some(hoisted) = hoisted else {
+        return try_extract_tests_without_hoisting(file, source);
+    };
+    let mut extraction = try_extract_tests_without_hoisting(file, &hoisted)?;
+    if extraction.0.is_empty() {
+        return try_extract_tests_without_hoisting(file, source);
+    }
+    keep_offsets_within_original_prefix(&mut extraction.0, source, &hoisted);
+    // The tests' `body_text` is cut from the rewritten source, so the
+    // whole-file passes must walk that source, as after helper inlining.
+    if extraction.2.is_none() {
+        extraction.2 = Some(super::suite_factory::SuiteFactoryExpansion {
+            source: hoisted,
+            call_lines: Vec::new(),
+            covered: Vec::new(),
+        });
+    }
+    Ok(extraction)
+}
+
+fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {
     // RIPR-SPEC-0243 decision 19: a same-file assertion helper's call is
     // replaced by its assertion, on the same line, before extraction. One pass
     // only, so self-referential or mutually recursive helpers cannot loop.
