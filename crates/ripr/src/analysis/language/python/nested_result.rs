@@ -3,7 +3,8 @@
 
 use super::arm_activation::{builtin_names_intact, scalar_kind};
 use super::assertion_selection::PythonAssertionFocus;
-use super::boundary::{strong_owner_call_rows_with_gaps, unrebound_constants};
+use super::boundary::{CallRow, strong_owner_call_rows_with_gaps, unrebound_constants};
+use super::constant_arithmetic::{literal, run};
 use super::guard_activation::{GuardedArmGap, name_rebound_in_owner, python_guarded_arm_gap};
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::related_tests::{PythonRelatedCandidate, contains_call_name};
@@ -39,9 +40,19 @@ pub(super) fn python_nested_result_gap(
         return None;
     }
     let (parent_name, _) = owner.qualified_name.rsplit_once('.')?;
-    let plain_return =
-        is_effect_free_return(line_text) && old_line_text.is_none_or(is_effect_free_return);
-    if owner.nested_result_discarded && plain_return {
+    let returns = owner
+        .nested_result_discarded
+        .then(|| {
+            std::iter::once(line_text)
+                .chain(old_line_text)
+                .map(plain_return)
+                .collect::<Option<Vec<_>>>()
+        })
+        .flatten();
+    if returns
+        .as_ref()
+        .is_some_and(|values| values.iter().all(|expr| matches!(expr, Expr::Constant(_))))
+    {
         return Some(discarded_gap(owner, true));
     }
 
@@ -77,16 +88,22 @@ pub(super) fn python_nested_result_gap(
                 }
                 _ => false,
             })
+            && returns
+                .as_ref()
+                .is_none_or(|exprs| returns_complete(owner, call, exprs, &rows))
     };
     let text = SourceText::new(source);
     let mut sites = None;
     let mut only_result = false;
+    let mut single_return = false;
     visit_statements(&module.body, &mut |stmt| {
         let Stmt::FunctionDef(def) = stmt else { return };
         let line = line_for_range_start(&text, def.range);
         if line == parent.start_line {
             sites = call_sites(&text, &def.body, &owner.name, &scalar_call);
         } else if line == owner.start_line {
+            single_return =
+                def.decorator_list.is_empty() && matches!(def.body.as_slice(), [Stmt::Return(_)]);
             only_result = def.decorator_list.is_empty() && value_body(&def.body, owner);
         }
     });
@@ -106,6 +123,9 @@ pub(super) fn python_nested_result_gap(
     }
     if !ignored {
         return excluded.map(NestedGap::Inactive);
+    }
+    if single_return && returns.is_some() {
+        return Some(discarded_gap(owner, true));
     }
     // A discarded return can still mutate a value the test reads. Inspect
     // the whole nested body for predicate and local-assignment edits, and
@@ -197,7 +217,7 @@ fn value_line(line: &str, owner: &PythonOwner) -> bool {
         line.to_string()
     };
     matches!(parse_module_result(Path::new("<nested-edit>"), &statement),
-        Ok(Mod::Module(module)) if value_body(&module.body,owner))
+        Ok(Mod::Module(module)) if value_body(&module.body, owner))
 }
 
 /// Only read names bound by the call or a prior unconditional assignment.
@@ -276,20 +296,58 @@ fn discarded_gap(owner: &PythonOwner, statements_only: bool) -> NestedGap {
     })
 }
 
-/// A `return <expr>` line whose expression reads values without calling,
-/// binding, suspending or yielding anything. Any `(` is treated as a possible
-/// call, so `return f"@{m}"` and `return m + 1` qualify and `return g(m)` does
-/// not.
-pub(super) fn is_effect_free_return(line: &str) -> bool {
+/// No explicit call or suspension. Even so, operators can dispatch to user
+/// code or raise an exception, so the caller must check the argument values.
+pub(super) fn plain_return(line: &str) -> Option<Expr> {
     let line = line.trim();
-    let Some(expr) = line.strip_prefix("return") else {
-        return false;
-    };
-    expr.starts_with([' ', '\t'])
-        && !expr.contains(['(', ':'])
-        && !expr
+    let expr = line.strip_prefix("return")?;
+    if !expr.starts_with([' ', '\t'])
+        || expr.contains(['(', ':'])
+        || expr
             .split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
             .any(|word| matches!(word, "await" | "yield" | "lambda"))
+    {
+        return None;
+    }
+    let Mod::Module(module) = parse_module_result(Path::new("<nested-return>"), line).ok()? else {
+        return None;
+    };
+    let [Stmt::Return(ret)] = module.body.as_slice() else {
+        return None;
+    };
+    Some(ret.value.as_deref()?.clone())
+}
+
+/// Require both versions to evaluate on each observed scalar binding.
+/// In particular a caught division error still affects the parent.
+fn returns_complete(
+    owner: &PythonOwner,
+    call: &ExprCall,
+    exprs: &[Expr],
+    rows: &[CallRow],
+) -> bool {
+    let completes = |row: Option<&CallRow>| {
+        let mut bindings = Vec::new();
+        for (param, arg) in owner.parameters.iter().zip(&call.args) {
+            let value = match arg {
+                Expr::Constant(_) => run(arg, &[]),
+                Expr::Name(name) => row
+                    .and_then(|row| row.bindings.get(name.id.as_str()))
+                    .and_then(|binding| literal(&binding.value)),
+                _ => None,
+            };
+            let Some(value) = value else { return false };
+            bindings.push((param.name.clone(), value));
+        }
+        exprs
+            .iter()
+            .all(|expr| matches!(expr, Expr::Constant(_)) || run(expr, &bindings).is_some())
+    };
+    if call.args.iter().all(|arg| matches!(arg, Expr::Constant(_))) {
+        completes(None)
+    } else {
+        !rows.is_empty() && rows.iter().all(|row| completes(Some(row)))
+    }
 }
 
 fn test_calls_name(test: &PythonTest, name: &str) -> bool {

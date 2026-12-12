@@ -1,21 +1,21 @@
 //! Nested-call activation and observation (#12182, #19169).
 
-use super::nested_result::is_effect_free_return;
+use super::nested_result::plain_return;
 
 #[test]
-fn plain_returns_without_a_call_are_effect_free() {
+fn plain_returns_still_need_a_scalar_binding() {
     for line in [
         "        return m + 1",
         "        return f\"@{m}\"",
         "        return m * 2 if flag else 0",
         "return 3",
     ] {
-        assert!(is_effect_free_return(line), "{line} reads values only");
+        assert!(plain_return(line).is_some(), "{line} reads values only");
     }
 }
 
 #[test]
-fn returns_that_may_run_code_are_not_effect_free() {
+fn returns_with_calls_or_suspension_are_not_plain() {
     for (line, why) in [
         ("        return values.append(2)", "mutates through a call"),
         ("        return helper(m)", "calls a function"),
@@ -26,7 +26,7 @@ fn returns_that_may_run_code_are_not_effect_free() {
         ("        total = m + 1", "is not a return"),
         ("        returned = m", "only starts like a return"),
     ] {
-        assert!(!is_effect_free_return(line), "{line} {why}");
+        assert!(plain_return(line).is_none(), "{line} {why}");
     }
 }
 
@@ -150,6 +150,51 @@ fn discarded_calls_can_still_affect_the_enclosing_result() -> Result<(), String>
     ] {
         let finding = nested_finding(new, old, tail, "render(0) == 1")?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{new}");
+    }
+    Ok(())
+}
+
+#[test]
+fn discarded_return_operators_can_affect_the_parent() -> Result<(), String> {
+    let overloaded = nested_finding(
+        "return 2 + v",
+        "return 1 + v",
+        "seen = []\n    class Item:\n        def __radd__(self, n):\n            seen.append(n)\n            return n\n    _name(Item())\n    return seen[0]",
+        "render(0) == 1",
+    )?;
+    assert_eq!(overloaded.class, ExposureClass::Exposed);
+    let tail =
+        "try:\n        _name(value)\n    except ZeroDivisionError:\n        return 2\n    return 1";
+    for operator in ["/", "//", "%"] {
+        let by_input = format!("return 1 {operator} v");
+        let by_one = format!("return 1 {operator} 1");
+        for (new, old, assertion) in [
+            (&by_input, &by_one, "render(0) == 1"),
+            (&by_one, &by_input, "render(0) == 2"),
+        ] {
+            let observed = nested_finding(new, old, tail, assertion)?;
+            assert_eq!(observed.class, ExposureClass::Exposed, "{new} vs {old}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn discarded_scalar_returns_keep_the_result_gap() -> Result<(), String> {
+    for (new, old, arg) in [
+        ("return v + 2", "return v + 1", "3"),
+        ("return v / 2", "return v / 1", "value"),
+        ("return v + 'str'", "return v + 'abc'", "'a'"),
+        ("return f\"#{v}\"", "return f\"@{v}\"", "'a'"),
+        ("return 2", "return 1", "value"),
+    ] {
+        let tail = format!("_name({arg})\n    return 1");
+        let finding = nested_finding(new, old, &tail, "render(0) == 1")?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{new}");
+        assert!(
+            finding.missing.iter().any(|s| s.contains("result")),
+            "{new}"
+        );
     }
     Ok(())
 }

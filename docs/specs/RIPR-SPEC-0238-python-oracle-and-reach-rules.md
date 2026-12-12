@@ -2068,10 +2068,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     other way (`return inner`, `register(inner)` and `x = inner` let a caller
     run it later) anywhere in the enclosing body, deferred lambda and
     sibling-def bodies included, the nested function's result reaches
-    nothing the enclosing function returns. For a plain return with no
-    calls, binding, suspension or yield on either side of the edit, the
-    finding is `weakly_exposed`. The missing discriminator asks for an
-    assertion on a value computed from the result of `outer.inner`.
+    nothing the enclosing function returns. An overloaded operator or a
+    caught division error can still affect the enclosing result. For a
+    plain return with no calls, binding, suspension or yield, the finding
+    is `weakly_exposed` when both sides are literal results or the single
+    return expression evaluates on every observed scalar binding before
+    and after the edit. The missing discriminator asks for an assertion
+    on a value computed from the result of `outer.inner`.
 
     When the source is available, the guarded-arm reader also checks the
     nested call sites against the **enclosing** function's observed inputs

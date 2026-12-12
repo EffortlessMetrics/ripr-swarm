@@ -749,7 +749,7 @@ fn calls_round(expr: &Expr) -> bool {
 
 /// The expression's value with the parameters bound; None when the evaluator
 /// cannot decide it.
-fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
+pub(super) fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
     evaluate(
         expr,
         &Scope {
@@ -769,7 +769,7 @@ fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
 
 /// A call's literal argument as a value: a number, a bool or a string, with
 /// a sign; None for anything else.
-fn literal(text: &str) -> Option<Value> {
+pub(super) fn literal(text: &str) -> Option<Value> {
     let Mod::Expression(expression) = parse(text.trim(), Mode::Expression, "<argument>").ok()?
     else {
         return None;

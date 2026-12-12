@@ -3,8 +3,10 @@
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/owners_tests/tests.rs::nested_owner_records_when_the_enclosing_body_discards_the_result",
-  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::plain_returns_without_a_call_are_effect_free",
-  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::returns_that_may_run_code_are_not_effect_free",
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::plain_returns_still_need_a_scalar_binding",
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::returns_with_calls_or_suspension_are_not_plain",
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::discarded_return_operators_can_affect_the_parent",
+  "crates/ripr/src/analysis/language/python/nested_result_tests.rs::discarded_scalar_returns_keep_the_result_gap",
 ]
 fixtures = [
   "fixtures/python_nested_result_discarded",
