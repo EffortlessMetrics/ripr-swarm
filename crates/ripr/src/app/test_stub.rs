@@ -1505,7 +1505,22 @@ fn resolve_at(
     if return_value_exact_line {
         candidates.retain(|candidate| candidate.seam().display_line() == line);
     }
-    candidates.sort_by_key(|candidate| candidate.seam().display_line().abs_diff(line));
+    // A seam's `display_line` is where its expression starts, while `--at`
+    // names the changed line. A predicate written across two lines starts on
+    // the first one, so the seam that *contains* the named line is the one
+    // the finding means, and a seam that merely starts there is not (#18472).
+    let contains_named_line = |candidate: &AtCandidate<'_>| {
+        candidate
+            .seam()
+            .span()
+            .is_some_and(|span| span.start_line < line && line <= span.end_line)
+    };
+    candidates.sort_by_key(|candidate| {
+        (
+            !contains_named_line(candidate),
+            candidate.seam().display_line().abs_diff(line),
+        )
+    });
     // A single-file parse lists every seam, not only the reported gaps, so
     // two disjoint seams of one kind that rank equally (`a > 10 && b > 20`)
     // cannot be told apart by `--at` and `--kind`. Picking the first could
@@ -1517,6 +1532,7 @@ fn resolve_at(
         let rank = |candidate: &AtCandidate<'_>| {
             (
                 candidate.seam().kind(),
+                !contains_named_line(candidate),
                 candidate.seam().display_line().abs_diff(line),
             )
         };
