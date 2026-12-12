@@ -27,6 +27,15 @@ pub(crate) struct GuardCondition {
 }
 
 impl GuardCondition {
+    /// A single unbraced statement entered when this condition holds.
+    pub(super) fn inline(text: String) -> Self {
+        Self {
+            text,
+            want: true,
+            entry_prefix: None,
+        }
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         if self.want {
