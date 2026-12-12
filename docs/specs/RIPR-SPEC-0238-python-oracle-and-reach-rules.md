@@ -398,14 +398,25 @@ one changed raise only (#12952); the general class-only table row stays weak.
    missing discriminator `class attribute <name> value <new value>`, and the
    reason lists the reading methods. The rule keeps the existing verdict
    when the readers cannot be listed from the class alone: the class has a
-   decorator, a base other than `object` or a keyword; the name is a
+   decorator or a keyword, or a base whose readers the file does not show;
+   the name is a
    dunder; the old or new value is not a plain value (a non-string
    constant, a name or dotted name, or unary, binary, tuple, list or set
    forms of those); another class-body statement (an alias such as
    `annual = years`), a nested class or a dunder method reads the name or a
    reader; no method reads the name; or code of the same file outside the
-   class mentions the name or a reader. A test that reaches a reader only
-   through a helper in another source file is not seen.
+   class mentions the name or a reader. A base shows its readers when it
+   is `object`, or a name bound exactly once in the module by a top-level
+   `class` statement with no decorator or keyword, whose own bases show
+   theirs and whose body has no reflective read (`__init_subclass__`,
+   `__getattr__`, `__getattribute__`, `__set_name__`, `__dict__`,
+   `__class__`, `getattr`, `vars`, `dir`, `type`, `inspect`); its methods
+   are then same-file code outside the class, scanned for the name and the
+   readers like the rest of the file (#17970). An imported, dotted,
+   computed, rebound or twice-defined base keeps the existing verdict, and
+   so does any base but `object` on a class nested in another class, whose
+   enclosing body can rebind the base name. A test that reaches a reader only through a helper in another source file
+   is not seen.
    Class dunder binding (#16009): when the changed line binds a dunder
    directly in the owner's class body to a plain value, whether it rebinds
    it (`__bool__ = nonempty` -> `__bool__ = empty`), adds it

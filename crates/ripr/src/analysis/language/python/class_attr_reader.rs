@@ -14,8 +14,11 @@
 //! engages only where the readers can be listed from the class alone, and
 //! fails open (keeps the existing verdict) when:
 //!
-//! - the class has a decorator, a base other than `object` or a keyword
-//!   (dataclass-like fields, inherited or metaclass readers);
+//! - the class has a decorator or a keyword, or a base that is neither
+//!   `object` nor a plain class defined once at the top of the same file
+//!   with listable bases and no reflective read; a nested class admits only
+//!   `object` (dataclass-like fields, inherited or metaclass readers; a
+//!   same-file base's methods are scanned with the rest of the file, #17970);
 //! - the name is a dunder (`__nonzero__ = __bool__` dispatches through the
 //!   interpreter, not through a method call a test spells);
 //! - the old or new value is not a plain value (a call, a subscript, a
@@ -79,7 +82,7 @@ pub(super) fn python_class_attr_reader_gap(
     if owner.start_line != line_of(source, usize::from(class.range.start())) {
         return None;
     }
-    let readers = readers_of(class, source, line, &name)?;
+    let readers = readers_of(class, &module.body, source, line, &name)?;
     // The same file outside the class can call a reader on an instance the
     // test never names, so the readers are not the whole list.
     let class_text =
@@ -340,14 +343,27 @@ fn enclosing_class<'a>(
 /// `None` when the readers cannot be listed from the class alone.
 fn readers_of(
     class: &ast::StmtClassDef,
+    module_body: &[Stmt],
     source: &str,
     line: usize,
     name: &str,
 ) -> Option<BTreeSet<String>> {
-    let plain_base = |base: &Expr| matches!(base, Expr::Name(base) if base.id.as_str() == "object");
+    // Base names resolve against module bindings only, so a nested class
+    // admits no base but `object`: its enclosing class body can rebind the
+    // name to a class whose readers the file does not show.
+    let top_level = module_body
+        .iter()
+        .any(|statement| matches!(statement, Stmt::ClassDef(top) if std::ptr::eq(top, class)));
+    let listable = |base: &Expr| {
+        if top_level {
+            listable_base(base, module_body, source, 0)
+        } else {
+            matches!(base, Expr::Name(base) if base.id.as_str() == "object")
+        }
+    };
     if !class.decorator_list.is_empty()
         || !class.keywords.is_empty()
-        || !class.bases.iter().all(plain_base)
+        || !class.bases.iter().all(listable)
     {
         return None;
     }
@@ -403,6 +419,80 @@ fn readers_of(
             return Some(readers);
         }
     }
+}
+
+/// Words in a base class body that let it read a subclass attribute without
+/// spelling its name.
+const REFLECTIVE_WORDS: &[&str] = &[
+    "__init_subclass__",
+    "__getattr__",
+    "__getattribute__",
+    "__set_name__",
+    "__dict__",
+    "__class__",
+    "getattr",
+    "vars",
+    "dir",
+    "type",
+    "inspect",
+];
+
+/// Whether `base` adds no reader the same file cannot show (#17970): `object`,
+/// or a name bound exactly once in the module, by a top-level `class` with no
+/// decorator or keyword, whose own bases are listable and whose body has no
+/// reflective read. Such a base's methods are same-file code outside the
+/// owner class, which the caller already scans for the name and its readers.
+/// An imported, rebound, nested or dotted base is not listable.
+fn listable_base(base: &Expr, module_body: &[Stmt], source: &str, depth: usize) -> bool {
+    let Expr::Name(base) = base else {
+        return false;
+    };
+    let base = base.id.as_str();
+    if base == "object" {
+        return true;
+    }
+    if depth >= 8 {
+        return false;
+    }
+    let mut definition = None;
+    for statement in module_body {
+        match statement {
+            Stmt::ClassDef(class) if class.name.as_str() == base => {
+                if definition.replace(class).is_some() {
+                    return false;
+                }
+            }
+            Stmt::FunctionDef(function) if function.name.as_str() == base => return false,
+            Stmt::AsyncFunctionDef(function) if function.name.as_str() == base => return false,
+            Stmt::ClassDef(_) | Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) => {}
+            // Any other top-level statement that names the base may rebind
+            // it (an assignment, an import, a conditional definition).
+            other => {
+                let text = source
+                    .get(usize::from(other.start())..usize::from(other.end()))
+                    .unwrap_or(base);
+                if mentions_word(text, base) {
+                    return false;
+                }
+            }
+        }
+    }
+    let Some(class) = definition else {
+        return false;
+    };
+    let Some(text) = source.get(usize::from(class.range.start())..usize::from(class.range.end()))
+    else {
+        return false;
+    };
+    class.decorator_list.is_empty()
+        && class.keywords.is_empty()
+        && !REFLECTIVE_WORDS
+            .iter()
+            .any(|word| mentions_word(text, word))
+        && class
+            .bases
+            .iter()
+            .all(|base| listable_base(base, module_body, source, depth + 1))
 }
 
 /// Whether `text` reads `.attribute` as a whole identifier (`obj.years(...)`,
