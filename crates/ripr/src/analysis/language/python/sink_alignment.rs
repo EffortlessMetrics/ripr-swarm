@@ -252,6 +252,37 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
 }
 
+/// The plain name a function or method owner's changed line assigns
+/// (`code = ...`, `code: int = ...`), which is a local of that owner. `None`
+/// for an attribute, subscript, tuple or augmented target, a comparison, and
+/// for class and module owners, whose assignments bind readable attributes.
+fn function_local_assignment_target<'a>(
+    line_text: &'a str,
+    owner: &PythonOwner,
+) -> Option<&'a str> {
+    if !matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+    ) {
+        return None;
+    }
+    let trimmed = line_text.trim_start();
+    let name_end = trimmed
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .unwrap_or(trimmed.len());
+    let name = &trimmed[..name_end];
+    if name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
+    let rest = trimmed[name_end..].trim_start();
+    let after_annotation = match rest.strip_prefix(':') {
+        Some(annotation) => &annotation[annotation.find('=')?..],
+        None => rest,
+    };
+    let value = after_annotation.strip_prefix('=')?;
+    (!value.starts_with('=')).then_some(name)
+}
+
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -1336,7 +1367,16 @@ pub(super) fn sink_alignment_and_rows(
             // for non-control empty deltas we credit nothing rather than the operands.
             if delta.is_empty() {
                 if changed_line_is_control_flow {
-                    change_only.clone()
+                    // A conditional expression assigned to a function local
+                    // (`code = 200 if ok else 503`) writes a name no test can
+                    // read; the same word in an assertion (`response.code`) is
+                    // another object's field, not this sink (#17644).
+                    let local_target = function_local_assignment_target(line_text, owner);
+                    change_only
+                        .iter()
+                        .filter(|token| local_target != Some(token.as_str()))
+                        .cloned()
+                        .collect()
                 } else {
                     Vec::new()
                 }

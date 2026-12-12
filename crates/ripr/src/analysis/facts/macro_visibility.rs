@@ -433,7 +433,31 @@ impl MacroVisibility {
             .iter()
             .flat_map(|import| import.names.iter().map(String::as_str))
             .collect();
+        let imported_by_module_use: BTreeSet<&str> = own
+            .module_uses
+            .iter()
+            .flat_map(|import| import.names.iter().map(String::as_str))
+            .collect();
         for (name, calls) in &calls {
+            // #12886: an assertion wrapper named by `use crate::name;` inside
+            // the inline module that calls it (`mod tests { use
+            // crate::check_eq; .. }`). Every bare call must sit in a module
+            // whose own items import it, nothing in the file may define the
+            // name textually, and no top-level import or path call mixes in.
+            let by_module_use = self.fn_nested_calls
+                && imported_by_module_use.contains(name.as_str())
+                && !imported_by_use.contains(name.as_str())
+                && calls.bare
+                && !calls.module_unimported
+                && calls.crate_prefixes.is_empty()
+                && !own.defined_anywhere.contains(name.as_str());
+            if by_module_use {
+                if let Some(text) = self.exported_definition(file, name) {
+                    walk.out.push(text);
+                    path_imports.push(name.clone());
+                }
+                continue;
+            }
             let by_use = imported_by_use.contains(name.as_str());
             // A bare call with no `use` could be a glob import or an
             // extern-crate macro; the splice would shadow it. A file that
