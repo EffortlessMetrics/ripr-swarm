@@ -114,6 +114,29 @@ pub(crate) fn conditional_assertion_credit_limitation(
     }
 }
 
+/// Build the `typescript_conditional_assertion_withheld` named limitation from
+/// one site whose assertions the collector withheld (#17987): an `if`,
+/// early `return` or `switch` on the process environment, or a loop over an
+/// empty array literal (`environment_gate`).
+///
+/// Fail-closed: the assertions earn no credit, so a finding that consults the
+/// test can read `weakly_exposed` where an unconditional assertion would have
+/// been credited. Nothing is promoted by it.
+pub(crate) fn conditional_assertion_withheld_limitation(
+    gap: &TypeScriptConditionalCreditGap,
+) -> TypeScriptNamedLimitation {
+    TypeScriptNamedLimitation {
+        name: "typescript_conditional_assertion_withheld",
+        sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
+        why_not_actionable: format!(
+            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            normalized_path(&gap.file),
+            condition = gap.condition,
+        ),
+        repair_route: "analysis/typescript-conditional-assertion-credit",
+    }
+}
+
 /// Build the `typescript_conditional_registration` named limitation from one
 /// test registered under an unevaluated `if` condition (#10438).
 ///

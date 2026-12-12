@@ -1,0 +1,27 @@
+# Registers the environment-conditioned assertion rule (#17987) under RIPR-SPEC-0243 rule 11.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/environment_gate/tests.rs::environment_reads_are_recognized_by_identifier_root",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::an_assertion_gated_on_the_environment_earns_no_credit",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::an_assertion_in_a_loop_over_an_empty_array_literal_earns_no_credit",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::the_unconditional_assertion_stays_exposed_and_undisclosed",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::a_condition_on_the_tests_own_data_keeps_credit_and_is_disclosed",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::environment_reads_that_do_not_gate_the_assertion_keep_credit",
+]
+fixtures = [
+  "fixtures/typescript_environment_early_return_assertion",
+  "fixtures/typescript_data_early_return_assertion_control",
+  "fixtures/javascript_environment_conditional_assertion",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/environment_gate.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_environment_early_return_assertion",
+  "fixtures/typescript_data_early_return_assertion_control",
+  "fixtures/javascript_environment_conditional_assertion",
+]

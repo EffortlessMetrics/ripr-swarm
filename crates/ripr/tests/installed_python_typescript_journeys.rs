@@ -1691,7 +1691,7 @@ fn typescript_incomplete_analysis_withholds_the_gap_bound_start() -> Result<(), 
         .map_err(|error| format!("read {}: {error}", test_path.display()))?;
     let guarded = test_text.replace(
         "    expect(discountedTotal(9999)).toBe(9999);",
-        "    if (process.env.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
+        "    if (globalThis.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
     );
     if guarded == test_text {
         return Err("fixture construction: the guarded assertion was not applied".to_string());
