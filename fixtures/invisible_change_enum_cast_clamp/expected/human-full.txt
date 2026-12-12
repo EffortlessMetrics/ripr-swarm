@@ -28,23 +28,26 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:impl LevelFilter::to_level:return_value:return_value:level_from_usize*self_as_usize_.min_4
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 
 Evidence
   - reach yes: Related tests appear to reach to_level: filters_map_to_their_levels
   - infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference
   - propagation yes: Complete propagation witness reaches returned value: Level::from_usize((*self as usize).min(4))
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: Level::from_usize((*self as usize).min(4)) (line 35)
-  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Error), LevelFilter::Error.to_level());
-  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(None, LevelFilter::Off.to_level());
-  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Debug), LevelFilter::Debug.to_level());
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Error), LevelFilter::Error.to_level()); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(None, LevelFilter::Off.to_level()); unconfirmed
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Debug), LevelFilter::Debug.to_level()); unconfirmed
   - source enum variant value Level::Error at line 5
   - source enum variant value LevelFilter::Error at line 5
   - source enum variant value LevelFilter::Off at line 6
   - source enum variant value Level::Debug at line 7
   - source enum variant value LevelFilter::Debug at line 7
+
+Weakness
+  - No strong discriminator was detected
 
 Next step
   The related test `filters_map_to_their_levels` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns

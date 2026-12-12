@@ -117,3 +117,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — source_promotion_verification (10)
+
+Reason:
+RIPR-SPEC-0108: history-sync join of public ripr 58944b24 with swarm main f50e3192 keeps the public oracle-identity reading (#17712)
+
+Command:
+`cargo xtask goldens bless source_promotion_verification --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
