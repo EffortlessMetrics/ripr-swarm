@@ -195,6 +195,12 @@ fn build_module_scopes(source: &str) -> ModuleScopes {
 }
 
 impl ModuleScopes {
+    /// The named modules that enclose a line, outermost first. `None` when
+    /// the line is unknown or sits inside any brace that is not a module's.
+    pub(in crate::analysis) fn modules_at(&self, line: usize) -> Option<Vec<&str>> {
+        self.0.get(&line)?.iter().map(Option::as_deref).collect()
+    }
+
     /// [`shares_module_scope`] over the stored scopes.
     pub(in crate::analysis) fn shares(
         &self,

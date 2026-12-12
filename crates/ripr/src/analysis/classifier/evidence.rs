@@ -3274,6 +3274,8 @@ impl ClassifiedProbeEvidence {
                 detail.binding,
                 if detail.tuple_element {
                     " as a tuple element"
+                } else if detail.struct_field {
+                    " as a struct field"
                 } else {
                     ""
                 },
