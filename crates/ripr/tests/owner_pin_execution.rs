@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "owner_pin_execution/case_table_budget.rs"]
+mod case_table_budget;
 #[path = "owner_pin_execution/cfg_if_macro_use.rs"]
 mod cfg_if_macro_use;
 
@@ -44,6 +46,8 @@ mod propagated_helper_try;
 mod matches_panic;
 #[path = "owner_pin_execution/polling_helper.rs"]
 mod polling_helper;
+#[path = "owner_pin_execution/shadowed_owner_macro.rs"]
+mod shadowed_owner_macro;
 
 struct Scratch(PathBuf);
 

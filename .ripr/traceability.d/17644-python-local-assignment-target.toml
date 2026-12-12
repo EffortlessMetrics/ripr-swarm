@@ -1,0 +1,13 @@
+# A method local's assigned name is not a changed-sink token on another object's field (#17644), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::a_local_assignment_target_is_not_a_changed_sink_token",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]
+fixtures = [
+  "fixtures/python_ternary_local_target_foreign_field",
+  "fixtures/python_ternary_local_target_owner_result",
+]

@@ -12,7 +12,11 @@ name: Mutation spot check (TypeScript)
 # STATUS: first hosted run 2026-11-08 installed and scored defu and ufo
 # (scule was dropped: its vitest crashes the Stryker runner); eleven more
 # unjs packages were added for #13592. The raw Stryker reports are uploaded
-# with the receipt. The receipt is
+# with the receipt. A package may name one of its own npm scripts as
+# `prepare_script` in the corpus (ohash imports its built `dist` by package
+# name), and every package's own tests must pass unmutated before Stryker
+# runs; otherwise it is an `instrument_baseline_failed` limitation, not a
+# scored package (#17792). The receipt is
 # advisory and its
 # `synthetic_diff_verdict` figures are never merged with the Rust span-join
 # figures.
@@ -45,6 +49,9 @@ jobs:
         with:
           node-version: 22
 
+      # Each package's own tests must all load and pass unmutated before
+      # Stryker runs (#17792): a test file that cannot load leaves every mutant
+      # it covers uncaught or uncovered. A failed baseline is not scored.
       - name: Mutate the pinned packages with Stryker
         shell: bash
         run: |
@@ -52,23 +59,24 @@ jobs:
           corpus=benchmarks/mutation_spot_check/corpus-typescript.json
           stryker=$(jq -r .stryker.version "$corpus")
           reports="$GITHUB_WORKSPACE/target/ripr/reports"
-          status="$reports/typescript-stryker-status.tsv"
+          status="$reports/typescript-stryker-status.tsv"; baseline="$reports/typescript-baseline-status.tsv"
           mkdir -p "$RUNNER_TEMP/corpus" "$reports"
-          : > "$status"; : > "$RUNNER_TEMP/xtask-args"
+          : > "$status"; : > "$baseline"; : > "$RUNNER_TEMP/xtask-args"
           for name in $(jq -r '.packages[].name' "$corpus"); do
             pkg() { jq -r --arg n "$name" ".packages[]|select(.name==\$n).$1" "$corpus"; }
-            url=$(pkg url); sha=$(pkg sha); glob=$(pkg mutate)
-            dir="$RUNNER_TEMP/corpus/$name"
-            rc=0
+            url=$(pkg url); sha=$(pkg sha); glob=$(pkg mutate); prepare=$(pkg prepare_script); prepare=${prepare#null}
+            dir="$RUNNER_TEMP/corpus/$name"; rc=0; base=0
             { [[ $sha =~ ^[0-9a-f]{40}$ ]] && mkdir "$dir" && cd "$dir" \
               && git init -q && git remote add origin "$url" \
               && git fetch -q --depth 1 origin "$sha" && git checkout -q FETCH_HEAD \
               && [ "$(git rev-parse HEAD)" = "$sha" ] \
               && npm install --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps \
-              && npm install --no-save --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "@stryker-mutator/core@$stryker" "@stryker-mutator/vitest-runner@$stryker" \
-              && npx stryker run --testRunner vitest --plugins @stryker-mutator/vitest-runner --reporters json --mutate "$glob" --concurrency 4; } || rc=$?
+              && { [ -z "$prepare" ] || { [[ $prepare =~ ^[a-z][a-z:_-]*$ ]] && npm run "$prepare"; }; } \
+              && npm install --no-save --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "@stryker-mutator/core@$stryker" "@stryker-mutator/vitest-runner@$stryker"; } || rc=$?
+            [ "$rc" -ne 0 ] || npx vitest run || base=$?
+            [ "$rc" -ne 0 ] || [ "$base" -ne 0 ] || npx stryker run --testRunner vitest --plugins @stryker-mutator/vitest-runner --reporters json --mutate "$glob" --concurrency 4 || rc=$?
             cd "$GITHUB_WORKSPACE"
-            printf '%s\t%s\n' "$name" "$rc" >> "$status"
+            printf '%s\t%s\n' "$name" "$rc" >> "$status"; printf '%s\t%s\n' "$name" "$base" >> "$baseline"
             if [ -f "$dir/reports/mutation/mutation.json" ]; then
               printf -- '--repo %s=%s --stryker-report %s=%s/reports/mutation/mutation.json ' "$name" "$dir" "$name" "$dir" >> "$RUNNER_TEMP/xtask-args"
             fi
@@ -82,19 +90,21 @@ jobs:
           set -uo pipefail
           reports="$GITHUB_WORKSPACE/target/ripr/reports"
           score_status="$reports/typescript-stryker-score-status.tsv"
-          mkdir -p "$reports/stryker"
-          : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
+          mkdir -p "$reports/stryker"; : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
           for name in $(jq -r '.packages[].name' benchmarks/mutation_spot_check/corpus-typescript.json); do
             report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"
             score_rc=0
-            if [ ! -f "$report" ]; then
+            base=$(awk -F'\t' -v n="$name" '$1 == n {print $2}' "$reports/typescript-baseline-status.tsv")
+            if [ "${base:-0}" -ne 0 ] || [ ! -f "$report" ]; then
               score_rc=1
             else
               cp "$report" "$reports/stryker/$name.json"
               cargo xtask mutation-spot-check --validate-stryker-report "$report" || score_rc=$?
             fi
             printf '%s\t%s\n' "$name" "$score_rc" >> "$score_status"
-            if [ "$score_rc" -eq 0 ]; then
+            if [ "${base:-0}" -ne 0 ]; then
+              printf -- '--limitation %s=instrument_baseline_failed ' "$name" >> "$RUNNER_TEMP/xtask-args"
+            elif [ "$score_rc" -eq 0 ]; then
               printf -- '--repo %s=%s --stryker-report %s=%s ' "$name" "$RUNNER_TEMP/corpus/$name" "$name" "$report" >> "$RUNNER_TEMP/xtask-args"
             elif [ -f "$report" ]; then
               printf -- '--limitation %s=invalid_stryker_report ' "$name" >> "$RUNNER_TEMP/xtask-args"
@@ -120,6 +130,7 @@ jobs:
             target/ripr/reports/mutation-spot-check.md
             target/ripr/reports/mutation-spot-check-records.jsonl
             target/ripr/reports/typescript-stryker-status.tsv
+            target/ripr/reports/typescript-baseline-status.tsv
             target/ripr/reports/typescript-stryker-score-status.tsv
             target/ripr/reports/stryker/*.json
           if-no-files-found: error
@@ -134,6 +145,8 @@ jobs:
           [ -f "$status" ] || { echo "no per-package Stryker status was recorded"; exit 1; }
           bad=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' "$status")
           [ -z "$bad" ] || { echo "Stryker or setup failed for: $bad"; exit 1; }
+          failed_baseline=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' target/ripr/reports/typescript-baseline-status.tsv)
+          [ -z "$failed_baseline" ] || { echo "The unmutated tests failed for: $failed_baseline; the receipt names these limitations"; exit 1; }
           [ -f "$score_status" ] || { echo "no per-package Stryker score status was recorded"; exit 1; }
           unscored=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' "$score_status")
           [ -z "$unscored" ] || { echo "Stryker report validation failed for: $unscored; the receipt names these limitations"; exit 1; }

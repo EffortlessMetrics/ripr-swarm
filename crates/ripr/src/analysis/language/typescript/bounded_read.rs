@@ -178,7 +178,7 @@ pub(crate) fn read_workspace_sources_capped(
         }
         match outcome {
             Ok(source) => {
-                sources.insert(relative.clone(), source);
+                sources.insert(relative.clone(), normalize_crlf(source));
             }
             Err(err) => match err {
                 CappedReadError::OverFileLimit { .. } => {
@@ -197,6 +197,21 @@ pub(crate) fn read_workspace_sources_capped(
         sources,
         limits,
         io_failures,
+    }
+}
+
+/// Fold CRLF line endings to LF so every line-oriented reader sees one
+/// spelling of a line break. JavaScript and TypeScript treat both as the same
+/// line terminator, and line numbers and in-line columns are unchanged. Many
+/// downgrade witnesses refuse text that contains `\r`; without this a CRLF
+/// checkout lost those witnesses and kept a stronger verdict than the same
+/// LF file got (a skipped `typeof` guard read `exposed` instead of
+/// `reachable_unrevealed`).
+pub(crate) fn normalize_crlf(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
     }
 }
 
