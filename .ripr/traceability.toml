@@ -20542,6 +20542,8 @@ tests = [
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_local_bound_to_the_owner_call_does_not_observe_its_side_effect",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::the_inline_owner_call_and_the_aliased_local_read_the_same",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_side_channel_local_still_observes_the_changed_effect",
+  "crates/ripr/tests/typescript_wrapped_constructor_receiver.rs::a_construction_passed_through_a_wrapper_does_not_expose_the_owner",
+  "crates/ripr/tests/typescript_wrapped_constructor_receiver.rs::a_direct_construction_still_exposes_the_owner",
   "fixtures/typescript_effect_owner_result_local_alias",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_value_built_only_from_the_owner_call_does_not_observe_its_side_effect",
   "crates/ripr/tests/typescript_effect_owner_result_alias.rs::a_value_the_effect_target_also_feeds_still_observes_the_changed_effect",

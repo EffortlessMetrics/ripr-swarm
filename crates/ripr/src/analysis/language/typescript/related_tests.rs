@@ -5557,9 +5557,115 @@ fn constructed_receiver_declaration(
         let receiver_name = receiver_name_from_declaration(declaration)?;
         constructor_names
             .iter()
-            .any(|constructor| contains_new_constructor_call(initializer, constructor))
+            .any(|constructor| initializer_is_direct_construction(initializer, constructor))
             .then_some(receiver_name)
     }
+}
+
+/// `true` when `initializer` is the construction `new C(...)` (with nested
+/// arguments, optionally awaited, parenthesized, non-null asserted or cast),
+/// or a conditional or logical expression with such an arm (`cond ? fake :
+/// new C()`, `x ?? new C()`), so the declared name can hold the `C` instance.
+/// A construction passed to another call (`store.add(new C())`) or a call
+/// chained on it (`new C().build()`) binds whatever that call returns, which
+/// is no evidence of the class (#18620). Arguments continued on a later line
+/// are still the construction: the statement split only sees this line's
+/// text. That same split still credits a call chained after a later-line
+/// close or after an object-literal argument (`new C({ a: 1 }).build()`), as
+/// before.
+fn initializer_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
+    top_level_alternatives(initializer)
+        .into_iter()
+        .any(|arm| arm_is_direct_construction(arm, constructor_name))
+}
+
+/// `text` split at the conditional (`?`, `:`) and logical (`||`, `&&`, `??`)
+/// operators outside brackets and quotes; optional chaining (`?.`) is kept.
+fn top_level_alternatives(text: &str) -> Vec<&str> {
+    let mut arms = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        let next = chars.peek().map(|(_, next)| *next);
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            '?' if next == Some('.') => {}
+            '?' | ':' | '|' | '&' if depth == 0 => {
+                let doubled = next == Some(ch);
+                if matches!(ch, '|' | '&') && !doubled {
+                    continue;
+                }
+                arms.push(&text[start..idx]);
+                if doubled {
+                    chars.next();
+                }
+                start = chars.peek().map_or(text.len(), |(next_idx, _)| *next_idx);
+            }
+            _ => {}
+        }
+    }
+    arms.push(&text[start..]);
+    arms
+}
+
+fn arm_is_direct_construction(initializer: &str, constructor_name: &str) -> bool {
+    let mut rest = initializer.trim_start();
+    loop {
+        if let Some(inner) = rest.strip_prefix('(') {
+            let inner = inner.trim_start();
+            // A parenthesized conditional or logical expression holds
+            // several arms (`(flag ? fake : new C())`); judge each of them.
+            if top_level_alternatives(inner).len() > 1 {
+                return initializer_is_direct_construction(inner, constructor_name);
+            }
+            rest = inner;
+        } else if let Some(inner) = rest
+            .strip_prefix("await")
+            .filter(|inner| inner.starts_with(char::is_whitespace))
+        {
+            rest = inner.trim_start();
+        } else {
+            break;
+        }
+    }
+    // The head `new C(` must name the class right after `new`; the shared
+    // constructor-call matcher judges the spelling between them.
+    let Some(open) = rest.find('(') else {
+        return false;
+    };
+    let head = &rest[..=open];
+    let names_class = head
+        .strip_prefix("new ")
+        .is_some_and(|after_new| after_new.trim_start().starts_with(constructor_name));
+    if !names_class || !contains_new_constructor_call(head, constructor_name) {
+        return false;
+    }
+    let args = &rest[open + 1..];
+    let Some(close) = super::classifier::balanced_close_offset(args) else {
+        return true;
+    };
+    let tail = args[close + 1..]
+        .trim_start()
+        .trim_start_matches(|ch: char| ch == ')' || ch == '!' || ch.is_whitespace());
+    tail.is_empty()
+        || tail.starts_with(',')
+        || tail.starts_with("as ")
+        || tail.starts_with("satisfies ")
 }
 
 /// `true` when the body calls `method_name` directly on a freshly constructed

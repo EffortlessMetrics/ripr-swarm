@@ -18,11 +18,47 @@ fn declarations_after_statement_boundaries_bind_receivers() {
         ("// const c = new Clamp(0, 10);", false),
         ("const c = makeClamp(); // new Clamp(0, 10)", false),
         ("const c = makeClamp() // new Clamp(0, 10)", false),
+        // #18620: only the construction itself binds the instance.
+        ("const c = store.add(new Clamp(0, 10));", false),
+        ("const c = wrap(new Clamp({ min: 0 }));", false),
+        ("const c = new Clamp(0, 10).build();", false),
+        ("const c = wrap(new Clamp(0, 10)) || fallback;", false),
+        (
+            "const c = flag ? store.add(new Clamp(0, 10)) : other;",
+            false,
+        ),
+        // A conditional or logical arm can hold the instance.
+        ("const c = new Clamp(0, 10) || fallback;", true),
+        ("const c = flag ? fake : new Clamp(0, 10);", true),
+        ("const c = cached ?? new Clamp(0, 10);", true),
+        ("const c = a?.b ? new Clamp(0, 10) : fake;", true),
+        ("const c = (flag ? fake : new Clamp(0, 10));", true),
+        ("const c = (cached ?? new Clamp(0, 10));", true),
+        ("const c = (flag ? fake : new Clamp(0, 10)).build();", false),
+        ("const c = (flag ? fake : wrap(new Clamp(0, 10)));", false),
+        ("const c = '?:' ? fake : wrap(new Clamp(0, 10));", false),
+        ("const c = factory.new Clamp(0, 10);", false),
+        ("const c = 'new Clamp(0, 10)';", false),
+        ("const c = new Clamp(limits(0), new Range(1, 10));", true),
+        ("const c = new Clamp({ min: 0, max: 10 });", true),
+        ("const c = new Clamp(\n  0,\n  10,\n);", true),
+        ("const c = await new Clamp(0, 10);", true),
+        ("const c = (new Clamp(0, 10));", true),
+        ("const c = new Clamp(0, 10)!;", true),
+        ("const c = new Clamp(0, 10) as Clamp;", true),
+        ("const c = new Clamp(0, 10), d = 2;", true),
     ];
     for (body, expected) in cases {
         let bound = !receiver_names_for_constructor_calls(body, &ctors).is_empty();
         assert_eq!(bound, expected, "{body}");
     }
+    let ns = names(&["ns.Clamp"]);
+    assert!(
+        !receiver_names_for_constructor_calls("const c = new ns.Clamp(0, 10);", &ns).is_empty()
+    );
+    assert!(
+        receiver_names_for_constructor_calls("const c = reg(new ns.Clamp(0, 10));", &ns).is_empty()
+    );
 }
 
 #[test]
