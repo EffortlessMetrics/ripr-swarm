@@ -1,0 +1,2 @@
+crates/ripr/tests/python_nested_packages_root_hint.rs|Command::new|2|cli-tests|#17537: runs git (fixture repository setup, commit) and the built ripr binary (`check`) at the root of an isolated temp repository with two Python packages. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_nested_packages_root_hint.rs|use std::process::Command|1|cli-tests|#17537: imports Command to run git and the built ripr binary in an isolated temp repository.
