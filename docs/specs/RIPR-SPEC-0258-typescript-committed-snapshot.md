@@ -119,8 +119,8 @@ runner's entry for it can be named and is committed:
   a repository marker (at most 16 levels). A submodule pointer or a gitlink
   recorded by the enclosing index or HEAD makes the walk continue to the
   superproject's marker. Without a marker the walk continues to the
-  filesystem root when that is within 16 levels and no marker is found (nothing above is a
-  repository, and any config there is still read). When 16 levels pass with
+  filesystem root when that is within 16 levels, reading any configs
+  along the way. When 16 levels pass with
   neither a marker nor the filesystem root, the repository boundary is
   unknown (an export without `.git` inside a larger tree, or a deep nest) and
   the reader refuses. A symlinked directory inside the root, and a symlinked

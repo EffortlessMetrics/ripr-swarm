@@ -1104,7 +1104,9 @@ pub(super) fn directories_above_root(root: &Path, limit: usize) -> Option<Vec<Pa
 /// tests, so the walk continues to the superproject's own marker. A worktree
 /// pointer or a nested `.git` directory is a boundary unless the checkout
 /// itself is a gitlink. Old-form submodules keep their own Git directory.
-pub(crate) fn is_repository_boundary(directory: &Path) -> bool {
+/// A standalone vendored clone remains independent (RIPR-SPEC-0258
+/// known limits).
+fn is_repository_boundary(directory: &Path) -> bool {
     let marker = directory.join(".git");
     if !marker.exists() {
         return false;
