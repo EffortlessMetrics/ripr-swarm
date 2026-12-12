@@ -238,6 +238,51 @@ fn pattern_matches_reads_literals_and_the_dot_wildcard() {
     }
 }
 
+fn str_is_message(prelude: &str, exception: &str) -> bool {
+    let source = format!(
+        "{prelude}\n\ndef check(x):\n    if x == 1:\n        raise {exception}(\"first\")\n    if x == 2:\n        raise {exception}(\"second\")\n"
+    );
+    builtin_str_is_message(&owner_from(&source), Some(&source), exception)
+}
+
+#[test]
+fn a_plain_same_file_exception_class_keeps_its_message() {
+    for prelude in [
+        "class ParseError(ValueError):\n    pass",
+        "class ParseError(ValueError):\n    \"\"\"A parse failure.\"\"\"",
+        "class ParseError(Exception): ...",
+        "class Base(RuntimeError):\n    pass\n\n\nclass ParseError(Base):\n    pass",
+    ] {
+        assert!(str_is_message(prelude, "ParseError"), "{prelude}");
+    }
+    assert!(str_is_message("", "ValueError"));
+}
+
+#[test]
+fn an_exception_class_that_may_reshape_its_message_is_not_read() {
+    for prelude in [
+        // A method or attribute can reshape `str()`.
+        "class ParseError(ValueError):\n    def __str__(self):\n        return \"parse: \" + self.args[0]",
+        "class ParseError(ValueError):\n    code = 3",
+        // `KeyError` quotes its argument, and so does its subclass.
+        "class ParseError(KeyError):\n    pass",
+        "class Base(KeyError):\n    pass\n\n\nclass ParseError(Base):\n    pass",
+        // Several bases, an imported or dotted base, a keyword, a decorator.
+        "class Mixin:\n    pass\n\n\nclass ParseError(Mixin, ValueError):\n    pass",
+        "from errors import Base\n\n\nclass ParseError(Base):\n    pass",
+        "import errors\n\n\nclass ParseError(errors.Base):\n    pass",
+        "class ParseError(ValueError, metaclass=Meta):\n    pass",
+        "@register\nclass ParseError(ValueError):\n    pass",
+        // A second binding, a rebound builtin base, an imported class.
+        "class ParseError(ValueError):\n    pass\n\n\nclass ParseError(TypeError):\n    pass",
+        "class ParseError(ValueError):\n    pass\n\n\nParseError = wrap(ParseError)",
+        "ValueError = Other\n\n\nclass ParseError(ValueError):\n    pass",
+        "from errors import ParseError",
+    ] {
+        assert!(!str_is_message(prelude, "ParseError"), "{prelude}");
+    }
+}
+
 #[test]
 fn single_raise_message_reads_only_one_literal_argument() {
     assert_eq!(
