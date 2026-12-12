@@ -2,7 +2,12 @@
 
 Run `cargo xtask verdict-corpus inventory` from the repository root to index retained semantic evidence offline. The command writes `inventory.json` and `inventory.md` under `target/ripr/reports/semantic-evidence-inventory/`. Use `--out <dir>` to choose a different output directory.
 
-The JSON maps each artifact ID to a repository path and, for multi-record files, a row locator. Each record names its source, language when known, responsibility, disposition, limitations and evidence authorities. The Markdown gives counts of artifact records by kind. The source index groups explicit citations of a subject and retains each owner. Neither artifact counts nor source counts are a semantic accuracy denominator.
+Use a dedicated output directory outside the blessed verdict outputs.
+A refresh stages both reports before replacement and rolls back ordinary
+write errors. Concurrent readers can observe an intermediate state. After an
+interruption, inspect `.inventory-stage` for backups before retrying.
+
+The JSON has `schema_version` 1 and maps each artifact ID to a repository path and, for multi-record files, a row locator. Each record names its source, language when known, responsibility, disposition, limitations and evidence authorities. The Markdown gives counts of artifact records by kind. The source index groups explicit citations of a subject and retains each owner. Neither artifact counts nor source counts are a semantic accuracy denominator.
 
 A verdict label, labeling-time observation and retained mutation run each get their own record. A judged-panel first pass and a later terminal judgment both appear in `overlapping_truth_owners` if they claim truth for the same source. A replay packet records what its producer observed. A golden owns expected product output. A capability row points to the governed declaration. Unjudged selections retain `unknown` truth.
 

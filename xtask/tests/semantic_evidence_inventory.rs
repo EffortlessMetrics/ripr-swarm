@@ -31,6 +31,9 @@ fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Re
     let md = fs::read_to_string(out.join("inventory.md")).map_err(|e| e.to_string())?;
     fs::remove_dir_all(&out).map_err(|e| e.to_string())?;
     let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if doc["schema_version"] != 1 {
+        return Err("missing inventory schema version".into());
+    }
     let artifacts = doc["artifacts"]
         .as_object()
         .ok_or("missing artifact owners")?;

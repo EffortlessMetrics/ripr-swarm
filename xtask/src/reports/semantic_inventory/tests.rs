@@ -86,17 +86,34 @@ fn absent_moved_duplicate_and_noncanonical_paths_have_distinct_stable_errors() -
     Ok(())
 }
 
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn create() -> Checked<Self> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-inventory-{}",
+            crate::tests::unique_temp_suffix()
+        ));
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
+        Ok(Self(root))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn linked_parent_cannot_redirect_inventory_reads() -> Checked<()> {
     use std::os::unix::fs::symlink;
-    let root = std::env::temp_dir().join(format!("ripr-inventory-link-{}", std::process::id()));
-    fs::create_dir(&root).map_err(|e| e.to_string())?;
+    let scratch = Scratch::create()?;
+    let root = scratch.0.as_path();
     let link = root.join("alias");
     symlink(env!("CARGO_MANIFEST_DIR"), &link).map_err(|e| e.to_string())?;
-    let result = Collector::new(&root).require("alias/Cargo.toml");
-    fs::remove_file(link).map_err(|e| e.to_string())?;
-    fs::remove_dir(root).map_err(|e| e.to_string())?;
+    let result = Collector::new(root).require("alias/Cargo.toml");
     if result.err().as_deref() != Some("symlinked artifact path: alias/Cargo.toml") {
         return Err("linked ancestor bypassed inventory path checks".into());
     }
@@ -113,6 +130,90 @@ fn regression_modules_require_declared_tests() -> Checked<()> {
     let declared = "mod nested { #[cfg(test)] #[ test ] fn regression() {} }";
     if retained::declares_test(mentions) || !retained::declares_test(declared) {
         return Err("test discovery confused example text with a declared test".into());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_components_and_nested_subject_links_are_rejected_before_loading() -> Checked<()> {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::create()?;
+    let root = &scratch.0;
+    fs::create_dir_all(root.join("case/subjects/pkg")).map_err(|e| e.to_string())?;
+    symlink("absent", root.join("case/diff.patch")).map_err(|e| e.to_string())?;
+    if Collector::new(root).children("case").is_ok() {
+        return Err("dangling fixture component accepted".into());
+    }
+    symlink("..", root.join("case/subjects/pkg/loop")).map_err(|e| e.to_string())?;
+    if Collector::new(root).check_tree("case/subjects").is_ok() {
+        return Err("recursive link admitted to subject loader".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_packet_requires_both_the_recorded_bytes_and_the_case() -> Checked<()> {
+    let scratch = Scratch::create()?;
+    let path = "packet.json";
+    let text = r#"{"case_id":"a"}"#;
+    fs::write(scratch.0.join(path), text).map_err(|e| e.to_string())?;
+    let mut c = Collector::new(&scratch.0);
+    let digest = format!(
+        "sha256:{}",
+        crate::python_judged_panel_replay::sha256_hex(text.as_bytes())
+    );
+    panels::verify_packet(&mut c, path, "a", &digest)?;
+    if panels::verify_packet(&mut c, path, "b", &digest).is_ok()
+        || panels::verify_packet(&mut c, path, "a", "stale").is_ok()
+    {
+        return Err("packet granted another case or digest".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reused_mutant_id_cannot_bind_a_different_edit() -> Checked<()> {
+    let edit = serde_json::json!({"subject":"pkg","file":"src","operator_family":"comparison","mutator":"flip","original":"  x > 0","mutated":"  x < 0"});
+    let receipt = serde_json::json!({"subject":"pkg","file":"src","operator_family":"comparison","mutator":"flip","original":"x > 0","mutated":"x < 0"});
+    retained::verify_edit(&edit, &receipt, "id", "receipt")?;
+    for key in [
+        "subject",
+        "file",
+        "operator_family",
+        "mutator",
+        "original",
+        "mutated",
+    ] {
+        let mut changed = receipt.clone();
+        *changed.get_mut(key).ok_or("missing test key")? = Value::from("different");
+        if retained::verify_edit(&edit, &changed, "id", "receipt").is_ok() {
+            return Err(format!("ignored stale {key}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_refresh_restores_prior_json_and_cleans_staging() -> Checked<()> {
+    let scratch = Scratch::create()?;
+    let out = &scratch.0;
+    fs::write(out.join("inventory.json"), b"prior").map_err(|e| e.to_string())?;
+    fs::create_dir(out.join("inventory.md")).map_err(|e| e.to_string())?;
+    if publish::reports(out, b"replacement", "new").is_ok()
+        || fs::read(out.join("inventory.json")).map_err(|e| e.to_string())? != b"prior"
+        || !out.join("inventory.md").is_dir()
+        || out.join(".inventory-stage").exists()
+    {
+        return Err("failed replacement corrupted existing reports".into());
+    }
+    fs::remove_dir(out.join("inventory.md")).map_err(|e| e.to_string())?;
+    publish::reports(out, b"replacement", "new")?;
+    publish::reports(out, b"latest", "refreshed")?;
+    if fs::read(out.join("inventory.json")).map_err(|e| e.to_string())? != b"latest"
+        || fs::read(out.join("inventory.md")).map_err(|e| e.to_string())? != b"refreshed"
+    {
+        return Err("refresh published stale content".into());
     }
     Ok(())
 }

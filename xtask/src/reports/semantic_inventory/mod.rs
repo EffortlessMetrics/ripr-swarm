@@ -9,6 +9,7 @@ use serde_json::Value;
 
 mod fixtures;
 mod panels;
+mod publish;
 mod retained;
 #[cfg(test)]
 mod tests;
@@ -83,6 +84,7 @@ impl Artifact {
 
 #[derive(Serialize)]
 struct Inventory {
+    schema_version: u32,
     artifacts: BTreeMap<String, Artifact>,
     /// All citations of the same source share one index entry. This is not an
     /// accuracy denominator: a source can be a fixture, a repo, or a report.
@@ -155,6 +157,20 @@ impl<'a> Collector<'a> {
         Ok(result)
     }
 
+    // Delegated loaders may walk a whole subject before returning its rows.
+    // Inspect links before allowing a loader to follow any directory entry.
+    fn check_tree(&mut self, dir: &str) -> Checked<()> {
+        let mut pending = vec![dir.to_owned()];
+        while let Some(parent) = pending.pop() {
+            for path in self.children(&parent)? {
+                if self.require(&path)?.is_dir() {
+                    pending.push(path);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn json(&mut self, path: &str) -> Checked<Value> {
         let bytes =
             fs::read_to_string(self.require(path)?).map_err(|e| format!("read {path}: {e}"))?;
@@ -191,6 +207,7 @@ impl<'a> Collector<'a> {
         }
         owners.retain(|_, group| group.len() > 1);
         Inventory {
+            schema_version: 1,
             artifacts: self.artifacts,
             source_artifacts: sources,
             overlapping_truth_owners: owners,
@@ -259,11 +276,7 @@ pub(super) fn run(args: &[String]) -> Checked<()> {
     let report = inventory(Path::new("."))?;
     let mut json = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     json.push(b'\n');
-    fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
-    fs::write(out.join("inventory.json"), json)
-        .map_err(|e| format!("write inventory.json: {e}"))?;
-    fs::write(out.join("inventory.md"), markdown(&report))
-        .map_err(|e| format!("write inventory.md: {e}"))?;
+    publish::reports(&out, &json, &markdown(&report))?;
     println!(
         "Wrote {} artifact records to {}",
         report.artifacts.len(),

@@ -4,6 +4,8 @@ use crate::{python_judged_panel as python, rust_judged_panel as rust};
 const RUST: &str = "metrics/rust-judged-behavior-panel";
 
 pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
+    c.check_tree(RUST)?;
+    c.check_tree("fixtures/python-judged-pr-panel")?;
     for path in python::INVENTORY_PATHS {
         c.require(path)?;
     }
@@ -130,6 +132,29 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
     packets(c)
 }
 
+pub(super) fn verify_packet(
+    c: &mut Collector<'_>,
+    path: &str,
+    id: &str,
+    digest: &str,
+) -> Checked<()> {
+    let bytes = std::fs::read(c.require(path)?).map_err(|e| format!("read {path}: {e}"))?;
+    if format!(
+        "sha256:{}",
+        crate::python_judged_panel_replay::sha256_hex(&bytes)
+    ) != digest
+    {
+        return Err(format!("packet digest mismatch: {path}"));
+    }
+    let text = std::str::from_utf8(&bytes).map_err(|e| format!("read {path}: {e}"))?;
+    let packet = python::parse_json_without_duplicate_keys(text)
+        .map_err(|e| format!("parse {path}: {e}"))?;
+    if field(&packet, "case_id", path)? != id {
+        return Err(format!("packet case mismatch: {path}"));
+    }
+    Ok(())
+}
+
 fn packets(c: &mut Collector<'_>) -> Checked<()> {
     let current = format!("{RUST}/portable/current.json");
     let pointer = c.json(&current)?;
@@ -139,6 +164,10 @@ fn packets(c: &mut Collector<'_>) -> Checked<()> {
     for generation in c.children(&generations)? {
         let file = format!("{generation}/packet-index.json");
         let index = c.json(&file)?;
+        let generation_id = field(&index, "generation_id", &file)?;
+        if generation != format!("{generations}/{generation_id}") {
+            return Err(format!("wrong packet generation in {file}"));
+        }
         for item in entries(&index, "packets", &file)? {
             let id = field(item, "case_id", &file)?;
             for (key, kind) in [
@@ -149,6 +178,15 @@ fn packets(c: &mut Collector<'_>) -> Checked<()> {
                     continue;
                 }
                 let path = field(item, key, &file)?;
+                let (dir, digest) = if key == "packet_path" {
+                    ("packets", "packet_sha256")
+                } else {
+                    ("attestations", "attestation_sha256")
+                };
+                if path != format!("{generation}/{dir}/{id}.json") {
+                    return Err(format!("wrong {key} for {id} in {file}"));
+                }
+                verify_packet(c, path, id, field(item, digest, &file)?)?;
                 let mut row = Artifact::new(
                     path,
                     "",

@@ -3,7 +3,7 @@
 //! unrelated families is insufficient evidence that their subjects coincide.
 use super::{Artifact, Checked, Collector, Disposition, UNKNOWN, entries, field};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 const SPOT: &str = "benchmarks/mutation_spot_check";
 const FIXTURE_TABLES: &[(&str, &str, &str, &str)] = &[
@@ -278,6 +278,29 @@ fn python_bundles(c: &mut Collector<'_>) -> Checked<()> {
     Ok(())
 }
 
+pub(super) fn verify_edit(edit: &Value, receipt: &Value, id: &str, path: &str) -> Checked<()> {
+    for key in [
+        "subject",
+        "file",
+        "operator_family",
+        "mutator",
+        "original",
+        "mutated",
+    ] {
+        let planned = field(edit, key, path)?;
+        // Both calibration producers strip indentation from the two snippets.
+        let expected = if matches!(key, "original" | "mutated") {
+            planned.trim()
+        } else {
+            planned
+        };
+        if field(receipt, key, path)? != expected {
+            return Err(format!("mutant {id} has stale {key} in {path}"));
+        }
+    }
+    Ok(())
+}
+
 fn calibration(c: &mut Collector<'_>) -> Checked<()> {
     for language in ["python", "typescript"] {
         let plan = format!("{SPOT}/{language}-calibration.json");
@@ -285,7 +308,7 @@ fn calibration(c: &mut Collector<'_>) -> Checked<()> {
         for subject in entries(&doc, "subjects", &plan)? {
             c.require(field(subject, "path", &plan)?)?;
         }
-        let mut ids = BTreeSet::new();
+        let mut planned = BTreeMap::new();
         for item in entries(&doc, "mutants", &plan)? {
             let id = field(item, "id", &plan)?;
             let source = format!("{plan}#{id}");
@@ -301,15 +324,16 @@ fn calibration(c: &mut Collector<'_>) -> Checked<()> {
             row.concept_families
                 .push(field(item, "operator_family", &plan)?.into());
             c.add(row)?;
-            ids.insert(id);
+            planned.insert(id, item);
         }
         let file = format!("{SPOT}/{language}-calibration-receipt.json");
         let receipt = c.json(&file)?;
         for item in entries(&receipt, "mutants", &file)? {
             let id = field(item, "id", &file)?;
-            if !ids.contains(id) {
-                return Err(format!("unknown planned mutant {id} in {file}"));
-            }
+            let edit = planned
+                .get(id)
+                .ok_or_else(|| format!("unknown planned mutant {id} in {file}"))?;
+            verify_edit(edit, item, id, &file)?;
             let mut row = Artifact::new(
                 &file,
                 id,

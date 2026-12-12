@@ -3293,7 +3293,7 @@ fn refuse_expected_out(out: &Path, expected_dir: &Path, language: &str) -> Resul
 /// --out fixtures/rust-verdict-corpus/expected` would otherwise pass the
 /// selected guard and let `write_report` pollute the sibling's blessed
 /// state, failing the next run on files only `bless` should write.
-fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
+pub(super) fn refuse_any_expected_out(out: &Path, dir: &Path) -> Result<(), String> {
     // The selected corpus is always guarded, even when sibling discovery
     // fails or this corpus lives outside a fixtures tree.
     refuse_expected_out(out, &dir.join("expected"), &corpus_language(dir)?)?;

@@ -18,6 +18,8 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
             continue;
         }
         let manifest_only = is_manifest_only_fixture_dir(&absolute);
+        // Check every present component, including broken links in orphans.
+        c.children(&path)?;
         let expected = absolute.join("expected").is_dir();
         let input = absolute.join("input").is_dir();
         let diff = absolute.join("diff.patch").is_file();
@@ -40,10 +42,6 @@ pub(super) fn collect(c: &mut Collector<'_>) -> Checked<()> {
             ),
         };
         let mut row = Artifact::new(&path, "", &path, language, kind, class, disposition);
-        if !manifest_only && input && diff {
-            c.require(&format!("{path}/input"))?;
-            c.require(&format!("{path}/diff.patch"))?;
-        }
         if path == DOMOCK_FIXTURE {
             row.approximation_or_defect = Some(DOMOCK_APPROXIMATION.into());
             row.concept_families
@@ -181,6 +179,7 @@ fn promotion(c: &mut Collector<'_>) -> Checked<()> {
 fn verdict(c: &mut Collector<'_>, path: &str, language: &str) -> Checked<()> {
     // The same loader as the checker validates retained excerpts, diff paths,
     // truth, provenance, spec targets, and the accepted false/missed-credit ledger.
+    c.check_tree(path)?;
     let dir = c.require(path)?;
     let (corpus, _) = verdict_corpus::validated_corpus(&dir)?;
     for subject in corpus.subjects {
