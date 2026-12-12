@@ -798,6 +798,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "worktree doctor",
         "specs next",
         "specs fixture-links RIPR-SPEC-NNNN",
+        "specs source-links RIPR-SPEC-NNNN",
         "generations next [--base <ref>]",
         "specs maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
         "specs digest --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
@@ -2410,6 +2411,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             false,
             false,
             "Prints a reviewable traceability extension for fixture declarations missing from the named behavior.",
+        ),
+        command_entry(
+            "specs source-links RIPR-SPEC-NNNN",
+            "report_only",
+            "stdout",
+            false,
+            false,
+            "Prints missing Rust test and code links from the named spec's explicit mappings.",
         ),
         command_entry(
             "generations next [--base <ref>]",

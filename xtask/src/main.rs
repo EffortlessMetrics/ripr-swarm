@@ -56,6 +56,7 @@ mod release_authority;
 mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
+mod source_traceability;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -6895,7 +6896,7 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | source-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -6903,11 +6904,16 @@ fn specs(args: &[String]) -> Result<(), String> {
             println!("{}", next_spec_id(Path::new("."))?);
             Ok(())
         }
-        Some("fixture-links") => {
+        Some(kind @ ("fixture-links" | "source-links")) => {
             let [_, id] = args else {
                 return Err(SPECS_USAGE.to_string());
             };
-            print!("{}", fixture_traceability::fragment(id)?);
+            let fragment = if kind == "fixture-links" {
+                fixture_traceability::fragment(id)?
+            } else {
+                source_traceability::fragment(id)?
+            };
+            print!("{fragment}");
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7601,6 +7607,31 @@ fn acceptance_list_item(line: &str) -> Option<&str> {
         .then(|| rest.trim_start_matches([' ', '\t']))
 }
 
+// An inline example such as the literal comment opener in RIPR-SPEC-0279
+// must not hide the remaining sections. Only a matching backtick run closes
+// a span. An unmatched run is ordinary text.
+fn spec_comment_start(line: &str) -> Option<usize> {
+    let mut rest = line;
+    while let Some(start) = rest.find("<!--") {
+        let Some(open) = rest[..start].find('`') else {
+            return Some(line.len() - rest.len() + start);
+        };
+        let after = rest[open..].trim_start_matches('`');
+        let width = rest.len() - open - after.len();
+        let mut tail = after;
+        rest = after;
+        while let Some(close) = tail.find('`') {
+            let run = &tail[close..];
+            tail = run.trim_start_matches('`');
+            if run.len() - tail.len() == width {
+                rest = tail;
+                break;
+            }
+        }
+    }
+    None
+}
+
 fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
@@ -7621,7 +7652,11 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
         }
         if !comment
             && fence_indent <= 3
-            && (fence_text.starts_with("```") || fence_text.starts_with("~~~"))
+            // A backtick fence cannot have backticks in its info string.
+            // The indented inline examples in RIPR-SPEC-0279 are code spans.
+            && (fence_text.starts_with("~~~")
+                || (fence_text.starts_with("```")
+                    && !fence_text.trim_start_matches('`').contains('`')))
         {
             let delimiter = if fence_text.starts_with('`') {
                 '`'
@@ -7643,7 +7678,7 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
                 };
                 comment = false;
                 remainder = &remainder[end + 3..];
-            } else if let Some(start) = remainder.find("<!--") {
+            } else if let Some(start) = spec_comment_start(remainder) {
                 visible.push_str(&remainder[..start]);
                 comment = true;
                 remainder = &remainder[start + 4..];
@@ -7901,6 +7936,27 @@ fn is_ascii_digits(value: &str) -> bool {
 /// here instead of editing the shared `.ripr/traceability.toml` arrays that
 /// every PR otherwise appends to.
 const TRACEABILITY_FRAGMENT_DIR: &str = ".ripr/traceability.d";
+
+fn trace_behavior_for_links(spec: &str) -> Result<TraceBehavior, String> {
+    if !is_spec_id(spec) {
+        return Err(format!("expected RIPR-SPEC-NNNN, got `{spec}`"));
+    }
+    let (behaviors, violations) =
+        load_traceability_behaviors(Path::new(".ripr/traceability.toml"))?;
+    if !violations.is_empty() {
+        return Err(violations.join("\n"));
+    }
+    let mut matching = behaviors
+        .into_iter()
+        .filter(|entry| entry.id.as_deref() == Some(spec));
+    let behavior = matching
+        .next()
+        .ok_or_else(|| format!("no registered behavior for {spec}"))?;
+    if matching.next().is_some() {
+        return Err(format!("multiple behaviors declare {spec}"));
+    }
+    Ok(behavior)
+}
 
 /// The base manifest plus every fragment, with `[[extend]]` entries folded
 /// into the behavior they name. An `[[extend]]` whose id no behavior carries

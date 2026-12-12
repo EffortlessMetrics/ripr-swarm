@@ -458,3 +458,112 @@ fn fixture_link_fragment_round_trips_and_only_adds_declared_missing_links() -> R
         Ok(())
     })
 }
+
+#[test]
+fn source_links_emit_only_missing_explicit_declarations_in_order() -> Result<(), String> {
+    with_temp_cwd("trace-source-links", |root| {
+        let mapping = r#"
+A literal `<!--` and a longer ``a ` <!--`` are examples.
+   ```` ```should_panic ```` is an inline example.
+A second `<!--` precedes a real comment. <!--
+- `tests/hidden.rs::missing`
+-->
+- `tests/current.rs::z_last`
+- `tests/current.rs::a_first`
+- `tests/current.rs::z_last`
+- `tests/current.rs::manual`
+- `tests/current.rs::base`
+- `tests/current.rs::module::qualified`
+A mention of `tests/ignored.rs::missing`.
+<!--
+- `tests/hidden.rs::missing`
+-->
+~~~text
+- `tests/ignored.rs::missing`
+~~~
+Planned tests:
+- `tests/future.rs::planned`
+"#;
+        fixture(
+            root,
+            "proposed",
+            mapping,
+            "[\"tests/current.rs::base\"]",
+            "[]",
+        )?;
+        let spec = root.join(SPEC);
+        let text = fs::read_to_string(&spec).map_err(|err| err.to_string())?;
+        fs::write(
+            &spec,
+            text.replace(
+                "No implementation claim.",
+                "- `tests/current.rs`\n- `tests/current.rs`",
+            ),
+        )
+        .map_err(|err| err.to_string())?;
+        fs::write(root.join("tests/current.rs"),
+            "#[test] fn a_first() {}\n#[test] fn z_last() {}\n#[test] fn base() {}\n#[test] fn manual() {}\n")
+            .map_err(|err| err.to_string())?;
+        let dir = root.join(".ripr/traceability.d");
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        fs::write(
+            dir.join("manual.toml"),
+            "[[extend]]\nid = \"RIPR-SPEC-9999\"\ntests = [\"tests/current.rs::manual\"]\n",
+        )
+        .map_err(|err| err.to_string())?;
+        let generate = || crate::source_traceability::fragment("RIPR-SPEC-9999");
+        let actual = generate()?;
+        let expected = r#"[[extend]]
+id = "RIPR-SPEC-9999"
+tests = [
+  "tests/current.rs::a_first",
+  "tests/current.rs::z_last",
+]
+code = [
+  "tests/current.rs",
+]
+"#;
+        if actual != expected || generate()? != actual {
+            return Err(format!("unexpected source links: {actual}"));
+        }
+        fs::write(dir.join("derived.toml"), actual).map_err(|err| err.to_string())?;
+        if generate()? != "# No new explicit Rust source links for RIPR-SPEC-9999.\n" {
+            return Err("reloaded source links were generated twice".into());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn source_links_reject_stale_ambiguous_or_escaping_references() -> Result<(), String> {
+    with_temp_cwd("trace-source-errors", |root| {
+        for (reference, reason) in [
+            ("tests/../tests/current.rs::real", "invalid repository path"),
+            ("/outside.rs::real", "invalid repository path"),
+            ("tests/missing.rs::real", "missing source mapping file"),
+            ("tests/current.rs::hidden", "one test declaration"),
+            ("tests/current.rs::helper", "one test declaration"),
+            ("tests/current.rs::repeated", "one test declaration"),
+        ] {
+            fixture(root, "proposed", &format!("- `{reference}`"), "[]", "[]")?;
+            fs::write(
+                root.join("tests/current.rs"),
+                r#"
+#[test] fn real() {}
+// #[test] fn hidden() {}
+fn helper() {}
+mod a { #[test] fn repeated() {} }
+mod b { #[test] fn repeated() {} }
+"#,
+            )
+            .map_err(|err| err.to_string())?;
+            let result = crate::source_traceability::fragment("RIPR-SPEC-9999");
+            if !matches!(&result, Err(message) if message.contains(reason)) {
+                return Err(format!(
+                    "{reference} should report {reason}, got {result:?}"
+                ));
+            }
+        }
+        Ok(())
+    })
+}
