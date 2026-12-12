@@ -35,7 +35,7 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `price`"},
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
-        "observe": {"state":"unknown","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
+        "observe": {"state":"unknown","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
         "discriminate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243)."}
        },
       "evidence_stages": [
@@ -45,11 +45,11 @@
         {"stage":"observe","state":"unknown","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `price`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).", "local flow reaches returned value: return q * 4; (line 2)", "related test lib/calc.spec.js:4 price uses strong exact value oracle: assert.strictEqual(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `price`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation unknown: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator unknown: TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).", "local flow reaches returned value: return q * 4; (line 2)", "related test lib/calc.spec.js:4 price uses no oracle"],
       "flow_sinks": [
         {"kind":"return_value","text":"return q * 4;","line":2}
       ],
-      "evidence": ["owner: price", "typescript_limitation: typescript_conditional_registration", "typescript_limitation_sample: typescript_conditional_registration at lib/calc.spec.js:4", "typescript_limitation_why: typescript_conditional_registration — the recognized test file `lib/calc.spec.js` is outside what the package's `node --test` script runs, so its tests do not run; they are indexed for reach but their assertions earn no credit", "typescript_limitation_repair_route: typescript_conditional_registration → analysis/typescript-conditional-registration", "typescript_oracle_observed: price(2)", "typescript_oracle_expected: 6", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: lib/calc.spec.js:5", "typescript_repair_owner_identity: unresolved", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=lib/calc.js;line=2;kind=typescript_preview_probe;source_id=probe:lib_calc.js:typescript_preview:d05993a4;owner=price", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test lib/calc.spec.js"],
+      "evidence": ["owner: price", "typescript_limitation: typescript_conditional_registration", "typescript_limitation_sample: typescript_conditional_registration at lib/calc.spec.js:4", "typescript_limitation_why: typescript_conditional_registration — the recognized test file `lib/calc.spec.js` is outside what the package's `node --test` script runs, so its tests do not run; they are indexed for reach but their assertions earn no credit", "typescript_limitation_repair_route: typescript_conditional_registration → analysis/typescript-conditional-registration", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=lib/calc.js;line=2;kind=typescript_preview_probe;source_id=probe:lib_calc.js:typescript_preview:d05993a4;owner=price", "test_assertion_admission: assertion_like_present_but_unresolved (price)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test lib/calc.spec.js"],
       "missing": ["Related tests reach `price` only through a registration under a condition static analysis cannot evaluate (a platform or environment guard); whether they run, and what they assert, is not established either way.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
@@ -69,9 +69,9 @@
           "name": "price",
           "file": "lib/calc.spec.js",
           "line": 4,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert.strictEqual(...)",
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high"
         }
@@ -89,8 +89,8 @@
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": null,
-        "oracle_kind": "exact_value",
-        "oracle_strength": "strong",
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
         "owner": "price",
         "owner_kind": "function",
         "probe_family": "return_value",
@@ -103,7 +103,7 @@
         "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
         "verify": {
           "command": "node --test lib/calc.spec.js"
         },
@@ -141,8 +141,8 @@
         "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": ["gap_evidence_unresolved"],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
       "recommended_next_step": "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.",
       "suggested_next_action": "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.",
       "language": "javascript",

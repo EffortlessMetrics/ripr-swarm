@@ -53,10 +53,10 @@ Evidence
   - reach yes: 1 related test(s) found for owner `price`
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
-  - observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - observation unknown: Strongest extracted oracle kind: `unknown` (rank 0)
   - discriminator unknown: JavaScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243)
   - local flow reaches returned value: return q * 4; (line 2)
-  - related test lib/calc.spec.js:4 price uses strong exact value oracle: assert.strictEqual(...)
+  - related test lib/calc.spec.js:4 price uses no oracle
 
 Weakness
   - Related tests reach `price` only through a registration under a condition static analysis cannot evaluate (a platform or environment guard); whether they run, and what they assert, is not established either way
@@ -72,8 +72,8 @@ JavaScript preview card (advisory)
   owner kind: function
   changed behavior: return_value changed at lib/calc.js:2: `return q * 4;`
   related test: lib/calc.spec.js:4 price
-  oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  oracle: unknown (unknown)
+  suggested assertion shape: Add an exact return-value assertion for the changed output.
   verify: node --test lib/calc.spec.js
   repair packet ready: false
   why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
