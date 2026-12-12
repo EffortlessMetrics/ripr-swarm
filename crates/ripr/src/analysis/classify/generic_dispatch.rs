@@ -233,6 +233,7 @@ impl Model {
             if let FunctionContainer::TraitImpl {
                 trait_path,
                 self_ty,
+                ..
             } = &function.item.container
             {
                 model.impls.push(ImplMethod {
