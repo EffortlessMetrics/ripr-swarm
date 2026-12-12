@@ -26244,6 +26244,20 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_cfg_attr_no_std_constant_tail_exact_pin_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_cfg_attr_no_std_constant_tail",
+      "vector": "replaced_constant_tail_in_a_file_with_a_lint_or_no_std_only_cfg_attr",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
     }
   ]
 }
