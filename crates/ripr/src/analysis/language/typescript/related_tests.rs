@@ -3934,7 +3934,7 @@ fn reaching_module_entry_positions(
             )
             .any(|name| {
                 test_spies_owner_with_fabrication_for_owner(test, name, false)
-                    || class_entries::assigns_member_named(&test.body_text, name)
+                    || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
             });
     if replaced {
         return Vec::new();

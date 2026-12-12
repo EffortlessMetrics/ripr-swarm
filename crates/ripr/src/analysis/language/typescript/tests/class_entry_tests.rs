@@ -611,6 +611,11 @@ fn a_test_that_replaces_the_helper_does_not_run_the_real_code() -> Result<(), St
             "  jest.spyOn(program, '_collect').mockImplementation(() => []);\n",
         ),
         ("assigned", "  program._collect = jest.fn();\n"),
+        ("test-bracket", "  program['_collect'] = jest.fn();\n"),
+        (
+            "test-assign",
+            "  Object.assign(program, { _collect: jest.fn() });\n",
+        ),
         (
             "prototype-assigned",
             "  Command.prototype._collect = jest.fn();\n",
@@ -706,4 +711,138 @@ fn a_parameter_default_of_an_unused_function_does_not_run() {
         "    const later = function (seed = this._collect(value, this.items)) {\n      return seed;\n    };\n    this.items = this._collect(value, this.items);",
     );
     assert_eq!(entry_names(&beside, "_collect"), ["add"]);
+}
+
+#[test]
+fn literal_instance_writes_block_only_the_named_class_chain() -> Result<(), String> {
+    for (label, statement, blocked) in [
+        (
+            "stored",
+            "const later = () => { this['_collect'] = () => []; };",
+            false,
+        ),
+        (
+            "stored-assign",
+            "const later = () => Object.assign(this, { _collect: () => [] });",
+            false,
+        ),
+        (
+            "invoked",
+            "const replace = () => { this['_collect'] = () => []; }; replace();",
+            true,
+        ),
+        ("bracket", "this['_collect'] = () => ['a', 'b'];", true),
+        (
+            "bracket-spaced",
+            "this [ \"_collect\" ] = () => ['a', 'b'];",
+            true,
+        ),
+        (
+            "bracket-other",
+            "this['not_collect'] = () => ['a', 'b'];",
+            false,
+        ),
+        ("bracket-read", "void this['_collect'];", false),
+        ("bracket-string", "void \"this['_collect'] = fake\";", false),
+        (
+            "bracket-event",
+            "this[`_collect`] = () => ['a', 'b'];",
+            true,
+        ),
+        (
+            "assign",
+            "Object.assign(this, { _collect: () => ['a', 'b'] });",
+            true,
+        ),
+        (
+            "assign-shorthand",
+            "const _collect = () => ['a', 'b']; Object.assign(this, { _collect });",
+            true,
+        ),
+        (
+            "assign-other",
+            "Object.assign(this, { extra: () => ['a', 'b'] });",
+            false,
+        ),
+        (
+            "assign-clone",
+            "Object.assign({}, this, { _collect: () => ['a', 'b'] });",
+            false,
+        ),
+        (
+            "assign-key",
+            "Object.assign(this, { ['_collect']: () => ['a', 'b'] });",
+            true,
+        ),
+        (
+            "assign-many",
+            "Object.assign(this, { a: 1 }, { _collect: () => ['a', 'b'] });",
+            true,
+        ),
+        ("entry", "Object.assign(this, { add: () => this });", true),
+        ("arrow", "(() => { this['_collect'] = () => []; })();", true),
+        (
+            "inner-function",
+            "function unrelated() { this['_collect'] = () => []; }",
+            false,
+        ),
+        (
+            "inner-class",
+            "class Inner { constructor() { this['_collect'] = () => []; } }",
+            false,
+        ),
+    ] {
+        let source = COMMAND.replace(
+            "  items:",
+            &format!("  constructor() {{ {statement} }}\n  items:"),
+        );
+        if blocked {
+            assert_no_static_path(label, &source, ADD_TEST)?;
+        } else {
+            assert_entry_related(label, &source, ADD_TEST)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn decorated_class_members_are_neither_callers_nor_callees() {
+    for target in ["export class Command", "  add(", "  _collect("] {
+        let source = COMMAND.replace(target, &format!("@replace\n{target}"));
+        assert!(entry_names(&source, "_collect").is_empty(), "{target}");
+    }
+    assert_eq!(entry_names(COMMAND, "_collect"), ["add"]);
+}
+
+#[test]
+fn setup_replacements_withhold_indirect_reach_but_call_through_spies_keep_it() -> Result<(), String>
+{
+    for (label, setup, blocked) in [
+        (
+            "fabricated",
+            "jest.spyOn(Command.prototype, '_collect').mockReturnValue([]);",
+            true,
+        ),
+        (
+            "call-through",
+            "jest.spyOn(Command.prototype, '_collect');",
+            false,
+        ),
+        (
+            "elsewhere",
+            "jest.spyOn(Command.prototype, 'other').mockReturnValue([]);",
+            false,
+        ),
+    ] {
+        let test = ADD_TEST.replace(
+            "describe(",
+            &format!("beforeEach(() => {{ {setup} }});\ndescribe("),
+        );
+        if blocked {
+            assert_no_static_path(label, COMMAND, &test)?;
+        } else {
+            assert_entry_related(label, COMMAND, &test)?;
+        }
+    }
+    Ok(())
 }

@@ -1059,6 +1059,16 @@ impl<'a> Visit<'a> for References<'a> {
     fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
 }
 
+/// All value references, including those captured by a nested closure.
+/// A shadowed occurrence can only keep a possibly unused binding live.
+pub(super) fn referenced_names<'a>(
+    body: &oxc_ast::ast::FunctionBody<'a>,
+) -> std::collections::HashSet<&'a str> {
+    let mut names = References::default();
+    names.visit_function_body(body);
+    names.referenced.into_iter().collect()
+}
+
 /// Record a function node's references: its own code minus the functions it
 /// returns directly, and, apart, those returned functions' references, which
 /// a value the function builds reaches (like `returned_texts`). Fail-closed:
