@@ -1,0 +1,23 @@
+{
+  "id": "typescript_jest_testmatch_relative",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_jest_testmatch_relative",
+  "vector": "a_relative_jest_testmatch_does_not_select_an_absolute_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

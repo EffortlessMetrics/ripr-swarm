@@ -266,3 +266,36 @@ fn a_vite_config_beside_a_vitest_config_is_not_read() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn jest_patterns_must_match_absolute_test_paths() {
+    let files = [
+        ("pkg/src/a/tests.ts", TEST_SOURCE),
+        ("pkg/lib/b/tests.ts", TEST_SOURCE),
+    ];
+    let jest = |patterns: &str| {
+        let source = format!("module.exports = {{ testMatch: [{patterns}] }};");
+        added(("pkg/jest.config.js", &source), &files)
+    };
+    for patterns in [
+        "'src/**/tests.ts'",
+        "'./src/**/tests.ts'",
+        "`src/**/tests.ts`",
+        "'**/tests.ts', '!**/src/**'",
+        "'**/tests.ts', other",
+    ] {
+        assert!(jest(patterns).is_empty(), "{patterns}");
+    }
+    for patterns in [
+        "'<rootDir>/src/**/tests.ts'",
+        "`**/src/**/tests.ts`",
+        "'lib/**/tests.ts', '**/src/**/tests.ts'",
+    ] {
+        assert_eq!(jest(patterns), ["pkg/src/a/tests.ts"], "{patterns}");
+    }
+    let vitest = (
+        "pkg/vitest.config.ts",
+        "export default { test: { include: ['src/**/tests.ts'] } };",
+    );
+    assert_eq!(added(vitest, &files), ["pkg/src/a/tests.ts"]);
+}

@@ -19,8 +19,9 @@
 //! - keys: Vitest `include` directly inside a `test` object (so
 //!   `coverage.include` and `typecheck.include` are not read), and Jest
 //!   `testMatch`, at any depth;
-//! - patterns: string literals, relative to the config's directory (Jest
-//!   `<rootDir>/` too), with `**`, `*`, `?`, `{a,b}`, `[ab]` and the
+//! - patterns: literal Vitest paths relative to the config, or Jest paths
+//!   starting with `<rootDir>/` or `**/` to match absolute test paths (#18845).
+//!   Both allow `**`, `*`, `?`, `{a,b}`, `[ab]` and the
 //!   `?(a|b)` / `@(a|b)` extglobs. Any other pattern is skipped;
 //! - a Vitest `dir` literal in the same `test` object narrows the patterns
 //!   to that directory, as the runner does;
@@ -49,7 +50,6 @@ use super::source_type_for;
 use crate::analysis::path_glob::path_glob_matches;
 use oxc_ast::ast::{
     CallExpression, Expression, ObjectExpression, ObjectProperty, ObjectPropertyKind,
-    StringLiteral, TemplateLiteral,
 };
 use oxc_parser::Parser;
 use std::collections::{BTreeSet, HashMap};
@@ -226,17 +226,7 @@ fn config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
         if reader.refused {
             return None;
         }
-        let mut out = Vec::new();
-        for (dir, raw) in reader.raw {
-            for expanded in expand_pattern(&raw)? {
-                out.push(if dir.is_empty() {
-                    expanded
-                } else {
-                    format!("{dir}/{expanded}")
-                });
-            }
-        }
-        Some(out)
+        Some(reader.patterns)
     })
     .ok()
     .flatten()
@@ -244,14 +234,10 @@ fn config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
 
 #[derive(Default)]
 struct IncludeReader {
-    /// `(dir, pattern)`: the `dir` narrowing of the enclosing `test` object
-    /// (`""` for none) and the pattern as written.
-    raw: Vec<(String, String)>,
+    /// Expanded patterns relative to this config's directory.
+    patterns: Vec<String>,
     /// `dir` of each enclosing `test` object.
     dirs: Vec<String>,
-    /// Depth of enclosing pattern values; literals are patterns while it is
-    /// positive.
-    in_patterns: usize,
     /// Depth of enclosing `test` object values (Vitest).
     in_test_object: usize,
     /// A narrowing key or a non-literal pattern: the config adds nothing.
@@ -284,13 +270,12 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
             }
             // A pattern list must be literal: a variable or a call could
             // hold anything.
-            if !is_literal_pattern_list(&property.value) {
+            if self
+                .read_patterns(&property.value, key == Some(JEST_MATCH_KEY))
+                .is_none()
+            {
                 self.refused = true;
-                return;
             }
-            self.in_patterns += 1;
-            self.visit_expression(&property.value);
-            self.in_patterns -= 1;
             return;
         }
         if key == Some("test") {
@@ -341,28 +326,40 @@ impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
         oxc_ast_visit::walk::walk_call_expression(self, call);
         self.calls.pop();
     }
-
-    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
-        if self.in_patterns > 0 {
-            self.raw
-                .push((self.current_dir(), literal.value.to_string()));
-        }
-    }
-
-    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
-        if self.in_patterns > 0 {
-            match template.single_quasi() {
-                Some(quasi) => self.raw.push((self.current_dir(), quasi.to_string())),
-                None => self.refused = true,
-            }
-        }
-        oxc_ast_visit::walk::walk_template_literal(self, template);
-    }
 }
 
 impl IncludeReader {
-    fn current_dir(&self) -> String {
-        self.dirs.last().cloned().unwrap_or_default()
+    fn read_patterns(&mut self, value: &Expression<'_>, jest: bool) -> Option<()> {
+        use oxc_ast::ast::ArrayExpressionElement;
+        let Expression::ArrayExpression(array) = value.get_inner_expression() else {
+            return None;
+        };
+        let dir = self.dirs.last().map_or("", String::as_str);
+        for element in &array.elements {
+            let raw = match element {
+                ArrayExpressionElement::StringLiteral(literal) => literal.value.as_str(),
+                ArrayExpressionElement::TemplateLiteral(template) => {
+                    template.single_quasi()?.as_str()
+                }
+                _ => return None,
+            };
+            // Validate every entry first. In particular, dropping a negation
+            // could make a different, positive pattern credit an excluded file.
+            let expanded = expand_pattern(raw)?;
+            // Jest tests the absolute filename. Only these two prefixes in
+            // the bounded dialect can consume the config directory (#18845).
+            if jest && !raw.starts_with("<rootDir>/") && !raw.starts_with("**/") {
+                continue;
+            }
+            for pattern in expanded {
+                self.patterns.push(if dir.is_empty() {
+                    pattern
+                } else {
+                    format!("{dir}/{pattern}")
+                });
+            }
+        }
+        Some(())
     }
 }
 
@@ -390,20 +387,6 @@ fn test_object_dir(value: &oxc_ast::ast::Expression<'_>) -> Option<String> {
         return join_normalized("", dir);
     }
     Some(String::new())
-}
-
-/// An array whose every element is a string literal or a template literal
-/// without substitutions.
-fn is_literal_pattern_list(value: &oxc_ast::ast::Expression<'_>) -> bool {
-    use oxc_ast::ast::ArrayExpressionElement;
-    let Expression::ArrayExpression(array) = value.get_inner_expression() else {
-        return false;
-    };
-    array.elements.iter().all(|element| match element {
-        ArrayExpressionElement::StringLiteral(_) => true,
-        ArrayExpressionElement::TemplateLiteral(template) => template.single_quasi().is_some(),
-        _ => false,
-    })
 }
 
 /// The plain `**` / `*` / `?` globs one config pattern stands for, relative
