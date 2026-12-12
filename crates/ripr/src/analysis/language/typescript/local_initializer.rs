@@ -6,8 +6,8 @@
 //! one-line statement, but it drops a continuation on the next line
 //! (`const r = owner(2)\n  * 0;` is `owner(2) * 0`, which no edit of `owner`
 //! can change) and it truncates an argument list Prettier wraps over several
-//! lines. [`initializer_end`] keeps the cheap cut when the line is visibly
-//! complete and otherwise asks the TypeScript parser for the declarator's
+//! lines. [`initializer_end`] keeps the cheap cut for a visibly complete
+//! `const` and otherwise asks the TypeScript parser for the declarator's
 //! exact initializer span. When the parser cannot confirm the span, the
 //! initializer is unreadable and the caller credits nothing from it.
 //!
@@ -16,6 +16,7 @@
 //! keeps its text: its value is its last operand, which no argument reader
 //! evaluates.
 
+use super::{TypeScriptTest, parse::parse_on_worker, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
@@ -24,9 +25,20 @@ use oxc_span::{GetSpan, SourceType};
 
 /// Where the initializer that starts at `value_start` ends, for the local
 /// whose name token starts at `name_start`. `Some(end)` is an offset into
-/// `body`; `None` when the statement spans lines and the parser cannot place
-/// the declarator, so the initializer must be treated as unreadable.
-pub(super) fn initializer_end(body: &str, name_start: usize, value_start: usize) -> Option<usize> {
+/// the test body. A missing declaration or a possible replacement of a
+/// mutable result makes the initializer unreadable.
+pub(super) fn initializer_end(
+    test: &TypeScriptTest,
+    name_start: usize,
+    value_start: usize,
+    mutable: bool,
+) -> Option<usize> {
+    // A line cut can establish the extent of a call, but only the syntax
+    // tree can exclude destructuring and loop writes to a mutable result.
+    if mutable {
+        return parsed_initializer_end(test, name_start);
+    }
+    let body = test.body_text.as_str();
     let line_end = body
         .get(value_start..)?
         .find([';', '\n'])
@@ -34,7 +46,7 @@ pub(super) fn initializer_end(body: &str, name_start: usize, value_start: usize)
     if line_cut_is_complete(body, value_start, line_end) {
         return Some(line_end);
     }
-    parsed_initializer_end(body, name_start)
+    parsed_initializer_end(test, name_start)
 }
 
 /// `true` when the one-line cut provably holds the whole initializer: its
@@ -104,15 +116,15 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-fn parsed_initializer_end(body: &str, name_start: usize) -> Option<usize> {
+fn parsed_initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    body.hash(&mut hasher);
+    (&test.file, &test.body_text).hash(&mut hasher);
     let key = (hasher.finish(), name_start);
     if let Some(end) = PARSED_END_MEMO.with(|memo| memo.borrow().get(&key).copied()) {
         return end;
     }
-    let end = parse_initializer_end(body, name_start);
+    let end = parse_initializer_end(test, name_start);
     PARSED_END_MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         if memo.len() >= PARSED_END_MEMO_LIMIT {
@@ -125,43 +137,68 @@ fn parsed_initializer_end(body: &str, name_start: usize) -> Option<usize> {
 
 /// The end of the initializer of the declarator whose binding name starts at
 /// `name_start`, read from a clean parse of the whole body.
-fn parse_initializer_end(body: &str, name_start: usize) -> Option<usize> {
+fn parse_initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
     let name_start = u32::try_from(name_start).ok()?;
-    [SourceType::ts(), SourceType::tsx()]
-        .into_iter()
-        .find_map(|dialect| {
-            let allocator = Allocator::default();
-            let parsed = Parser::new(&allocator, body, dialect).parse();
-            if parsed.panicked || !parsed.errors.is_empty() {
-                return None;
-            }
-            let mut finder = DeclaratorEnd {
-                name_start,
-                end: None,
-            };
-            finder.visit_program(&parsed.program);
-            finder.end
-        })
-        .and_then(|end| usize::try_from(end).ok())
-}
-
-struct DeclaratorEnd {
-    name_start: u32,
-    end: Option<u32>,
-}
-
-impl<'a> Visit<'a> for DeclaratorEnd {
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if self.end.is_some() {
-            return;
+    parse_on_worker(&test.file, &test.body_text, move |file, body, allocator| {
+        let parsed = Parser::new(allocator, body, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
         }
-        if let BindingPattern::BindingIdentifier(identifier) = &declarator.id
-            && identifier.span.start == self.name_start
+        let mut finder = DeclaratorEnd {
+            name_start,
+            value: None,
+            direct_eval: false,
+            other_bindings: std::collections::HashSet::new(),
+        };
+        finder.visit_program(&parsed.program);
+        let (name, end, mutable) = finder.value?;
+        if mutable
+            && (finder.direct_eval
+                || finder.other_bindings.contains(name)
+                || super::module_entries::reassigned_names(&parsed.program.body).contains(name))
         {
-            self.end = declarator.init.as_ref().map(|init| init.span().end);
-            return;
+            return None;
+        }
+        usize::try_from(end).ok()
+    })
+    .ok()?
+}
+
+struct DeclaratorEnd<'a> {
+    name_start: u32,
+    value: Option<(&'a str, u32, bool)>,
+    direct_eval: bool,
+    other_bindings: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> Visit<'a> for DeclaratorEnd<'a> {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id
+            && id.span.start == self.name_start
+        {
+            let mutable = declarator.kind != oxc_ast::ast::VariableDeclarationKind::Const;
+            self.value = declarator
+                .init
+                .as_ref()
+                .map(|init| (id.name.as_str(), init.span().end, mutable));
         }
         walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+        if id.span.start != self.name_start {
+            self.other_bindings.insert(id.name.as_str());
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        // Direct eval can replace a local without a write in this tree.
+        self.direct_eval |= !call.optional
+            && matches!(
+                call.callee.get_inner_expression(),
+                Expression::Identifier(id) if id.name == "eval"
+            );
+        walk::walk_call_expression(self, call);
     }
 }
 

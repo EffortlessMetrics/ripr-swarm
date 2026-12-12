@@ -863,3 +863,75 @@ fn initializer_continued_on_the_next_line_is_not_the_owner_call() -> Result<(), 
     );
     Ok(())
 }
+
+/// A matching call in the initializer cannot witness a boundary after
+/// the test has replaced the binding, even when the same value is asserted.
+#[test]
+fn a_replaced_local_result_never_pins_the_owner_boundary() -> Result<(), String> {
+    let mut credited = Vec::new();
+    for (label, rewrite) in [
+        ("object", "({r} = {r: 0});"),
+        ("renamed", "({x: r} = {x: 0});"),
+        ("array", "[r] = [0];"),
+        ("loop", "for (r of [0]) {}"),
+        ("typed", "(r as number) = 0;"),
+        ("nested", "[r!] = [0];"),
+        ("eval", "eval('r=0');"),
+        ("grouped-eval", "(eval)('r=0');"),
+        ("simple", "r = 0;"),
+        ("compound", "r %= 1;"),
+        ("closed-over", "const clear = () => { r = 0; }; clear();"),
+    ] {
+        for call in ["pick(2)", "pick((2))", "pick(\n    2,\n  )"] {
+            let body = format!("let r = {call}; {rewrite} expect(r).toBe(0);");
+            let finding = pick_finding(label, &body)?;
+            if finding.class == ExposureClass::Exposed {
+                credited.push((label, call));
+            }
+        }
+    }
+    for (label, body) in [
+        (
+            "shadow",
+            "let r = pick(2); { const {r} = {r: 0}; expect(r).toBe(0); }",
+        ),
+        ("var", "var r = pick(2); [r] = [0]; expect(r).toBe(0);"),
+        (
+            "comment",
+            "let r = pick(2) /* keep */\n * 0; expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    assert!(credited.is_empty(), "{credited:?}");
+    Ok(())
+}
+
+#[test]
+fn a_property_write_does_not_replace_the_asserted_local() -> Result<(), String> {
+    for (label, body) in [
+        ("unchanged", "let r = pick((2)); expect(r).toBe(0);"),
+        (
+            "comment",
+            "let r = pick(\n /*;*/ 2,\n ); expect(r).toBe(0);",
+        ),
+        ("var", "var r = pick(2); expect(r).toBe(0);"),
+        (
+            "property",
+            "const o = {r: 0}; let r = pick((2)); o.r = 1; expect(r).toBe(0);",
+        ),
+        (
+            "index",
+            "const a = [0, 0]; let r = pick((2)); a[r] = 1; expect(r).toBe(0);",
+        ),
+        (
+            "method",
+            "const o = {eval() {}}; let r = pick((2)); o.eval(); expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
