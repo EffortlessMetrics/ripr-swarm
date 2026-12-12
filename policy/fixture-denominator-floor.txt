@@ -2134,6 +2134,7 @@ golden fixtures/rust_transitive_reach_test_helper_chain/expected human-full.txt 
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_unrelated_neighbour/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
+golden fixtures/rust_twin_collection_read_helper_built/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_literal_control/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_self_computed/expected human-full.txt human.txt
 golden fixtures/rust_uncalled_owner_same_file_tests/expected human.txt
