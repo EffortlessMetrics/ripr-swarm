@@ -34,7 +34,7 @@ fn sites(source: &str, expressions: &[&str]) -> Result<Vec<Site>, String> {
             result.push(Site {
                 bytes: node.byte_range(),
                 family: ProbeFamily::Predicate,
-                role: "operand",
+                role: "operand".into(),
             });
         }
         if cursor.goto_first_child() {
@@ -201,7 +201,7 @@ fn movement_only_changes_exact_coordinates_but_content_roles_and_owners_change_i
     );
     let mut roles = sites(SOURCE, &["âge >= 18"])?;
     let mut second = roles[0].clone();
-    second.role = "guard";
+    second.role = "guard".into();
     roles.push(second);
     let mut third = roles[0].clone();
     third.family = ProbeFamily::ReturnValue;
@@ -268,7 +268,7 @@ fn untrusted_spans_must_name_exact_owned_expressions() -> Result<(), String> {
         Err(Limit::UnavailableOwner)
     );
     let mut invalid_role = locals[1].clone();
-    invalid_role.role = "Bad Role";
+    invalid_role.role = "Bad Role".into();
     assert_eq!(read(&[invalid_role]), Err(Limit::InvalidRole));
     let mut partial = locals[1].clone();
     partial.bytes.start += 1;

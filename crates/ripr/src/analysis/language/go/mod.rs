@@ -1,5 +1,6 @@
 //! Internal syntax-only Go adapter (ADR 0025). Public routing remains dormant.
 mod adapter;
+mod behaviors;
 mod binding_project;
 mod bindings;
 mod build_context;

@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/language/go/behaviors.rs",
+  "crates/ripr/src/analysis/language/go/binding_project.rs",
+  "crates/ripr/src/analysis/language/go/coordinates.rs",
+  "crates/ripr/src/analysis/language/go/imports.rs",
+  "crates/ripr/src/analysis/language/go/workspace.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/go/behavior_tests.rs",
+  "crates/ripr/src/analysis/language/go/coordinate_tests.rs",
+]
