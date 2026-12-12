@@ -1,0 +1,7 @@
+# Indexed macro-use modules and the same-value reading (#17911).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::macro_use_modules_preserve_the_same_value_reading_unless_they_may_rebind",
+  "crates/ripr/tests/invisible_change.rs::resolving_macro_use_for_invisibility_does_not_grant_truth_table_credit",
+]

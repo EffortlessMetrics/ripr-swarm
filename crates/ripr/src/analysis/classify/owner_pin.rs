@@ -1647,6 +1647,44 @@ impl OwnerPinSyntax {
             .get_or_build(file, || index.execution_context(file))
     }
 
+    /// An unresolved macro-use declaration may bind every assertion name.
+    /// For an invisible-change reading only, follow declarations to indexed
+    /// module files whose binding sites this same scan examines (#17911).
+    pub(in crate::analysis) fn input_assertion_rebinding(
+        &self,
+        index: &RustIndex,
+    ) -> super::infection::InputAssertionRebinding {
+        *index
+            .call_identity_memos
+            .input_assertion_rebinding
+            .get_or_init(|| {
+                // The invisible-change reading also reads nested literal `matches!` (#15414).
+                let names = [
+                    "assert",
+                    "debug_assert",
+                    "assert_eq",
+                    "assert_ne",
+                    "matches",
+                ];
+                let possible = super::activation::macro_names_rebound(index, &names);
+                let resolved = |path: &Path, line: usize, declaration: &str| {
+                    module_declaration_resolved(
+                        self.resolved_module_declarations(index),
+                        index,
+                        path,
+                        line,
+                        declaration,
+                    )
+                };
+                let after_module_resolution =
+                    possible && super::activation::rebound_scan(index, &names, &resolved);
+                super::infection::InputAssertionRebinding {
+                    possible,
+                    after_module_resolution,
+                }
+            })
+    }
+
     /// Every out-of-line `mod name;` the module composition resolved to an
     /// indexed file, keyed by declaring file, line and declaration text.
     fn resolved_module_declarations(
