@@ -1605,17 +1605,6 @@ pub(super) fn call_arglists_with_offsets<'a>(
     arglists
 }
 
-/// Whether a changed default VALUE in a `def` header is left UN-exercised by every
-/// strong related oracle. When the change is a pure default-value change and every
-/// strong related test that calls the owner binds the changed parameter(s)
-/// explicitly (keyword or positional), the changed default is never reached, so a
-/// strong observing oracle cannot discriminate it (#1289 trap 45) — returns
-/// Some(changed-param names) naming what to exercise by omission. Returns None (no
-/// block) when the change is not a pure default-value change, when no owner call
-/// can be analyzed, or when at least one strong call omits a changed parameter.
-/// Fails open: any untracked shape yields None so a genuine exposure is never
-/// suppressed.
-///
 /// A one-line header compares the old and new signatures. A parameter line
 /// inside a multi-line header (`multi_line_header_line`) carries its own
 /// defaults: whether the line is new or its value changed, the defaults on it
@@ -1626,25 +1615,40 @@ pub(super) fn call_arglists_with_offsets<'a>(
 /// method, constructor included, is also reached through receivers,
 /// subclasses and factories (`cls(...)`) this scanner does not see, so
 /// methods fail open.
-pub(super) fn changed_default_overridden_params(
+pub(super) fn changed_default_parameters(
     old_line_text: Option<&str>,
     new_line_text: &str,
     multi_line_header_line: bool,
     owner: &PythonOwner,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
-) -> Option<Vec<String>> {
+) -> Option<Vec<ChangedDefaultParam>> {
     if matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     ) {
         return None;
     }
-    let changed = if multi_line_header_line {
-        declared_line_defaults(owner, new_line_text)?
-    } else {
-        changed_default_value_params(old_line_text?, new_line_text)?
-    };
+    if multi_line_header_line {
+        return declared_line_defaults(owner, new_line_text);
+    }
+    changed_default_value_params(old_line_text?, new_line_text)
+}
+
+/// Whether a changed default VALUE in a `def` header is left UN-exercised by every
+/// strong related oracle. When the change is a pure default-value change and every
+/// strong related test that calls the owner binds the changed parameter(s)
+/// explicitly (keyword or positional), the changed default is never reached, so a
+/// strong observing oracle cannot discriminate it (#1289 trap 45) — returns
+/// Some(changed-param names) naming what to exercise by omission. Returns None (no
+/// block) when no owner call can be analyzed or when at least one strong call
+/// omits a changed parameter.
+/// Fails open: any untracked shape yields None so a genuine exposure is never
+/// suppressed.
+pub(super) fn changed_default_overridden_params(
+    changed: &[ChangedDefaultParam],
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<Vec<String>> {
     let mut saw_strong = false;
     for candidate in related_candidates {
         if !candidate.relation.uses_oracle() {
@@ -1673,14 +1677,14 @@ pub(super) fn changed_default_overridden_params(
                 return None; // unanalyzable call -> fail open
             };
             if changed.iter().any(|param| !shape.binds(param)) {
-                return None; // some changed default is omitted -> exercised
+                return None; // omission alone does not establish a fallback result
             }
         }
     }
     if !saw_strong {
         return None; // no strong oracle -> the exposed branch is unreachable anyway
     }
-    Some(changed.into_iter().map(|param| param.name).collect())
+    Some(changed.iter().map(|param| param.name.clone()).collect())
 }
 
 /// The defaults on one multi-line header line, each bound to the owner's
