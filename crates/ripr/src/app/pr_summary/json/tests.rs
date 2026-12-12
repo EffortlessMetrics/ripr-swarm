@@ -1420,7 +1420,10 @@ fn library_builder_projects_nothing_from_an_unsupported_ledger_version() {
     );
     let future = build_pr_evidence_summary(None, Some(&ledger("0.2")), None, None, None, None);
     assert!(
-        matches!(future.gaps.total_actionable, U64OrNotAvailable::NotAvailable),
+        matches!(
+            future.gaps.total_actionable,
+            U64OrNotAvailable::NotAvailable
+        ),
         "an unsupported 0.2 ledger projects no actionable count"
     );
     assert!(
