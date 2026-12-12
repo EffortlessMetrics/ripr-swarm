@@ -1,0 +1,114 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_returned_closure_factory_test_names_limitation/input",
+  "config_path": "<cwd>/fixtures/python_returned_closure_factory_test_names_limitation/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:271d80c3fbd7e137a981c66b6d39ecac42b0dfbbdd69bfd588b80490c2bf3945","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_floats.py:python_preview:33c46e4b",
+      "canonical_gap_id": "gap:python:src/floats.py:make_safe.safe:predicate_boundary:predicate:isinstance_v_dict",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/floats.py:make_safe.safe:predicate_boundary:predicate:isinstance_v_dict",
+        "language": "python",
+        "file": "src/floats.py",
+        "owner": "make_safe.safe",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "isinstance_v_dict"
+
+      },
+      "classification": "no_static_path",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_floats.py:python_preview:33c46e4b",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/floats.py",
+        "line": 7,
+        "expression": "        if isinstance(v, (dict,)):",
+        "owner": "python:src/floats.py::make_safe.safe"
+       },
+      "ripr": {
+        "reach": {"state":"no","confidence":"low","summary":"0 related Python test(s) found for owner `safe`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if isinstance(v, (dict,)):`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"no","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 0)"},
+        "discriminate": {"state":"no","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
+      ],
+      "evidence_path": ["reach no: 0 related Python test(s) found for owner `safe`", "infection yes: Changed Python predicate can alter branch selection: `if isinstance(v, (dict,)):`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation no: Strongest extracted Python oracle kind: `unknown` (rank 0)", "discriminator no: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: if isinstance(v, (dict,)): (line 7)"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if isinstance(v, (dict,)):","line":7}
+      ],
+      "evidence": ["owner: make_safe.safe", "owner_kind: function", "ripr saw a Python test related to the function that defines this nested function; the enclosing function does not call it itself, so it may return it to the test, but the preview adapter does not trace calls through a returned function. This is not a coverage assessment — ripr cannot confirm or deny that the change is observed.", "For example, the test `test_rejects_list` (tests/test_floats.py:6) calls `make_safe`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `test_rejects_list` (tests/test_floats.py:6) -> entry `make_safe`", "limitation_first_unresolved_edge: entry `make_safe` -> owner `safe` through the function value the enclosing function returns", "limitation_analyzer_route: analysis/python-enclosing-factory-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change"],
+      "missing": ["No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace. Call the enclosing function in a test, call the function it returns, and assert on that call's result or the exception it raises."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 0,
+      "related_tests": [
+      ],
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "static_limit_kind": "python_transitive_reach_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/python-enclosing-factory-reach",
+        "first_unresolved_edge": "entry `make_safe` -> owner `safe` through the function value the enclosing function returns",
+        "kind": "python_transitive_reach_unresolved",
+        "last_established_edge": "test `test_rejects_list` (tests/test_floats.py:6) -> entry `make_safe`",
+        "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"
+      },
+      "changed_sink": "isinstance, dict",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/floats.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/floats.py","digest":"sha256:de6d25be693b69ab24f9d6bf0085403b97c3e1c8f64b62a46dce35e559d7e594"}]}
+}

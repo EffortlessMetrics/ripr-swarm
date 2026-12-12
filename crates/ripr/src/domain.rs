@@ -295,6 +295,14 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
     "Use a defined string ID or None and run pytest --collect-only to check that the module collects.",
 );
 
+/// Cause and next step for a nested Python function a test may reach only
+/// through the value its enclosing function returns (#17437). The witness
+/// pointer names the enclosing function, so the next step stays route-level.
+pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
+    "No statically reachable Python test path was found; a test may call this nested function through the value its enclosing function returns, which ripr does not trace.",
+    "Call the enclosing function in a test, call the function it returns, and assert on that call's result or the exception it raises.",
+);
+
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";

@@ -10,6 +10,8 @@ Linked issues:
 
 - [#4765](https://github.com/EffortlessMetrics/ripr-swarm/issues/4765) —
   method owners reached only through other methods are a silent `no_static_path`.
+- [#17437](https://github.com/EffortlessMetrics/ripr-swarm/issues/17437) —
+  a closure returned by its factory reads `no_static_path` with "add a test".
 
 Linked PRs:
 
@@ -75,9 +77,32 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    `setUp` on a plain class, so it constructs nothing there.
 
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
-non-receiver attributes are not edges. A same-named class imported from another
-module does not fire. A cross-module function façade that never constructs the
-owner class does not fire.
+non-receiver attributes are not edges. A same-named class imported from
+another module does not fire. A cross-module function façade that never
+constructs the owner class does not fire.
+
+### Enclosing-factory route (#17437)
+
+When the same-class route finds no witness, a nested function owner gets the
+same limitation through the function that defines it, when:
+
+1. The owner is a nested `Function` whose qualified parent is a `Function`
+   owner in the same file that encloses it.
+2. The enclosing body never calls it itself (`nested_called_by_parent` is
+   false; a called nested function already relates through that call, #12141).
+   Such a nested def runs only after it escapes, most often as the factory's
+   return value (`make_safe(f)("0.1")`).
+3. Some test relates to the enclosing function under the ordinary relation
+   rules.
+
+The witness names the enclosing function as the entry, the first unresolved
+edge reads `the function value the enclosing function returns`, and the
+analyzer route is `analysis/python-enclosing-factory-reach`. The class stays
+`no_static_path` and the witness is not a related test. The missing line and
+the Static limitation block name the cause (a test may call the nested function
+through the value its enclosing function returns, which ripr does not trace)
+and the next step: call the enclosing function in a test, call the function it
+returns, and assert on that call's result or the exception it raises.
 
 ### When found
 

@@ -14,11 +14,16 @@
 //!   do not create edges;
 //! - function-to-helper paths are the weak `helper_owner_call` relation
 //!   (#4568, `related_tests.rs`); cross-module façade paths are out of scope.
+//!
+//! A nested function its enclosing function defines but never calls itself
+//! (a closure the factory hands back, #17437) gets the same named limitation
+//! when a test relates to the enclosing function: the test may call what the
+//! factory returns, which this adapter does not trace.
 
 use super::related_tests::{
     body_calls_method_on_owner_bound_receiver, contains_attribute_call, contains_call_name,
     import_source_module_matches_owner, module_name_identifies_owner_for, owner_class_locals,
-    owner_module_paths,
+    owner_module_paths, related_test_relation,
 };
 use super::setup_receivers::rebinds_path;
 use super::{PythonOwner, PythonTest};
@@ -33,11 +38,18 @@ use std::path::PathBuf;
 
 const MAX_TRANSITIVE_DEPTH: usize = 5;
 const ANALYZER_ROUTE: &str = "analysis/python-same-class-transitive-reach";
+const ENCLOSING_FACTORY_ROUTE: &str = "analysis/python-enclosing-factory-reach";
 
 pub(super) const PYTHON_TRANSITIVE_REACH_MESSAGE: &str = "ripr saw a Python test that constructs or calls into this owner's class; \
 a bounded same-class method path may lead here, but the preview adapter does \
 not fully trace it. This is not a coverage assessment — ripr cannot confirm \
 or deny that the change is observed.";
+
+pub(super) const PYTHON_ENCLOSING_FACTORY_MESSAGE: &str = "ripr saw a Python test related to the function that defines this nested \
+function; the enclosing function does not call it itself, so it may return it \
+to the test, but the preview adapter does not trace calls through a returned \
+function. This is not a coverage assessment — ripr cannot confirm or deny that \
+the change is observed.";
 
 const NO_STATICALLY_REACHABLE_PYTHON_PATH: &str = "No statically reachable Python test path was found; a test may construct or call into the owner's class through a method path ripr does not fully trace.";
 
@@ -64,8 +76,12 @@ pub(super) fn apply_python_no_static_path_limit(
     {
         return;
     }
-    let Some(witness) = find_python_transitive_witness(owner, owners, tests) else {
-        return;
+    let (witness, route) = match find_python_transitive_witness(owner, owners, tests) {
+        Some(witness) => (witness, WitnessRoute::SameClass),
+        None => match find_enclosing_factory_witness(owner, owners, tests) {
+            Some(witness) => (witness, WitnessRoute::EnclosingFactory),
+            None => return,
+        },
     };
     finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved);
     finding
@@ -73,16 +89,74 @@ pub(super) fn apply_python_no_static_path_limit(
         .push(StopReason::TransitiveReachUnresolved);
     for line in &mut finding.missing {
         if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
-            *line = NO_STATICALLY_REACHABLE_PYTHON_PATH.to_string();
+            *line = match route {
+                WitnessRoute::SameClass => NO_STATICALLY_REACHABLE_PYTHON_PATH.to_string(),
+                WitnessRoute::EnclosingFactory => {
+                    let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
+                    format!("{cause} {next}")
+                }
+            };
         }
     }
-    finding
-        .evidence
-        .push(PYTHON_TRANSITIVE_REACH_MESSAGE.to_string());
+    finding.evidence.push(
+        match route {
+            WitnessRoute::SameClass => PYTHON_TRANSITIVE_REACH_MESSAGE,
+            WitnessRoute::EnclosingFactory => PYTHON_ENCLOSING_FACTORY_MESSAGE,
+        }
+        .to_string(),
+    );
     finding.evidence.push(witness_pointer(&witness));
     finding
         .evidence
-        .extend(limitation_detail_lines(&witness, &owner.name));
+        .extend(limitation_detail_lines(&witness, &owner.name, route));
+}
+
+/// How a witness test may lead to the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WitnessRoute {
+    /// Through a bounded same-class method path.
+    SameClass,
+    /// Through the enclosing function that defines the nested owner (#17437).
+    EnclosingFactory,
+}
+
+/// A test related to the function that encloses a nested function owner the
+/// enclosing body never calls itself (#17437). Such a nested def can only
+/// run once it escapes, most often as the factory's return value
+/// (`make_safe(f)("0.1")`), which no static edge here follows. A nested owner
+/// the enclosing body does call already relates through that call
+/// (`nested_called_by_parent`, #12141), and a method's enclosing class is not
+/// a function, so neither is read here.
+fn find_enclosing_factory_witness(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> Option<PythonTransitiveWitness> {
+    if owner.owner_kind != Some(OwnerKind::Function) || owner.nested_called_by_parent {
+        return None;
+    }
+    let (parent_path, _) = owner.qualified_name.rsplit_once('.')?;
+    let parent = owners.iter().find(|candidate| {
+        candidate.file == owner.file
+            && candidate.qualified_name == parent_path
+            && candidate.owner_kind == Some(OwnerKind::Function)
+            && candidate.start_line < owner.start_line
+            && owner.end_line <= candidate.end_line
+    })?;
+    let witnesses: Vec<&PythonTest> = tests
+        .iter()
+        .filter(|test| related_test_relation(test, parent).is_some())
+        .collect();
+    let first = witnesses
+        .iter()
+        .min_by_key(|test| (&test.file, test.line, &test.name))?;
+    Some(PythonTransitiveWitness {
+        test_name: first.name.clone(),
+        test_file: first.file.clone(),
+        test_line: first.line,
+        other_test_count: witnesses.len() - 1,
+        entry_symbol: parent.name.clone(),
+    })
 }
 
 fn find_python_transitive_witness(
@@ -316,7 +390,11 @@ fn witness_pointer(witness: &PythonTransitiveWitness) -> String {
     )
 }
 
-fn limitation_detail_lines(witness: &PythonTransitiveWitness, owner_name: &str) -> [String; 4] {
+fn limitation_detail_lines(
+    witness: &PythonTransitiveWitness,
+    owner_name: &str,
+    route: WitnessRoute,
+) -> [String; 4] {
     let location = format!(
         "{}:{}",
         witness.test_file.display().to_string().replace('\\', "/"),
@@ -331,10 +409,24 @@ fn limitation_detail_lines(witness: &PythonTransitiveWitness, owner_name: &str) 
             witness.entry_symbol
         ),
         format!(
-            "{}entry `{}` -> owner `{}` through a bounded same-class Python method path",
-            LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX, witness.entry_symbol, owner_name
+            "{}entry `{}` -> owner `{}` through {}",
+            LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
+            witness.entry_symbol,
+            owner_name,
+            match route {
+                WitnessRoute::SameClass => "a bounded same-class Python method path",
+                WitnessRoute::EnclosingFactory =>
+                    "the function value the enclosing function returns",
+            }
         ),
-        format!("{}{ANALYZER_ROUTE}", LIMITATION_ANALYZER_ROUTE_PREFIX),
+        format!(
+            "{}{}",
+            LIMITATION_ANALYZER_ROUTE_PREFIX,
+            match route {
+                WitnessRoute::SameClass => ANALYZER_ROUTE,
+                WitnessRoute::EnclosingFactory => ENCLOSING_FACTORY_ROUTE,
+            }
+        ),
         format!(
             "{}named limitation only; ripr cannot confirm or deny that this path observes the change",
             LIMITATION_NON_CLAIM_PREFIX

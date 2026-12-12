@@ -17015,6 +17015,8 @@ id = "RIPR-SPEC-0201"
 name = "python same-class transitive-reach limitation"
 spec = "docs/specs/RIPR-SPEC-0201-python-same-class-transitive-reach-limitation.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::returned_closure_names_the_enclosing_factory_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::returned_closure_without_a_factory_test_keeps_plain_no_static_path",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::construction_plus_self_path_names_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::import_alias_construction_names_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::module_import_construction_names_limitation",
@@ -17059,6 +17061,8 @@ fixtures = [
   "fixtures/python_transitive_reach_positive",
   "fixtures/python_transitive_reach_negative",
   "fixtures/python_dunder_truthiness_foreign_import",
+  "fixtures/python_returned_closure_factory_test_names_limitation",
+  "fixtures/python_returned_closure_no_factory_test_control",
 ]
 code = [
   "crates/ripr-contract/src/domain/language.rs",

@@ -469,6 +469,96 @@ fn wire_message_uses_may_language_and_not_coverage() {
     assert!(!PYTHON_TRANSITIVE_REACH_MESSAGE.contains("reaches the change"));
 }
 
+const FACTORY_SOURCE: &str = r#"
+def make_safe(parse_float):
+    if parse_float is float:
+        return float
+
+    def safe(x):
+        v = parse_float(x)
+        if isinstance(v, (dict, list)):
+            raise ValueError("parse_float must not return dicts or lists")
+        return v
+
+    return safe
+"#;
+
+fn returned_closure_finding(tests: &str) -> Result<Finding, String> {
+    classify_owner(
+        FACTORY_SOURCE,
+        tests,
+        "src/floats.py",
+        "tests/test_floats.py",
+        "        if isinstance(v, (dict, list)):",
+    )
+}
+
+/// #17437: a nested function its enclosing function only returns runs when
+/// the test calls that return value, which no static edge follows. A test
+/// related to the factory names the limitation instead of "add a test".
+#[test]
+fn returned_closure_names_the_enclosing_factory_limitation() -> Result<(), String> {
+    let finding = returned_closure_finding(
+        "from src.floats import make_safe\n\ndef test_rejects_list():\n    with pytest.raises(ValueError):\n        make_safe(lambda s: [])(\"0.1\")\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == PYTHON_ENCLOSING_FACTORY_MESSAGE)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("entry `make_safe`")
+                && line.contains("the function value the enclosing function returns")),
+        "the unresolved edge names the factory: {:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.ends_with("analysis/python-enclosing-factory-reach"))
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No Python test references")),
+        "{:?}",
+        finding.missing
+    );
+    // The human limitation section reads its cause and next step from this
+    // line, so the recovery names the returned function, not a class instance.
+    let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with(cause) && line.ends_with(next)),
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn returned_closure_without_a_factory_test_keeps_plain_no_static_path() -> Result<(), String> {
+    // No test relates to `make_safe`, so nothing may reach `safe`.
+    assert_silent(&returned_closure_finding(
+        "from src.other import parse\n\ndef test_parse():\n    assert parse(\"1\") == 1\n",
+    )?);
+    Ok(())
+}
+
 #[test]
 fn limitation_detail_names_edges_route_and_non_claim() {
     let witness = PythonTransitiveWitness {
@@ -478,7 +568,7 @@ fn limitation_detail_names_edges_route_and_non_claim() {
         entry_symbol: "Table".to_string(),
         other_test_count: 0,
     };
-    let detail = limitation_detail_lines(&witness, "_get_padding_width");
+    let detail = limitation_detail_lines(&witness, "_get_padding_width", WitnessRoute::SameClass);
     assert_eq!(
         detail[0],
         "limitation_last_established_edge: test `test_print_table` (tests/test_table.py:4) -> entry `Table`"
