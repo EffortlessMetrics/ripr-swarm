@@ -2715,8 +2715,9 @@ Envelope (`schema_version = "ripr-check-artifact-v2"`):
   policy. An empty array means that no finding was withheld by an owner.
 - The identity gate is fail-closed: any mismatch on `diff_bytes_hash`,
   `root`, `mode`, `enabled_languages`, `uncompiled_configured_languages`
-  (present only when an inherited `ripr.toml` enables a language the binary
-  lacks), `analysis_options.*`,
+  (present only when the binary lacks a language that an inherited
+  `ripr.toml` lists, or that project detection finds under a `ripr.toml`
+  without a language list), `analysis_options.*`,
   `config_identity_version`, `config_identity_hash`, or `analyzer_version`
   is a typed error naming every mismatched field. Scope flags passed
   alongside `--from` (`--diff`, `--base`) are assertions verified against

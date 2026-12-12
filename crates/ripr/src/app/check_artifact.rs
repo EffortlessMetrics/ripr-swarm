@@ -67,11 +67,14 @@ pub(crate) struct CheckArtifactIdentityV1 {
     /// Resolved enabled languages (sorted), including the explicit
     /// `--perl-facts` opt-in.
     pub(crate) enabled_languages: Vec<String>,
-    /// Languages an inherited `ripr.toml` enables that this binary was built
-    /// without (sorted). They are not analyzed; the run discloses their
-    /// changed files as a `language_adapter_unavailable` limitation, so an
-    /// artifact recorded without them cannot stand in for a run that names
-    /// them (#16130). Absent when empty, so existing artifacts still load.
+    /// Languages this binary was built without that the configuration would
+    /// otherwise analyze (sorted): an inherited `ripr.toml` lists them
+    /// (#16130), or a list-less `ripr.toml` sits in a detected Python project
+    /// on a binary without `lang-python` (#17502). They are not analyzed; the
+    /// run discloses their changed files as a `language_adapter_unavailable`
+    /// limitation, so an artifact recorded without them cannot stand in for
+    /// a run that names them. Absent when empty, so existing artifacts still
+    /// load.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) uncompiled_configured_languages: Vec<String>,
     /// The `CheckInput` analysis-option surface that flows into

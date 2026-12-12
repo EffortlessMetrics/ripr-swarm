@@ -205,8 +205,9 @@ fn uncompiled_preview_file_counts(
     counts
 }
 
-/// Changed files routed to each language in `configured` (languages an
-/// inherited config enables that this binary lacks), in diff order.
+/// Changed files routed to each language in `configured` (languages this
+/// binary lacks that an inherited config lists, or that project detection
+/// found under a list-less config), in diff order.
 fn uncompiled_configured_paths(
     files: &[diff::ChangedFile],
     configured: &[LanguageId],

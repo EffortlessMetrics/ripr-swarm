@@ -1032,6 +1032,11 @@ enum UncompiledLanguagePolicy {
     /// repository's full build. A reduced build that inherits it still
     /// analyzes Rust, and the diff pipeline names the language's changed
     /// files in a limitation, so the run does not read as complete.
+    ///
+    /// This policy covers only an explicit `[languages] enabled` list.
+    /// `uncompiled_configured` is also filled for a list-less `ripr.toml` in
+    /// a detected Python project on a binary without `lang-python` (#17502);
+    /// project detection records that case through `UnavailablePython::Skip`.
     Omit,
 }
 

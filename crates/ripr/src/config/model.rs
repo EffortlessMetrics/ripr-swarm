@@ -508,10 +508,14 @@ pub struct LanguagesConfig {
     pub rust: RustLanguageConfig,
     pub python: PythonLanguageConfig,
     pub typescript: TypescriptLanguageConfig,
-    /// Languages an inherited `ripr.toml` enables that this binary was built
-    /// without (#16130). They are not in `enabled`; the diff pipeline names
-    /// their changed files in a `language_adapter_unavailable` limitation so
-    /// the run does not read as complete over them.
+    /// Languages this binary was built without that the configuration would
+    /// otherwise analyze. Two cases fill it: an inherited ancestor
+    /// `ripr.toml` that lists such a language (#16130), and a `ripr.toml`
+    /// without a `[languages] enabled` list in a detected Python project, run
+    /// on a binary without `lang-python` (#17502). They are not in
+    /// `enabled`; the diff pipeline names their changed files in a
+    /// `language_adapter_unavailable` limitation so the run does not read as
+    /// complete over them.
     pub(crate) uncompiled_configured: Vec<LanguageId>,
 }
 
