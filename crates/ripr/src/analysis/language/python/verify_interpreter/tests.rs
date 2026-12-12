@@ -313,6 +313,35 @@ fn root_with_dot_venv_selects_its_interpreter_from_static_facts() -> std::io::Re
     Ok(())
 }
 
+#[test]
+fn windows_project_venv_caps_only_the_suggested_path_pytest_route() -> std::io::Result<()> {
+    for name in [".venv", "venv"] {
+        let root = TempRoot::new(&format!("windows-confidence-{name}"))?;
+        let bin = root.path().join(name).join("Scripts");
+        std::fs::create_dir_all(&bin)?;
+        let mut lines = evidence(&ROUTE);
+        PytestVerifyInterpreter::windows_at(root.path()).rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines, ROUTE);
+
+        std::fs::write(bin.join("python.exe"), "")?;
+        let decision = PytestVerifyInterpreter::windows_at(root.path());
+        let mut expected = evidence(&ROUTE);
+        expected[1] = format!("{CONFIDENCE}medium");
+        decision.rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines, expected);
+        lines[1] = format!("{CONFIDENCE}low");
+        decision.rewrite_evidence(&mut lines, &[]);
+        assert_eq!(lines[1], format!("{CONFIDENCE}low"));
+
+        let mut unittest = evidence(&ROUTE);
+        unittest[0] = format!("{SUGGESTED}python -m unittest tests.test_a");
+        let original = unittest.clone();
+        decision.rewrite_evidence(&mut unittest, &[]);
+        assert_eq!(unittest, original);
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_keeps_path_python_even_with_a_venv_layout() -> std::io::Result<()> {

@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- Python: a test that binds a method's result to a local and asserts on it (`response = View().patch_cache_headers(r)`, then `assert response["Cache-Control"] == expected`) now counts as observing the method's output, like the inline call. It no longer reads `weakly_exposed` with a request to add an assertion the test already makes (#17650).
+  The assertion has to read the part of the result the edit changes. Reading another key or attribute (`response["Content-Type"]` when `Cache-Control` changed) still reads `weakly_exposed`. So does changing the local in place before asserting (`response.clear()`), and asserting under an `if` that can skip it (#17865).
