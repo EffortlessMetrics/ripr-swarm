@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a changed module-scope value (`const watch = ...` in a CLI script) whose module a test loads for its side effect, with `require("..")` or `import("..")` in the test body, now reads `static_unknown` with a caveat that names the test and the load, instead of `no_static_path` with no caveat. Code that runs at load is not followed into the test's assertions. A test file that mocks that module does not count (#17558).

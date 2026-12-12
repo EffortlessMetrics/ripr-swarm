@@ -11329,6 +11329,26 @@ fn classify_resolved_owner_once(
                 missing
             },
         )
+    } else if related.is_empty()
+        && let Some((loader, spelling)) = super::module_load_reach::test_loading_owner_module(
+            owner,
+            all_tests,
+            alias_map,
+            workspace_root,
+        )
+    {
+        // #17558: a test loads the module of this module-scope value for its
+        // side effect, which runs the changed initializer; that run is not
+        // traced, so the empty relation set is not a confident negative.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![super::module_load_reach::module_load_missing(
+                owner, loader, &spelling,
+            )],
+        )
     } else if related.is_empty() {
         (
             ExposureClass::NoStaticPath,
