@@ -16,7 +16,7 @@ fn entry_hops(source: &str, owner: &str) -> Vec<(String, u8)> {
             candidate
                 .module_entries
                 .into_iter()
-                .filter(|entry| entry.class_member.is_none())
+                .filter(|entry| entry.class_member.is_none() && !entry.beyond_call_bound())
                 .map(|entry| (entry.name, entry.hops))
                 .collect()
         })
@@ -163,7 +163,22 @@ fn hop_bound_holds_through_methods() {
         entry_hops(&source, "compareKeys"),
         [("serialize".to_string(), 3)]
     );
+    // Past the three-call bound `weigh` gets no call entry; it keeps only the
+    // entry marked past the bound, whose reach reads unknown (#17562).
     assert!(entry_hops(&source, "weigh").is_empty());
+    let marked: Vec<(String, u8, bool)> = extract_owners(Path::new("src/c.ts"), &source)
+        .into_iter()
+        .find(|candidate| candidate.name == "weigh")
+        .map(|candidate| {
+            candidate
+                .module_entries
+                .into_iter()
+                .filter(|entry| entry.class_member.is_none())
+                .map(|entry| (entry.name.clone(), entry.hops, entry.beyond_call_bound()))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(marked, [("serialize".to_string(), 4, true)]);
 }
 
 #[test]

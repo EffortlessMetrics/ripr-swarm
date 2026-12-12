@@ -115,6 +115,16 @@ pub(crate) struct TypeScriptModuleEntry {
     pub(crate) commonjs_whole: bool,
 }
 
+impl TypeScriptModuleEntry {
+    /// `true` for a same-module call entry whose chain to the owner is longer
+    /// than [`MODULE_ENTRY_MAX_HOPS`] (#17562). Such reach reads unknown.
+    pub(crate) fn beyond_call_bound(&self) -> bool {
+        !self.closure
+            && self.cross_module.is_none()
+            && usize::from(self.hops) > MODULE_ENTRY_MAX_HOPS
+    }
+}
+
 /// What an `instance_factory` entry names (#15924).
 #[derive(
     Clone,
@@ -544,15 +554,47 @@ pub(crate) fn module_entries_and_outbound<'a>(
             }));
         }
     }
+    // Owners a plain call chain reaches only past `MODULE_ENTRY_MAX_HOPS`
+    // (#17562): an entry whose `hops` exceeds that bound, so the reach reads
+    // unknown with the depth disclosed instead of "no related test". Like a
+    // closure entry it never chains across modules (only the call loop above
+    // feeds `outbound`).
+    for (local, exported) in &exports {
+        for (reached, hops) in reachable_beyond_call_bound(local, &callees) {
+            let owner_entries = entries.entry(reached.to_string()).or_default();
+            for entry in exported {
+                // A closure entry of the same export already makes the owner
+                // reachable-unknown; keep one entry per export.
+                if owner_entries
+                    .iter()
+                    .any(|seen| seen.name == entry.name && seen.class_member == entry.class_member)
+                {
+                    continue;
+                }
+                owner_entries.push(TypeScriptModuleEntry {
+                    hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                    ..entry.clone()
+                });
+            }
+        }
+    }
     for owner_entries in entries.values_mut() {
         // A densely connected module (a combinator grammar with many
         // exports) could give an owner a closure entry per export, and every
         // related test rechecks them all. Past the cap the owner keeps only
         // its call entries: the reading before closure reach, which may be
-        // `no_static_path` though the analysis saw the reach.
-        if owner_entries.iter().filter(|entry| entry.closure).count()
-            > MAX_CLOSURE_ENTRIES_PER_OWNER
-        {
+        // `no_static_path` though the analysis saw the reach. Entries past
+        // the call bound (#17562) share the budget but go first, so they
+        // never cost an owner the closure entries it kept before them.
+        let closures = owner_entries.iter().filter(|entry| entry.closure).count();
+        let beyond = owner_entries
+            .iter()
+            .filter(|entry| entry.beyond_call_bound())
+            .count();
+        if closures + beyond > MAX_CLOSURE_ENTRIES_PER_OWNER {
+            owner_entries.retain(|entry| !entry.beyond_call_bound());
+        }
+        if closures > MAX_CLOSURE_ENTRIES_PER_OWNER {
             owner_entries.retain(|entry| !entry.closure);
         }
         owner_entries.sort();
@@ -1697,6 +1739,30 @@ fn reachable_through_closures<'n>(
         }
     }
     reached
+}
+
+/// Names a plain call chain from `start` reaches only past
+/// [`MODULE_ENTRY_MAX_HOPS`] and within [`MODULE_CLOSURE_MAX_HOPS`] edges,
+/// each with its shortest distance (#17562).
+fn reachable_beyond_call_bound<'n>(
+    start: &'n str,
+    callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
+) -> BTreeMap<&'n str, usize> {
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::from([(start, 0)]);
+    let mut queue: VecDeque<(&str, usize)> = VecDeque::from([(start, 0)]);
+    while let Some((name, hops)) = queue.pop_front() {
+        if hops == MODULE_CLOSURE_MAX_HOPS {
+            continue;
+        }
+        for &callee in callees.get(name).into_iter().flatten() {
+            if !seen.contains_key(callee) {
+                seen.insert(callee, hops + 1);
+                queue.push_back((callee, hops + 1));
+            }
+        }
+    }
+    seen.retain(|_, hops| *hops > MODULE_ENTRY_MAX_HOPS);
+    seen
 }
 
 /// Names reachable from `start` within the hop bound, each with its shortest
