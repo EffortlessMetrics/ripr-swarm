@@ -1934,6 +1934,26 @@ fn command_payload_accepts_python_test_verify_commands() {
     ));
 }
 
+/// #18098: a Django unittest route runs through the project's own
+/// `manage.py test` with the same dotted label; options, other management
+/// commands and labels outside the workspace stay refused.
+#[test]
+fn command_payload_accepts_only_django_manage_py_test_labels() {
+    let workspace = root();
+    let command = "python manage.py test app.tests.tests_utils.UtilsTestCase.test_parts";
+    assert!(command_payload_is_safe(&workspace, command));
+    assert!(looks_like_command_payload(command));
+    for refused in [
+        "python manage.py test --settings=proj.settings app.tests",
+        "python manage.py runserver",
+        "python manage.py shell -c 'import os'",
+        "python manage.py test ../outside",
+        "python /opt/manage.py test app.tests",
+    ] {
+        assert!(!command_payload_is_safe(&workspace, refused), "{refused}");
+    }
+}
+
 #[test]
 fn command_payload_accepts_typescript_local_runner_verify_commands() {
     let workspace = root();
@@ -1956,6 +1976,9 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         "pnpm test -- tests/math.test.ts",
         "yarn test tests/math.test.ts",
         "npx --no-install jest 'tests/my file.test.ts'",
+        "npx --no-install jest --coverage=false tests/discount.test.ts",
+        "pnpm exec jest --coverage=false tests/token.test.ts",
+        "yarn jest --coverage=false 'tests/my file.test.ts'",
     ] {
         assert!(command_payload_is_safe(&workspace, command), "{command}");
     }
@@ -1980,6 +2003,11 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         // Runner options can load a config, plugin or module beyond the
         // one test the packet names.
         "npx --no-install jest --config other.config.js tests/a.test.ts",
+        // Only the one coverage-off option, only for Jest, only first.
+        "npx --no-install jest --coverage=false --config other.config.js tests/a.test.ts",
+        "npx --no-install jest tests/a.test.ts --coverage=false",
+        "npx --no-install jest --coverage=true tests/a.test.ts",
+        "npx --no-install vitest run --coverage=false tests/a.test.ts",
         "node --test --import ./setup.mjs tests/math.test.ts",
         "npm test -- --watch tests/math.test.ts",
         "python -m pytest -p plugin tests/test_pricing.py",

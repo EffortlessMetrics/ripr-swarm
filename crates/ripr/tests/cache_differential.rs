@@ -960,6 +960,76 @@ fn the_comparison_separates_two_workspace_states() -> Result<(), String> {
 
 /// Control: the warm run really reuses the cache. Without this a build that
 /// never read its cache would pass every comparison above.
+/// #17734: a symlink decides what the bounded workspace listing can rule
+/// out (here, that no Cargo target compiles `benchmarks/haystacks/code.rs`,
+/// so its `#[test]` is not a related test), and it can appear, move or go
+/// with no manifest or Rust file changing. Every such step must read as a
+/// cold run does. Before the key folded the links in, the warm run replayed
+/// the verdict from before the link changed, in both directions.
+#[cfg(unix)]
+#[test]
+fn a_symlink_change_alone_reads_as_a_cold_run() -> Result<(), String> {
+    let mut scratch = Scratch::create("symlink-only")?;
+    let root = scratch.root();
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root, "src/lib.rs", "pub fn answer() -> u8 {\n    6\n}\n")?;
+    write(
+        &root,
+        "tests/smoke.rs",
+        "use demo::answer;\n#[test]\nfn smoke() { let _ = answer(); }\n",
+    )?;
+    write(
+        &root,
+        "benchmarks/haystacks/code.rs",
+        "use demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 6); }\n",
+    )?;
+    write(&root, "docs/notes.txt", "notes\n")?;
+    write(&root, "docs/more/notes.txt", "notes\n")?;
+    commit_base(&root)?;
+
+    let link = root.join("alias");
+    let warm = scratch.fresh_cache();
+    let mut log = Vec::new();
+    let mut repository_documents = Vec::new();
+    for (step, target) in [
+        ("no link", None),
+        ("add alias -> docs", Some("docs")),
+        ("retarget alias -> docs/more", Some("docs/more")),
+        ("remove alias", None),
+        ("add alias -> docs again", Some("docs")),
+    ] {
+        if std::fs::symlink_metadata(&link).is_ok() {
+            std::fs::remove_file(&link).map_err(|error| format!("remove alias failed: {error}"))?;
+        }
+        if let Some(target) = target {
+            std::os::unix::fs::symlink(root.join(target), &link)
+                .map_err(|error| format!("link alias failed: {error}"))?;
+        }
+        log.push(step.to_string());
+        for format in FORMATS {
+            let cold = run(&root, &scratch.fresh_cache(), format)?;
+            let other = run(&root, &warm, format)?;
+            require_equal(&cold, &other, "warm", format, 0, &log)?;
+            if format == "repo-exposure-json" {
+                if count_array(&cold.document, "seams") == 0 {
+                    return Err(format!("fixture: {step} produced no seams"));
+                }
+                repository_documents.push(cold.document);
+            }
+        }
+    }
+    // Control: the link does move the cold answer, so replaying the entry
+    // from the step before would have been visible.
+    if repository_documents.first() == repository_documents.get(1) {
+        return Err("fixture: adding the link did not move the cold answer".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn the_warm_run_reports_reuse() -> Result<(), String> {
     let mut scratch = generated_subject("control-reuse")?;
@@ -1018,6 +1088,83 @@ fn the_warm_run_reports_reuse() -> Result<(), String> {
         return Err(format!(
             "the second repository run must reuse the classified seams:\n{second}"
         ));
+    }
+    Ok(())
+}
+
+/// A Python function that binds several names with `:=` stores them in its
+/// owner facts. They were collected through a hash set, so a warm run read
+/// them back in an order a fresh extraction did not reproduce, and a debug
+/// build stopped on "a stored envelope served facts a fresh extraction of
+/// ... does not produce". Seen on real Django and FastAPI checkouts. Every
+/// warm run must answer as the cold run does, with no internal error.
+#[test]
+#[cfg(feature = "lang-python")]
+fn python_walrus_bindings_read_back_from_a_warm_cache() -> Result<(), String> {
+    let mut scratch = Scratch::create("python-walrus")?;
+    let root = scratch.root();
+    write(&root, "ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    write(&root, "pkg/__init__.py", "")?;
+    write(&root, "tests/__init__.py", "")?;
+    write(
+        &root,
+        "pkg/calc.py",
+        "def limit(x):\n    if x > 10:\n        return \"big\"\n    return \"small\"\n",
+    )?;
+    // Eight walrus targets: the chance that two hash orders agree is 1 in 8!.
+    let targets = [
+        "user_id", "group_id", "house_id", "token", "alpha", "beta", "gamma", "delta",
+    ];
+    let mut helper = String::from("def admin_user(data):\n");
+    for name in targets {
+        helper.push_str(&format!(
+            "    assert ({name} := data.get(\"{name}\")) is not None\n"
+        ));
+    }
+    helper.push_str(&format!("    return {}\n", targets.join(", ")));
+    write(&root, "tests/fx.py", &helper)?;
+    write(
+        &root,
+        "tests/test_calc.py",
+        "from pkg.calc import limit\n\n\ndef test_limit():\n    assert limit(11) == \"big\"\n",
+    )?;
+    commit_base(&root)?;
+    write(
+        &root,
+        "pkg/calc.py",
+        "def limit(x):\n    if x >= 10:\n        return \"big\"\n    return \"small\"\n",
+    )?;
+
+    let cold_cache = scratch.fresh_cache();
+    let cold = check_command(&root, &cold_cache, "json", false)
+        .output()
+        .map_err(|error| format!("start cold ripr check failed: {error}"))?;
+    let cold_answer = answer(&cold);
+    if cold_answer.code != Some(0) || count_array(&cold_answer.document, "findings") == 0 {
+        return Err(format!(
+            "the cold run must finish with a finding:\n{}\n{}",
+            cold_answer.document,
+            String::from_utf8_lossy(&cold.stderr)
+        ));
+    }
+    let warm = scratch.fresh_cache();
+    for attempt in 0..4 {
+        let output = check_command(&root, &warm, "json", false)
+            .output()
+            .map_err(|error| format!("start warm ripr check failed: {error}"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("internal error") {
+            let head: String = stderr.chars().take(600).collect();
+            return Err(format!("warm run {attempt} hit an internal error:\n{head}"));
+        }
+        require_equal(
+            &cold_answer,
+            &answer(&output),
+            &format!("warm run {attempt}"),
+            "json",
+            0,
+            &[],
+        )?;
     }
     Ok(())
 }

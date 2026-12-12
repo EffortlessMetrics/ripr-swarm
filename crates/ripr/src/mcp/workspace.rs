@@ -357,13 +357,37 @@ impl AttemptFailure {
 /// Project the root fact already resolved at server startup. This is not a
 /// root discovery or a filesystem recheck: unavailable sessions need a
 /// restart, and refresh and snapshot reads must name the same recovery.
-pub(crate) fn available_root(root: Option<&Path>) -> Result<&Path, AttemptFailure> {
+///
+/// The failure names the startup cause the root owner recorded
+/// (`RootErrorCode`, the wording the stderr startup warning and the status
+/// text already use, #9895) in `detail` and `data.root_error_code`, so an
+/// agent that cannot see stderr learns why without a status round trip
+/// (#17445). The recovery stays the restart route.
+pub(crate) fn available_root<'a>(
+    root: Option<&'a Path>,
+    status: &crate::workspace_status::WorkspaceStatus,
+) -> Result<&'a Path, AttemptFailure> {
     root.ok_or_else(|| {
+        let (code, cause, next) = match status.root.error_code {
+            Some(code) => (
+                code.as_str(),
+                code.cause(status.root.source),
+                code.next_step(status.root.source),
+            ),
+            None => (
+                "unknown",
+                "the root could not be validated".to_string(),
+                "pass `--root <repository>`",
+            ),
+        };
         AttemptFailure::new(
             CODE_WORKSPACE_UNAVAILABLE,
-            "the workspace root is not usable, so no analysis can run",
+            format!(
+                "the workspace root is not usable, so no analysis can run: {cause} ({code}); {next}"
+            ),
             "restart the server with `ripr mcp --stdio --root <repository>`",
         )
+        .with_data(json!({ "root_error_code": code }))
     })
 }
 
@@ -1587,6 +1611,25 @@ impl WorkspaceSession {
         Ok((document, snapshot.gap_item_recovery.clone()))
     }
 
+    /// Refuse an evidence read whose item source changed on disk after the
+    /// snapshot captured it, with the same typed `stale_snapshot` the card
+    /// and prepare return. With no workspace root there is nothing to read
+    /// back, so the read is served as before.
+    pub(crate) fn require_item_sources_unchanged(
+        &self,
+        root: Option<&std::path::Path>,
+        canonical_id: &str,
+        requested: Option<&str>,
+        surface: &str,
+    ) -> Result<(), AttemptFailure> {
+        let Some(root) = root else {
+            return Ok(());
+        };
+        let snapshot = self.active_snapshot(requested)?;
+        let item = snapshot.require_item(canonical_id)?;
+        super::repair::verify_item_sources_unchanged(root, snapshot, item, surface)
+    }
+
     /// Whether the current completed snapshot holds an item with exactly this
     /// canonical id. Route disambiguation only; it reports no failure.
     pub(crate) fn has_current_item(&self, canonical_id: &str) -> bool {
@@ -2263,8 +2306,8 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
             .map(|snapshot| tag_source(json!({ "snapshot_id": snapshot.snapshot_id }), snapshot)),
         "claim_boundary": "One bounded static analysis attempt over the workspace diff. The server never edits source, executes verification or mutation commands, or loads project-local provider configuration.",
         "limitations": [
-            "an attempt runs to a terminal state; MCP cancellation of the request does not roll back a running attempt and never manufactures a snapshot",
-            "a cancelled refresh attempt still commits as a completed snapshot when it finishes; only transport teardown abandons an attempt before it commits",
+            "an attempt runs to a terminal state and never manufactures a snapshot; a client cancellation of the running refresh, or stdin EOF during it, aborts the analysis through the bounded cancellation a termination signal uses",
+            "a cancelled refresh attempt settles as a failed attempt (analysis cancelled) that commits nothing and keeps the last-known-good snapshot; a following ripr_workspace_status reports it",
         ],
     });
     // Top-level currentness so an agent need not parse `scope`: `true` only
@@ -2283,11 +2326,18 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     // else the caller's latest request (#13196).
     // Select the snapshot first and keep its `None`: a retained default-base
     // snapshot must not inherit a later failed request's base.
-    document["verify"] =
-        super::repair::verify_after_editing_tests(match session.last_good.as_ref() {
-            Some(snapshot) => snapshot.base.as_deref(),
-            None => session.desired_base.as_deref(),
-        });
+    // #17486: a failed attempt with no snapshot analyzed nothing, so there is
+    // nothing to re-check after editing tests, and the only base it could
+    // name is the request that just failed. The failure's own `recovery` is
+    // the next step; `verify` is omitted (it is optional in the schema).
+    let nothing_to_verify = session.last_good.is_none() && session.last_failure.is_some();
+    if !nothing_to_verify {
+        document["verify"] =
+            super::repair::verify_after_editing_tests(match session.last_good.as_ref() {
+                Some(snapshot) => snapshot.base.as_deref(),
+                None => session.desired_base.as_deref(),
+            });
+    }
     if let Some(base) = &session.desired_base {
         document["requested_base"] = json!(base);
     }
@@ -2458,11 +2508,39 @@ pub(crate) fn mcp_git_timeout() -> Result<Option<std::time::Duration>, String> {
 /// config file is loaded, and a config-less root keeps built-in defaults
 /// (with the zero-config marker-based language auto-enable), so a
 /// Python-enabled workspace analyzes identically over MCP and CLI.
+#[cfg(test)]
 pub(crate) fn run_check(
     root: &Path,
     root_identity: Option<&str>,
     base: Option<&str>,
     source: RefreshSource,
+) -> Result<Snapshot, AttemptFailure> {
+    run_check_cancellable(root, root_identity, base, source, None)
+}
+
+/// The token one MCP refresh attempt runs under: it observes the server's
+/// termination-signal flag where one is installed, and the transport cancels
+/// it directly for `notifications/cancelled` and stdin EOF (#18022).
+pub(crate) fn new_attempt_token() -> crate::analysis::cancellation::AnalysisCancellationToken {
+    #[cfg(unix)]
+    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
+        return crate::analysis::cancellation::AnalysisCancellationToken::with_server_interrupt(
+            interrupted,
+        );
+    }
+    crate::analysis::cancellation::AnalysisCancellationToken::new()
+}
+
+/// [`run_check`] under a caller-owned cancellation token. A token cancelled
+/// before or during the attempt aborts it through the bounded cancellation a
+/// termination signal uses, and a cancel recorded by the terminal boundary
+/// refuses an otherwise successful result: a cancelled attempt never commits.
+pub(crate) fn run_check_cancellable(
+    root: &Path,
+    root_identity: Option<&str>,
+    base: Option<&str>,
+    source: RefreshSource,
+    explicit_token: Option<&crate::analysis::cancellation::AnalysisCancellationToken>,
 ) -> Result<Snapshot, AttemptFailure> {
     // Config refusal is a terminal attempt too: install its context before
     // loading configuration so a pending signal cannot poison later retries.
@@ -2568,29 +2646,51 @@ pub(crate) fn run_check(
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
         Ok(snapshot)
     };
+    use crate::analysis::cancellation::{
+        self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
+    };
     #[cfg(unix)]
-    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
-        use crate::analysis::cancellation::{
-            self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
-        };
-        let token = AnalysisCancellationToken::with_server_interrupt(interrupted.clone());
-        let result = cancellation::with_token(&token, attempt);
-        // This exchange is the terminal boundary. A signal observed even after
-        // the final child/checkpoint refuses success; a later signal remains
-        // pending for the next attempt. Preserve a prior diagnostic on errors.
-        return crate::cli::interrupt::settle_server_attempt(&interrupted, result, || {
-            check_failure(
-                &AnalysisCancellation {
-                    kind: AnalysisAbortKind::Cancelled,
-                }
-                .into(),
-                root,
-                base,
-                source,
-            )
-        });
+    let interrupted = crate::cli::interrupt::server_interrupt_flag();
+    #[cfg(unix)]
+    let own_token = match (explicit_token, &interrupted) {
+        (None, Some(interrupted)) => Some(AnalysisCancellationToken::with_server_interrupt(
+            interrupted.clone(),
+        )),
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let own_token: Option<AnalysisCancellationToken> = None;
+    let Some(token) = explicit_token.or(own_token.as_ref()) else {
+        return attempt();
+    };
+    let result = cancellation::with_token(token, attempt);
+    let cancelled = || {
+        check_failure(
+            &AnalysisCancellation {
+                kind: AnalysisAbortKind::Cancelled,
+            }
+            .into(),
+            root,
+            base,
+            source,
+        )
+    };
+    // This exchange is the terminal boundary. A signal observed even after
+    // the final child/checkpoint refuses success; a later signal remains
+    // pending for the next attempt. Preserve a prior diagnostic on errors.
+    #[cfg(unix)]
+    let result = match &interrupted {
+        Some(interrupted) => {
+            crate::cli::interrupt::settle_server_attempt(interrupted, result, cancelled)
+        }
+        None => result,
+    };
+    // A cancel the transport recorded after the last checkpoint also refuses
+    // success (#18022): the client asked for the attempt not to commit.
+    match (result, token.abort_kind()) {
+        (Ok(_), Some(AnalysisAbortKind::Cancelled)) => Err(cancelled()),
+        (result, _) => result,
     }
-    attempt()
 }
 
 /// The saved tracked-worktree refresh (#7357): the shared worktree check

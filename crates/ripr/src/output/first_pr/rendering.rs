@@ -257,7 +257,15 @@ fn cli_safe_next_action(state: &str, selected: &Value, preflight_needs_attention
                 Some(command) => format!(
                     "repair one named gap `{identity}`: {intent} Recommended: start the repair with `{command}` (commit any uncommitted production change first; the start refuses otherwise); alternative, by hand: add the test yourself and use the verify and receipt commands below."
                 ),
-                None => format!("repair one named gap `{identity}`: {intent}"),
+                None => match string_path(selected, &["repair_start_withheld"]) {
+                    // #15488: name why no start is printed instead of
+                    // silently dropping the recommendation.
+                    Some(reason) => format!(
+                        "repair one named gap `{identity}`: {intent} {}.",
+                        capitalize_first(&reason)
+                    ),
+                    None => format!("repair one named gap `{identity}`: {intent}"),
+                },
             }
         }
         "missing_artifact" => "regenerate the missing artifact before repair work".to_string(),
@@ -424,6 +432,8 @@ fn render_top_gap_markdown(selected: &Value, out: &mut String) {
         out.push_str(
             "- Alternative, by hand: add the test yourself and use the verify and receipt commands below.\n",
         );
+    } else if let Some(reason) = string_path(selected, &["repair_start_withheld"]) {
+        out.push_str(&format!("- {}.\n", capitalize_first(&reason)));
     }
     let kind = selected
         .get("kind")
@@ -834,6 +844,15 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
         } else {
             out.push_str("- Safe next action: establish a checkout at the selected head and inspect its intended analysis; do not infer no action while corpus currentness is unavailable.\n");
         }
+    } else if selected.get("reason_code").and_then(Value::as_str)
+        == Some("check_output_relative_root")
+        && selected
+            .get("next_command")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        // #17618: the next command is the JSON route first-pr will bind.
+        out.push_str("- Safe next action: run the next command; it writes a check JSON with an absolute root and reruns first-pr on it.\n");
     } else if selected["reason_code"] == "changed_gaps_without_repair_start" {
         out.push_str("- Safe next action: inspect the changed behavior and its tests with the diff check below.\n");
     } else {
@@ -848,6 +867,15 @@ fn render_blocked_markdown(selected: &Value, out: &mut String) {
     out.push_str(&format!("- Reason: {message}\n"));
     if let Some(command) = selected.get("next_command").and_then(Value::as_str) {
         push_recovery_command(out, "- Next command", command);
+    }
+}
+
+/// `value` with its first character upper-cased, the rest unchanged.
+fn capitalize_first(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
