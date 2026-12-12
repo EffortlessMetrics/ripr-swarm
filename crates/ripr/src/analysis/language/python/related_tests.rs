@@ -17,6 +17,8 @@ use std::rc::Rc;
 #[cfg(test)]
 mod bound_receiver_tests;
 #[cfg(test)]
+mod fstring_call_tests;
+#[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
 mod verify_command_tests;
@@ -4065,9 +4067,11 @@ pub(super) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 /// (test-to-owner calls) and `module_callees::bare_callees` (owner-to-helper
 /// edges) use, so the two cannot drift (#4568).
 pub(super) fn is_bare_call_site(text: &str, idx: usize) -> bool {
+    // The full scan sees the field and its closing brace. A separate
+    // line-prefix check would hide an opening-line field, or mistake a
+    // quote used as format fill for a nested string (#9230).
     python_callee_start_has_boundary(text, idx)
-        && !line_prefix_looks_like_comment_or_string(text, idx)
-        && !python_text_hides_code(text, idx)
+        && !TripleScan::default().hides(text, idx)
         && !is_definition_name(text, idx)
 }
 
@@ -4879,9 +4883,8 @@ impl TripleScan {
                 } else if formatted && rest.starts_with("{{") {
                     self.cursor += 2;
                 } else if formatted && rest.starts_with('{') {
-                    // A field the scanner cannot prove closed (unterminated, a
-                    // comment, or the string's own delimiter nested inside it)
-                    // hides the rest of the text: a miss, never an invented call.
+                    // An incomplete or over-depth field hides the rest of
+                    // the text, so its literal text cannot become a call.
                     let Some(field) = fstring_field_scan(rest, delimiter, idx - cursor, 0) else {
                         self.unproven = true;
                         return true;
@@ -4920,22 +4923,19 @@ impl TripleScan {
                 self.triple = Some((delimiter, string_prefix_is_f_string(text, cursor)));
                 self.cursor += 3;
             } else if rest.starts_with('#') || rest.starts_with('"') || rest.starts_with('\'') {
-                // A single-line f-string whose quote pairing cannot be followed
-                // (3.12 same-quote nesting in a field, a newline in a field)
-                // hides the rest of the text: a miss, never an invented call
-                // (#9230).
                 let formatted = !rest.starts_with('#') && string_prefix_is_f_string(text, cursor);
-                if formatted && super::static_limits::single_line_fstring_is_ambiguous(rest.chars())
-                {
-                    self.hides_rest = true;
-                    return true;
-                }
-                self.span_formatted = formatted;
                 let len = if rest.starts_with('#') {
                     rest.find('\n').unwrap_or(rest.len())
+                } else if formatted {
+                    let Some(len) = single_line_fstring_len(rest) else {
+                        self.hides_rest = true;
+                        return true;
+                    };
+                    len
                 } else {
                     single_line_string_len(rest)
                 };
+                self.span_formatted = formatted;
                 self.span_end = cursor + len;
             } else {
                 self.cursor += rest.chars().next().map_or(1, char::len_utf8);
@@ -4957,66 +4957,26 @@ fn string_prefix_is_f_string(text: &str, quote: usize) -> bool {
     prefix.len() <= 2 && matches!(prefix.to_ascii_lowercase().as_str(), "f" | "rf" | "fr")
 }
 
+/// Find the true end of the literal, including multiline field expressions.
+/// A `}` in a nested string or comment can fool simple brace counting into
+/// exposing the following literal text as a bare call (#9230).
+fn single_line_fstring_len(literal: &str) -> Option<usize> {
+    nested_fstring_scan(literal, literal.get(..1)?, usize::MAX, 0).map(|span| span.len)
+}
+
 /// Whether byte `offset` of the single-line literal that starts at the first
 /// character of `literal` (its opening quote) sits inside a replacement field.
 /// A field is code, so a call spelled there is not string text (#14754 review).
 /// `false` for literal text, for the text after the closing quote, and for a
 /// literal this reader cannot follow (the ambiguity rule hides those instead).
 pub(super) fn single_line_fstring_offset_is_code(literal: &str, offset: usize) -> bool {
-    let Some((_, opening)) = literal.char_indices().next() else {
+    // Use the same field parser as triple-quoted literals. Braces alone
+    // cannot tell expression text from a format spec or a nested string.
+    let Some(quote @ ("'" | "\"")) = literal.get(..1) else {
         return false;
     };
-    let mut chars = literal.char_indices().peekable();
-    chars.next();
-    let mut field = false;
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    while let Some((at, ch)) = chars.next() {
-        if at >= offset {
-            break;
-        }
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if let Some(open) = quote {
-            if ch == open {
-                quote = None;
-            }
-            continue;
-        }
-        if field {
-            match ch {
-                '\'' | '"' => quote = Some(ch),
-                '{' => depth += 1,
-                '}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        field = false;
-                    }
-                }
-                _ => {}
-            }
-            continue;
-        }
-        if ch == opening {
-            break;
-        }
-        if ch == '{' {
-            if chars.peek().is_some_and(|(_, next)| *next == '{') {
-                chars.next();
-                continue;
-            }
-            field = true;
-            depth = 1;
-        }
-    }
-    field
+    nested_fstring_scan(literal, quote, offset, 0)
+        .is_some_and(|span| offset < span.len && !span.target_hidden)
 }
 
 /// The extent of one f-string replacement field.
@@ -5039,17 +4999,13 @@ enum FieldMode {
     Spec,
 }
 
-/// Scan the replacement field that begins at `rest` inside a triple-quoted
+/// Scan the replacement field that begins at `rest` inside an
 /// f-string closed by `delimiter`, balancing braces and skipping nested string
 /// literals. The text after a field's top-level `:` is literal format-spec text
 /// (hidden) except for nested `{...}` replacement fields, which are code again.
-/// A colon that is unsure to be the spec colon hides (a miss, never a false
-/// call). `None` when the field is not closed before the string's own closing
-/// delimiter, the delimiter is nested in the field, a nested triple-quoted
-/// literal is unterminated, or a `#` comment appears in expression text; the
-/// caller then hides the rest of the text. `target` is a
-/// byte offset into `rest`; the result records whether a nested string literal
-/// or spec text covers it.
+/// An incomplete field or unresolvable quote pairing returns `None` and the
+/// caller hides the rest of the text. `target` is a byte offset into `rest`.
+/// Python 3.12 allows comments and same-delimiter literals in field code.
 fn fstring_field_scan(
     rest: &str,
     delimiter: &str,
@@ -5126,59 +5082,56 @@ fn fstring_field_scan(
                         *nest -= 1;
                     }
                 }
-                // A comment (Python 3.12) can hold brackets and braces that
-                // unbalance the field: give up and hide.
-                b'#' => return None,
+                // Braces and quotes in a comment have no effect on the
+                // expression. The following line resumes in this field.
+                b'#' => {
+                    let end = index + rest[index..].find('\n')?;
+                    if (index..end).contains(&target) {
+                        return hidden(end);
+                    }
+                    index = end + 1;
+                }
                 b':' if *nest == 0 => {
                     *mode = FieldMode::Spec;
                     index += 1;
                 }
                 b'"' | b'\'' => {
-                    if rest[index..].starts_with(delimiter) {
-                        return None;
-                    }
                     let literal = &rest[index..];
-                    let len = match ["\"\"\"", "'''"]
+                    let quote = ["\"\"\"", "'''"]
                         .into_iter()
                         .find(|triple| literal.starts_with(triple))
-                    {
-                        Some(triple) if string_prefix_is_f_string(rest, index) => {
-                            // An f-string nested in a field: its own fields are
-                            // code, scanned by the same rules.
-                            let nested = nested_fstring_scan(
-                                literal,
-                                triple,
-                                target.checked_sub(index).unwrap_or(usize::MAX),
-                                depth + 1,
-                            )?;
-                            if nested.target_hidden {
-                                return hidden(index + nested.len);
-                            }
-                            if target >= index && target < index + nested.len {
-                                // A live field inside the nested literal.
-                                index += nested.len;
-                                continue;
-                            }
-                            nested.len
+                        .unwrap_or(&literal[..1]);
+                    // Keep the ambiguity guard for a single-line f-string
+                    // whose own quote appears inside a field (#11327).
+                    if delimiter.len() == 1 && literal.starts_with(delimiter) {
+                        return None;
+                    }
+                    if string_prefix_is_f_string(rest, index) {
+                        let nested = nested_fstring_scan(
+                            literal,
+                            quote,
+                            target.wrapping_sub(index),
+                            depth + 1,
+                        )?;
+                        if nested.target_hidden {
+                            return hidden(index + nested.len);
                         }
-                        Some(triple) => triple_literal_len(literal, triple)?,
-                        None => {
+                        index += nested.len;
+                    } else {
+                        let len = if quote.len() == 3 {
+                            triple_literal_len(literal, quote)?
+                        } else {
                             let len = single_line_string_len(literal);
-                            // A single-line f-string with a field of its own may
-                            // nest its own quote (Python 3.12), which the quote
-                            // pairing cannot follow: give up and hide.
-                            if string_prefix_is_f_string(rest, index)
-                                && literal[..len].contains('{')
-                            {
+                            if len < 2 || !literal[..len].ends_with(quote) {
                                 return None;
                             }
                             len
+                        };
+                        if (index..index + len).contains(&target) {
+                            return hidden(index + len);
                         }
-                    };
-                    if target >= index && target < index + len {
-                        return hidden(index + len);
+                        index += len;
                     }
-                    index += len;
                 }
                 _ => index += 1,
             },
@@ -5187,7 +5140,7 @@ fn fstring_field_scan(
     None
 }
 
-/// Extent of a nested triple-quoted f-string literal.
+/// Extent of a single- or triple-quoted f-string literal.
 struct NestedFString {
     /// Byte length through the closing delimiter.
     len: usize,
@@ -5196,12 +5149,12 @@ struct NestedFString {
     target_hidden: bool,
 }
 
-/// Scan the f-string literal at the start of `rest` (opened by `triple`):
+/// Scan the f-string literal at the start of `rest` (opened by `delimiter`):
 /// literal text and `{{` are hidden, replacement fields use
 /// `fstring_field_scan`. `None` when unterminated or a field is unsafe.
 fn nested_fstring_scan(
     rest: &str,
-    triple: &str,
+    delimiter: &str,
     target: usize,
     depth: usize,
 ) -> Option<NestedFString> {
@@ -5212,16 +5165,18 @@ fn nested_fstring_scan(
         })
     };
     let bytes = rest.as_bytes();
-    if target < triple.len() {
-        return hidden(triple.len());
+    if target < delimiter.len() {
+        return hidden(delimiter.len());
     }
-    let mut index = triple.len();
+    let mut index = delimiter.len();
     while index < bytes.len() {
         let tail = &bytes[index..];
         if bytes[index] == b'\\' {
             // A backslash before a brace is a literal character on its own.
             let step = if matches!(bytes.get(index + 1), Some(b'{' | b'}')) {
                 1
+            } else if tail.starts_with(b"\\\r\n") {
+                3
             } else {
                 2
             };
@@ -5229,8 +5184,12 @@ fn nested_fstring_scan(
                 return hidden(index + step);
             }
             index += step;
-        } else if tail.starts_with(triple.as_bytes()) {
-            let len = index + triple.len();
+        } else if delimiter.len() == 1 && matches!(bytes[index], b'\n' | b'\r') {
+            // A physical newline can occur inside a field or after a
+            // backslash, but cannot continue the literal text by itself.
+            return None;
+        } else if tail.starts_with(delimiter.as_bytes()) {
+            let len = index + delimiter.len();
             return Some(NestedFString {
                 len,
                 target_hidden: target >= index && target < len,
@@ -5242,7 +5201,7 @@ fn nested_fstring_scan(
             index += 2;
         } else if bytes[index] == b'{' {
             let field =
-                fstring_field_scan(&rest[index..], triple, target.wrapping_sub(index), depth)?;
+                fstring_field_scan(&rest[index..], delimiter, target.wrapping_sub(index), depth)?;
             if field.target_hidden {
                 return hidden(index + field.len);
             }
