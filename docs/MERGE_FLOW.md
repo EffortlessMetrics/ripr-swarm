@@ -89,7 +89,9 @@ the change set of the admitted preview (`github.sha` against its first parent)
 and maps paths to packages: `crates/ripr-contract` needs `ripr-contract` and
 `ripr`, `crates/ripr` needs `ripr`, `xtask` needs `xtask`, `tools/repo-policy`
 needs `repo-policy`, workspace manifests and toolchain files need all four,
-workflows, `policy` and `tools/ci` need `xtask` and `repo-policy`, other docs
+workflows, `policy` and `tools/ci` need `xtask` and `repo-policy` (plus
+`ripr` or `ripr-contract` when that crate's sources name the file, as with
+`.github/actions/ripr-check/action.yml`), other docs
 need `xtask`, changelog fragments need nothing, and any other path needs `ripr`,
 `xtask` and `repo-policy`. It then requires a successful
 `workflow_dispatch` run of `focused-tests.yml` on the admitted head, on the PR's

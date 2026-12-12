@@ -782,8 +782,9 @@ jobs:
       # Packages follow the preview's change set against its base parent:
       # ripr-contract also needs ripr; workspace manifests and toolchain files
       # need all four; workflows, policy files and CI tools need xtask and
-      # repo-policy; docs need xtask; changelog fragments none; any other path
-      # (fixtures, scripts, editors) needs ripr, xtask and repo-policy.
+      # repo-policy, plus each product crate whose sources name that path; docs
+      # need xtask; changelog fragments none; any other path (fixtures, scripts,
+      # editors) needs ripr, xtask and repo-policy.
       - name: Require a green Focused Tests run on the admitted head
         env:
           GH_TOKEN: ${{ github.token }}
@@ -806,7 +807,13 @@ jobs:
               Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) add ripr-contract ripr xtask repo-policy ;;
               changelog.d/*) ;;
               docs/* | *.md) add xtask ;;
-              .github/* | policy/* | tools/ci/*) add xtask repo-policy ;;
+              .github/* | policy/* | tools/ci/*)
+                add xtask repo-policy
+                # A product crate whose sources name the file (include_str!,
+                # pinned paths) also tests it.
+                for crate in ripr ripr-contract; do
+                  if git grep -qF -- "$path" "crates/$crate/"; then add "$crate"; fi
+                done ;;
               *) add ripr xtask repo-policy ;;
             esac
           done < <(git diff --no-renames --name-only HEAD^1 HEAD)
