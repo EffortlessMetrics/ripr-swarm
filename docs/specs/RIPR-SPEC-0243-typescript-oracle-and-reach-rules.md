@@ -1641,6 +1641,13 @@ StaticUnknown families always pass it.
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
 
+  An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
+  literals cannot observe a changed effect (#11244). This applies to
+  scalars and the all-literal containers above (#11255), even when a key
+  or string names the changed call. Either operand can read a side channel,
+  so `expect(1).toBe(log.length)` keeps its existing reading. A separate
+  assertion in the same test can still establish observation.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
