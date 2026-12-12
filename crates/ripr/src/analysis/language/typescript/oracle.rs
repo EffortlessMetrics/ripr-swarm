@@ -1312,10 +1312,7 @@ fn callback_function_expression_name<'a>(
 }
 
 /// The source text of an arrow or function callback's body.
-pub(super) fn callback_body_text<'s>(
-    callback: &oxc_ast::ast::Argument<'_>,
-    text: &'s str,
-) -> Option<&'s str> {
+fn callback_body_text<'s>(callback: &oxc_ast::ast::Argument<'_>, text: &'s str) -> Option<&'s str> {
     let span = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => arrow.body.span,
         oxc_ast::ast::Argument::FunctionExpression(function) => function.body.as_ref()?.span,

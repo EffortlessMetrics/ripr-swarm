@@ -235,7 +235,8 @@ Test discovery:
   `ctx.expect(owner(input)).toBe(expected)` through an intact Vitest import.
   The direct `toEqual` and `toStrictEqual` forms also use the existing row and
   equality readers. A skip, a reassignment, an escaped receiver or a nested
-  callback withholds the test.
+  callback withholds the test. Spreading the context into a copy also
+  withholds the test because the copy can still call the runner's `skip()`.
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
   `.each`-style `(a, b)` parameter list, another use of a named context) is not

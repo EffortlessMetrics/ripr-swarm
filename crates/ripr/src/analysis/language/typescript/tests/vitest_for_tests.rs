@@ -268,6 +268,31 @@ fn named_context_equality_reads_only_its_single_running_matcher() {
 }
 
 #[test]
+fn spreading_the_context_cannot_hide_a_skip_before_an_imported_assertion() {
+    for prefix in [
+        "const clone = { ...ctx }; clone.skip();",
+        "const skipped = [...ctx.skip()];",
+    ] {
+        let source = vitest_for(
+            "expect, test",
+            "[points, tier], ctx",
+            &format!("{prefix} expect(loyaltyTier(points)).toBe(tier);"),
+        );
+        assert_disclosed_not_read("context spread", &source);
+        let renamed = source
+            .replace("expect, test", "expect, test as spec")
+            .replace("test.for(", "spec.for(");
+        assert_disclosed_not_read("context spread on renamed import", &renamed);
+    }
+    let ordinary = vitest_for(
+        "expect, test",
+        "[points, tier], ctx",
+        "const label = 'ctx.skip()'; expect(loyaltyTier(points)).toBe(tier);",
+    );
+    assert_eq!(observed_and_expected(&ordinary), boundary_rows(8));
+}
+
+#[test]
 fn context_skip_withdraws_the_registration() {
     let source = vitest_for(
         "expect, test",

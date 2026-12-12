@@ -1,9 +1,32 @@
 //! Direct, synchronous assertions on a named Vitest whole-row TestContext.
 use super::*;
 use oxc_ast::ast::{Argument, CallExpression};
+use oxc_ast_visit::Visit;
+
+/// Count actual references, including a context passed through a spread
+/// (`{ ...ctx }`) or a spread operand that calls `ctx.skip()`. A member name
+/// (`value.ctx`) and the parameter declaration itself are not references.
+pub(super) fn reference_count(callback: &Argument<'_>, context: &str) -> usize {
+    struct References<'s> {
+        context: &'s str,
+        count: usize,
+    }
+
+    impl<'a> Visit<'a> for References<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.name.as_str() == self.context {
+                self.count += 1;
+            }
+        }
+    }
+
+    let mut references = References { context, count: 0 };
+    references.visit_argument(callback);
+    references.count
+}
 
 /// A single top-level context equality matcher in an inline callback.
-/// Any other use of its context is rejected by the caller's lexical check.
+/// Any other use of its context is rejected by the caller's reference count.
 pub(super) fn sole_matcher(callback: &Argument<'_>, context: &str) -> bool {
     let statements = match callback {
         Argument::ArrowFunctionExpression(arrow) if !arrow.r#async => &arrow.body.statements,

@@ -4431,14 +4431,9 @@ fn vitest_for_assertions(
     let bindings = match super::table_rows::for_test_context(callback)? {
         super::table_rows::ForTestContext::Absent => bindings.clone(),
         super::table_rows::ForTestContext::Named(context) => {
-            let body = super::oracle::callback_body_text(callback, source)?;
-            let masked = mask_comments_and_strings_text(body);
-            if body_calls_context_skip(body, &context) {
-                return None;
-            }
-            match super::mock_payload_guard::identifier_offsets(&masked, &context).as_slice() {
-                [] => bindings.clone(),
-                [_] if resolved_vitest_for
+            match super::vitest_context::reference_count(callback, &context) {
+                0 => bindings.clone(),
+                1 if resolved_vitest_for
                     && super::vitest_context::sole_matcher(callback, &context) =>
                 {
                     bindings.clone().with_vitest_for_context(context)
