@@ -675,6 +675,29 @@ fn body_local_destructured_require_controls_stay_unchained() -> Result<(), Strin
         "module.exports = { parse: require('./parse') };\n",
         "test('parses', () => {\n  const lib = require('../lib/index.js');\n  Object.assign(lib, { parse: () => ['a=1'] });\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
     )?;
+    // Review round 3: a destructure scoped to an inner block while the call
+    // outside it reaches a file-level function, and braces inside a string
+    // earlier on the same line.
+    not_chained(
+        "cjs-c-body-block-scoped",
+        "module.exports = { parse: require('./parse') };\n",
+        "function parse(s) {\n  return ['a=1'];\n}\ntest('parses', () => {\n  {\n    const { parse } = require('../lib/index.js');\n  }\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-block-scoped-const",
+        "module.exports = { parse: require('./parse') };\n",
+        "const parse = (s) => ['a=1'];\ntest('parses', () => {\n  {\n    const { parse } = require('../lib/index.js');\n  }\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-string-braces",
+        "module.exports = { parse: require('./parse') };\n",
+        "function parse(s) {\n  return ['a=1'];\n}\ntest('parses', () => {\n  const label = \"{ parse }\", { parse: viaBarrel } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-string-braces-no-outer",
+        "module.exports = { parse: require('./parse') };\n",
+        "test('parses', () => {\n  const label = \"{ parse }\", { parse: viaBarrel } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
     not_chained(
         "cjs-c-body-mocked",
         "module.exports = { parse: require('./parse') };\n",

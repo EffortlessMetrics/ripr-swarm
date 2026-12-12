@@ -6152,6 +6152,9 @@ struct OwnerNameDestructure {
     /// Index of the line in the test body, to check it against the masked
     /// body (a line inside a comment or a string is not code).
     line: usize,
+    /// Byte offsets of the pattern's `{` and `}` in that line, which must be
+    /// code in the masked line too (not braces inside a string).
+    braces: (usize, usize),
 }
 
 fn owner_name_destructure_bindings(
@@ -6175,6 +6178,7 @@ fn owner_name_destructure_bindings(
             let is_const = trimmed.starts_with("const ");
             let open = after_keyword.find('{')?;
             let close_rel = after_keyword[open..].find('}')? + open;
+            let keyword_at = line.len() - after_keyword.len();
             let owner_parts: Vec<&str> = after_keyword[open + 1..close_rel]
                 .split(',')
                 .filter(|part| {
@@ -6199,6 +6203,7 @@ fn owner_name_destructure_bindings(
                 binds_owner_name,
                 is_const,
                 line: line_index,
+                braces: (keyword_at + open, keyword_at + close_rel),
             })
         })
         .collect()
@@ -6546,11 +6551,23 @@ fn owner_name_destructures_are_settled(
     if masked_lines.len() != body.lines().count() {
         return false;
     }
+    // A file-level or enclosing binding of the owner name could still be
+    // what the call reaches, when the destructure sits in a nested block.
+    if test
+        .scope_bindings
+        .iter()
+        .any(|scope| scope.name == owner_name)
+    {
+        return false;
+    }
     bindings.iter().all(|binding| {
+        let (open, close) = binding.braces;
         binding.is_const
-            && masked_lines
-                .get(binding.line)
-                .is_some_and(|line| line.trim_start().starts_with("const "))
+            && masked_lines.get(binding.line).is_some_and(|line| {
+                line.trim_start().starts_with("const ")
+                    && line.get(open..=open) == Some("{")
+                    && line.get(close..=close) == Some("}")
+            })
     }) && destructure_patterns_naming(&masked, owner_name) == bindings.len()
         && identifier_offsets(&masked, "require").len() == bindings.len()
 }
