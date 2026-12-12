@@ -12807,8 +12807,19 @@ fn ts_apply_post_ladder_rules(
         context.candidates,
         context.alias_map,
         context.workspace_root,
+        context.line,
+        context.line_text,
     ) {
         DroppedTermWitness::NonZero => return,
+        DroppedTermWitness::EarlyExit => {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![format!(
+                "The change to `{}` only adds or drops the additive term `{term}`, and every tested call that makes it non-zero may leave through a `return` or `throw` before the changed line, so the changed line is not shown to run. Add a case whose input makes `{term}` non-zero and passes the earlier exit.",
+                context.owner.name
+            )];
+            return;
+        }
         DroppedTermWitness::Zero => {
             "is 0 for every tested input, so both versions return the same value"
         }
@@ -14489,6 +14500,9 @@ pub(crate) enum DroppedTermWitness {
     Zero,
     /// Some observed call leaves the term unfolded, and none folds non-zero.
     Unknown,
+    /// Only calls that may take an earlier `return` / `throw` fold non-zero
+    /// (#18186): the changed line is not shown to run for them.
+    EarlyExit,
 }
 
 /// RIPR-SPEC-0248 rule 1: fold `term` for the arguments of every owner call
@@ -14503,7 +14517,30 @@ pub(crate) fn ts_dropped_term_witness(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    line: usize,
+    line_text: &str,
 ) -> DroppedTermWitness {
+    use super::guard_entry_guard::{
+        CallInputs, call_may_exit_early, early_exits_before, parameter_defaults, parameter_shapes,
+    };
+    // #18186: a call that may take an earlier `return` / `throw` does not
+    // reach the changed line, so its non-zero term witnesses nothing. `None`
+    // (an exit this reader cannot bound) counts as "may exit".
+    let exits = owner
+        .source_text
+        .as_deref()
+        .map(|source| early_exits_before(source, owner.start_line, line, line_text))
+        .unwrap_or(None);
+    let signature = owner.source_text.as_deref().and_then(|source| {
+        if owner.params.is_empty() {
+            let shapes = parameter_shapes(source)?;
+            Some((shapes.names, shapes.defaults, shapes.options))
+        } else {
+            let defaults = parameter_defaults(source, &owner.params)?;
+            Some((owner.params.clone(), defaults, Vec::new()))
+        }
+    });
+    let mut early_exit = false;
     let constants: Vec<(String, f64)> = term
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
         .filter(|word| is_constant_shaped_operand(word) && !owner.params.iter().any(|p| p == word))
@@ -14587,14 +14624,37 @@ pub(crate) fn ts_dropped_term_witness(
                     // A double sum absorbs an addend below 2^-52 of its
                     // magnitude (`6499 + 1e-13 === 6499`). A term of at least
                     // 1e-6 changes every sum below about 4.5e9.
-                    Some(value) if value.abs() >= 1e-6 => return DroppedTermWitness::NonZero,
+                    Some(value) if value.abs() >= 1e-6 => {
+                        let may_exit = match (&exits, &signature, owner.source_text.as_deref()) {
+                            (Some(exits), _, _) if exits.is_empty() => false,
+                            (Some(exits), Some((params, defaults, options)), Some(source)) => {
+                                call_may_exit_early(
+                                    &CallInputs {
+                                        owner_source: source,
+                                        params,
+                                        defaults,
+                                        options,
+                                        arguments: &arguments,
+                                    },
+                                    exits,
+                                )
+                            }
+                            _ => true,
+                        };
+                        if !may_exit {
+                            return DroppedTermWitness::NonZero;
+                        }
+                        early_exit = true;
+                    }
                     Some(_) => zero = true,
                     None => unknown = true,
                 }
             }
         }
     }
-    if zero && !unknown {
+    if early_exit {
+        DroppedTermWitness::EarlyExit
+    } else if zero && !unknown {
         DroppedTermWitness::Zero
     } else {
         DroppedTermWitness::Unknown

@@ -93,6 +93,30 @@ the term and asks for an input that makes it non-zero. The discriminate
 summary then says a change-specific rule withdrew the credit and repeats
 that line, as it does after RIPR-SPEC-0246 rule 1.
 
+**Early-exit clause (#18186).** A call witnesses the term only when it
+reaches the changed line. Every `return` or `throw` that precedes the changed
+line in the owner body is read as an exit with its enclosing conditions
+(`if (c) return ...;`, `if (c) { return ...; }`, a braceless head on the line
+above, an enclosing block, a `switch` case). The call counts only when, for
+its literal arguments, some condition of every such exit is provably
+unmet (the RIPR-SPEC-0263 / #8569 guard evaluator, which reads stable
+parameters and literals). An exit that is provably or possibly taken, an
+unreadable condition, an exit with no condition (a loop body, dead code), two
+exits on one line, an `else` chain, non-ASCII owner text that holds an
+exit, or a changed line that cannot be located exactly, withdraws that
+call's credit. When every call that folds the term non-zero is withdrawn the
+finding reads `weakly_exposed` and its missing line says the calls may leave
+through a `return` or `throw` before the changed line. CRLF line ends
+are read as LF. A `x.exit(` / `x.abort(` call (`process.exit`, `Deno.exit`)
+is an exit like `return`. A `break` or `continue` (labeled or not) before the
+changed line, and a call to `assert(`, `invariant(` or `expect(` (also
+`assert.ok(`), may leave the owner or the enclosing block, so each withdraws
+the call's credit without a guard reading. A callee that throws for another
+reason (`validate(n)`, any helper) is not seen: an accepted limitation of this
+static reader. The clause sits on the
+fold's per-call loop, so any later extension of the fold to other term kinds
+(a string term) inherits it.
+
 The fold binds:
 
 - an owner parameter to the call's argument at its position when the
@@ -215,10 +239,12 @@ test may not need.
 ### Known limits
 
 - A non-zero fold is necessary, not sufficient. The fold does not ask
-  whether the tested call reaches the changed line (`if (a > 10) return
-  a + t;` tested with `f(1, 5)`) or whether the surrounding expression
-  still lets the term move the result (`c ? a : b + t`, `a ?? b + t`).
-  Those shapes keep the pre-rule credit.
+  whether the surrounding expression still lets the term move the result
+  (`c ? a : b + t`, `a ?? b + t`), or whether the changed line sits in an
+  `if` arm the call enters (`if (a > 10) return a + t;` tested with
+  `f(1, 5)`; that arm case belongs to the #8569 unentered-guard rule).
+  Those shapes keep the pre-rule credit. An earlier `return` or `throw` the
+  call takes is read (the early-exit clause of rule 1).
 - Method shorthand and accessors in an object or class literal inside
   the owner body (`{ add(fee) { ... } }`) are not read as nested
   functions, and a declarator scan stops at its first `=`, so a nested
@@ -366,8 +392,16 @@ Known limits of rules 2 and 3:
     `weakly_exposed` (rule 3). Adding
     `expect(normalize(" a ")).toBe("a")`: `exposed`.
 
+14. `if (n === 5) { return x; } return x + n;` becomes `... return x + n +
+    n;` and the only test is `expect(wrap(1, 5)).toBe(1)`: `weakly_exposed`
+    (the call takes the early return). With `expect(wrap(1, 2)).toBe(5)`:
+    `exposed`. The same holds for `if (n === 5) return x;`, a multi-line
+    guard and a guarding `throw`.
+
 ## Test Mapping
 
+- `crates/ripr/tests/typescript_added_term_early_exit.rs` pins example 14
+  and the early-exit clause through `ripr check`.
 - `crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs`
   pins rule 2: whole inputs, a discriminating fractional input, fractional
   inputs both functions round alike, negative directions and unreadable
@@ -387,6 +421,8 @@ Known limits of rules 2 and 3:
   `ts_dropped_additive_term`, `ts_parameter_is_stable`.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_apply_post_ladder_rules`, `ts_dropped_term_witness`.
+- `crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs`:
+  `early_exits_before`, `call_may_exit_early` (early-exit clause).
 - `crates/ripr/src/analysis/language/typescript/value_hiding_guard.rs`:
   `ts_neutral_operand_change`.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:

@@ -1556,6 +1556,182 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
         .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
 }
 
+/// #18186: the conditions under which each `return` / `throw` before the
+/// changed line leaves the owner, one condition list per exit (all must hold
+/// for the exit to be taken). `Some(vec![])` means no exit precedes the line;
+/// `None` means the line is not exactly located or an exit has a shape this
+/// reader cannot bound (a loop or unguarded exit, a multi-line head, several
+/// exits on one line), which the caller treats as "may exit".
+pub(crate) fn early_exits_before(
+    owner_source: &str,
+    start_line: usize,
+    changed_line: usize,
+    line_text: &str,
+) -> Option<Vec<Vec<GuardCondition>>> {
+    let wanted = line_text.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    // CRLF line ends are read as LF; a lone `\r` elsewhere stays refused.
+    let normalized = owner_source.replace("\r\n", "\n");
+    let owner_source = normalized.as_str();
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let index = changed_line
+        .checked_sub(start_line)
+        .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))?;
+    let masked = ts_mask_literals_and_comments(owner_source);
+    let masked_lines: Vec<&str> = masked.lines().collect();
+    if masked_lines.len() != lines.len() {
+        return None;
+    }
+    let mut exits = Vec::new();
+    // The header line (index 0) holds the signature, not a statement.
+    for at in 1..index {
+        let masked_line = masked_lines[at];
+        // A `break` / `continue` (possibly labeled) can leave a block or
+        // loop that holds the changed line, and an `assert(` / `invariant(`
+        // / `expect(` statement throws: neither is bounded by a guard here.
+        if ["break", "continue"]
+            .iter()
+            .any(|word| !word_offsets(masked_line, word).is_empty())
+            || implicit_throw_call(masked_line)
+        {
+            return None;
+        }
+        let count = ["return", "throw"]
+            .iter()
+            .map(|word| word_offsets(masked_line, word).len())
+            .sum::<usize>()
+            + exit_call_count(masked_line);
+        if count == 0 {
+            continue;
+        }
+        // The readers below index bytes; a lone CR or non-ASCII text is refused.
+        if count > 1 || owner_source.contains('\r') || !owner_source.is_ascii() {
+            return None;
+        }
+        if let Some(condition) = inline_if_exit(masked_line, lines[at]) {
+            exits.push(vec![GuardCondition {
+                text: condition,
+                want: true,
+                entry_prefix: None,
+            }]);
+            continue;
+        }
+        exits.push(enclosing_conditions(
+            owner_source,
+            start_line,
+            start_line + at,
+            lines[at],
+        )?);
+    }
+    Some(exits)
+}
+
+/// `x.exit(` / `x.abort(` calls (`process.exit`, `Deno.exit`, ...): they end
+/// the run like a `return`.
+fn exit_call_count(masked_line: &str) -> usize {
+    ["exit", "abort"]
+        .iter()
+        .map(|word| {
+            word_offsets(masked_line, word)
+                .into_iter()
+                .filter(|at| {
+                    masked_line[..*at].ends_with('.')
+                        && masked_line[at + word.len()..].trim_start().starts_with('(')
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// A statement call to `assert` / `invariant` / `expect` (also `assert.ok(`):
+/// it throws on a failed check, so the line after it may never run.
+fn implicit_throw_call(masked_line: &str) -> bool {
+    ["assert", "invariant", "expect"].iter().any(|word| {
+        word_offsets(masked_line, word).into_iter().any(|at| {
+            let rest = masked_line[at + word.len()..].trim_start();
+            rest.starts_with('(') || rest.starts_with('.')
+        })
+    })
+}
+
+fn starts_with_exit_call(body: &str) -> bool {
+    let end = body
+        .find(|c: char| !(is_identifier_char(c) || c == '.'))
+        .unwrap_or(body.len());
+    let callee = &body[..end];
+    (callee.ends_with(".exit") || callee.ends_with(".abort"))
+        && body[end..].trim_start().starts_with('(')
+}
+
+fn word_offsets(text: &str, word: &str) -> Vec<usize> {
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(|at| {
+            !text[..*at].ends_with(is_identifier_char)
+                && !text[at + word.len()..].starts_with(is_identifier_char)
+        })
+        .collect()
+}
+
+/// `if (cond) return ...;` or `if (cond) { return ...; }` on one line: the
+/// condition text. Anything else on the line (an `else`, a second statement
+/// after the exit, an unclosed head) is `None`.
+fn inline_if_exit(masked_line: &str, original_line: &str) -> Option<String> {
+    let lead = masked_line.len() - masked_line.trim_start().len();
+    let rest = masked_line[lead..].strip_prefix("if")?;
+    let rest_offset = lead + 2;
+    let open = rest.find('(')?;
+    if !rest[..open].trim().is_empty() {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close = None;
+    for (at, c) in rest.char_indices().skip(open) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let tail = rest[close + 1..].trim();
+    let body = match tail.strip_prefix('{') {
+        Some(inner) => inner.trim_end().strip_suffix('}')?.trim(),
+        None => tail,
+    };
+    // One exit statement and nothing else on the line.
+    if !(starts_with_word(body, "return")
+        || starts_with_word(body, "throw")
+        || starts_with_exit_call(body))
+        || body.contains('{')
+        || body.contains('}')
+        || body.trim_end_matches(';').contains(';')
+        || contains_word(body, "else")
+    {
+        return None;
+    }
+    let from = rest_offset + open + 1;
+    let to = rest_offset + close;
+    Some(original_line.get(from..to)?.trim().to_owned())
+}
+
+/// Whether some early exit may be taken by this call: unless every exit's
+/// guard is provably unmet for the literal arguments, the changed line may
+/// never run for the call.
+pub(crate) fn call_may_exit_early(inputs: &CallInputs<'_>, exits: &[Vec<GuardCondition>]) -> bool {
+    exits
+        .iter()
+        .any(|conditions| !call_excludes_arm(inputs, conditions))
+}
+
 fn has_top_level_comparison(text: &str) -> bool {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
