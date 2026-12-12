@@ -107,6 +107,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn pilot_context_with_python<'a>(
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -1236,6 +1238,7 @@ fn pilot_summary_json_contains_config_state_artifacts_and_next_commands() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = crate::testing::cwd_placeholder::project_cwd_text(&render_pilot_summary_json(
@@ -1273,7 +1276,8 @@ fn pilot_summary_md_spells_out_first_screen_recommendation() {
         " weak (`weakly_gripped`) src/pricing.rs:88 ",
         "- weak, weakly_gripped\n",
         "- Why it matters: missing discriminator: input that hits the boundary: amount >= discount_threshold",
-        "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here",
+        // #17340: the route's own missing evidence, not a generic placement example.
+        "- Focused test: none that `ripr agent repair` can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "Target seam:",
         "Target placement blocked:",
         "## Ranked Seams\n\nOrder: change-touched seams first, then seams ripr can start a repair for, then grip class, then one pick per owning function per round, then missing-discriminator evidence, related tests, and assertion readiness.\n\nNone of these seams can start a repair attempt (`ripr agent repair`); they are ranked for inspection by hand. Repair scope: `ripr agent repair --help`.",
@@ -1663,7 +1667,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "Top recommendation:",
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
-        "test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here",
+        "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
@@ -1821,6 +1825,7 @@ fn timeout_summary_json_is_partial_and_points_to_retry() {
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     };
 
     let json = render_pilot_timeout_summary_json(context);
@@ -1884,6 +1889,7 @@ fn pilot_context_without_config<'a>(artifacts: &'a PilotArtifacts) -> PilotSumma
         seam_limit: None,
         repo_exposure_byte_bound: None,
         inventory_evidence_limitations: &[],
+        requested_base: None,
     }
 }
 
@@ -2385,12 +2391,59 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             new_test_target: None,
         },
         seam,
-        class: SeamGripClass::Ungripped,
+        class: SeamGripClass::Opaque,
     };
     assert_eq!(
         super::render::why_line(&entry),
-        "ungripped static seam evidence"
+        format!("{} static seam evidence", SeamGripClass::Opaque.as_str())
     );
+}
+
+/// #17340: pilot printed the producer's `Strongest oracle for seam kind
+/// `field_construction` is `strong` (kind-match true)` record as its "why",
+/// beside "tests only loosely check this". Every pilot surface now says what
+/// the related tests miss, and an unreached seam never reads "a related test
+/// checks this".
+#[test]
+fn pilot_why_reads_the_strongest_oracle_summary_in_plain_words() {
+    let raw = "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)";
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        Vec::new(),
+        vec![related_test()],
+    );
+    entry.evidence.discriminate = StageEvidence::new(StageState::Weak, Confidence::Medium, raw);
+    let plain = "related tests have strong assertions, but ripr found none that checks this comparison itself";
+    assert_eq!(super::render::why_line(&entry), plain);
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(&format!(
+            "why it matters: ripr's reading of the code: {plain}\n"
+        )),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(md.contains(&format!("- Why it matters: {plain}\n")), "{md}");
+    // The "why" lines never carry the raw record. (The detailed work order,
+    // shared with editor code actions, keeps it as its evidence line.)
+    let why_lines = terminal.lines().chain(md.lines()).filter(|line| {
+        line.contains("why it matters")
+            || line.contains("Why it matters:")
+            || line.contains("- Why:")
+    });
+    for line in why_lines {
+        assert!(!line.contains("kind-match"), "{line}");
+        assert!(!line.contains("Strongest oracle"), "{line}");
+    }
+
+    // The same record on a seam no test reaches names the missing call.
+    entry.class = SeamGripClass::Ungripped;
+    let why = super::render::why_line(&entry);
+    assert!(why.starts_with("no test is seen calling `"), "{why}");
+    assert!(!why.contains("checks this"), "{why}");
 }
 
 /// A route-ready seam related to one test per file in `test_files` (#3906).
@@ -6394,6 +6447,28 @@ fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
         "{worktree_md}"
     );
 
+    // #17423: with `pilot --base`, the follow-up check reads the same range,
+    // not the default branch check would pick on its own.
+    let based_context = PilotSummaryContext {
+        current_change: Some(&uncommitted),
+        requested_base: Some("origin/release-1"),
+        ..pilot_context(&artifacts)
+    };
+    let based_terminal = render_pilot_terminal(&entries, based_context);
+    assert!(
+        based_terminal.contains(&format!(
+            "For the change itself, run: ripr check --root {bound} --base origin/release-1 --worktree\n"
+        )),
+        "{based_terminal}"
+    );
+    let based_md = render_pilot_summary_md(&entries, based_context);
+    assert!(
+        based_md.contains(&format!(
+            "For the change itself, run `ripr check --root {bound} --base origin/release-1 --worktree`."
+        )),
+        "{based_md}"
+    );
+
     // The Inspected block names the change-first scope when there is a change.
     assert!(
         terminal.contains(
@@ -6738,8 +6813,9 @@ fn pilot_terminal_names_the_function_a_test_must_call_for_an_unreached_gap() {
     assert!(!terminal.contains("has no test file to use"), "{terminal}");
 }
 
-/// The control: a gap tests do reach keeps its own reason and the
-/// no-test-file wording.
+/// The control: a gap tests do reach keeps its own reason, and its test line
+/// names the evidence its route still needs (#17340) rather than the
+/// unreached-owner call or a generic test-placement example.
 #[test]
 fn pilot_terminal_keeps_the_reached_gap_wording() {
     let entry = classified_in_owner(
@@ -6751,7 +6827,11 @@ fn pilot_terminal_keeps_the_reached_gap_wording() {
     let artifacts = pilot_artifacts();
     let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
     assert!(!terminal.contains("no test is seen calling"), "{terminal}");
-    assert!(terminal.contains("has no test file to use"), "{terminal}");
+    assert!(
+        terminal.contains("  test to add: none that ripr can shape yet: it still needs "),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("has no test file to use"), "{terminal}");
 }
 
 /// #15278 review: an unreached effect-only gap (a call that may or may not
@@ -6893,5 +6973,140 @@ fn pilot_empty_ranking_follows_the_check_reading_of_a_gripped_change() {
             reading == Some(0),
             "{reading:?}:\n{terminal}"
         );
+    }
+}
+
+/// #17340 review: pilot names only route evidence the shared humanizer puts in
+/// plain words, notes a missing test location beside it, and otherwise keeps
+/// the generic placement text instead of printing an internal code.
+#[test]
+fn pilot_route_needs_names_only_plain_evidence() {
+    let needs = |items: &[&str]| {
+        super::render::plain_route_needs(
+            &items
+                .iter()
+                .map(|item| (*item).to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        needs(&["producer-owned missing discriminator fact: field_value"]).as_deref(),
+        Some("a test assertion that checks the field value")
+    );
+    assert_eq!(
+        needs(&[
+            "producer-owned missing discriminator fact: field_value",
+            "safe test target",
+            "new test proposal blocked: no_test_module",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the field value, and a test location it can use")
+    );
+    // Only the first plain item is named.
+    assert_eq!(
+        needs(&[
+            "incomplete evidence stage: activation",
+            "producer-owned missing discriminator fact: field_value",
+        ])
+        .as_deref(),
+        Some("a test input that reaches the code")
+    );
+    // Phrases that do not read as "it still needs ..." are skipped, so a
+    // later plain item is named instead.
+    assert_eq!(
+        needs(&[
+            "incomplete evidence stage: opaque",
+            "producer-owned missing discriminator fact: return_value",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the return value")
+    );
+    // Internal codes alone, or only phrases that do not fit, keep the
+    // generic placement text.
+    for raw in [
+        &["safe test target"][..],
+        &["producer-owned test symbol"][..],
+        &["new test proposal blocked: no_test_module"][..],
+        &["incomplete evidence stage: opaque"][..],
+        &[crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_EVIDENCE][..],
+        &[][..],
+    ] {
+        assert_eq!(needs(raw), None, "{raw:?}");
+    }
+}
+
+/// A reached effect seam whose route lacks only a test location (internal
+/// codes `producer-owned test symbol` and `direct owner relationship`): both
+/// the terminal and the Markdown summary keep the generic placement text and
+/// never print the raw codes (#17340 review).
+fn reached_effect_seam_missing_only_a_test_location() -> ClassifiedSeam {
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/lib.rs",
+        11,
+        Vec::new(),
+        Vec::new(),
+    );
+    entry.seam = RepoSeam::new(
+        "src/lib.rs",
+        "impl Counter::bump",
+        SeamKind::SideEffect,
+        110,
+        11,
+        "self.log.record(value)",
+        RequiredDiscriminator::Effect {
+            sink: "self.log.record".to_string(),
+        },
+        ExpectedSink::SideEffect,
+    );
+    entry.evidence.seam_id = entry.seam.id().clone();
+    let missing = crate::analysis::repair_route::repair_packet_eligibility(&entry)
+        .readiness
+        .missing_evidence;
+    assert_eq!(
+        missing,
+        ["producer-owned test symbol", "direct owner relationship"],
+        "fixture must lack only a test location"
+    );
+    entry
+}
+
+#[test]
+fn pilot_terminal_keeps_placement_text_when_route_lacks_only_a_test_location() {
+    let entry = reached_effect_seam_missing_only_a_test_location();
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(
+            "  test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here\n"
+        ),
+        "{terminal}"
+    );
+    for raw in [
+        "producer-owned test symbol",
+        "direct owner relationship",
+        "it still needs",
+    ] {
+        assert!(!terminal.contains(raw), "{raw}: {terminal}");
+    }
+}
+
+#[test]
+fn pilot_summary_md_keeps_placement_text_when_route_lacks_only_a_test_location() {
+    let entry = reached_effect_seam_missing_only_a_test_location();
+    let artifacts = pilot_artifacts();
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        md.contains(
+            "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here\n"
+        ),
+        "{md}"
+    );
+    for raw in [
+        "producer-owned test symbol",
+        "direct owner relationship",
+        "it still needs",
+    ] {
+        assert!(!md.contains(raw), "{raw}: {md}");
     }
 }

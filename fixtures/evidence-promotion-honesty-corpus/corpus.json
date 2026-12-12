@@ -21397,6 +21397,30 @@
       ]
     },
     {
+      "id": "rust_multi_line_err_payload_sibling_pin",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_multi_line_err_payload_sibling_pin",
+      "vector": "a_payload_edit_on_a_multi_line_err_payload_line_is_not_confirmed_by_a_sibling_variant_pin",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        }
+      ]
+    },
+    {
       "id": "rust_nested_use_cfg",
       "language": "rust",
       "tier": "pure",
@@ -24786,6 +24810,30 @@
       "tier": "pure",
       "source_fixture": "fixtures/rust_return_value_inline_tail_if_arm_repeated_value_other_arm",
       "vector": "a_test_on_the_unchanged_arm_of_a_repeated_inline_value_is_not_credited",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_owner_return_pin_shadowed_vec_macro",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_owner_return_pin_shadowed_vec_macro",
+      "vector": "a_crate_shadow_of_a_trusted_owner_body_macro_leaves_the_return_pin_unconfirmed",
       "probe_family": "return_value",
       "assertions": [
         {

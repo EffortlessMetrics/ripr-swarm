@@ -884,7 +884,10 @@ pub(crate) struct CachedSeamLimitInfo {
 /// is claimed in flight (#17103).
 /// `1.248`: a changed binding returned as one tuple element is evaluated
 /// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
+/// `1.253`: an exported assertion wrapper imported inside the inline test
+/// module that calls it names the macro-wrapped limit (#12886); 1.249 to
+/// 1.252 are claimed in flight.
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1158,7 +1161,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1434,7 +1438,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1681,7 +1686,10 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
+/// `1.72`: the sole argument call of an `Err(..)` construction carries an
+/// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
+/// give one only to payloads whose text contains `Error::`.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -2748,6 +2756,15 @@ impl RepoCorpusFingerprintCache {
         fingerprint: &str,
         files_content_hash: &str,
     ) -> Result<(), String> {
+        // `dir` is `<base>/<layer>/<schema>`.
+        let base = self
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(&self.dir);
+        if let Some(reason) = cache_store_dir_escape_reason(base, &self.dir) {
+            return Err(reason);
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|err| format!("create corpus fingerprint cache dir failed: {err}"))?;
         let envelope = CorpusFingerprintEnvelope {
@@ -2912,6 +2929,7 @@ impl RepoModuleTreeScanCache {
     pub(crate) fn store(&self, scans: &BTreeMap<String, RustModuleTreeScan>) -> Result<(), String> {
         if let Some(reason) = cache_dir_not_a_directory_reason(&self.base)
             .or_else(|| cache_base_untrusted_reason(&self.base))
+            .or_else(|| cache_store_dir_escape_reason(&self.base, &self.dir))
         {
             return Err(reason);
         }
@@ -3625,6 +3643,9 @@ pub(crate) struct RepoFileFactCache {
     /// corrupt-ignored with that reason so the once-per-build warning
     /// fires while the build re-parses in memory.
     unusable_base_reason: OnceLock<Option<String>>,
+    /// [`cache_store_dir_escape_reason`] for `dir`, judged once per instance
+    /// rather than once per stored file (#17514).
+    store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
 /// Positive probe of the cache base: `Some` with a reason naming the
@@ -3678,6 +3699,21 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
             base.display()
         )),
     }
+}
+
+/// Refusal reason when a store's entry directory resolves outside the cache
+/// `base` (#17514). The default containment guard judges only `target`,
+/// `target/ripr` and its direct children, so a link committed one level lower
+/// (a layer such as `repo-file-facts`, or its schema directory) would let
+/// `create_dir_all` and the write that follows land wherever the link points.
+/// Judged against `base` rather than the workspace so an explicit
+/// `RIPR_CACHE_DIR` keeps working. `None` for a missing base: nothing below it
+/// exists yet, so nothing below it can be a link.
+pub(crate) fn cache_store_dir_escape_reason(base: &Path, dir: &Path) -> Option<String> {
+    if !base.is_dir() {
+        return None;
+    }
+    crate::atomic_file::ensure_path_within_root(base, dir, "cache entry").err()
 }
 
 /// The stable phrase that marks the tracked-cache-base reason produced by
@@ -3847,6 +3883,7 @@ impl RepoFileFactCache {
             base,
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3858,6 +3895,7 @@ impl RepoFileFactCache {
                 .join(CacheLayer::FileFacts.name())
                 .join(FILE_FACT_CACHE_SCHEMA_VERSION),
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -3874,6 +3912,7 @@ impl RepoFileFactCache {
             base: dir.clone(),
             dir,
             unusable_base_reason: OnceLock::new(),
+            store_dir_escape_reason: OnceLock::new(),
         }
     }
 
@@ -4061,6 +4100,15 @@ impl RepoFileFactCache {
         key: &RepoFileFactCacheKey,
         facts: &FileFacts,
     ) -> Result<(), FileFactStoreError> {
+        if let Some(message) = self
+            .store_dir_escape_reason
+            .get_or_init(|| cache_store_dir_escape_reason(&self.base, &self.dir))
+        {
+            return Err(FileFactStoreError {
+                stage: FileFactStoreStage::CreateDir,
+                message: message.clone(),
+            });
+        }
         std::fs::create_dir_all(&self.dir).map_err(|err| FileFactStoreError {
             stage: FileFactStoreStage::CreateDir,
             message: format!("create file fact cache dir failed: {err}"),
