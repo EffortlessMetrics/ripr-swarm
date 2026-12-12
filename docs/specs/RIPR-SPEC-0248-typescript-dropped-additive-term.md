@@ -24,6 +24,7 @@ Linked issues:
 - #7418 (evaluate a same-module call term)
 - #9515 (TypeScript grid false verdicts: property-test rows)
 - #9437 (false-exposed TypeScript rows: rounding-function swap)
+- #17784 (string concatenation read as a numeric term)
 
 Linked PRs:
 
@@ -111,6 +112,18 @@ Calls, members, strings and anything unbound fail the fold. When the term is
 `if (cmp) { return E; } return E;` or `return cmp ? E : E;`, the fold binds
 `callee`'s parameters from the call arguments and folds the selected branch;
 credit stays only on a non-zero fold (#7418). Other call shapes stay unwitnessed.
+
+String amendment (#17784): when the term is one owner parameter the body
+never rebinds, and an observed call passes that parameter a plain string
+literal (single-quoted, double-quoted or a template with no interpolation;
+no escape) whose content is not blank, holds no digit and is not a spelling
+of `Infinity`, the term is witnessed and credit stays. `+` appends such a
+string and `-` turns the result into `NaN`, so the two versions differ for
+that call (`wrap('a', '*')` under `return ch + str + ch;` against
+`return ch + str;`). An empty or blank string, a string arithmetic can read
+as a number (`'0'`), and an argument that is not a literal stay
+unwitnessed.
+
 A term that
 folds to `0` for every observed call reads "is 0 for every tested input";
 a term some call leaves unfolded reads "is not shown to be non-zero".
@@ -168,6 +181,11 @@ after it sit at unknown positions and are not bound to parameters; every
 reader of an owner call's arguments (this rule, rule 1 and the other
 position-binding guards) reads each position from the first spread on as
 unreadable, neither a later argument nor an absent one (#9645).
+The same rule reads a rounding call added or removed around an unchanged
+operand (`return value;` to `return Math.trunc(value);`, or the reverse,
+#17778): the side without the call is the operand's own value, so any
+fractional fold discriminates and a whole fold does not. The missing line
+says the change only wraps the operand in the call (or removes it).
 
 ### Decisions
 
