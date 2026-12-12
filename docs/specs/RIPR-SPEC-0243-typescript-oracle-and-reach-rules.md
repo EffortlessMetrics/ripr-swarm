@@ -1683,6 +1683,20 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+A CommonJS prototype method (`Ctor.prototype.m = function () {...}`,
+#17565) is owned only when its source file reaches prototypes as
+`Name.prototype.KEY` (#18227). The file's methods stay unowned, with the
+`member-assigned function` disclosure, when it uses a computed key on any
+prototype (`module.exports.prototype[k] = ...`), takes a prototype from the
+export object, `this`, a call result or an index
+(`exports.Ctor.prototype`, `require('./ctor').prototype`), reads any
+`.constructor` (`Ctor.prototype.constructor.prototype = {...}`), calls
+`getPrototypeOf`, deletes a prototype member, or names `prototype` outside a
+member position (`var { prototype } = Ctor`): each can replace the method
+without a second `Ctor.prototype.m =` write. A plain prototype read of
+another object (`Array.prototype.slice`, `EE.EventEmitter.prototype.on`, a
+second constructor's `Other.prototype.go = ...`) keeps the methods owned.
+
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
 hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without
@@ -1709,20 +1723,6 @@ relation; a spy on `other` leaves `first` credited. A read-only
 `Object.prototype` method borrowed through `.call` or `.apply`
 (`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`) reads its argument
 and withholds nothing (#18840).
-
-A CommonJS prototype method (`Ctor.prototype.m = function () {...}`,
-#17565) is owned only when its source file reaches prototypes as
-`Name.prototype.KEY` (#18227). The file's methods stay unowned, with the
-`member-assigned function` disclosure, when it uses a computed key on any
-prototype (`module.exports.prototype[k] = ...`), takes a prototype from the
-export object, `this`, a call result or an index
-(`exports.Ctor.prototype`, `require('./ctor').prototype`), reads any
-`.constructor` (`Ctor.prototype.constructor.prototype = {...}`), calls
-`getPrototypeOf`, deletes a prototype member, or names `prototype` outside a
-member position (`var { prototype } = Ctor`): each can replace the method
-without a second `Ctor.prototype.m =` write. A plain prototype read of
-another object (`Array.prototype.slice`, `EE.EventEmitter.prototype.on`, a
-second constructor's `Other.prototype.go = ...`) keeps the methods owned.
 
 ### Observation guard
 
