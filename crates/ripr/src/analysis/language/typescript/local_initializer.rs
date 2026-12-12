@@ -15,7 +15,7 @@
 
 use super::{TypeScriptTest, parse::parse_on_worker, source_type_for};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
+use oxc_ast::ast::{Argument, BindingPattern, Expression, TSType, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -166,15 +166,35 @@ pub(super) fn without_redundant_parentheses(argument: String) -> String {
         .map_or(argument.clone(), |text| text.trim().to_string())
 }
 
-/// Return the bare callee and its complete argument list only when the
-/// parentheses group a direct call or its name. A comma expression can run
-/// the owner and return a different value. A continuation can transform it.
-pub(super) fn grouped_call(test: &TypeScriptTest, value: &str) -> Option<String> {
-    let value = value.trim();
-    if !value.starts_with('(') || !value.ends_with(')') {
+/// A TypeScript assertion erases at runtime. Only the literal supplies
+/// the value. A type assertion cannot turn a string or a call into a number.
+fn asserted_integer(argument: &Argument<'_>, source: &str) -> Option<i64> {
+    let Expression::TSAsExpression(assertion) = argument.as_expression()?.without_parentheses()
+    else {
+        return None;
+    };
+    if !matches!(assertion.type_annotation, TSType::TSNumberKeyword(_)) {
         return None;
     }
-    parse_on_worker(&test.file, value, |file, source, allocator| {
+    let Expression::NumericLiteral(number) = assertion.expression.without_parentheses() else {
+        return None;
+    };
+    super::boundary_input::integer_literal(number.span.source_text(source))
+        .filter(|value| super::boundary_input::is_safe_number_integer(*value))
+}
+
+/// Read through grouping or a generic call's sole asserted integer.
+/// A comma expression can run the owner and return a different value.
+/// A continuation can transform it. Parse the entire initializer first.
+pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<String> {
+    let value = value.trim();
+    let grouped = value.starts_with('(');
+    let possible_assertion =
+        value.contains('<') && value.contains("as") && value.contains("number");
+    if !value.ends_with(')') || !(grouped || possible_assertion) {
+        return None;
+    }
+    parse_on_worker(&test.file, value, move |file, source, allocator| {
         let expression = Parser::new(allocator, source, source_type_for(file))
             .parse_expression()
             .ok()?;
@@ -204,11 +224,16 @@ pub(super) fn grouped_call(test: &TypeScriptTest, value: &str) -> Option<String>
             if list.len() != args.len() {
                 return None;
             }
+            if let [argument] = call.arguments.as_slice()
+                && let Some(value) = asserted_integer(argument, source)
+            {
+                return Some(format!("{name}({value})"));
+            }
             args
         } else {
             source.get(call.callee.span().end as usize..call.span.end as usize)?
         };
-        Some(format!("{name}{suffix}"))
+        grouped.then(|| format!("{name}{suffix}"))
     })
     .ok()?
 }

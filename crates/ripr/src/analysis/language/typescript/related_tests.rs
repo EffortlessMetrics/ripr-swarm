@@ -6974,7 +6974,7 @@ fn observes_wrapped_local_call(
         let Some(local) = super::classifier::observed_local_initializer(test, assertion) else {
             return false;
         };
-        let first = if local.grouped_call {
+        let first = if local.normalized_call {
             let text = super::whole_owner_value::observed_without_comments(&local.text);
             text.strip_prefix(&owner.name)
                 .and_then(|suffix| suffix.trim_start().strip_prefix('('))
