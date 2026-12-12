@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Iterator for Counter::next:call_deletion:call_deletion:self.sink.set_1
   Changed behavior: self.sink.set(1)
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step: The related test `implicit_observer` already asserts an exact value; the gap is not the
     assertion shape. Check whether the value that test asserts depends on the changed call. If it
     does, the assertion may already notice this change, which ripr could not confirm from the

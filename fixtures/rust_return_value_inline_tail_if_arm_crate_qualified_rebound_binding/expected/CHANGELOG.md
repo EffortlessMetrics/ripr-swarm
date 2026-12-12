@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_return_value_inline_tail_if_arm_crate_qualified_rebound_binding (5)
+
+Reason:
+RIPR-SPEC-0443: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_return_value_inline_tail_if_arm_crate_qualified_rebound_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

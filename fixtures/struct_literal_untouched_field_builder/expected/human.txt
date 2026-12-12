@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl RequestBuilder::build:call_deletion:call_deletion:request_url_self.url_timeout_ms_self.timeout_ms.unwrap_or_3_000
   Changed behavior: Request { url: self.url, timeout_ms: self.timeout_ms.unwrap_or(3_000) }
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step: The related test `url_is_kept` already asserts an exact value; the gap is not the
     assertion shape. Check whether the value that test asserts depends on the changed call. If it
     does, the assertion may already notice this change, which ripr could not confirm from the

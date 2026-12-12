@@ -24,7 +24,7 @@ Start here:
   Missing check: Every related Python test replaces `rate_for` with a stand-in (patch or
     monkeypatch), so none of them runs the changed code; add a test that calls `rate_for` without
     patching it and asserts its result
-  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
+  Related tests: 1 matched. ripr could not identify a test that would notice this change.
   Evidence: reach weak · infection yes · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 heuristic Python test link(s) found for owner `rate_for`; relation is uncertain

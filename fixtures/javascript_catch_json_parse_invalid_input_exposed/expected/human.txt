@@ -22,7 +22,7 @@ Start here:
   Check (observed, advisory): Related test reaches `safeParse` with an `exact_value` oracle. Static
     evidence suggests the changed behavior is observed under an exact-value or exact-error-variant
     check
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step — JavaScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions

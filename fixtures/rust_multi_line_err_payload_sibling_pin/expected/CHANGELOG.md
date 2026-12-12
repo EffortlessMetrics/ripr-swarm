@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_multi_line_err_payload_sibling_pin (2)
+
+Reason:
+RIPR-SPEC-0175: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_multi_line_err_payload_sibling_pin --reason "..."`
+
+Updated:
+- `expected/human.txt`

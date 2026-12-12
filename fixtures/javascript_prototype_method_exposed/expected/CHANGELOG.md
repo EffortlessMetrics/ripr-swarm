@@ -36,3 +36,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_exposed (4)
+
+Reason:
+RIPR-SPEC-0108: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

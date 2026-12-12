@@ -23,7 +23,7 @@ Start here:
   Analyzer limit: a custom assertion helper ripr cannot read; a related doctest example calls this
     code and compares its printed output; the Python preview adapter does not run that example, so
     it cannot tell whether the edit changes the output. Run the doctest to check
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `double`

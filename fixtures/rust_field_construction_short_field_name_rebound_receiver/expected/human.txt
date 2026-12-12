@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:origin_shift:field_construction:field_construction:y_1
   Changed behavior: y: 1
   Missing check: No assertion was tied to the changed value
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step: The related test `shift_then_default` already asserts an exact value; the gap is not
     the assertion shape. Check whether the value that test asserts includes the changed field. If it
     does, the assertion may already notice this change, which ripr could not confirm from the

@@ -23,7 +23,7 @@ Start here:
   Missing check (1 of 2): Related tests reach `discount` with a strong oracle, but no strong
     assertion observes a `discount(...)` call at the changed predicate boundary `total == 100`;
     inputs on one side of the boundary do not discriminate the changed comparison
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  Related tests: 2 matched. ripr could not identify a test that would notice this change.
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `total == 100`; no actionable repair packet is emitted until verify, receipt, and
     edit-boundary fields are available

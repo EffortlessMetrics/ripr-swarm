@@ -385,3 +385,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_unused_trait_effect_oracle (31)
+
+Reason:
+RIPR-SPEC-0094: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless rust_unused_trait_effect_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

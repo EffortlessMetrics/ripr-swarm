@@ -232,3 +232,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_exported_expect_lookalike (19)
+
+Reason:
+RIPR-SPEC-0243: explain related test matches when ripr cannot name a test that would notice the change (#17440 item 6)
+
+Command:
+`cargo xtask goldens bless typescript_exported_expect_lookalike --reason "..."`
+
+Updated:
+- `expected/human.txt`
