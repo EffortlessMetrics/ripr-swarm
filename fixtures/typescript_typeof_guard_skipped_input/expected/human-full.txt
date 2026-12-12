@@ -68,8 +68,8 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/size.ts:3: `return 99;`
   related test: test/size.test.ts:3 size of a number
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
-  verify: npx --no-install jest test/size.test.ts
+  suggested assertion shape: No related test call enters `typeof x === 'object'`: observed `size` calls: `(5)`. Add a test input that exercises the changed behavior.
+  verify: npx --no-install jest --coverage=false test/size.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection

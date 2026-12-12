@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/size.ts:5: `return kind.length + base + 1;`
   related test: test/size.test.ts:4 size
   oracle: exact_value (strong)
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: No related test call enters `typeof kind === 'string'`: observed `size` calls: `({ kind: 7 })`. Add a test input that exercises the changed behavior.
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection

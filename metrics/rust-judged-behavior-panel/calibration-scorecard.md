@@ -15,8 +15,8 @@ Authority: `#4795`. Structural judgments stay independent of runtime results.
 
 - selection: `sha256:69c9b45616bd4c9bd13e8da0d668e52c39bca32485f93335589009e77c3fdd72`
 - judgments: `sha256:04ad4167e930af01d48041e518796f1167d9c3347b5e51445976c80586f6c869`
-- rolling observation: `sha256:0441b6329f7cfcbfa242213003cdf4d8f5cc9545d6168ebc02405998952ea940`
-- digest: `sha256:4d69c040435ff1ac8e6b8824271a55144dfbbe5298cfae9353b16670564fbe78`
+- rolling observation: `sha256:40631aa66979f65481a840b5099cf8ecbfdb97807e114c06d5085a5ae8cc6356`
+- digest: `sha256:c91d552cd8dbca9368d4acddb6f5ebecd897e12f7c5de40ffcfa845563ff4731`
 
 ## Static × runtime matrix
 

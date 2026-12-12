@@ -60,6 +60,10 @@ pub(crate) struct CommittedSourceOverlay {
     /// refuses for them instead of crediting a working-tree entry `HEAD` does
     /// not hold.
     snapshot_inputs: BTreeSet<String>,
+    #[cfg(any(test, feature = "lang-typescript"))]
+    /// A runner config in an ancestor shared by all tests under this root
+    /// differs from HEAD. Its name is outside the overlay's source namespace.
+    parent_snapshot_config_changed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -144,7 +148,9 @@ impl CommittedSourceOverlay {
             &directories,
             &self.ignored.tracked_within,
         ));
-        out.into_iter().collect()
+        out.into_iter()
+            .filter(|path| !declares_generated_output(&self.root, path))
+            .collect()
     }
 
     /// Dirty paths that exist at `HEAD` but are missing from the working
@@ -196,6 +202,7 @@ impl CommittedSourceOverlay {
             ignored: IgnoredPaths::default(),
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
+            parent_snapshot_config_changed: false,
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -224,6 +231,9 @@ impl CommittedSourceOverlay {
         // (absolute, or escaping the root) is not one this overlay vouches
         // for.
         let directory = if directory.components().next().is_none() {
+            if self.parent_snapshot_config_changed {
+                return true;
+            }
             String::new()
         } else {
             let Some(directory) = normalized_key(directory) else {
@@ -355,7 +365,8 @@ pub(crate) fn ignored_authority_file_is_absent(root: &Path, relative: &Path) -> 
 
 /// `true` when the installed overlay for `root` records a snapshot input
 /// (RIPR-SPEC-0258) in `directory` that differs from `HEAD`, or `directory`
-/// sits in an ignored directory. Without an overlay the working tree matches
+/// sits in an ignored directory. The root also checks its ancestor runner configs.
+/// Without an overlay the working tree matches
 /// `HEAD` for every such file, so this is `false`.
 #[cfg(any(test, feature = "lang-typescript"))]
 pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
@@ -448,7 +459,9 @@ pub(crate) fn tracked_files_matching(
 /// path, `Ok(None)` for a dirty path with no content at `HEAD`, and the
 /// working-tree bytes otherwise.
 pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    read_selected_bytes(root, relative, |path| std::fs::read(path))
+    read_selected_bytes(root, relative, |path| {
+        crate::bounded_input::read_repository_file_bytes(path)
+    })
 }
 
 fn read_selected_bytes(
@@ -515,21 +528,30 @@ pub(crate) fn probe(
     // `None` is the caller's "no deadline" (`--git-timeout 0`), as for the
     // diff loader; output stays bounded either way.
     let deadline = git_timeout;
-    let status = git_bytes(
-        root,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            // Ignored files are listed too (an ignored directory as one
-            // `dir/` record): discovery does not apply `.gitignore`.
-            "--ignored=matching",
-            "--",
-            ".",
-        ],
-        deadline,
-    )?;
+    // A clean top-level checkout still takes only its usual status call.
+    let nested_prefix =
+        if !cfg!(any(test, feature = "lang-typescript")) || root.join(".git").exists() {
+            None
+        } else {
+            Some(repository_prefix(root, deadline)?)
+        };
+    let parent_specs = parent_snapshot_pathspecs(nested_prefix.as_deref().unwrap_or(""));
+    let mut args = Vec::new();
+    if !parent_specs.is_empty() {
+        // Our explicit glob pathspecs must work under GIT_LITERAL_PATHSPECS.
+        args.push("--no-literal-pathspecs");
+    }
+    args.extend([
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--",
+        ".",
+    ]);
+    args.extend(parent_specs.iter().map(String::as_str));
+    let status = git_bytes(root, &args, deadline)?;
     let records = parse_porcelain_z(&status)?;
     if records.dirty.is_empty()
         && records.ignored_files.is_empty()
@@ -538,16 +560,21 @@ pub(crate) fn probe(
     {
         return Ok(None);
     }
-    let prefix = String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?)
-        .map_err(|_utf8_error| {
-            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix"
-                .to_string()
-        })?;
-    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let prefix = match nested_prefix {
+        Some(prefix) => prefix,
+        None => repository_prefix(root, deadline)?,
+    };
+    let parent_snapshot_config_changed = records.snapshot_inputs.iter().any(|name| {
+        !name.starts_with(&prefix)
+            && !name.ends_with(".snap")
+            && Path::new(name)
+                .parent()
+                .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
+    });
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
-            .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+            .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_string))
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
@@ -569,6 +596,7 @@ pub(crate) fn probe(
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
+        && !parent_snapshot_config_changed
     {
         return Ok(None);
     }
@@ -621,7 +649,36 @@ pub(crate) fn probe(
         ignored,
         untracked,
         snapshot_inputs,
+        #[cfg(any(test, feature = "lang-typescript"))]
+        parent_snapshot_config_changed,
     }))
+}
+
+/// The deepest ancestor the TypeScript runner-config walk reads.
+pub(crate) const SNAPSHOT_PARENT_LIMIT: usize = 16;
+
+fn repository_prefix(root: &Path, deadline: Option<Duration>) -> Result<String, CoreError> {
+    let bytes = git_bytes(root, &["rev-parse", "--show-prefix"], deadline)?;
+    let prefix = String::from_utf8(bytes).map_err(|error| {
+        format!(
+            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix: {error}"
+        )
+    })?;
+    Ok(prefix.trim_end_matches(['\n', '\r']).to_owned())
+}
+
+/// Select immediate files, including deleted names absent from read_dir.
+/// The existing snapshot_input predicate decides which returned names count.
+fn parent_snapshot_pathspecs(prefix: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    let mut parent = String::new();
+    for _ in Path::new(prefix).components().take(SNAPSHOT_PARENT_LIMIT) {
+        parent.push_str("../");
+        specs.push(format!(":(literal){parent}package.json"));
+        specs.push(format!(":(glob){parent}*.config.*"));
+        specs.push(format!(":(glob){parent}vitest.workspace.*"));
+    }
+    specs
 }
 
 /// Untracked and gitignored files a language adapter routes, root-relative
@@ -707,7 +764,11 @@ pub(crate) fn untracked_and_ignored_routed_paths(
         &directories,
         &tracked_within,
     ));
-    Ok((untracked, ignored.into_iter().collect()))
+    let ignored = ignored
+        .into_iter()
+        .filter(|path| !declares_generated_output(root, path))
+        .collect();
+    Ok((untracked, ignored))
 }
 
 /// Cargo's root-level `target/` build directory. Generated build output there
@@ -743,14 +804,26 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// wrong and floods the output. `dist` and `build` count only at the root of
 /// the checked-out tree, where they are conventional output directories; a
 /// nested `build/` stays listed because it may hold hand-written sources.
+/// Build-tool cache directories (#17575) count anywhere: Playwright component
+/// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
+/// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
+/// hold framework bundles, so advising `git add -f` on them is wrong too.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 6] = [
+    const ANYWHERE: [&str; 14] = [
         "node_modules",
         ".venv",
         "venv",
         "site-packages",
         "bower_components",
         "vendor",
+        ".cache",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        ".turbo",
+        ".parcel-cache",
+        ".vite",
+        ".angular",
     ];
     let mut components = path.split('/').filter(|part| !part.is_empty());
     if let Some(first) = components.clone().next()
@@ -759,6 +832,59 @@ fn is_vendored_dependency_path(path: &str) -> bool {
         return true;
     }
     components.any(|part| ANYWHERE.contains(&part))
+}
+
+/// Bytes read from the top of an ignored file when looking for a generator
+/// marker. Generators put the marker in the first lines; the cap keeps the
+/// disclosure from reading whole files.
+const GENERATED_MARKER_BYTES: u64 = 4 * 1024;
+/// Lines searched for a generator marker, the same window rustfmt uses.
+const GENERATED_MARKER_LINES: usize = 5;
+
+/// Whether a gitignored file says, in a comment among its first lines, that a
+/// tool generated it (#17747). Examples: the `_version.py` that
+/// setuptools-scm, hatch-vcs and vcs-versioning write ("file generated by
+/// setuptools-scm / don't change, don't track in version control"), protobuf
+/// and bindgen output (`@generated`, "automatically generated by"), and Go-style
+/// `Code generated ... DO NOT EDIT` banners. A file that is both ignored and
+/// marked generated is build output: the gitignored-files note would tell the
+/// user to force-add it with `git add -f`, which leads to committing build
+/// output, so it is left out of the disclosure. A hand-written ignored file
+/// carries no such marker and stays disclosed (#7467). Unreadable files stay
+/// disclosed too.
+fn declares_generated_output(root: &Path, path: &str) -> bool {
+    use std::io::{BufRead, Read};
+
+    let Ok(file) = std::fs::File::open(root.join(path)) else {
+        return false;
+    };
+    std::io::BufReader::new(file.take(GENERATED_MARKER_BYTES))
+        .split(b'\n')
+        .take(GENERATED_MARKER_LINES)
+        .map_while(Result::ok)
+        .any(|line| is_generator_marker_line(&String::from_utf8_lossy(&line)))
+}
+
+/// A comment line (`#`, `//`, `/*` or `*`) carrying a generator's own marker.
+/// A code line that merely mentions one is not a marker.
+fn is_generator_marker_line(line: &str) -> bool {
+    let line = line.trim_start();
+    let is_comment = line.starts_with('#')
+        || line.starts_with("//")
+        || line.starts_with("/*")
+        || line.starts_with('*');
+    if !is_comment {
+        return false;
+    }
+    let lower = line.to_ascii_lowercase();
+    // A bare "do not edit" is also a hand-written warning ("# do not edit
+    // below this line"), so it counts only beside the word "generated", as
+    // in Go's `Code generated ... DO NOT EDIT.` banner.
+    lower.contains("@generated")
+        || (lower.contains("do not edit") && lower.contains("generated"))
+        || lower.contains("don't track in version control")
+        || lower.contains("file generated by")
+        || lower.contains("automatically generated by")
 }
 
 const MAX_IGNORED_WALK_ENTRIES: usize = 200_000;
@@ -856,10 +982,12 @@ fn git_bytes(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<V
         let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
         // A bare repository resolves a base and then has no work tree to
         // read status from. That state has its own next action (check out a
-        // work tree), not a probe failure to print raw (#14104).
+        // work tree), not a probe failure to print raw (#14104). A non-bare
+        // repository with a broken `core.worktree` says the same; it gets its
+        // own repair (#17408).
         if output.status.code() == Some(128) && stderr.contains("must be run in a work tree") {
             return Err(CoreError::repository_root_unusable(
-                crate::analysis::bare_repository_message(root),
+                crate::analysis::no_work_tree_message(root, deadline),
             ));
         }
         // Exit 128 is Git's generic fatal. Only a diagnostic that says the

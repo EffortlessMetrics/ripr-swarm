@@ -29,6 +29,33 @@ fn vendored_dependency_paths_are_not_user_sources() {
     }
 }
 
+/// #17575: build-tool caches are regenerated bundles, not user sources.
+#[test]
+fn build_tool_cache_paths_are_not_user_sources() {
+    for cache in [
+        "playwright/.cache/assets/Counter-3f2a.js",
+        "web/playwright/.cache/index.html.js",
+        ".next/server/app/page.js",
+        "apps/site/.nuxt/dist/server.mjs",
+        ".svelte-kit/output/client/app.js",
+        ".turbo/cache/x.js",
+        ".parcel-cache/data.js",
+        "node_modules/.vite/deps/react.js",
+        ".angular/cache/main.js",
+    ] {
+        assert!(is_vendored_dependency_path(cache), "{cache}");
+    }
+    for owned in [
+        "playwright/index.ts",
+        "src/cache/store.ts",
+        "src/cache.ts",
+        "src/next/page.ts",
+        "src/.cachedir.ts",
+    ] {
+        assert!(!is_vendored_dependency_path(owned), "{owned}");
+    }
+}
+
 struct RepoGuard(PathBuf);
 
 impl Drop for RepoGuard {
@@ -449,6 +476,54 @@ fn dirty_paths_read_head_bytes_and_staged_additions_read_absent() -> Result<(), 
 }
 
 #[test]
+fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Result<(), String> {
+    let repo = fixture_root("parent-snapshot-config")?;
+    let nested = "apps/[shop]/package";
+    write(
+        &repo.0,
+        &format!("{nested}/src/lib.ts"),
+        "export const price = 1;",
+    )?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let root = repo.0.join(nested);
+    let check_parent = || -> Result<bool, String> {
+        let overlay = probe(&root, DEADLINE)?;
+        Ok(overlay.is_some_and(|o| o.snapshot_inputs_differ_in(&root, Path::new(""))))
+    };
+    assert!(!check_parent()?);
+    write(&repo.0, "apps/sibling/jest.config.js", "module.exports={};")?;
+    write(&repo.0, "apps/invited.config.js", "module.exports={};")?;
+    assert!(
+        !check_parent()?,
+        "sibling directories and unrelated config names do not reach the package"
+    );
+    write(&repo.0, "jest.config.cjs", "module.exports = {};")?;
+    assert!(
+        check_parent()?,
+        "an edited parent config must withhold HEAD credit"
+    );
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    assert!(check_parent()?, "a deleted config still exists at HEAD");
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    assert!(!check_parent()?);
+    for name in [
+        "apps/[shop]/package.json",
+        "apps/unit-vitest.config.ts",
+        "apps/vitest.workspace.ts",
+    ] {
+        write(&repo.0, name, "{}")?;
+        assert!(check_parent()?, "new runner config {name}");
+        std::fs::remove_file(repo.0.join(name)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[test]
 fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
     let repo = fixture_root("nested")?;
     write(
@@ -601,6 +676,7 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         ignored: IgnoredPaths::default(),
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
+        parent_snapshot_config_changed: false,
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
             ("never.rs".to_string(), None),
