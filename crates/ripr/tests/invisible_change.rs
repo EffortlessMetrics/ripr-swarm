@@ -1430,6 +1430,34 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
 }
 
 #[test]
+fn a_literal_first_integer_pin_reads_like_a_call_first_one() -> Result<(), String> {
+    // `assert_eq!` is symmetric (#18248): `assert_eq!(44, fee(100))` fails on
+    // both versions exactly like `assert_eq!(fee(100), 44)`.
+    let lib = "pub fn fee(x: u32) -> u32 {\n    x * 3\n}\n";
+    for (assertion, contradicted) in [
+        ("assert_eq!(fee(100), 44);", true),
+        ("assert_eq!(44, fee(100));", true),
+        ("assert_eq!(300, fee(100));", false),
+    ] {
+        let test = format!("use invisible::fee;\n#[test]\nfn price() {{\n    {assertion}\n}}\n");
+        let results = findings_at(lib, 2, "    x * 2", &test)?;
+        let finding = return_value(&results)?;
+        let reads_contradicted = finding
+            .ripr
+            .infect
+            .summary
+            .contains("statically contradicts");
+        assert_eq!(reads_contradicted, contradicted, "{assertion}: {finding:?}");
+        if contradicted {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{assertion}");
+        } else {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{assertion}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn range_tails_refuse_wrapped_literals_and_keep_in_range_agreement() -> Result<(), String> {
     for (signature, before, after, call, expected, same) in [
         (

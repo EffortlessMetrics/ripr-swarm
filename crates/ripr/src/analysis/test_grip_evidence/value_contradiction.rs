@@ -333,10 +333,15 @@ fn verdict_in(
     let Some((asserts_inequality, arguments)) = equality_assertion_shape(oracle_text) else {
         return ExactValueVerdict::NotEvaluable;
     };
-    let [actual, expected, ..] = arguments.as_slice() else {
+    let [left, right, ..] = arguments.as_slice() else {
         return ExactValueVerdict::NotEvaluable;
     };
-    let Some(call_arguments) = owner_call_arguments(actual, &owner.name) else {
+    // Both macros are symmetric, so the owner call may be either operand
+    // (`assert_eq!(7, f())`, #18248). The left operand keeps precedence.
+    let Some((call_arguments, expected)) = owner_call_arguments(left, &owner.name)
+        .map(|call| (call, right))
+        .or_else(|| owner_call_arguments(right, &owner.name).map(|call| (call, left)))
+    else {
         return ExactValueVerdict::NotEvaluable;
     };
     let mut values = Vec::with_capacity(call_arguments.len());

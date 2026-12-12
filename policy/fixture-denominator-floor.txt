@@ -2088,6 +2088,7 @@ golden fixtures/rust_returned_type_drop_macro_exit/expected human-full.txt human
 golden fixtures/rust_returned_type_drop_macro_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_wrapped_ok/expected human-full.txt human.txt
+golden fixtures/rust_reversed_operand_contradicted_pin/expected human-full.txt human.txt
 golden fixtures/rust_same_method_owner_type_positive/expected human-full.txt human.txt
 golden fixtures/rust_same_test_disconnected_effect_oracle/expected human-full.txt human.txt
 golden fixtures/rust_sibling_effect_oracle/expected human-full.txt human.txt
@@ -2121,6 +2122,7 @@ golden fixtures/rust_transitive_reach_negative/expected human.txt
 golden fixtures/rust_transitive_reach_positive/expected human-full.txt human.txt
 golden fixtures/rust_transitive_reach_same_name_other_type/expected human-full.txt human.txt
 golden fixtures/rust_transitive_reach_test_helper_chain/expected human-full.txt human.txt
+golden fixtures/rust_tuple_guard_literal_first/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_literal_control/expected human-full.txt human.txt

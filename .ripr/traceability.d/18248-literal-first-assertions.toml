@@ -1,0 +1,28 @@
+# Registers the literal-first assertion fix (#18248): `assert_eq!` is
+# symmetric, so the contradiction fold and the tuple-guard branch reader read
+# either operand order.
+[[extend]]
+id = "RIPR-SPEC-0233"
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+]
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_literal_first_integer_pin_reads_like_a_call_first_one",
+]
+fixtures = [
+  "fixtures/rust_reversed_operand_contradicted_pin",
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_reversed_operand_contradicted_pin.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0443"
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tuple_guard.rs",
+]
+tests = [
+  "crates/ripr/tests/computed_return_tail/tuple_guard.rs::literal_first_assertions_read_like_call_first_ones",
+]
+fixtures = [
+  "fixtures/rust_tuple_guard_literal_first",
+  "fixtures/evidence-promotion-honesty-corpus/cases/rust_tuple_guard_literal_first.json",
+]
