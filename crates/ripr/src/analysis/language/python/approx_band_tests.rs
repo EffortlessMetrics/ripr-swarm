@@ -76,6 +76,26 @@ fn function_edit_with(
 }
 
 #[test]
+fn an_explicit_tolerance_can_precede_the_expected_keyword() -> Result<(), String> {
+    for assertion in [
+        "band(10) == pytest.approx(rel=0.1, expected=30)",
+        "pytest.approx(abs=1, expected=30) == band(10)",
+    ] {
+        assert_eq!(function_edit("x * 3 + 0.5", assertion)?, GAP, "{assertion}");
+        assert_eq!(
+            function_edit("x * 3 + 4", assertion)?,
+            CREDIT,
+            "{assertion}"
+        );
+    }
+    // An equality expression is still a positional argument.
+    assert!(!super::static_limits::approx_call_has_band(
+        "band(10) == pytest.approx(rel == 30)"
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_positional_band_is_read_in_pytests_parameter_order() -> Result<(), String> {
     // The second argument is `rel`, the third `abs`, the fourth `nan_ok`.
     for (assertion, absorbed) in [
