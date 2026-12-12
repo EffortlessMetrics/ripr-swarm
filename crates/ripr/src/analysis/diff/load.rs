@@ -104,6 +104,17 @@ fn decode_utf16_diff_text(source: &str, bytes: &[u8]) -> Option<Result<String, S
         [0xFE, 0xFF, payload @ ..] => (payload, false),
         _ => return None,
     };
+    if payload.is_empty() {
+        // A mark with no text after it decodes to an empty diff, which the
+        // run would report as "nothing was in scope (analysis complete)": a
+        // misleading-clean result for a file that holds no diff at all
+        // (#17739). A zero-byte file stays the explicit empty diff.
+        return Some(Err(format!(
+            "failed to read {source}: the input is only a UTF-16 byte-order mark with no \
+             diff text after it, so nothing can be analyzed; regenerate the diff as UTF-8 \
+             with `git diff --output=<file> ...` and pass that file"
+        )));
+    }
     let (pairs, trailing) = payload.as_chunks::<2>();
     let units = pairs.iter().map(|pair| {
         if little_endian {
@@ -1759,24 +1770,60 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
             .unwrap_or_default()
     };
     let current = git_lines(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let others = git_lines(&[
+    let refs = git_lines(&[
         "for-each-ref",
-        "--format=%(refname)",
+        "--format=%(refname) %(symref)",
         "refs/heads",
         "refs/remotes",
-    ])
-    .into_iter()
-    // Full ref names, shortened here: `%(refname:short)` abbreviates any
-    // remote's `HEAD` pointer to the bare remote name, which is no branch.
-    .filter(|name| !name.ends_with("/HEAD"))
-    .filter_map(|name| {
+    ]);
+    let short_branch = |name: &str| {
         name.strip_prefix("refs/heads/")
             .or_else(|| name.strip_prefix("refs/remotes/"))
             .map(str::to_string)
-    })
-    // The current branch cannot be its own base.
-    .filter(|name| !current.contains(name))
-    .collect::<Vec<_>>();
+    };
+    // A remote's `HEAD` names that remote's default branch (`upstream/HEAD`
+    // -> `upstream/main` when the clone's remote is not called `origin`).
+    let remote_defaults = refs
+        .iter()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| name.ends_with("/HEAD"))
+        .filter_map(|(_, target)| short_branch(target))
+        .collect::<Vec<_>>();
+    // A conventional default branch: a local `main`/`master`, or a remote's
+    // `main`/`master` (the branch after the remote name). A name that only
+    // ends in `/main`, such as a local `feature/main`, is not one.
+    let is_default_named = |refname: &str| {
+        let branch = refname.strip_prefix("refs/heads/").or_else(|| {
+            refname
+                .strip_prefix("refs/remotes/")
+                .and_then(|rest| rest.split_once('/'))
+                .map(|(_, branch)| branch)
+        });
+        matches!(branch, Some("main" | "master"))
+    };
+    let mut others = refs
+        .iter()
+        .map(|line| line.split_once(' ').map_or(line.as_str(), |(name, _)| name))
+        // Full ref names, shortened here: `%(refname:short)` abbreviates any
+        // remote's `HEAD` pointer to the bare remote name, which is no branch.
+        .filter(|name| !name.ends_with("/HEAD"))
+        .filter_map(|refname| short_branch(refname).map(|name| (name, is_default_named(refname))))
+        // The current branch cannot be its own base.
+        .filter(|(name, _)| !current.contains(name))
+        .collect::<Vec<_>>();
+    // Offer the likeliest base first: a remote's default branch, then a
+    // `main`/`master`, then the rest in ref order. Alphabetical order alone
+    // made `upstream/base` the example ahead of `upstream/main`.
+    others.sort_by_key(|(name, default_named)| {
+        if remote_defaults.contains(name) {
+            0
+        } else if *default_named {
+            1
+        } else {
+            2
+        }
+    });
+    let others = others.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     // `base...HEAD` needs a merge base, so only a branch that shares history
     // with HEAD is offered as a working `--base`. The probe is bounded; past
     // the cap, "no branch shares history" would be unproven, so it stays
@@ -3184,7 +3231,13 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 ///
 /// `git rev-parse --git-path` is intentional instead of `root/.git/<marker>`:
 /// linked worktrees may use a `.git` file and Git can place operation state in
-/// a worktree-specific git directory.
+/// a worktree-specific git directory. `rebase-merge/` and `rebase-apply/` are
+/// directories and `MERGE_HEAD` is a file under both ref backends, but under
+/// reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref table
+/// (#18030, #16653). In a reftable repository those two are therefore also
+/// probed as exact root refs with `show-ref --exists`. A ref probe that cannot answer
+/// reads as "not in progress", like the marker probe, so this advisory fails
+/// open. The marker files are read under both backends.
 ///
 /// `rebase-apply` is shared by `git am` and the apply-backend rebase; Git
 /// itself tells them apart by the `applying` file inside it (see
@@ -3205,6 +3258,8 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
             "CHERRY_PICK_HEAD",
             "--git-path",
             "REVERT_HEAD",
+            "--git-path",
+            "reftable",
         ],
         git_timeout,
     )
@@ -3213,30 +3268,53 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
         return None;
     }
 
-    let markers = [
-        GitOperation::RebaseMerge,
-        GitOperation::RebaseApply,
-        GitOperation::Merge,
-        GitOperation::CherryPick,
-        GitOperation::Revert,
+    let operations = [
+        (GitOperation::RebaseMerge, None),
+        (GitOperation::RebaseApply, None),
+        // `MERGE_HEAD` stays a file under reftable too, so its file probe
+        // suffices under both backends.
+        (GitOperation::Merge, None),
+        (GitOperation::CherryPick, Some("CHERRY_PICK_HEAD")),
+        (GitOperation::Revert, Some("REVERT_HEAD")),
     ];
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .zip(markers)
-        .find_map(|(path, operation)| {
-            let path = path.trim();
-            if path.is_empty() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<&str> = stdout.lines().map(str::trim).collect();
+    // The last row is the reftable stack directory (as in the edit cage's
+    // marker probe). Only a reftable repository pays for the ref probes, so
+    // the common files-backend run spawns no extra Git process.
+    let reftable = paths
+        .get(operations.len())
+        .is_some_and(|path| !path.is_empty() && root.join(path).is_dir());
+    paths
+        .iter()
+        .zip(operations)
+        .find_map(|(path, (operation, pseudoref))| {
+            let as_file = !path.is_empty() && root.join(path).exists();
+            let as_ref = || {
+                reftable
+                    && pseudoref.is_some_and(|name| pseudoref_resolves(root, name, git_timeout))
+            };
+            if !(as_file || as_ref()) {
                 return None;
             }
-            let marker = root.join(path);
-            if !marker.exists() {
-                return None;
-            }
-            if operation == GitOperation::RebaseApply && marker.join("applying").exists() {
+            if operation == GitOperation::RebaseApply && root.join(path).join("applying").exists() {
                 return Some(GitOperation::Am);
             }
             Some(operation)
         })
+}
+
+/// Whether the root ref `name` itself exists, read through Git's ref
+/// machinery so the files and reftable backends answer alike.
+///
+/// `git show-ref --exists` reads exactly the named ref. `rev-parse` would
+/// fall back to `refs/heads/<name>` and `refs/tags/<name>`, so an ordinary
+/// branch named `REVERT_HEAD` would fake a revert in progress (#18030).
+/// `--exists` needs Git 2.43, older than the 2.45 that reftable needs, and
+/// this probe only runs when a reftable stack exists.
+fn pseudoref_resolves(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
+    crate::git::run_git_output_with_deadline(root, &["show-ref", "--exists", name], git_timeout)
+        .is_ok_and(|output| output.status.success())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
