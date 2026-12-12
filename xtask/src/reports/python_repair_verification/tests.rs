@@ -535,6 +535,10 @@ fn rejects_an_unknown_trust_attempt() -> Result<(), String> {
 
 #[test]
 fn rejects_rewritten_identity_copies() -> Result<(), String> {
+    violation(
+        set(&["repository_head"], json!(GIT_SHA_A)),
+        "repository head differs from the accepted selection",
+    )?;
     for field in ["family", "owner", "discriminator", "relation", "oracle"] {
         violation(
             set(&["movement", "identity", field], json!("rewritten")),

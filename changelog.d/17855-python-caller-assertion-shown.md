@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that reaches a changed helper only through its callers (`slugify` -> `_modern` -> `_truncate`) no longer reads "uses no oracle" when it asserts the caller's result. The row now shows that assertion as "not graded against this probe" and marks the observation unconfirmed, and the reach evidence names the functions in between (`slugify calls _truncate through _modern`). The finding's class and repair routing are unchanged (#17855).
