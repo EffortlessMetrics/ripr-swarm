@@ -23,7 +23,8 @@
 //!
 //! - the file binds its own `require` anywhere, or assigns to the existing
 //!   `require` binding (`require = () => fake`, `({ require } = o)`,
-//!   `require++`), so it may not be Node's loader;
+//!   `require++`), or references the CommonJS wrapper's `arguments`, so
+//!   it may not be Node's loader;
 //! - the file uses `eval`, `with` or `\u` escapes, or starts with `#!`;
 //! - the call is at module level (the existing `const f = require(..).f`
 //!   reading owns those), has a non-literal or extra argument, is optional,
@@ -142,7 +143,8 @@ struct Site {
 
 #[derive(Default)]
 struct Finder {
-    depth: usize,
+    function_depth: usize,
+    arrow_depth: usize,
     binds_require: bool,
     names: BTreeSet<String>,
     sites: Vec<Site>,
@@ -150,15 +152,15 @@ struct Finder {
 
 impl<'a> Visit<'a> for Finder {
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        self.depth += 1;
+        self.function_depth += 1;
         walk::walk_function(self, function, flags);
-        self.depth -= 1;
+        self.function_depth -= 1;
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        self.depth += 1;
+        self.arrow_depth += 1;
         walk::walk_arrow_function_expression(self, arrow);
-        self.depth -= 1;
+        self.arrow_depth -= 1;
     }
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
@@ -169,6 +171,12 @@ impl<'a> Visit<'a> for Finder {
     }
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        // In sloppy CommonJS, writing an arguments slot can replace the
+        // wrapper's require parameter. An arrow inherits arguments. Even a
+        // read can pass the object to another function that writes it (#18725).
+        if self.function_depth == 0 && id.name == "arguments" {
+            self.binds_require = true;
+        }
         self.names.insert(id.name.to_string());
     }
 
@@ -195,7 +203,7 @@ impl<'a> Visit<'a> for Finder {
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if self.depth > 0
+        if (self.function_depth > 0 || self.arrow_depth > 0)
             && !member.optional
             && member.property.name != "default"
             && let Some(site) = require_site(&member.object)

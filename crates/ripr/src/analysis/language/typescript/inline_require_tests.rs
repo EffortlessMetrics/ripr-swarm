@@ -115,6 +115,49 @@ fn shapes_that_are_not_a_plain_inline_member_read_are_left_alone() {
 }
 
 #[test]
+fn wrapper_arguments_can_replace_the_inline_loader() -> Result<(), String> {
+    let test = jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)");
+    for setup in [
+        "arguments[1] = fake;",
+        "arguments['1'] = fake;",
+        "Object.assign(arguments, { 1: fake });",
+        "const params = arguments; params[1] = fake;",
+        "(() => { arguments[1] = fake; })();",
+        "beforeEach(() => { arguments[1] = fake; });",
+    ] {
+        let source = format!("const fake = () => ({{}});\n{setup}\n{test}");
+        let tests = extract_tests(Path::new(FILE), &source);
+        let extracted = tests
+            .iter()
+            .find(|test| test.local_name == "reads config")
+            .ok_or_else(|| format!("test missing for {setup}"))?;
+        assert_eq!(hoisted(&source), None, "{setup}");
+        assert!(
+            !extracted
+                .imports_in_file
+                .iter()
+                .any(|import| import.source == "../utils"),
+            "{setup}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_functions_have_their_own_arguments() {
+    let test = jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)");
+    for setup in [
+        "function f() { arguments[1] = fake; }",
+        "function f() { return () => { arguments[1] = fake; }; }",
+        "const obj = { f() { Object.assign(arguments, { 1: fake }); } };",
+        "const obj = { arguments: [] }; obj.arguments[1] = fake;",
+    ] {
+        let source = format!("const fake = () => ({{}});\n{setup}\n{test}");
+        assert!(hoisted(&source).is_some(), "{setup}");
+    }
+}
+
+#[test]
 fn a_file_that_binds_require_or_is_opaque_is_left_alone() {
     let own_require = format!(
         "const require = (p) => ({{}});\n{}",
