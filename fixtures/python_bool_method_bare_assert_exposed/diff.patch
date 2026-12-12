@@ -1,0 +1,8 @@
+--- a/rules.py
++++ b/rules.py
+@@ -3,4 +3,4 @@
+         self.at = at
+ 
+     def is_dir(self) -> bool:
+-        return not self.at or self.at.endswith("/")
++        return self.at.endswith("/")

@@ -1,0 +1,379 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_bool_method_unsettled_receiver_weak/input
+config: <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input/ripr.toml
+
+Summary: 5 changed behavior(s) checked: 0 exposed, 5 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 5 of 5 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 5
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 5 changed file(s), 10 changed line(s), 5 candidate line(s), 5 changed behavior(s) checked, 5 finding(s)
+
+WARNING fake.py:6
+  id: probe:fake.py:python_preview:c9553a7e
+
+Changed
+  after:          return self.at == "/"
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:fake.py::Fake.is_dir
+  gap id (for scripts): gap:python:fake.py:Fake.is_dir:return_value:return_value:self.at==/
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 5 related Python test(s) found for owner `is_dir`
+  - infection yes: Changed Python return expression can alter the owner return value: `return self.at == "/"`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
+  - local flow reaches returned value: return self.at == "/" (line 6)
+  - related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged("").is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir(); misses: assertion too weak to tell the old behavior from the new
+
+Weakness
+  - Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:fake.py:Fake.is_dir:return_value:return_value:self.at==/
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: Fake.is_dir
+  changed behavior: return_value changed at fake.py:6: `return self.at == "/"`
+  current test evidence: tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()
+  missing discriminator: return value == <expected value>
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_rules.py
+  suggested test: test_fake_constructor_argument
+  pytest node: tests/test_rules.py::test_fake_constructor_argument
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_fake_constructor_argument) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:fake.py:python_preview:c9553a7e
+  ripr context --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast --at probe:fake.py:python_preview:c9553a7e
+
+WARNING pkg/impl.py:6
+  id: probe:pkg_impl.py:python_preview:ff70816e
+
+Changed
+  after:          return self.at == "/"
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:pkg/impl.py::Packaged.is_dir
+  gap id (for scripts): gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 5 related Python test(s) found for owner `is_dir`
+  - infection yes: Changed Python return expression can alter the owner return value: `return self.at == "/"`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`
+  - local flow reaches returned value: return self.at == "/" (line 6)
+  - related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged("").is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir(); misses: assertion too weak to tell the old behavior from the new
+
+Weakness
+  - Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: Packaged.is_dir
+  changed behavior: return_value changed at pkg/impl.py:6: `return self.at == "/"`
+  current test evidence: tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()
+  missing discriminator: return value == <expected value>
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_rules.py
+  suggested test: test_fake_constructor_argument
+  pytest node: tests/test_rules.py::test_fake_constructor_argument
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_fake_constructor_argument) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:pkg_impl.py:python_preview:ff70816e
+  ripr context --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast --at probe:pkg_impl.py:python_preview:ff70816e
+
+WARNING reborn.py:8
+  id: probe:reborn.py:python_preview:3dfd7713
+
+Changed
+  after:          return True
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:reborn.py::Reborn.is_dir
+  gap id (for scripts): gap:python:reborn.py:Reborn.is_dir:return_value:return_value:true
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 5 related Python test(s) found for owner `is_dir`
+  - infection yes: Changed Python return expression can alter the owner return value: `return True`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == True`
+  - local flow reaches returned value: return True (line 8)
+  - related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged("").is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir(); misses: assertion too weak to tell the old behavior from the new
+
+Weakness
+  - Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == True: changed Python returned-value at line 8 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:reborn.py:Reborn.is_dir:return_value:return_value:true
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: Reborn.is_dir
+  changed behavior: return_value changed at reborn.py:8: `return True`
+  current test evidence: tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()
+  missing discriminator: return value == True
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == True`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_rules.py
+  suggested test: test_fake_constructor_argument
+  pytest node: tests/test_rules.py::test_fake_constructor_argument
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_fake_constructor_argument) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:reborn.py:python_preview:3dfd7713
+  ripr context --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast --at probe:reborn.py:python_preview:3dfd7713
+
+WARNING swapped.py:3
+  id: probe:swapped.py:python_preview:b0d284c8
+
+Changed
+  after:          return True
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:swapped.py::Swapped.is_dir
+  gap id (for scripts): gap:python:swapped.py:Swapped.is_dir:return_value:return_value:true
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 5 related Python test(s) found for owner `is_dir`
+  - infection yes: Changed Python return expression can alter the owner return value: `return True`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == True`
+  - local flow reaches returned value: return True (line 3)
+  - related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged("").is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir(); misses: assertion too weak to tell the old behavior from the new
+
+Weakness
+  - Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:swapped.py:Swapped.is_dir:return_value:return_value:true
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: Swapped.is_dir
+  changed behavior: return_value changed at swapped.py:3: `return True`
+  current test evidence: tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()
+  missing discriminator: return value == True
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == True`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_rules.py
+  suggested test: test_fake_constructor_argument
+  pytest node: tests/test_rules.py::test_fake_constructor_argument
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_fake_constructor_argument) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:swapped.py:python_preview:b0d284c8
+  ripr context --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast --at probe:swapped.py:python_preview:b0d284c8
+
+WARNING workspace.py:3
+  id: probe:workspace.py:python_preview:e67f4e61
+
+Changed
+  after:          return True
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:workspace.py::Workspace.is_dir
+  gap id (for scripts): gap:python:workspace.py:Workspace.is_dir:return_value:return_value:true
+
+Language
+  language: python
+  status: preview
+  owner kind: method
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 5 related Python test(s) found for owner `is_dir`
+  - infection yes: Changed Python return expression can alter the owner return value: `return True`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == True`
+  - local flow reaches returned value: return True (line 3)
+  - related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged("").is_dir(); misses: assertion too weak to tell the old behavior from the new
+  - related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir(); misses: assertion too weak to tell the old behavior from the new
+
+Weakness
+  - Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:workspace.py:Workspace.is_dir:return_value:return_value:true
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: Workspace.is_dir
+  changed behavior: return_value changed at workspace.py:3: `return True`
+  current test evidence: tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()
+  missing discriminator: return value == True
+  recommended test shape: Strengthen the existing pytest exact return-value assertion for `return value == True`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_rules.py
+  suggested test: test_fake_constructor_argument
+  pytest node: tests/test_rules.py::test_fake_constructor_argument
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input && python -m pytest tests/test_rules.py::test_fake_constructor_argument) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast probe:workspace.py:python_preview:e67f4e61
+  ripr context --root <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input --diff <cwd>/fixtures/python_bool_method_unsettled_receiver_weak/diff.patch --mode fast --at probe:workspace.py:python_preview:e67f4e61
+
+Note: 5 Python files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

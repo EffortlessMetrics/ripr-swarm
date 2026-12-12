@@ -1063,6 +1063,22 @@ struct PythonBareBoolCall {
     /// pytest parametrize argname with recorded cases, that the body does
     /// not rebind and Hypothesis does not generate (#15310).
     names_settled: bool,
+    /// Set for `assert recv.m(..)`: [`Self::callee`] is then the method name
+    /// and the receiver the class the call is read against (#18687).
+    #[serde(default)]
+    receiver: Option<PythonBoolReceiver>,
+}
+
+/// The receiver of a bare boolean method assertion (`bool_oracle/method.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PythonBoolReceiver {
+    /// The bare class name the receiver is constructed from: spelled inline
+    /// (`P("")`), or filled once the test settles a local bound to one call.
+    class: String,
+    /// The plain local name the call is made on (`p.is_dir()`), when not inline.
+    local: Option<String>,
+    /// Whether `class` is shown to be the receiver's class.
+    settled: bool,
 }
 
 #[derive(

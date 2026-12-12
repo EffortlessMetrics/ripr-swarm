@@ -33,11 +33,22 @@
 //! Hypothesis input ([`settle_parametrized_names`], #15310): each generated
 //! case then calls the owner with that row's value, as a literal call would.
 //!
-//! Anything else — any other non-literal argument, a method, a decorated or
-//! re-exported-under-another-name owner, two candidate owners, a `bool`
-//! operand the assertion does not pin — stays smoke.
+//! A `bool` operand may also be a call of a known-bool builtin (`isinstance`,
+//! `callable`, `hasattr`, `issubclass`, while no binding shadows it) or of a
+//! string predicate method (`startswith`, `isdigit`, ..) on a plain operand.
+//!
+//! A bare `assert recv.m(lit, ..)` on a method is credited by [`method`] only
+//! when the receiver provably is an instance of the owning class: an inline
+//! `Cls(..)` or a local bound once to one (#18687).
+//!
+//! Anything else — any other non-literal argument, a method on any other
+//! receiver, a decorated or re-exported-under-another-name owner, two
+//! candidate owners, a `bool` operand the assertion does not pin — stays smoke.
 
+mod method;
 mod patch_scope;
+
+pub(super) use method::settle_method_receivers;
 
 use super::import_source_module_matches_owner;
 use super::parametrize::PythonParametrizeCases;
@@ -58,6 +69,7 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
     let owners = owners.into_iter();
     let mut parsed: BTreeMap<PathBuf, Option<(Mod, &'a str)>> = BTreeMap::new();
     let mut kept: BTreeMap<(PathBuf, String, String), bool> = BTreeMap::new();
+    let mut checks = method::MethodChecks::default();
     let mut credits: Vec<(usize, usize, bool)> = Vec::new();
     for (test_index, test) in tests.iter().enumerate() {
         for (assertion_index, assertion) in test.assertions.iter().enumerate() {
@@ -73,6 +85,22 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
             // (`f(x) is True`) or an unrecognized helper (`assertIs`). An
             // assertion already read as an exact pin is left alone.
             if assertion.oracle_strength == OracleStrength::Strong {
+                continue;
+            }
+            if let Some(receiver) = &call.receiver {
+                let credited = receiver.settled
+                    && method::credits_method_call(
+                        test,
+                        owners.clone(),
+                        call,
+                        receiver,
+                        &read_source,
+                        &mut parsed,
+                        &mut checks,
+                    );
+                if credited {
+                    credits.push((test_index, assertion_index, call.negated));
+                }
                 continue;
             }
             let Some(owner) = unique_callee_owner(test, owners.clone(), call) else {
@@ -261,6 +289,38 @@ fn owner_returns_bool(
     {
         return false;
     }
+    let builtins_kept = builtins_kept(module);
+    function_returns_bool(function, source, bool_arguments, builtins_kept, false)
+}
+
+/// Whether no binding in `module` shadows a builtin predicate the `bool` reading
+/// trusts (`isinstance`, `callable`, ..).
+fn builtins_kept(module: &[Stmt]) -> bool {
+    BOOL_BUILTINS
+        .iter()
+        .all(|name| count_bindings(module, name) == 0)
+}
+
+/// Whether one function definition provably returns a `bool`. `bound_receiver`
+/// drops the first parameter (`self`) from the ones an assertion's literals bind.
+fn function_returns_bool(
+    function: &ast::StmtFunctionDef,
+    source: &str,
+    bool_arguments: &[Option<bool>],
+    builtins_kept: bool,
+    bound_receiver: bool,
+) -> bool {
+    let receiver_name = if bound_receiver {
+        function
+            .args
+            .posonlyargs
+            .iter()
+            .chain(function.args.args.iter())
+            .map(|arg| arg.def.arg.as_str())
+            .next()
+    } else {
+        None
+    };
     let args = &function.args;
     if args.vararg.is_some() || args.kwarg.is_some() || !function.decorator_list.is_empty() {
         return false;
@@ -277,12 +337,18 @@ fn owner_returns_bool(
     ) {
         return true;
     }
-    let parameters: Vec<&str> = args
+    let mut parameters: Vec<&str> = args
         .posonlyargs
         .iter()
         .chain(args.args.iter())
         .map(|arg| arg.def.arg.as_str())
         .collect();
+    if bound_receiver {
+        if parameters.is_empty() {
+            return false;
+        }
+        parameters.remove(0);
+    }
     let body = match function.body.as_slice() {
         [Stmt::Expr(docstring), rest @ ..]
             if matches!(docstring.value.as_ref(), Expr::Constant(_)) && !rest.is_empty() =>
@@ -297,7 +363,13 @@ fn owner_returns_bool(
     let Some(value) = ret.value.as_deref() else {
         return false;
     };
-    bool_valued(value, &parameters, bool_arguments)
+    bool_valued(
+        value,
+        &parameters,
+        bool_arguments,
+        builtins_kept,
+        receiver_name,
+    )
 }
 
 /// How many statements, at any depth including function and class bodies,
@@ -445,8 +517,36 @@ fn alias_binds(alias: &ast::Alias, name: &str) -> bool {
     bound == name
 }
 
+/// Builtins whose call is a `bool` while the name is not rebound (#18687).
+const BOOL_BUILTINS: [&str; 4] = ["isinstance", "callable", "hasattr", "issubclass"];
+
+/// `str` / `bytes` predicate methods that return a `bool`.
+const STRING_PREDICATES: [&str; 11] = [
+    "startswith",
+    "endswith",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+    "isspace",
+    "islower",
+    "isupper",
+    "isdecimal",
+    "isnumeric",
+    "isidentifier",
+];
+
 /// Whether `expr` is a `bool` for the literal arguments the assertion passes.
-fn bool_valued(expr: &Expr, parameters: &[&str], bool_arguments: &[Option<bool>]) -> bool {
+///
+/// `receiver_name` is the bound `self` of a method: a string predicate on an
+/// operand rooted at it is not read (an attribute `__init__` or a later write
+/// may set to any type, #18687).
+fn bool_valued(
+    expr: &Expr,
+    parameters: &[&str],
+    bool_arguments: &[Option<bool>],
+    builtins_kept: bool,
+    receiver_name: Option<&str>,
+) -> bool {
     match expr {
         Expr::Compare(_) => true,
         Expr::UnaryOp(unary) => unary.op == ast::UnaryOp::Not,
@@ -454,10 +554,57 @@ fn bool_valued(expr: &Expr, parameters: &[&str], bool_arguments: &[Option<bool>]
             value: ast::Constant::Bool(_),
             ..
         }) => true,
+        Expr::Call(call) => builtin_bool_call(call, builtins_kept, receiver_name),
         Expr::BoolOp(bool_op) => bool_op.values.iter().all(|operand| {
-            bool_valued(operand, parameters, bool_arguments)
-                || bound_bool_parameter(operand, parameters, bool_arguments)
+            bool_valued(
+                operand,
+                parameters,
+                bool_arguments,
+                builtins_kept,
+                receiver_name,
+            ) || bound_bool_parameter(operand, parameters, bool_arguments)
         }),
+        _ => false,
+    }
+}
+
+/// A call of a known-bool builtin, or of a string predicate method on a plain
+/// operand (a name, a literal or an attribute path such as `self.at`). A
+/// receiver that is itself a call result is not read. In a method
+/// (`receiver_name`), an operand rooted at the receiver is not read either. A
+/// module global with its own `startswith` returning another value is an
+/// accepted residual.
+fn builtin_bool_call(
+    call: &ast::ExprCall,
+    builtins_kept: bool,
+    receiver_name: Option<&str>,
+) -> bool {
+    match call.func.as_ref() {
+        Expr::Name(name) => builtins_kept && BOOL_BUILTINS.contains(&name.id.as_str()),
+        Expr::Attribute(attribute) => {
+            STRING_PREDICATES.contains(&attribute.attr.as_str())
+                && plain_operand(attribute.value.as_ref())
+                && receiver_name.is_none_or(|receiver| {
+                    attribute_root(attribute.value.as_ref()) != Some(receiver)
+                })
+        }
+        _ => false,
+    }
+}
+
+/// The name an attribute path starts from (`self` in `self.at.parent`).
+fn attribute_root(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Name(name) => Some(name.id.as_str()),
+        Expr::Attribute(attribute) => attribute_root(attribute.value.as_ref()),
+        _ => None,
+    }
+}
+
+fn plain_operand(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_) | Expr::Constant(_) => true,
+        Expr::Attribute(attribute) => plain_operand(attribute.value.as_ref()),
         _ => false,
     }
 }

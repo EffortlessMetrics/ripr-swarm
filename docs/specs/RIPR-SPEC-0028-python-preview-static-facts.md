@@ -357,7 +357,34 @@ mock expectations, and custom `assert_*` helpers.
     or non-literal argument stays smoke, except a plain name that is a direct,
     settled pytest parametrize argname of the test with recorded cases, rebound
     nowhere in the body (no statement binding and no `:=`) and not a
-    Hypothesis input (#15310), which counts as the row's literal. The patch veto is narrowed
+    Hypothesis input (#15310), which counts as the row's literal. A bare
+    `assert recv.m(lit, ..)` / `assert not recv.m(..)` is read the same way when
+    `recv` is an inline `Cls(..)` or a local whose only binding in the test
+    function is one top-level `name = Cls(..)` before the assertion and the
+    local appears nowhere else in the function but as the receiver of such
+    assertions on the same method (no alias, container, argument, attribute
+    read or write, or call of another method on it, asserted or not), every constructor argument is a literal,
+    `Cls` is imported from the module of the one workspace class that owns the
+    method, and the method provably returns `bool` (#18687). The class has no
+    decorator, keyword, base other than `object`, `__new__` or
+    `__getattribute__`, and its module does not replace the method (`X.m = ..`,
+    `del X.m`, `setattr(`); a fixture, parameter, attribute, factory result,
+    dotted constructor or non-literal constructor argument stays smoke. A class
+    `__init__` must only store a parameter or a literal in `self.<name>`; any
+    call, control flow or `super()` there refuses. Any attribute write whose
+    name is the method or a dunder (`X.__new__ = ..`, `X.__init__ = ..`) or
+    whose target path starts at the class or an alias of it (`X.at = ..`; an
+    alias is a plain or annotated `A = X` or an import `as A` of it),
+    and the text `__class__`, `setattr(`, `__setattr__` or `__dict__`, refuse when
+    found anywhere in the owner module, the whole test file or a package
+    `__init__.py` above the owner file. A call of a known-bool builtin
+    (`isinstance`, `callable`, `hasattr`, `issubclass`)
+    counts as a `bool` operand; so does a string predicate (`startswith`,
+    `endswith`, `isdigit`, ..) on a plain operand in a function, but not on an
+    operand rooted at `self` in a method. Residual, not established: a custom
+    `__eq__` returning a non-bool, a lying `-> bool` annotation, a custom
+    string-like predicate on a module global read by a function or method, and
+    rewrites from a module other than those three. The patch veto is narrowed
     only to a closed allow-list (#10391): a test file keeps the credit when
     every occurrence of a name containing `patch`, `mock`, `Mock`, `setattr`,
     `delattr` or `monkey` is an exact `monkeypatch.setenv(` / `delenv(` /

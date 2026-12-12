@@ -700,6 +700,7 @@ fn bare_bool_call(expr: &Expr, source: &SourceText<'_>) -> Option<super::PythonB
     match expr {
         Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::Not => {
             literal_bool_call(unary.operand.as_ref(), true, source)
+                .or_else(|| method_bool_call(unary.operand.as_ref(), true, source))
         }
         // `assert f(lit) is True` / `is False` (#13620): identity with a bool
         // literal pins the same value `== True` / `== False` does, once the
@@ -730,9 +731,9 @@ fn bare_bool_call(expr: &Expr, source: &SourceText<'_>) -> Option<super::PythonB
             };
             literal_bool_call(call, !expected, source)
         }
-        Expr::Call(call) => {
-            unittest_bool_call(call, source).or_else(|| literal_bool_call(expr, false, source))
-        }
+        Expr::Call(call) => unittest_bool_call(call, source)
+            .or_else(|| literal_bool_call(expr, false, source))
+            .or_else(|| method_bool_call(expr, false, source)),
         other => literal_bool_call(other, false, source),
     }
 }
@@ -796,6 +797,15 @@ fn literal_bool_call(
     let Expr::Name(callee) = call.func.as_ref() else {
         return None;
     };
+    literal_bool_call_args(call, callee.id.as_str(), negated, source)
+}
+
+fn literal_bool_call_args(
+    call: &ast::ExprCall,
+    callee: &str,
+    negated: bool,
+    source: &SourceText<'_>,
+) -> Option<super::PythonBareBoolCall> {
     if !call.keywords.is_empty()
         || !call
             .args
@@ -805,7 +815,7 @@ fn literal_bool_call(
         return None;
     }
     Some(super::PythonBareBoolCall {
-        callee: callee.id.to_string(),
+        callee: callee.to_string(),
         call_text: text_for_range(source, call.range).trim().to_string(),
         bool_arguments: call
             .args
@@ -828,7 +838,56 @@ fn literal_bool_call(
             })
             .collect(),
         names_settled: false,
+        receiver: None,
     })
+}
+
+/// `assert recv.m(lit, ..)` where `recv` is an inline `Cls(..)` or a plain
+/// local name (#18687). Whether the receiver provably is a `Cls` and the method
+/// returns `bool` is decided later (`bool_oracle/method.rs`).
+fn method_bool_call(
+    inner: &Expr,
+    negated: bool,
+    source: &SourceText<'_>,
+) -> Option<super::PythonBareBoolCall> {
+    let Expr::Call(call) = inner else {
+        return None;
+    };
+    let Expr::Attribute(method) = call.func.as_ref() else {
+        return None;
+    };
+    let receiver = match method.value.as_ref() {
+        Expr::Call(constructor) => match constructor.func.as_ref() {
+            Expr::Name(class) if is_literal_constructor_call(constructor) => {
+                super::PythonBoolReceiver {
+                    class: class.id.to_string(),
+                    local: None,
+                    settled: true,
+                }
+            }
+            _ => return None,
+        },
+        Expr::Name(local) => super::PythonBoolReceiver {
+            class: String::new(),
+            local: Some(local.id.to_string()),
+            settled: false,
+        },
+        _ => return None,
+    };
+    let mut bool_call = literal_bool_call_args(call, method.attr.as_str(), negated, source)?;
+    bool_call.receiver = Some(receiver);
+    Some(bool_call)
+}
+
+/// Whether every constructor argument is a literal (`is_literal_argument`), with
+/// no `*args` or `**kwargs`: a fake or fixture argument may change what the
+/// receiver's attributes hold (#18687).
+pub(super) fn is_literal_constructor_call(call: &ast::ExprCall) -> bool {
+    call.args.iter().all(is_literal_argument)
+        && call
+            .keywords
+            .iter()
+            .all(|keyword| keyword.arg.is_some() && is_literal_argument(&keyword.value))
 }
 
 /// A number, string, bool or `None` literal, with an optional sign on a number.
