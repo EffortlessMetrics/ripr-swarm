@@ -28,21 +28,17 @@ fn render_selected(
     format: ExplainFormat,
     finding: &crate::domain::Finding,
     config: &RiprConfig,
-    context_command: &str,
+    commands: output::human::ExplainCommands<'_>,
     root: &Path,
     files: Option<&[Option<std::path::PathBuf>]>,
     suppressed: bool,
 ) -> String {
     match format {
         ExplainFormat::Human => output::human::render_finding_with_context_command_and_files(
-            finding,
-            config,
-            context_command,
-            root,
-            files,
+            finding, config, commands, root, files,
         ),
         ExplainFormat::Agent => {
-            output::human::render_finding_agent(finding, root, context_command, suppressed)
+            output::human::render_finding_agent(finding, root, commands.context, suppressed)
         }
     }
 }
@@ -161,7 +157,10 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
                 format,
                 finding,
                 config,
-                &context_command,
+                output::human::ExplainCommands {
+                    context: &context_command,
+                    full_record: &navigation.full_record_command(),
+                },
                 &output.root,
                 output.source_value_files(finding),
                 output.suppression.as_ref().is_some_and(|outcome| {
@@ -893,7 +892,10 @@ pub(crate) fn explain_finding_from_artifact_with_navigation_mode(
                 format,
                 finding,
                 config,
-                &context_command,
+                output::human::ExplainCommands {
+                    context: &context_command,
+                    full_record: &navigation.full_record_command(),
+                },
                 // The artifact was identity-verified against this root; the
                 // location renders against it like every fresh route (#5996).
                 &input.root,

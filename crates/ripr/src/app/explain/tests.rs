@@ -31,6 +31,31 @@ fn fixture_diff_input(name: &str) -> CheckInput {
     }
 }
 
+/// #18348: the trimmed record's pointer re-runs the explain run's own scope
+/// (root and diff), not a bare `ripr check` from whatever directory the
+/// reader is in.
+fn require_scoped_full_record_pointer(rendered: &str, fixture_name: &str) -> Result<(), String> {
+    let Some(command) = rendered
+        .lines()
+        .find_map(|line| line.strip_prefix("  full record: "))
+    else {
+        return Err(format!(
+            "no full record pointer in explain output:\n{rendered}"
+        ));
+    };
+    let scoped = command.starts_with("ripr check --root ")
+        && command.contains(fixture_name)
+        && command.contains(" --diff ")
+        && command.ends_with(" --format human-full");
+    if scoped {
+        Ok(())
+    } else {
+        Err(format!(
+            "full record pointer is not scoped to the explain run: {command}"
+        ))
+    }
+}
+
 fn require_contains(rendered: &str, needle: &str) -> Result<(), String> {
     if rendered.contains(needle) {
         Ok(())
@@ -167,32 +192,71 @@ fn explain_finding_renders_typescript_actionable_packet_field_note() -> Result<(
     require_not_contains(&rendered, "ripr outcome")?;
     require_contains(&rendered, "authority: preview_advisory_only")?;
     require_not_contains(&rendered, "status: not actionable")?;
+    // #18348 trims only a blocked record; an actionable one keeps it whole.
+    require_not_contains(&rendered, "full record:")?;
     Ok(())
 }
 
 #[test]
 #[cfg(feature = "lang-typescript")]
 fn explain_finding_renders_typescript_blocked_packet_limitation() -> Result<(), String> {
+    let fixture_name = "ts_static_limit";
     let rendered = explain_fixture(
-        "ts_static_limit",
+        fixture_name,
         "probe:src_cache.ts:typescript_preview:bac50022",
     )?;
 
-    require_contains(&rendered, "TypeScript repair packet (advisory)")?;
+    // #18348: explain states the blocked packet once, in plain words, and
+    // leaves the producer's internal record to `check --format human-full`.
     require_contains(&rendered, "repair packet ready: false")?;
-    require_contains(&rendered, "status: not actionable")?;
     require_contains(
         &rendered,
-        "limitation: static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance",
+        "why not actionable: static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance",
     )?;
-    require_contains(
-        &rendered,
-        "next capability needed: resolve the named static limit and re-run TypeScript preview evidence extraction",
-    )?;
+    require_scoped_full_record_pointer(&rendered, fixture_name)?;
+    for internal in [
+        "authority: preview_advisory_only\n",
+        "gap state:",
+        "category:",
+        "missing fields:",
+        "evidence needed:",
+        "raw evidence:",
+        "repair route:",
+        "next capability needed:",
+        "TypeScript repair packet (advisory)",
+    ] {
+        require_not_contains(&rendered, internal)?;
+    }
     require_not_contains(
         &rendered,
         "canonical gap: gap:typescript:typescript_preview:bac50022",
     )?;
+    Ok(())
+}
+
+/// #18348: a blocked record that still projects a non-delegatable target
+/// shape keeps that shape in explain, without the limitation and analyzer
+/// next-capability lines the trimmed Preview actionability block replaces.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn explain_finding_keeps_typescript_blocked_target_shape() -> Result<(), String> {
+    let fixture_name = "ts_repair_packet_boundary_unreachable";
+    let rendered = explain_fixture(
+        fixture_name,
+        "probe:src_auth.ts:typescript_preview:23e9836b",
+    )?;
+
+    require_contains(&rendered, "repair packet ready: false")?;
+    require_scoped_full_record_pointer(&rendered, fixture_name)?;
+    require_contains(&rendered, "TypeScript repair packet (advisory)")?;
+    require_contains(&rendered, "status: not actionable")?;
+    require_contains(
+        &rendered,
+        "target shape (not delegatable): expect(login(/* boundary input for user.length == 3 */)).toBe(expected)",
+    )?;
+    require_not_contains(&rendered, "  limitation: ")?;
+    require_not_contains(&rendered, "next capability needed:")?;
+    require_not_contains(&rendered, "repair route:")?;
     Ok(())
 }
 

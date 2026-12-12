@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: this TypeScript preview finding's repair packet is not ready (no trusted related test or observer is available for a bounded TypeScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: src/cart.ts:3
   Language: typescript
   Language status: preview
@@ -36,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_parameter_default_setup_hook/input --diff <cwd>/fixtures/typescript_parameter_default_setup_hook/diff.patch --mode fast probe:src_cart.ts:typescript_preview:b9569506
   ripr context --root <cwd>/fixtures/typescript_parameter_default_setup_hook/input --diff <cwd>/fixtures/typescript_parameter_default_setup_hook/diff.patch --mode fast --at probe:src_cart.ts:typescript_preview:b9569506
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
