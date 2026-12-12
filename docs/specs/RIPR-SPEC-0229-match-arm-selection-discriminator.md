@@ -540,6 +540,22 @@ implies but does not spell out:
   call on the closing brace, or `let x = match ..;` followed by anything but
   the bare `x`) can remap the arm's result, so no assertion confirms that
   arm (#12143). A bare `let`-then-return and a tail `match` do not remap.
+- A diff that changes only the arm's one-line body, in a part the arm does
+  not evaluate on every run (a branch of `A => if strict { 10 } else { 21 }`,
+  a closure, a short-circuit operand, a skipping combinator), is read the
+  same way (#17871): the input shows the arm ran, not that the changed part
+  did, so no assertion confirms that arm. A body edit the arm always
+  evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
+  is not evaluated, so a call that does take the changed branch is also left
+  unconfirmed.
+- A diff that rewrites the arm's whole one-line body keeps the arm's
+  reading, except where the old body reappears whole in a part of the new
+  body that the arm does not evaluate on every run (`A => 7` to
+  `A => if strict { 7 } else { 21 }`, or to `fallback.unwrap_or(7)`)
+  (#19182): a run through that part returns the old value on both versions,
+  so no assertion confirms that arm. The old text is matched as a whole
+  sub-expression, not by value, so `A => 7` to `A => if strict { 3 + 4 }
+  else { 21 }` keeps its reading; that is a known limit.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -643,6 +659,9 @@ the diff changes `None => 1` to `None => 0`.
 
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
+- `fixtures/match_arm_selected_untaken_inner_branch_control`,
+  `fixtures/match_arm_selected_whole_body_edit_credited` (#17871)
+- `fixtures/match_arm_selected_kept_value_branch_control` (#19182)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)
