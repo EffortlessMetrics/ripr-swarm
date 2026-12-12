@@ -4161,10 +4161,16 @@ pub(crate) fn extract_matcher_expected_value(
         return (None, false);
     };
 
-    if is_literal_argument(first_arg)
-        || (matches!(matcher, "toEqual" | "toStrictEqual" | "toMatchObject")
-            && is_literal_container_argument(first_arg))
-    {
+    // These matchers require the same object-key checks at every depth
+    // (#11255). The generic literal reader also accepts flat objects and
+    // would treat a prototype setter as an ordinary expected property.
+    let literal = match matcher {
+        "toEqual" | "toStrictEqual" | "toMatchObject" => {
+            is_scalar_literal_argument(first_arg) || is_literal_container_argument(first_arg)
+        }
+        _ => is_literal_argument(first_arg),
+    };
+    if literal {
         let text = source_text_for_argument(first_arg, source);
         (text, false)
     } else {

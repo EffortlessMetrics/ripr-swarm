@@ -51,6 +51,34 @@ fn all_literal_containers_are_concrete_for_the_equality_matchers() -> Result<(),
 }
 
 #[test]
+fn prototype_setters_stay_dynamic_even_in_flat_expected_objects() -> Result<(), String> {
+    for matcher in ["toEqual", "toStrictEqual", "toMatchObject"] {
+        for value in [
+            "{ __proto__: null }",
+            r#"{ "__proto__": false, value: 2 }"#,
+            r#"{ "\u005f_proto__": 0 }"#,
+            r#"{ inner: [{ __proto__: null }] }"#,
+        ] {
+            let call = format!("expect(r).{matcher}({value})");
+            let assertion = first_assertion(&call)?;
+            assert!(assertion.has_dynamic_matcher_arg, "{call}");
+            assert_eq!(assertion.expected_value_or_variant, None, "{call}");
+        }
+        for value in ["{ __proto__x: null }", r#"{ value: "__proto__" }"#, "{}"] {
+            let call = format!("expect(r).{matcher}({value})");
+            let assertion = first_assertion(&call)?;
+            assert!(!assertion.has_dynamic_matcher_arg, "{call}");
+            assert_eq!(
+                assertion.expected_value_or_variant.as_deref(),
+                Some(value),
+                "{call}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn one_non_literal_anywhere_keeps_the_container_dynamic() -> Result<(), String> {
     for call in [
         "expect(r).toEqual({ _: [], name })",
