@@ -621,7 +621,7 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `cap`"},
-        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not model infection for this `fallback_literal` edit: the edit changes the literal operand of a `??` / `||` fallback, and the adapter does not model whether any test input takes the fallback."},
+        "infect": {"state":"unknown","confidence":"low","summary":"The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"unknown","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter: infection is `unknown` for this `fallback_literal` edit, so whether an assertion discriminates the change is not asked (#10704)."}
@@ -633,23 +633,33 @@
         {"stage":"observe","state":"unknown","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `cap`", "infection unknown: TypeScript preview adapter does not model infection for this `fallback_literal` edit: the edit changes the literal operand of a `??` / `||` fallback, and the adapter does not model whether any test input takes the fallback.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `unknown` for this `fallback_literal` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches returned value: return opts?.max ?? 20; (line 27)", "related test tests/pricing.test.ts:9 pricing cap uses strong exact value oracle: expect(...).toBe(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `cap`", "infection unknown: The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `unknown` for this `fallback_literal` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches returned value: return opts?.max ?? 20; (line 27)", "related test tests/pricing.test.ts:9 pricing cap uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator call `cap` with an object that omits `max` for `opts` and check the `20` fallback: The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs."],
       "flow_sinks": [
         {"kind":"return_value","text":"return opts?.max ?? 20;","line":27}
       ],
-      "evidence": ["owner: cap", "typescript_infection: unknown (fallback_literal)", "typescript_oracle_observed: cap({ max: 3 })", "typescript_oracle_expected: 3", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/pricing.test.ts:9", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/pricing.ts;line=27;kind=typescript_preview_probe;source_id=probe:src_pricing.ts:typescript_preview:1ba7ffcf;owner=cap", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run tests/pricing.test.ts"],
-      "missing": ["The change to `cap` is a `fallback_literal` edit: the edit changes the literal operand of a `??` / `||` fallback, and the adapter does not model whether any test input takes the fallback. No assertion is requested until a test input is shown to change the behavior.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
+      "evidence": ["owner: cap", "typescript_infection: unknown (fallback_literal)", "missing_discriminator: call `cap` with an object that omits `max` for `opts` and check the `20` fallback", "typescript_oracle_observed: cap({ max: 3 })", "typescript_oracle_expected: 3", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/pricing.test.ts:9", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: The asserted inputs skip the fallback and the effect on other calls is unknown", "repair_route: To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/pricing.ts;line=27;kind=typescript_preview_probe;source_id=probe:src_pricing.ts:typescript_preview:1ba7ffcf;owner=cap", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run tests/pricing.test.ts"],
+      "missing": ["call `cap` with an object that omits `max` for `opts` and check the `20` fallback", "TypeScript preview actionability `unknown` / `missing_target_shape`: The asserted inputs skip the fallback and the effect on other calls is unknown. Repair route: To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback."],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
+          {
+            "value": "call `cap` with an object that omits `max` for `opts` and check the `20` fallback",
+            "reason": "The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs.",
+            "flow_sink": {"kind":"return_value","text":"return opts?.max ?? 20;","line":27}
+          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
+        {
+          "value": "call `cap` with an object that omits `max` for `opts` and check the `20` fallback",
+          "reason": "The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs.",
+          "flow_sink": {"kind":"return_value","text":"return opts?.max ?? 20;","line":27}
+        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -676,7 +686,7 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": null,
+        "missing_discriminator": "call `cap` with an object that omits `max` for `opts` and check the `20` fallback",
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "cap",
@@ -688,14 +698,14 @@
           "name": "pricing cap"
         },
         "repair_packet_ready": false,
-        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
+        "repair_route": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "The calls to `cap` whose whole result ripr could read under a strong assertion supply a non-nullish `max`, which skips the changed fallback at line 27 on those inputs. To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
         "verify": {
           "command": "npx --no-install vitest run tests/pricing.test.ts"
         },
-        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
+        "why_not_actionable": "The asserted inputs skip the fallback and the effect on other calls is unknown"
       },
       "preview_actionability": {
         "actionability_category": "missing_target_shape",
@@ -724,15 +734,15 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
+        "repair_route": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
+        "why_not_actionable": "The asserted inputs skip the fallback and the effect on other calls is unknown"
       },
       "stop_reasons": ["infection_evidence_unknown"],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.",
-      "suggested_next_action": "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.",
+      "recommended_next_step": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
+      "suggested_next_action": "To exercise the changed fallback, call `cap` with an object that omits `max` for `opts` and check the `20` fallback.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
