@@ -1034,8 +1034,8 @@ class ArchiveControls(SourceFixture):
 
 
 class NativeFactsControls(SourceFixture):
-    def native(self):
-        facts = NATIVE_FIXTURES.fixture()
+    def native(self, facts=None):
+        facts = NATIVE_FIXTURES.fixture() if facts is None else facts
         sha = NATIVE_FIXTURES.SHA
         anchor = "f" * 40
         facts[NATIVE_FIXTURES.MAIN]["object"]["sha"] = anchor
@@ -1139,6 +1139,65 @@ class NativeFactsControls(SourceFixture):
         run, observed = SEED.landed_native(api, sha)
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)
+
+    def test_complete_packed_producer_restores_and_rechecks_the_native_attempt(self):
+        api, artifact, archive, sha, anchor = self.native(NATIVE_FIXTURES.packed_fixture())
+        selected, run, observed = SEED.eligible_artifact(api, KEY)
+        self.assertEqual((selected, run["id"], observed), (artifact, NATIVE_FIXTURES.RUN, anchor))
+        shutil.rmtree(self.target)
+        result = SEED.restore(self.root, KEY, api, self.root,
+                              lambda _artifact, destination: shutil.copyfile(archive, destination))
+        self.assertEqual((result["status"], result["artifact_id"], result["producer"]["sha"]),
+                         ("hit", artifact["id"], sha))
+        self.assertEqual(result["members"], len(self.files))
+        self.assertFalse((self.target / "debug" / "product").exists())
+        self.assertFalse((self.target / "credentials").exists())
+        shutil.rmtree(self.target)
+        def changed(_artifact, destination):
+            shutil.copyfile(archive, destination)
+            api.facts[NATIVE_FIXTURES.RUN_PATH]["run_attempt"] += 1
+        with self.assertRaises(ValueError):
+            SEED.restore(self.root, KEY, api, self.root, changed)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+
+    def test_packed_seed_still_requires_complete_native_rust_qualification(self):
+        api, _, _, _, _ = self.native(NATIVE_FIXTURES.packed_fixture())
+        original = copy.deepcopy(api.facts)
+        def packed(facts):
+            return NATIVE_FIXTURES.job(facts, SEED.NATIVE.PACKED)
+        def add_parallel(facts):
+            row = NATIVE_FIXTURES.job(NATIVE_FIXTURES.fixture(),
+                                     f"{SEED.NATIVE.TESTS} / Rust tests shard 2 of 2")
+            facts[NATIVE_FIXTURES.JOBS]["jobs"].append(row)
+            facts[NATIVE_FIXTURES.JOBS]["total_count"] += 1
+        controls = (
+            ("missing required step", lambda facts: packed(facts)["steps"].pop()),
+            ("duplicate required step", lambda facts: packed(facts)["steps"].append(
+                copy.deepcopy(packed(facts)["steps"][-1]))),
+            ("reordered required steps", lambda facts: packed(facts)["steps"].reverse()),
+            ("skipped partition", lambda facts: packed(facts)["steps"][5].update(conclusion="skipped")),
+            ("failed partition", lambda facts: packed(facts)["steps"][7].update(conclusion="failure")),
+            ("cancelled producer", lambda facts: packed(facts).update(conclusion="cancelled")),
+            ("missing verifier proof", lambda facts: NATIVE_FIXTURES.job(facts, SEED.NATIVE.VERIFY)["steps"].clear()),
+            ("failed required result", lambda facts: NATIVE_FIXTURES.job(facts, SEED.NATIVE.RESULT).update(conclusion="failure")),
+            ("mixed packed and parallel", add_parallel),
+        )
+        for label, mutate in controls:
+            with self.subTest(label=label):
+                api.facts = copy.deepcopy(original)
+                mutate(api.facts)
+                with self.assertRaises(ValueError):
+                    SEED.eligible_artifact(api, KEY)
+
+    def test_green_docs_only_qualification_cannot_publish_a_rust_seed(self):
+        facts = NATIVE_FIXTURES.fixture(docs=True)
+        observed = SEED.NATIVE.observe(SEED.NATIVE.REPOSITORY, NATIVE_FIXTURES.SHA,
+                                       NATIVE_FIXTURES.NativeAPI(facts))
+        self.assertEqual(observed["verdict"], "green")
+        api, _, _, sha, _ = self.native(facts)
+        with self.assertRaisesRegex(ValueError, "producer_not_qualified_shards"):
+            SEED.landed_native(api, sha)
 
     def test_green_attempt_two_artifact_cannot_suppress_a_new_seed(self):
         api, _, _, sha, _ = self.native()
