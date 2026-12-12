@@ -78,6 +78,8 @@ fixtures/python_doctest_glob_text_file_reach/input/pyproject.toml|fixture_input|
 fixtures/python_doctest_glob_skipped_text/input/pyproject.toml|fixture_input|analysis-fixtures|Python --doctest-glob skipped text-file control needs a dependency-free project marker carrying the pytest addopts it reads (#18140).
 fixtures/rust-verdict-corpus/subjects/**/Cargo.lock|fixture_input|verdict-corpus|Authored subjects that pin registry crates retain a hash-checked Cargo.lock so relabel can replay with --locked (#7000).
 fixtures/python-verdict-corpus/subjects/**/pyproject.toml|fixture_input|analysis-fixtures|Python verdict corpus subjects need a project marker so ripr enables Python the way a new user's repository does (RIPR-SPEC-0245).
+fixtures/python_pytest_addopts_marker_deselected/input/pyproject.toml|fixture_input|analysis-fixtures|Python addopts -m deselection honesty case needs a dependency-free pytest config with addopts as analyzed input (#17966).
+fixtures/python_pytest_addopts_marker_selected/input/pyproject.toml|fixture_input|analysis-fixtures|Python addopts -m selection control needs a dependency-free pytest config with addopts as analyzed input (#17966).
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.lock|fixture_input|rust-judged-panel|Governed replay subjects pin their empty Cargo dependency graphs for deterministic offline materialization.
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.toml|fixture_input|rust-judged-panel|Governed replay subjects carry analyzed Cargo package manifests for issue #3198.
 packaging/npm/launcher/package.json|npm_distribution_manifest|release/distribution|Source manifest for the script-free scoped npm launcher; dependencies are exact platform payload identities governed by policy/distribution.toml.

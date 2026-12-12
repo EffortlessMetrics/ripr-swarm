@@ -1,0 +1,2 @@
+crates/ripr/tests/python_collection_selection.rs|Command::new|1|cli-tests|#17966: runs the built ripr binary (`check --diff`) against an isolated temp workspace to show a test deselected by addopts -m / -k or a conftest collection hook is not credited and a selected one is. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_collection_selection.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

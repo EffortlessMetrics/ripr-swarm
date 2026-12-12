@@ -345,6 +345,34 @@
       ]
     },
     {
+      "id": "python_pytest_addopts_marker_deselected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_pytest_addopts_marker_deselected",
+      "vector": "test_deselected_by_addopts_marker_expression_does_not_promote",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "static_unknown"}
+      ]
+    },
+    {
+      "id": "python_pytest_addopts_marker_selected",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_pytest_addopts_marker_selected",
+      "vector": "unmarked_test_beside_a_deselected_sibling_keeps_credit",
+      "control": "must_stay_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "python_parent_collected_test_shadow",
       "language": "python",
       "tier": "pure",
