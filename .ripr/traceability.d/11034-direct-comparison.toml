@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/direct_comparison.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs::direct_comparison_pins_both_results_to_the_asserted_call",
+  "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs::both_modules_and_the_whole_edit_must_match",
+  "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs::a_sibling_does_not_lend_its_input_or_steal_the_assertion_site",
+]

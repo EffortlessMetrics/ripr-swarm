@@ -180,11 +180,32 @@ conservative verdict, because only this module can rebind the owner.
    boundary limitation or the `propagation_unknown` observation limitation.
 6. otherwise `weakly_exposed` with a weak-oracle summary for the kind.
 
-The adapter never emits `reachable_unrevealed`, `infection_unknown` or
-`propagation_unknown` as a class, and emits `static_unknown` only under
-rule 8. Infection and
-propagation stage evidence is always Unknown. A related test with no
-assertion is `weakly_exposed`, not `reachable_unrevealed`.
+These ladder steps alone leave infection and propagation unknown. The
+later rules can also report `reachable_unrevealed` or `infection_unknown`.
+A related test with no assertion remains `weakly_exposed` under the ladder.
+
+### Directly asserted comparisons (#11034)
+
+For an already `exposed` predicate, the adapter can record infection and
+propagation as `yes` together. The change must replace a single line. On
+each side, the only statement in a synchronous exported function returns
+a relational comparison between its sole plain parameter and a decimal
+safe integer. The function is the only declaration in the module.
+
+The test module imports the owner directly by its name from a relative
+path, and imports `expect` and `it` or `test` from Vitest. Its sole
+registration runs a synchronous arrow with one assertion such as
+`expect(price(10)).toBe(true)`. The boundary input must belong to this
+exact call and the two comparisons must give different boolean results.
+The assertion can pin either result. The adapter records both results,
+the expected value, the call and the assertion location. This is a static
+calculation. It makes no claim that a runner executed the test.
+
+A missing binding, a setup call, an intervening expression or a separate
+unasserted call supplies no such evidence. This reader considers at most
+16 related tests and reads at most 64 KiB per source. Existing stage
+limitations take precedence. Classification, confidence and eligibility
+for a repair packet remain unchanged.
 
 ### Test registration
 
@@ -2974,7 +2995,7 @@ call-count oracle projection (#10174).
 - No resolution of custom matchers, `expect.extend`, or helper bodies,
   except a same-file strict-equality matcher (RIPR-SPEC-0262).
 - No expected-value liveness check for ReturnValue or ErrorPath.
-- No infection or propagation modeling.
+- No general infection or propagation model beyond the bounded rules above.
 - No change to the per-test display oracle (filed separately).
 - No new credit for a default-import local in the observation guard.
   Superseded by RIPR-SPEC-0251: a renamed default import of a
