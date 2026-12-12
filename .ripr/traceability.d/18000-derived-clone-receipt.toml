@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+code = ["crates/ripr/src/analysis/classify/effect_carrier/handoffs/cloned_receipt.rs"]
+tests = ["crates/ripr/src/analysis/classify/effect_carrier/tests.rs::a_derived_clone_must_deliver_the_transferred_field_to_the_receipt"]
+fixtures = ["fixtures/rust_effect_derived_clone_receipt"]
