@@ -1,0 +1,303 @@
+//! An `and`/`or` operand edit is noticed only by a call that activates the
+//! operand (#18855, #18856, RIPR-SPEC-0028).
+//!
+//! `return name.startswith("a") or name.endswith("z")` evaluates its second
+//! operand only when the first is false, and `if value == 1 and not gnu:`
+//! differs from `if value == 1:` only when `gnu` is true. A strong assertion
+//! on a call that skips the edited operand, or gives the old and the new
+//! chain the same truth value, passes on both versions and read `exposed`.
+#![cfg(feature = "lang-python")]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+/// One probe: label, old line, new line, the line after it (empty for a
+/// `return` chain), the test's assertion, and the expected class.
+type Row = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+fn classes_for(row: &Row) -> Result<Vec<String>, String> {
+    let (label, old, new, arm, assertion, _) = *row;
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "ripr-py-operand-{label}-{}-{}",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).map_err(|error| format!("mkdir src: {error}"))?;
+    fs::create_dir_all(root.join("tests")).map_err(|error| format!("mkdir tests: {error}"))?;
+    let tail = if arm.is_empty() {
+        String::new()
+    } else {
+        format!("        {arm}\n    return \"no\"\n")
+    };
+    let source = format!("def check(a, b, name=\"x\", flag=False):\n    {new}\n{tail}");
+    let context = if arm.is_empty() {
+        String::new()
+    } else {
+        format!("         {arm}\n")
+    };
+    let lines = if arm.is_empty() { 2 } else { 3 };
+    let diff = format!(
+        "diff --git a/src/rules.py b/src/rules.py\n--- a/src/rules.py\n+++ b/src/rules.py\n@@ -1,{lines} +1,{lines} @@\n def check(a, b, name=\"x\", flag=False):\n-    {old}\n+    {new}\n{context}"
+    );
+    let test = format!("from rules import check\n\n\ndef test_check():\n    assert {assertion}\n");
+    let files = [
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npythonpath = [\"src\"]\n",
+        ),
+        ("src/rules.py", source.as_str()),
+        ("tests/test_rules.py", test.as_str()),
+        ("change.diff", diff.as_str()),
+    ];
+    for (path, text) in files {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let classes = finding_classes(&root);
+    let _ = fs::remove_dir_all(&root);
+    classes
+}
+
+/// The class of every finding, from the JSON report.
+fn finding_classes(root: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args([
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "json",
+        ])
+        .output()
+        .map_err(|error| format!("spawn ripr: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let report: serde_json::Value = serde_json::from_str(&stdout)
+        .map_err(|error| format!("parse check JSON: {error}\n{stdout}"))?;
+    let findings = report
+        .get("findings")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("no findings array:\n{stdout}"))?;
+    Ok(findings
+        .iter()
+        .filter_map(|finding| finding.get("classification"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_string)
+        .collect())
+}
+
+/// Each `exposed` row's native test passes on the old line and stops
+/// passing on the new one. Each `weakly_exposed` row's test passes on both,
+/// except the rows labelled `not-credited`: there the test does catch the
+/// edit, and ripr read `weakly_exposed` before this gate and still does. The
+/// gate only withholds credit; it grants none.
+#[test]
+fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), String> {
+    let rows: [Row; 22] = [
+        (
+            "or-rewrite-skipped",
+            "return name.startswith(\"a\") or name.endswith(\"z\")",
+            "return name.startswith(\"a\") or name.endswith(\"y\")",
+            "",
+            "check(0, 0, name=\"abc\")",
+            "weakly_exposed",
+        ),
+        (
+            "or-rewrite-evaluated-not-credited",
+            "return name.startswith(\"a\") or name.endswith(\"z\")",
+            "return name.startswith(\"a\") or name.endswith(\"y\")",
+            "",
+            "check(0, 0, name=\"xyz\")",
+            "weakly_exposed",
+        ),
+        (
+            "and-added-true",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0, flag=False) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-added-false",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0, flag=True) == \"yes\"",
+            "exposed",
+        ),
+        (
+            "and-dropped-true",
+            "if a == 1 and not flag:",
+            "if a == 1:",
+            "return \"yes\"",
+            "check(1, 0, flag=False) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-dropped-false",
+            "if a == 1 and not flag:",
+            "if a == 1:",
+            "return \"yes\"",
+            "check(1, 0, flag=True) == \"no\"",
+            "exposed",
+        ),
+        (
+            "or-added-skipped",
+            "if a > 5:",
+            "if a > 5 or b > 5:",
+            "return \"yes\"",
+            "check(6, 0) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "or-added-false",
+            "if a > 5:",
+            "if a > 5 or b > 5:",
+            "return \"yes\"",
+            "check(5, 0) == \"no\"",
+            "weakly_exposed",
+        ),
+        (
+            "or-added-true-not-credited",
+            "if a > 5:",
+            "if a > 5 or b > 5:",
+            "return \"yes\"",
+            "check(5, 9) == \"no\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-rewrite-skipped",
+            "if a > 0 and b > 0:",
+            "if a > 0 and b > 1:",
+            "return \"yes\"",
+            "check(0, 1) == \"no\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-rewrite-evaluated-not-credited",
+            "if a > 0 and b > 0:",
+            "if a > 0 and b > 1:",
+            "return \"yes\"",
+            "check(1, 1) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "or-rewrite-masked-by-later",
+            "if a > 0 or b > 0:",
+            "if a > 1 or b > 0:",
+            "return \"yes\"",
+            "check(1, 5) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "or-rewrite-not-masked-not-credited",
+            "if a > 0 or b > 0:",
+            "if a > 1 or b > 0:",
+            "return \"yes\"",
+            "check(1, 0) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "return-and-added-true",
+            "return a > 0",
+            "return a > 0 and b > 0",
+            "",
+            "check(1, 1) is True",
+            "weakly_exposed",
+        ),
+        (
+            "return-and-added-false",
+            "return a > 0",
+            "return a > 0 and b > 0",
+            "",
+            "check(1, 0) is True",
+            "exposed",
+        ),
+        (
+            "affix-rewrite-skipped",
+            "if a > 0 and name.startswith(\"p\"):",
+            "if a > 0 and name.startswith(\"q\"):",
+            "return \"yes\"",
+            "check(0, 0, name=\"pq\") == \"no\"",
+            "weakly_exposed",
+        ),
+        (
+            "affix-rewrite-evaluated-not-credited",
+            "if a > 0 and name.startswith(\"p\"):",
+            "if a > 0 and name.startswith(\"q\"):",
+            "return \"yes\"",
+            "check(1, 0, name=\"pq\") == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-added-one-call-false",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0, flag=False) == \"yes\" and check(1, 0, flag=True) == \"yes\"",
+            "exposed",
+        ),
+        (
+            "and-added-default-true",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0) == \"yes\"",
+            "weakly_exposed",
+        ),
+        (
+            "and-added-positional-false",
+            "if a == 1:",
+            "if a == 1 and not flag:",
+            "return \"yes\"",
+            "check(1, 0, \"x\", True) == \"yes\"",
+            "exposed",
+        ),
+        (
+            "return-or-rewrite-skipped",
+            "return a or b",
+            "return a or name",
+            "",
+            "check(3, 1) == 3",
+            "weakly_exposed",
+        ),
+        (
+            "or-rewrite-skipped-by-string",
+            "if name == \"x\" or a > 0:",
+            "if name == \"x\" or a > 1:",
+            "return \"yes\"",
+            "check(1, 0, name=\"x\") == \"yes\"",
+            "weakly_exposed",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for row in &rows {
+        let classes = classes_for(row)?;
+        if classes != [row.5] {
+            wrong.push(format!(
+                "{}: `{}` -> `{}` with `assert {}`: expected one {} finding, got {classes:?}",
+                row.0, row.1, row.2, row.4, row.5
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}

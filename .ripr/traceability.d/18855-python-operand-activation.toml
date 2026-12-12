@@ -1,0 +1,11 @@
+# An `and`/`or` operand edit needs a call that activates the operand (#18855, #18856).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it",
+]
+fixtures = [
+  "fixtures/python_operand_or_never_evaluated",
+  "fixtures/python_operand_and_added_true",
+  "fixtures/python_operand_and_added_false",
+]
