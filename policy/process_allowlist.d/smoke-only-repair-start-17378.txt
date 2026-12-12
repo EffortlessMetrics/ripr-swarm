@@ -1,0 +1,2 @@
+crates/ripr/tests/smoke_only_repair_start_17378.rs|Command::new|1|smoke-only-repair-start-proof|#17378: the integration test spawns the worktree-built ripr binary on an isolated temp crate to read the repair start or refusal JSON; no shell, network, or user-repository mutation.
+crates/ripr/tests/smoke_only_repair_start_17378.rs|use std::process::Command|1|smoke-only-repair-start-proof|#17378: the integration test spawns the worktree-built ripr binary on an isolated temp crate to read the repair start or refusal JSON; no shell, network, or user-repository mutation.

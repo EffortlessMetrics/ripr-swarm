@@ -145,6 +145,10 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-unselected-match-arm.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-unasserted-predicate-boundary.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-rebound-assert-eq-match-arms.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-tail-if.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-rival.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-test-local.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-statement-if.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-late-assert-eq-definition-match-arms.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-rebound-read-macro-unselected-arm.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-tuple-rebound-owner-unselected-arm.json"
@@ -15334,6 +15338,50 @@
           "grip_class": "activation_unknown",
           "reach": "weak"
         }
+      ]
+    },
+    {
+      "id": "rust_repo_smoke_owner_result_tail_if",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-tail-if.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/smoke-owner-result-tail-if",
+      "vector": "repo_smoke_probe_on_the_owner_result_reaches_a_tail_if_return",
+      "assertions": [
+        {"type": "expected_repo_seam_grip", "owner": "src/lib.rs::discount", "expression": "amount > threshold", "grip_class": "weakly_gripped", "reach": "yes"}
+      ]
+    },
+    {
+      "id": "rust_repo_smoke_owner_result_rival",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-rival.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/smoke-owner-result-rival",
+      "vector": "repo_smoke_probe_on_a_same_named_rival_cannot_propagate_the_owner_value",
+      "assertions": [
+        {"type": "expected_repo_seam_grip", "owner": "src/lib.rs::discount", "expression": "amount > threshold", "grip_class": "weakly_gripped", "reach": "yes"}
+      ]
+    },
+    {
+      "id": "rust_repo_smoke_owner_result_test_local",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-test-local.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/smoke-owner-result-test-local",
+      "vector": "repo_smoke_probe_on_a_test_local_same_named_fn_cannot_propagate_the_owner_value",
+      "assertions": [
+        {"type": "expected_repo_seam_grip", "owner": "src/lib.rs::discount", "expression": "amount > threshold", "grip_class": "weakly_gripped", "reach": "yes"}
+      ]
+    },
+    {
+      "id": "rust_repo_smoke_owner_result_statement_if",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-smoke-owner-result-statement-if.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/smoke-owner-result-statement-if",
+      "vector": "repo_smoke_probe_cannot_propagate_a_predicate_that_never_selects_the_return",
+      "assertions": [
+        {"type": "expected_repo_seam_grip", "owner": "src/lib.rs::discount", "expression": "amount > threshold", "grip_class": "weakly_gripped", "reach": "yes"}
       ]
     },
     {
