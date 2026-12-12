@@ -107,6 +107,47 @@ pub(crate) fn did_you_mean<'a>(key: &str, candidates: &[&'a str]) -> Option<&'a 
         .map(|(_, candidate)| candidate)
 }
 
+/// The accepted value a rejected closed-set value most likely meant: the
+/// same spelling in another case or separator, a small typo, or an
+/// unambiguous prefix of at least three characters (`warn` for `warning`,
+/// a spelling other tools accept). `None` when nothing fits.
+pub(super) fn near_value<'a>(value: &str, accepted: &[&'a str]) -> Option<&'a str> {
+    let normalized = value.trim().to_ascii_lowercase();
+    let hyphenated = normalized.replace(['_', ' '], "-");
+    accepted
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == hyphenated)
+        .or_else(|| did_you_mean(&normalized, accepted))
+        .or_else(|| unique_prefix_of(&normalized, accepted))
+}
+
+fn unique_prefix_of<'a>(prefix: &str, accepted: &[&'a str]) -> Option<&'a str> {
+    if prefix.chars().count() < 3 {
+        return None;
+    }
+    let mut matches = accepted
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.starts_with(prefix));
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+/// `languages.enabled` name for a short spelling or file extension people
+/// write for a language (`ts`, `py`, `rs`). Only fixed names are returned,
+/// never file text.
+pub(super) fn language_abbreviation(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "rs" => Some("rust"),
+        "ts" | "tsx" | "mts" | "cts" => Some("typescript"),
+        "js" | "jsx" | "mjs" | "cjs" | "node" | "nodejs" => Some("javascript"),
+        "py" | "python3" | "py3" => Some("python"),
+        "pl" | "pm" => Some("perl"),
+        _ => None,
+    }
+}
+
 pub(super) fn suggestion_line(candidate: &str) -> String {
     format!("did you mean `{candidate}`?")
 }
