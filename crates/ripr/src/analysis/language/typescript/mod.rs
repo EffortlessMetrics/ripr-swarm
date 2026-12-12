@@ -1350,6 +1350,11 @@ impl TypeScriptAdapter {
         // not reachable by TypeScript imports, so it keeps the workspace-wide
         // partial-extraction disclosure (#10436).
         let mut cross_language_consumed = false;
+        // #18053: changed test files, and whether any other accepted file
+        // changed (production, declaration, or excluded/generated). Only an
+        // all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = false;
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1375,6 +1380,7 @@ impl TypeScriptAdapter {
                     excluded_file_patterns,
                 )
             {
+                any_non_evidence_file |= TypeScriptAdapter.accepts_path(&changed.path);
                 continue;
             }
             changed_count += 1;
@@ -1386,8 +1392,10 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             // Declaration files are counted but never probed: they are
             // type-only and have no runtime behavior a test could observe.
             if is_typescript_declaration_file(&changed.path) {
@@ -2313,6 +2321,18 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "TypeScript/JavaScript",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),
             findings,

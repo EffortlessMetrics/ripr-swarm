@@ -2260,8 +2260,18 @@ impl PythonAdapter {
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
+        // #18053: changed test files, and whether any other routed Python
+        // file changed (production, absent, or excluded/generated before this
+        // loop). Only an all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = python_changed_files.len()
+            < changed_files
+                .iter()
+                .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
+                .count();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
+                any_non_evidence_file = true;
                 continue;
             }
             changed_count += 1;
@@ -2271,8 +2281,10 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
             if is_test_file(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -2682,6 +2694,18 @@ impl PythonAdapter {
         // #13801: the interpreter and confidence of the pytest verify route
         // are decided once here, from static facts at the root.
         verify_interpreter::apply_at(&options.root, &mut findings);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "Python",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins,
             findings,

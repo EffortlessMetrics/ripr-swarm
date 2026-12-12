@@ -5,6 +5,6 @@ root: fixtures/assertion_shaped_oracle_cfg_test/input
 Summary: 0 changed behaviors checked
 
 Analysis outcome: no changed line is behavior ripr checks (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 0 candidate line(s), 0 changed behavior(s) checked, 0 finding(s)
+  Limitation: every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout) during change point detection; affected items: 1; 1 changed Rust file(s) in scope are test, bench or example code, sit outside a Cargo source layout, or changed only inside inline test code (inline test code: 1 file(s), 2 line(s)), so ripr checked no behavior in them: src/lib.rs; recovery: inspect the failure — Every changed Rust file in scope is test, bench or example code, sits outside a Cargo source layout, or changed only inside inline test code (`#[cfg(test)]` modules or `#[test]` functions), so ripr had no production behavior to check; it reads these files as test evidence. To check whether these tests notice a production change, rerun with a base before that change (`ripr check --base <commit before the change>`).
 
-No findings: ripr checked no changed behavior.
+Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.

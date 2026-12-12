@@ -179,6 +179,12 @@ fn render_report(
             out.push_str("stop=nothing was in scope; zero findings is not a clean result (nothing was parsed or analyzed)\n");
             return out;
         }
+        let notes = if incomplete || unanalyzed {
+            String::new()
+        } else {
+            advisory_note_lines(output)
+        };
+        out.push_str(&notes);
         out.push_str(if unanalyzed {
             "stop=changes were not analyzed, so zero findings is not a clean result; see `unanalyzed=`\n"
         } else if incomplete {
@@ -188,6 +194,11 @@ fn render_report(
             // source) examined no behavior; the human format's "Nothing to
             // check" state must not read as `done` here.
             "stop=nothing was analyzed (no changed source in scope); not a clean result\n"
+        } else if !notes.is_empty() {
+            // #18038: the producer said why nothing was checked (only test
+            // code, or only verifier text, changed); a bare `done=` would
+            // read as "checked and clean".
+            "done=no changed production behavior was checked; see `note=` for why; static advisory, not runtime proof\n"
         } else {
             "done=no changed behavior found in scope; static advisory, not runtime proof\n"
         });
@@ -297,6 +308,39 @@ fn requested_scope_note_line(output: &CheckOutput) -> String {
     format!(
         "scope_note={left_out} file(s) left out at your request (--path/--exclude or a configured pattern); not a limitation\n"
     )
+}
+
+/// #18038: on a complete run with no findings, name each advisory disclosure
+/// the producer attached (only test code changed, verifier-only text,
+/// line-ending churn) so the terminal `done=` is not read as "checked and
+/// clean". Requested-scope notes keep their own `scope_note=` line.
+fn advisory_note_lines(output: &CheckOutput) -> String {
+    let Some(outcome) = output
+        .analysis_outcome
+        .as_ref()
+        .filter(|outcome| outcome.kind.is_complete())
+    else {
+        return String::new();
+    };
+    outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind.is_advisory_disclosure() && !limitation.kind.is_requested_scope_note()
+        })
+        .map(|limitation| {
+            let reason = limitation
+                .bounded_detail
+                .as_deref()
+                .unwrap_or_else(|| limitation.kind.plain_label());
+            format!(
+                "note={}|reason={}|recovery={}\n",
+                limitation.kind.as_str(),
+                field(&clip(reason)),
+                field(&limitation.recovery.detail)
+            )
+        })
+        .collect()
 }
 
 /// Project the producer's closed completeness decision, before any terminal

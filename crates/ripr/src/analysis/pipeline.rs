@@ -1014,6 +1014,14 @@ pub(crate) fn unsupported_diff_outcomes<'a>(
 /// reads (Go, Java, C, ...). `None` when the diff has none. Without it
 /// a Go-only diff read as `no_behavioral_candidates (analysis complete)` and a
 /// Rust + Go diff reported only the Rust half as a complete analysis.
+/// Whether an adapter result vouched that its changed files are all test
+/// code (#18053).
+fn vouches_evidence_only(limitations: &[AnalysisLimitation]) -> bool {
+    limitations
+        .iter()
+        .any(|limitation| limitation.kind == AnalysisLimitationKind::EvidenceOnlyChange)
+}
+
 fn unanalyzed_source_language_limitation(
     changed_files: &[diff::ChangedFile],
 ) -> Result<Option<AnalysisLimitation>, String> {
@@ -1744,6 +1752,9 @@ fn run_pipeline_for_diff_text_with_language_config(
     // adapter that ran records its own count in `changed_files_by_language`.
     let mut rust_changed_files: usize = 0;
     let mut changed_files_by_language: Vec<(LanguageId, usize)> = Vec::new();
+    // #18053: languages whose adapter vouched that every changed file it
+    // counted is test code (`evidence_only_change`).
+    let mut evidence_only_languages: Vec<LanguageId> = Vec::new();
     let mut language_runs: Vec<LanguageRun> = Vec::new();
     // Internal per-language accounting (#6468). Recorded at each disposition
     // below without changing control flow; `language_runs` stays the public
@@ -1852,6 +1863,9 @@ fn run_pipeline_for_diff_text_with_language_config(
             &routed_outcome_labels(&analysis_changed_files),
             &diff_scope_label(result.partial_scope.as_ref()),
         ));
+        if vouches_evidence_only(&result.limitations) {
+            evidence_only_languages.push(LanguageId::Rust);
+        }
         limitations.extend(result.limitations);
         partial_scope = result.partial_scope.clone();
         harness_projections.extend(result.harness_projections);
@@ -2092,6 +2106,15 @@ fn run_pipeline_for_diff_text_with_language_config(
                 }
                 value_origins.extend(result.value_origins);
                 findings.extend(result.findings);
+                if vouches_evidence_only(&result.limitations) {
+                    evidence_only_languages.push(*language);
+                    evidence_only_languages.extend(
+                        result
+                            .changed_files_by_language
+                            .iter()
+                            .map(|(language, _)| *language),
+                    );
+                }
                 if reads_only_supplied_evidence {
                     supplied_evidence_limitations += result.limitations.len();
                     limitations.extend(result.limitations);
@@ -2635,8 +2658,8 @@ fn run_pipeline_for_diff_text_with_language_config(
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
-    for (language, files) in changed_files_by_language {
-        summary_result.record_changed_files_by_language(language.as_str(), files);
+    for (language, files) in &changed_files_by_language {
+        summary_result.record_changed_files_by_language(language.as_str(), *files);
     }
     // #10719: a routed language whose adapter produced no count (not enabled,
     // not compiled in, or it errored) still changed files. The summary must
@@ -2693,6 +2716,24 @@ fn run_pipeline_for_diff_text_with_language_config(
     if non_deletion_section_count > 0 {
         changed_line_index.record_other_file_sections();
     }
+    // #18053: "only test code changed" holds for the run only when every
+    // language with changed files vouched for it and nothing went unseen; a
+    // deleted source file is a change no adapter read.
+    // Routed counts cover a language whose adapter did not run (not built
+    // in, not selected) and so reported no count of its own.
+    let changed_language_counts = changed_files_by_language
+        .iter()
+        .map(|(language, count)| (language.as_str(), *count))
+        .chain(routed_changed_file_counts(&analysis_changed_files))
+        .collect::<Vec<_>>();
+    crate::analysis::evidence_only::retain_only_when_every_language_vouches(
+        &mut limitations,
+        &changed_language_counts,
+        &evidence_only_languages,
+        deleted_paths
+            .iter()
+            .any(|path| route(path).is_some() || unanalyzed_source_language(path).is_some()),
+    );
     let kind = if limitations.iter().any(|limitation| {
         matches!(
             limitation.kind,
