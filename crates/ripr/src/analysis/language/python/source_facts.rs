@@ -820,7 +820,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             body: &imports,
             definition: &[],
             module_values: &module_values,
-            standard_unittest_list: false,
+            standard_unittest_root: None,
+            almost_unittest_root: None,
             subclassed: false,
             async_case: false,
             admission: &PythonAdmissionContext::of_module(
