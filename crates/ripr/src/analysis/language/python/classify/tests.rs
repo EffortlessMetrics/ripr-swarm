@@ -8021,6 +8021,134 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
     Ok(())
 }
 
+const SPLAT_LENGTH_OWNER: &str = "def pad(items):\n    items = list(items)\n    if len(items) == 3:\n        return 'pair'\n    return 'other'\n";
+
+fn classify_splat_length(source: &str, rows: &str, assertion: &str) -> Result<Finding, String> {
+    let module = format!(
+        "import pytest\nfrom src.subject import pad\n\n@pytest.mark.parametrize('args, expected', [{rows}])\ndef test_pad(args, expected):\n    {assertion}\n"
+    );
+    classify_splat_length_module(source, &module)
+}
+
+fn classify_splat_length_module(source: &str, module: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let (index, after) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(" == 3:"))
+        .ok_or("expected changed guard")?;
+    super::classify_change_with_context(
+        file,
+        index + 1,
+        after,
+        Some(&after.replace(" == 3:", " == 2:")),
+        &extract_owners(file, source),
+        &extract_tests(Path::new("tests/test_subject.py"), module),
+        super::PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "expected a finding for the changed sequence length".to_string())
+}
+
+#[test]
+fn parametrized_splat_length_requires_a_discriminating_return() -> Result<(), String> {
+    let exact = "assert pad(*args) == expected";
+    for (rows, assertion) in [
+        ("([[1, 2]], 'pair'), ([[1]], 'other')", exact),
+        (
+            "((('a', 'b', 'c'),), 'other')",
+            "assert expected == pad(*args)",
+        ),
+    ] {
+        let finding = classify_splat_length(SPLAT_LENGTH_OWNER, rows, assertion)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        assert_eq!(finding.ripr.reveal.discriminate.state, StageState::Yes);
+        assert!(finding.activation.missing_discriminators.is_empty());
+    }
+    for (source, rows, body) in [
+        (SPLAT_LENGTH_OWNER.to_owned(), "([[1]], 'other')", exact),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'neither')",
+            exact,
+        ),
+        (
+            SPLAT_LENGTH_OWNER.replace("'other'", "'pair'"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'pair')",
+            "pad(*args)\n    assert pad([1]) == 'other'",
+        ),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'other')",
+            "args[0].clear()\n    assert pad(*args) == expected",
+        ),
+        (
+            format!("{SPLAT_LENGTH_OWNER}    yield 'never reached'\n"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
+            format!("len = lambda seq: 1\n{SPLAT_LENGTH_OWNER}"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+    ] {
+        let finding = classify_splat_length(&source, rows, body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{source}\n{rows}\n{body}"
+        );
+    }
+    let uncertain = classify_splat_length(SPLAT_LENGTH_OWNER, "([range(3)], 'other')", exact)?;
+    assert_eq!(
+        uncertain.class,
+        ExposureClass::StaticUnknown,
+        "{uncertain:?}"
+    );
+    assert_eq!(
+        uncertain.static_limit_kind,
+        Some(StaticLimitKind::UnsupportedSyntax)
+    );
+    let named = classify_splat_length_module(
+        SPLAT_LENGTH_OWNER,
+        "import pytest
+from src.subject import pad
+ROWS = [([[1, 2]], 'pair')]
+@pytest.mark.parametrize('args, expected', ROWS)
+def test_pad(args, expected):
+    assert pad(*args) == expected
+",
+    )?;
+    assert_eq!(named.class, ExposureClass::StaticUnknown, "{named:?}");
+    Ok(())
+}
+
+#[test]
+fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Result<(), String> {
+    // A two-element input changes branches but both branches render "a and b".
+    // Three elements distinguish the two formats, even with opaque sibling rows.
+    let source = "def pad(items):\n    words = [str(x) for x in items]\n    if not words:\n        return ''\n    if len(words) == 1:\n        return words[0]\n    elif len(words) == 3:\n        return f'{words[0]} and {words[1]}'\n    else:\n        return ', '.join(words[:-1]) + f' and {words[-1]}'\n";
+    let exact = "assert pad(*args) == expected";
+    let same = classify_splat_length(source, "([['a','b']], 'a and b')", exact)?;
+    assert_eq!(same.class, ExposureClass::WeaklyExposed, "{same:?}");
+    let separated = classify_splat_length(
+        source,
+        "([range(3)], 'unknown'), ([[1,'b','c']], '1, b and c')",
+        exact,
+    )?;
+    assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
+    Ok(())
+}
+
 #[test]
 fn a_rebinding_in_an_untaken_arm_does_not_hide_predicate_agreement() -> Result<(), String> {
     let source = "def label(n, unit='B'):\n    if unit == 'K':\n        n = n // 1024\n    if n <= 1:\n        return 'one'\n    return f'{n}{unit}'\n";

@@ -31,6 +31,7 @@ use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
+use std::collections::HashMap;
 
 /// Why a guarded changed line never executes under any observed input.
 pub(super) struct GuardedArmGap {
@@ -1318,19 +1319,77 @@ pub(super) fn owner_binding_lines<'a>(
     owner: &PythonOwner,
     name: &str,
 ) -> Vec<(usize, &'a str)> {
+    // Each changed line of one large function asks about the same operands.
+    // Rescanning the whole owner per line made such diffs quadratic (#16443),
+    // so the last owner's answers are kept by name as byte ranges of its own
+    // source text, and rebuilt as slices of the caller's identical text.
+    LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry)
+                if entry.start_line == owner.start_line
+                    && entry.end_line == owner.end_line
+                    && entry.source == owner_source =>
+            {
+                entry
+            }
+            _ => last.insert(OwnerBindings {
+                source: owner_source.to_owned(),
+                start_line: owner.start_line,
+                end_line: owner.end_line,
+                by_name: HashMap::new(),
+            }),
+        };
+        let ranges = entry
+            .by_name
+            .entry(name.to_owned())
+            .or_insert_with(|| scan_owner_binding_lines(owner_source, owner, name));
+        ranges
+            .iter()
+            .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
+            .collect()
+    })
+}
+
+struct OwnerBindings {
+    source: String,
+    start_line: usize,
+    end_line: usize,
+    by_name: HashMap<String, Vec<(usize, std::ops::Range<usize>)>>,
+}
+
+thread_local! {
+    static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_owner_binding_lines(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> Vec<(usize, std::ops::Range<usize>)> {
+    #[cfg(test)]
+    OWNER_BINDING_SCANS.with(|count| count.set(count.get() + 1));
     // A multi-line signature's continuation lines (`    max_age: int | None =
     // None,`) read like annotated assignments, so the scan starts after the
     // whole header (#15292). The shared header owner gives no span for a
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    let mut offset = 0;
     owner_source
-        .lines()
+        .split_inclusive('\n')
+        .map(|raw| {
+            // Same lines as `str::lines`; the offset keeps each trimmed
+            // text's byte range for the cache.
+            let start = offset + (raw.len() - raw.trim_start().len());
+            offset += raw.len();
+            (start, raw.trim())
+        })
         .enumerate()
         .skip(body_start)
         .take(owner.end_line.saturating_sub(body_start))
-        .map(|(index, line)| (index, line.trim()))
-        .filter(|(_, line)| {
+        .filter(|(_, (_, line))| {
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
             // can bind inside one.
@@ -1342,6 +1401,7 @@ pub(super) fn owner_binding_lines<'a>(
             }
             line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
         })
+        .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()
 }
 

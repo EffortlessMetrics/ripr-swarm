@@ -36,6 +36,8 @@ pub enum CanonicalItemParseError {
     },
 }
 
+impl std::error::Error for CanonicalItemParseError {}
+
 impl fmt::Display for CanonicalItemParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
