@@ -280,11 +280,13 @@ pub(in crate::analysis) fn enclosing_err_construction(
     use ra_ap_syntax::{AstNode, ast};
 
     let offset = line.checked_sub(body_start_line)?;
+    // Byte offset where the changed line starts: just past the `offset`-th
+    // newline. A call opens on an earlier line exactly when it starts before
+    // this byte, and covers the changed line when it ends at or after it.
+    // Computing it once keeps the lookup linear in the body size instead of
+    // rescanning the body from byte zero for both ends of every call.
+    let line_start = body.match_indices('\n').nth(offset.checked_sub(1)?)?.0 + 1;
     let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
-    let line_of = |position: ra_ap_syntax::TextSize| {
-        body.get(..usize::from(position))
-            .map(|before| before.bytes().filter(|byte| *byte == b'\n').count())
-    };
     let call = parse
         .tree()
         .syntax()
@@ -292,9 +294,7 @@ pub(in crate::analysis) fn enclosing_err_construction(
         .filter_map(ast::CallExpr::cast)
         .filter(|call| {
             let range = call.syntax().text_range();
-            line_of(range.start())
-                .zip(line_of(range.end()))
-                .is_some_and(|(first, last)| first < offset && offset <= last)
+            usize::from(range.start()) < line_start && usize::from(range.end()) >= line_start
         })
         .filter(|call| {
             call.expr()

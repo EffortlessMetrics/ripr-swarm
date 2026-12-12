@@ -217,8 +217,11 @@ fn enclosing_err_construction_reads_the_payload_line_only() {
     assert_eq!(read(12, "return Err("), None);
     // A changed line that does not start with the constructed variant.
     assert_eq!(read(13, "other(PayError::Code(8)),"), None);
-    // A line before the owner.
+    // A line before the owner, the owner's own first line, and a line past
+    // the owner's last line.
     assert_eq!(read(3, "PayError::Code(8),"), None);
+    assert_eq!(read(10, "PayError::Code(8),"), None);
+    assert_eq!(read(29, "PayError::Code(8),"), None);
 }
 
 /// #18602: the one-line form a test writes for a multi-line call; a literal
