@@ -208,6 +208,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
 mod row_miss;
