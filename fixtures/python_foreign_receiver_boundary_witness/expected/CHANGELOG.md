@@ -1,0 +1,24 @@
+# Golden Output Changes
+
+## Pending — python_foreign_receiver_boundary_witness (1)
+
+Reason:
+RIPR-SPEC-0028: foreign-receiver method calls give no owner boundary input (#11044)
+
+Command:
+`cargo xtask goldens bless python_foreign_receiver_boundary_witness --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — python_foreign_receiver_boundary_witness (2)
+
+Reason:
+RIPR-SPEC-0028: foreign-receiver method calls give no owner boundary input (#11044); add human-full surface
+
+Command:
+`cargo xtask goldens bless python_foreign_receiver_boundary_witness --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

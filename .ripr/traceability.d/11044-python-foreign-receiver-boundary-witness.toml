@@ -1,0 +1,19 @@
+# A method call on a receiver bound to another class is no owner call, so its
+# argument is not a boundary input of the owner (#11044).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::another_class_receiver_donates_no_boundary_input",
+  "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::an_owner_receiver_with_the_same_input_still_credits",
+  "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::an_imported_other_class_is_no_static_method_receiver",
+  "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::an_alias_or_qualified_owner_class_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/python_foreign_receiver_boundary_witness",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_foreign_receiver_boundary_witness",
+]
