@@ -6173,6 +6173,9 @@ pub(super) fn empty_scope_disclosure(
     if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
         return Some(deletion);
     }
+    if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
+        return Some(empty_diff);
+    }
     let mut sentence = kind.empty_scope_cause_sentence(
         requested_base,
         crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
@@ -6180,6 +6183,33 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
+}
+
+/// #17338: no base was requested and the saved diff against the default base
+/// changed no file ripr reads (`no_scope`, zero changed files). The run
+/// recorded which base it diffed against, so the sentence names it and says
+/// what happened, instead of the conditional cause that only guesses why the
+/// diff might be empty (a clean checkout of the default branch is the common
+/// case). Falls back to the shared cause sentence when the base is unknown.
+fn default_base_empty_diff_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<String> {
+    if requested_base.is_some()
+        || outcome.kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+        || outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let base = outcome
+        .identity
+        .base_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty())?;
+    Some(format!(
+        "no base was passed, so the default base was used (`{base}`); the saved diff against it changes no file ripr reads, so nothing was analyzed. This is not an all-clear. {EMPTY_SCOPE_LSP_RETRY_ROUTE}"
+    ))
 }
 
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
