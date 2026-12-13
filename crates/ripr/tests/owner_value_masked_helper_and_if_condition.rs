@@ -69,6 +69,12 @@ const IF_COMPUTED_BRANCH: (&str, &str) = (
     "-    if qty > 10 { qty % 2 == 0 } else { false }\n+    if qty >= 10 { qty % 2 == 0 } else { false }\n",
 );
 
+/// #17711: a branch comparing against a `const` of a primitive type.
+const IF_CONST_BRANCH: (&str, &str) = (
+    "pub fn over(qty: u32) -> bool {\n    if qty >= 10 { qty == LIMIT } else { false }\n}\npub const LIMIT: u32 = 12;\n",
+    "-    if qty > 10 { qty == LIMIT } else { false }\n+    if qty >= 10 { qty == LIMIT } else { false }\n",
+);
+
 /// A branch that calls a function: the branch may have an effect the
 /// returned value does not carry.
 const IF_CALLING_BRANCH: (&str, &str) = (
@@ -79,7 +85,7 @@ const IF_CALLING_BRANCH: (&str, &str) = (
 /// #17066 review: branches whose value can panic when the mutant selects
 /// them. A masked assertion still goes red on such a mutant, so these keep
 /// their strong grip. Each pairs the owner with its changed condition.
-const PANICKING_BRANCHES: [(&str, &str); 7] = [
+const PANICKING_BRANCHES: [(&str, &str); 17] = [
     (
         "pub fn over(i: usize) -> bool {\n    if i < 10 { T[i] } else { false }\n}\nconst T: [bool; 10] = [true; 10];\n",
         "i < 10",
@@ -107,6 +113,60 @@ const PANICKING_BRANCHES: [(&str, &str); 7] = [
     ),
     (
         "pub fn over(qty: u32) -> bool {\n    if qty > 10 { PROBE % 2 } else { false }\n}\npub struct Loud;\npub const PROBE: Loud = Loud;\nimpl std::ops::Rem<u32> for Loud {\n    type Output = bool;\n    fn rem(self, _: u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17711 review: the owner's `LIMIT` comes from an expansion the syntax
+    // does not show, and the file's only `u32` `LIMIT` is out of its scope:
+    // a macro expands the owner's `LIMIT: Loud`; the `u32` one sits in a nested module.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\nmacro_rules! k {\n    () => {\n        pub const LIMIT: Loud = Loud;\n    };\n}\nk!();\npub mod m {\n    pub const LIMIT: u32 = 12;\n}\n",
+        "qty > 10",
+    ),
+    // an associated const.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\nmacro_rules! k {\n    () => {\n        pub const LIMIT: Loud = Loud;\n    };\n}\nk!();\npub struct Other;\nimpl Other {\n    pub const LIMIT: u32 = 1;\n}\n",
+        "qty > 10",
+    ),
+    // `include!` brings `LIMIT: Loud`.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\ninclude!(\"k.in\");\npub mod m {\n    pub const LIMIT: u32 = 12;\n}\n",
+        "qty > 10",
+    ),
+    // a function-local const.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\nmacro_rules! k {\n    () => {\n        pub const LIMIT: Loud = Loud;\n    };\n}\nk!();\npub fn other() -> u32 {\n    const LIMIT: u32 = 3;\n    LIMIT\n}\n",
+        "qty > 10",
+    ),
+    // #17711: a const read as primitive only when its declared type is.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { qty == LIMIT } else { false }\n}\npub struct Loud;\npub const LIMIT: Loud = Loud;\nimpl PartialEq<Loud> for u32 {\n    fn eq(&self, _: &Loud) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17711 review: a `let` condition binds `LIMIT` to a user value, and the
+    // branch divides that binding; the file's `u32` `LIMIT` must not lend its
+    // type to the name.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if let Some(LIMIT) = WRAP { LIMIT / 2 > 1 } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\npub const WRAP: Option<Loud> = Some(Loud);\nimpl std::ops::Div<u32> for Loud {\n    type Output = u32;\n    fn div(self, _: u32) -> u32 {\n        panic!(\"loud\")\n    }\n}\n",
+        "let Some(LIMIT) = WRAP",
+    ),
+    // a nested block's `let` shadows the file's `u32` `LIMIT`.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { let LIMIT = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // #17757 review: a nested block's `const` or `static` item shadows the
+    // file's `u32` `LIMIT` like a `let` does.
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { const LIMIT: Loud = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { static LIMIT: Loud = Loud; LIMIT == 1 } } else { false }\n}\npub const LIMIT: u32 = 12;\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
+        "qty > 10",
+    ),
+    // a nested block's `const` shadows the `u32` parameter (read weak since #17276).
+    (
+        "pub fn over(qty: u32) -> bool {\n    if qty > 10 { { const qty: Loud = Loud; qty == 1 } } else { false }\n}\npub struct Loud;\nimpl PartialEq<u32> for Loud {\n    fn eq(&self, _: &u32) -> bool {\n        panic!(\"loud\")\n    }\n}\n",
         "qty > 10",
     ),
 ];
@@ -304,6 +364,9 @@ fn a_helper_that_never_reads_its_argument_masks_the_owner_value_in_diff_scope() 
         "assert_eq!(dropped(over(10)), true);",
         // #17276: `r#ignore` is the identifier `ignore`.
         "assert_eq!(r#ignore(over(10)), true);",
+        // #17711: a binding whose scope does not hold the call.
+        "let _ = |ignore: u8| ignore; assert_eq!(ignore(over(10)), true);",
+        "match Some(1) { Some(ignore) => { let _ = ignore; } None => {} } assert_eq!(ignore(over(10)), true);",
         // The two-argument control already reads masked (#14206).
         "assert_eq!(first(true, over(10)), true);",
     ] {
@@ -336,6 +399,11 @@ fn a_helper_that_reads_its_argument_or_cannot_be_resolved_keeps_the_forwarding_r
         ),
         (
             "let r#ignore = |v: bool| v; assert_eq!(r#ignore(over(10)), true);",
+            "exposed",
+        ),
+        // #17711: a closure parameter whose body holds the call.
+        (
+            "let check = |ignore: fn(bool) -> bool| assert_eq!(ignore(over(10)), true); check(|v| v);",
             "exposed",
         ),
         // A path-qualified call is not read through the file's helper.
@@ -395,7 +463,7 @@ fn a_helper_that_never_reads_its_argument_cannot_strongly_grip_either_tail_seam(
 
 #[test]
 fn a_masked_assertion_cannot_strongly_grip_an_if_condition_predicate() -> Result<(), String> {
-    for owner in [IF_TAIL, ELSE_IF_TAIL, IF_COMPUTED_BRANCH] {
+    for owner in [IF_TAIL, ELSE_IF_TAIL, IF_COMPUTED_BRANCH, IF_CONST_BRANCH] {
         for body in [
             "assert_eq!(Some(over(10)).is_some(), true);",
             "assert_eq!({ over(10); true }, true);",
@@ -420,6 +488,9 @@ fn a_masked_assertion_cannot_strongly_grip_an_if_condition_predicate() -> Result
 #[test]
 fn a_masked_assertion_keeps_a_strong_grip_when_the_selected_branch_can_panic() -> Result<(), String>
 {
+    // Every row is read before the assertion, so a reading that moved names
+    // each row it moved.
+    let mut weakened = Vec::new();
     for (source, condition) in PANICKING_BRANCHES {
         // The diff is not read at repo scope; only the source matters.
         let grips = repo_grips(
@@ -430,12 +501,11 @@ fn a_masked_assertion_keeps_a_strong_grip_when_the_selected_branch_can_panic() -
             .iter()
             .find(|(seam, _, _)| seam == &format!("predicate_boundary {condition}"))
             .ok_or_else(|| format!("no `{condition}` seam: {grips:?}"))?;
-        assert_eq!(
-            (changed.1.as_str(), changed.2.as_str()),
-            ("strongly_gripped", "strong"),
-            "{source}: {grips:?}"
-        );
+        if (changed.1.as_str(), changed.2.as_str()) != ("strongly_gripped", "strong") {
+            weakened.push(format!("{source}: read `{} {}`", changed.1, changed.2));
+        }
     }
+    assert!(weakened.is_empty(), "{}", weakened.join("\n"));
     Ok(())
 }
 
