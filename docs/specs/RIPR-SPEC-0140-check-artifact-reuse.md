@@ -384,9 +384,10 @@ even though the `check --json` render caps related tests at 8.
 - `crates/ripr/src/app/check_artifact/tests.rs::artifact_round_trip_preserves_full_fidelity_findings`
   — loaded findings equal the computed set exactly, including the fields
   the lossy JSON projection drops.
-- `crates/ripr/src/app/check_artifact/tests.rs::explain_from_artifact_is_byte_identical_to_fresh_explain`
-  and `context_from_artifact_is_byte_identical_to_fresh_context` — the
-  core reuse proof.
+- `crates/ripr/src/app/check_artifact/tests.rs::explain_from_artifact_preserves_detail_and_source_navigation`
+  checks that the explanation retains detail and navigation.
+- `crates/ripr/src/app/check_artifact/tests.rs::context_from_artifact_is_byte_identical_to_fresh_context`
+  compares the context output byte for byte.
 - `crates/ripr/src/app/check_artifact/tests.rs::context_from_artifact_honors_max_related_tests_beyond_json_render_cap`
   — uncapped related tests round-trip; render knob honored fresh.
 - `crates/ripr/src/app/check_artifact/tests.rs::load_fails_closed_on_mode_mismatch`,
