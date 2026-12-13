@@ -88,8 +88,9 @@ starting a fresh session in the target repository.
 
 Every `ripr_refresh` result carries a top-level `fresh_for_working_tree`
 (`true` for a saved-worktree snapshot or a committed one with no uncommitted
-edits outside the analysis; `false` after a failed attempt or with edits the
-analysis cannot see; `null` with no snapshot) and a `verify` block naming
+edits outside the analysis; `false` after a failed attempt, with edits the
+analysis cannot see, or when saved source moved while the refresh ran; `null`
+with no snapshot) and a `verify` block naming
 `ripr_refresh {"source": "worktree"}` as the re-check after editing tests,
 except a failed refresh with no snapshot, which analyzed nothing and so
 omits `verify`; its failure `recovery` is the next step (#17486). ripr
@@ -116,8 +117,12 @@ usual per-item gates, and the producer commitment is part of the snapshot
 identity. When a saved file or `HEAD` moved between the two producers, or any
 input was not observed (`not_established`, `withheld`), every item is
 `repair_packet_ready: false` with `worktree_source_not_committed` naming the
-cause and `ripr_get_repair_card` refuses with `incomplete_inventory`: refresh
-again once the edit settles. Untracked files stay excluded
+cause. When the cause is a saved file or `HEAD` that moved while the refresh
+ran, the snapshot describes no single saved state: `fresh_for_working_tree` is
+`false`, and `ripr_get_repair_card` and `ripr_prepare_repair` refuse with
+`stale_snapshot` and a `ripr_refresh` recovery (#17764); refresh again once
+the edit settles. Any other unobserved input refuses the card with
+`incomplete_inventory`. Untracked files stay excluded
 until `git add -N <paths>`. The server does not watch the worktree, so
 refresh again after edits.
 
