@@ -609,9 +609,19 @@ fn collect_statement<'a>(
                     }
                     // An exported value may be imported and mutated by another
                     // module, which this file cannot see: never followed.
+                    // A `const` primitive literal holds no state to mutate and
+                    // cannot be reassigned through an import (#12950).
+                    let is_const = decl.kind == oxc_ast::ast::VariableDeclarationKind::Const;
                     for declarator in &decl.declarations {
                         if let Some(name) = binding_identifier_name(&declarator.id) {
-                            exported_values.insert(name);
+                            let primitive = is_const
+                                && declarator
+                                    .init
+                                    .as_ref()
+                                    .is_some_and(|init| is_primitive_literal(init));
+                            if !primitive {
+                                exported_values.insert(name);
+                            }
                         }
                     }
                 }
@@ -668,7 +678,7 @@ fn record_commonjs_exports<'a>(
     exported_values: &mut BTreeSet<&'a str>,
 ) -> BTreeSet<&'a str> {
     use super::commonjs_entries::{InlineWhole, commonjs_exports};
-    let (commonjs, inline) = commonjs_exports(statements, source);
+    let (commonjs, inline, inline_named) = commonjs_exports(statements, source);
     // An inline function whose key a declaration already holds is not a node
     // of its own, so it is no entry either.
     let inline_key = match inline {
@@ -708,6 +718,34 @@ fn record_commonjs_exports<'a>(
                 name,
                 exported_as_default: whole,
                 commonjs_whole: whole,
+                ..export_entry("")
+            });
+    }
+    // #17783: `exports.parse = function parse(s) {...}` is a node keyed by the
+    // property it is written to, and an entry under that name, unless a
+    // declaration already holds the key.
+    for inline in inline_named {
+        let key = inline.property;
+        if nodes.contains_key(key) || reassigned.contains(key) || inline_key == Some(key) {
+            continue;
+        }
+        let collected = match inline.value {
+            InlineWhole::Function(func, _) => collect_function_as(func, key, source, nodes),
+            InlineWhole::Arrow(arrow) => {
+                collect_arrow_as(arrow, key, source, nodes);
+                true
+            }
+        };
+        if !collected {
+            continue;
+        }
+        exported_values.insert(key);
+        locals.insert(key);
+        exports
+            .entry(key.to_string())
+            .or_default()
+            .insert(TypeScriptModuleEntry {
+                name: key.to_string(),
                 ..export_entry("")
             });
     }
@@ -875,6 +913,20 @@ fn add_function_node<'a>(
 
 /// Top-level `const`/`let`/`var` declarators this module can follow; returns
 /// the bound names that became graph nodes.
+/// A string, number, bigint, boolean or `null` literal, or a template without
+/// interpolation (#12950).
+fn is_primitive_literal(init: &Expression<'_>) -> bool {
+    match unwrap_type_wrappers(init) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
 fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     source: &'a str,
@@ -896,11 +948,12 @@ fn collect_variables<'a>(
             BindingPattern::BindingIdentifier(identifier) => identifier.span.start as usize,
             _ => continue,
         };
+        // A `let`/`var` value is followed like a `const` (#17783): the
+        // whole-module scan below drops any binding that some other mention
+        // (an assignment, a second declaration, an update) can rebind.
         let add_value = |values: &mut ModuleValues<'a>| {
-            if is_const {
-                values.names.insert(name);
-                values.decl_starts.insert(name, start);
-            }
+            values.names.insert(name);
+            values.decl_starts.insert(name, start);
         };
         match unwrap_type_wrappers(init) {
             Expression::ArrowFunctionExpression(arrow) => {
@@ -962,6 +1015,16 @@ impl<'a> Visit<'a> for References<'a> {
     }
 
     fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+}
+
+/// All value references, including those captured by a nested closure.
+/// A shadowed occurrence can only keep a possibly unused binding live.
+pub(super) fn referenced_names<'a>(
+    body: &oxc_ast::ast::FunctionBody<'a>,
+) -> std::collections::HashSet<&'a str> {
+    let mut names = References::default();
+    names.visit_function_body(body);
+    names.referenced.into_iter().collect()
 }
 
 /// Record a function node's references: its own code minus the functions it

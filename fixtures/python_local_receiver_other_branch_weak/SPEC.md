@@ -24,6 +24,10 @@ The honesty corpus holds this as a `must_stay_weakly_exposed` control. Its
 paired fixture `python_local_receiver_field_literal_exposed` is the other half
 of the case.
 
+The finding carries one direct-aligned Python repair card naming the guarding
+arm `token == ""` that every strong call leaves (row in
+`gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+
 ## Must Not
 
 - Promote the finding for a test whose input takes the other branch.

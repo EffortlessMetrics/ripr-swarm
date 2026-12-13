@@ -1,0 +1,24 @@
+# A catch arm guarding JSON.parse of a parameter is unreached when every related call passes valid JSON (#17777).
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/catch_arm_tests.rs::json_parse_given_only_valid_json_leaves_the_catch_arm_unreached",
+  "crates/ripr/src/analysis/language/typescript/tests/catch_arm_tests.rs::json_parse_given_invalid_or_unreadable_text_keeps_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/catch_arm_tests.rs::json_parse_catch_guard_reads_one_parse_of_a_parameter",
+]
+fixtures = [
+  "fixtures/javascript_catch_json_parse_valid_input",
+  "fixtures/javascript_catch_json_parse_invalid_input_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/catch_arm_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/dropped_term_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/rounding_mode_guard.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_catch_json_parse_valid_input",
+  "fixtures/javascript_catch_json_parse_invalid_input_exposed",
+]
