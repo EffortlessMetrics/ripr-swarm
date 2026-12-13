@@ -331,7 +331,9 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/-/g, "")"#,
             r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
             "'a-b'",
-            "exposed",
+            // Known under-credit: a two-character needle after a removal is
+            // not widened, so the killed mutant keeps main's withheld reading.
+            "weakly_exposed",
         ),
         (
             "join-zzz",
@@ -360,6 +362,106 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replaceAll("a", "~").replace(/~/g, "-")"#,
             "'a'",
             "exposed",
+        ), // Gains the second review kept (mutant killed).
+        (
+            "class-a<b",
+            r#"s.replace(/[&<]/g, "&amp;")"#,
+            r#"s.replace(/[&<]/g, "&amp;").replace(/;/g, "")"#,
+            "'a<b'",
+            "exposed",
+        ),
+        (
+            "i-flag-x&y",
+            r#"s.replace(/&/g, "A")"#,
+            r#"s.replace(/&/g, "A").replace(/a/gi, "")"#,
+            "'x&y'",
+            "exposed",
+        ),
+        // Second-review survivors: the widening must not credit these.
+        (
+            "fn-a",
+            r#"s.replace(/a/g, (m) => m.toUpperCase())"#,
+            r#"s.replace(/a/g, (m) => m.toUpperCase()).replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "dollar-a",
+            r#"s.replace(/(a)/g, "$1")"#,
+            r#"s.replace(/(a)/g, "$1").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "join-x-y",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'x-y'",
+            "weakly_exposed",
+        ),
+        (
+            "case-x",
+            r#"s.replace(/x/g, "A")"#,
+            r#"s.replace(/x/g, "A").replace(/a/g, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "lower-A-a",
+            r#"s.toLowerCase()"#,
+            r#"s.toLowerCase().replace(/A/g, "x")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "lowered-B-b",
+            r#"["A"].includes(s.toLowerCase())"#,
+            r#"["A", "B"].includes(s.toLowerCase())"#,
+            "'b'",
+            "weakly_exposed",
+        ),
+        (
+            "digits-ab",
+            r#"s.replace(/\d+/g, ";")"#,
+            r#"s.replace(/\d+/g, ";").replace(/;/g, "")"#,
+            "'ab'",
+            "weakly_exposed",
+        ),
+        (
+            "concat-a",
+            r#"(s + "x")"#,
+            r#"(s + "x").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        // Known under-credit (mutant killed, reading stays withheld as on main).
+        (
+            "under-fn-a",
+            r#"s.replace(/a/g, () => ";")"#,
+            r#"s.replace(/a/g, () => ";").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "under-dollar-a",
+            r#"s.replace(/(a)/g, "$1;")"#,
+            r#"s.replace(/(a)/g, "$1;").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "under-concat-a",
+            r#"(s + ";")"#,
+            r#"(s + ";").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "under-digits-a1",
+            r#"s.replace(/\d+/g, ";")"#,
+            r#"s.replace(/\d+/g, ";").replace(/;/g, "")"#,
+            "'a1'",
+            "weakly_exposed",
         ),
     ];
     let mut misses = Vec::new();

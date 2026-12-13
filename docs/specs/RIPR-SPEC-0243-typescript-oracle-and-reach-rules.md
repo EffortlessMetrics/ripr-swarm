@@ -2169,22 +2169,29 @@ keep the ladder verdict. A loose `==` callback is not read either, because
 coercion lets `p == s` with `s = true` match an added `"01"` it does not hold.
 A value search (`includes`, `indexOf`, `lastIndexOf`) whose first argument is
 a name or member path followed only by `trim` / `trimStart` / `trimEnd` and
-case-changing calls with at least one case change (`s.toLowerCase()`) compares
-the activating input case-insensitively (#17589): `B` activates an added
-`"b"` there. Any other argument keeps the plain reading, since an input must
-still hold the element for the search to find it, and a `fromIndex` argument
-can only skip it. An appended replace widens its activating set by the
-patterns of earlier replaces that can write one of its needles (#17589): an
-input holding none of those patterns passes the earlier replaces unchanged.
-An earlier replace cannot write a needle when its replacement is a plain
-string without `$` that holds none (case folded) and every needle is one
-character, because a removal can join neighbours into a longer needle (`axb`
-becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining `.replace(/;/g, "")` is
-activated by an input holding `;` or `&`: `"a&b"` witnesses it and `"plain"`
-does not. A case change in the chain or an `i` pattern folds the comparison.
-A chain whose base is not a name or member path, or that holds another call
-or an earlier replace with an unreadable pattern that can write the needle,
-keeps the ladder verdict. The rule never credits.
+case-changing calls (`s.toLowerCase()`) reads through the last case change
+(#17589). An added element already in that case is activated by an input
+holding it in any case: `B` activates an added `"b"` there. An added element
+in the other case is never activated, since no lowered argument equals `"B"`.
+Any other argument keeps the plain reading, since an input must still hold
+the element for the search to find it, and a `fromIndex` argument can only
+skip it. An appended replace widens its activating set only where the earlier
+chain is read exactly (#17589). Walking from the base: a `trim` step keeps
+the set; a case change keeps only needles already in its case and folds the
+comparison (none left means never activated); an earlier replace adds its
+pattern needles only when its replacement is a plain string without `$` that
+holds a current needle, compared case-sensitively unless the folding comes
+from a case change or the appended pattern's `i` flag, and every needle is
+one character, because a removal can join neighbours into a longer needle
+(`axb` becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining
+`.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
+witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
+`.replace(/A/g, "x")` is never activated. A base that is not a name or member
+path, any other call, a function or `$` replacement, a multi-character
+needle after an earlier replace or an unreadable earlier pattern stops the
+widening and keeps the plain reading (the appended needles alone), never the
+ladder verdict. Those cases under-credit a test whose input reaches the
+addition only through the earlier step. The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -4360,12 +4367,15 @@ keys); do not take the next number.
   `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
   in an `indexOf` search keeps `exposed` under an exact index assertion) pin
   the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
-  The #17589 unit rows pin the case-folded value search, the loose-equality
-  refusal and the widened replace-chain activating set;
+  The #17589 unit rows pin the case-direction value search, the loose-equality
+  refusal and the exact-only replace-chain activating set;
   `widened_activating_inputs_match_the_review_matrix` in
-  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 15
-  review rows, each checked in node, where a killing input reads `exposed` and
-  a surviving one `weakly_exposed`. The `must_not_promote` cases
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 29
+  review rows, each checked in node: killing inputs the rule reads exactly
+  stay `exposed`, surviving inputs (function and `$` replacements, a joined
+  needle, a case change in the wrong direction, an unreadable pattern or base)
+  stay `weakly_exposed`, and five killed rows the rule cannot read exactly are
+  pinned as known under-credit at `weakly_exposed`. The `must_not_promote` cases
   `typescript_vitest_replace_chain_written_unactivated` and
   `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
   controls

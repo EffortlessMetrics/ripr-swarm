@@ -11,7 +11,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::other_edits_are_not_added_alternatives",
   "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::value_search_through_a_case_change_folds_the_activating_input",
   "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::loose_equality_callbacks_are_not_read",
-  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::appended_replace_counts_earlier_patterns_that_can_write_its_needle",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::appended_replace_widens_its_activating_set_only_where_exact",
   "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::limitation_names_the_added_element_and_activating_input",
   "crates/ripr/tests/typescript_added_alternative.rs::an_added_search_element_keeps_credit_only_with_an_activating_input",
   "crates/ripr/tests/typescript_added_alternative.rs::a_table_row_holding_the_added_text_keeps_credit",
