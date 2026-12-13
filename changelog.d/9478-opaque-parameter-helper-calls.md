@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a same-file test helper that calls a parameter inside a loop or an assertion, such as bitflags' `case(value, &rows, TestFlags::contains)`, no longer drops the test's reach to the functions the helper calls itself; a changed `Flags::contains` now relates to that test instead of reading `reachable_unrevealed` with no related test. The parameter call stays opaque: it is credited to no function, and only assertions that call a function the helper names are lent (#9478).

@@ -2019,8 +2019,9 @@ fn perl_lsp_exporter_unavailable_stays_non_actionable() {
 
 // ── Relation-kind gating tests (Campaign 31 PR 12, #1405) ──
 // These prove that strict_actionability_for_change now gates by relation
-// KIND, not just exposure class. Only DirectOwnerCall / HelperCall relations
-// are eligible; PackageReference / TestNameMatch / FileProximity are
+// KIND, not just exposure class. Only DirectOwnerCall relations are eligible
+// (#6606: HelperCall keeps weak credit but no repair target, as in the
+// projection); PackageReference / TestNameMatch / FileProximity are
 // advisory-only (they fail the find() and return MissingStrongRelatedEvidence).
 
 #[test]
@@ -2076,6 +2077,42 @@ fn relation_gate_rejects_file_proximity_only() {
         "file_proximity-only relation must fail strict actionability (advisory-only): {:?}",
         result
     );
+}
+
+/// #6606: a `helper_call` relation keeps its per-relation `weakly_exposed`
+/// (RIPR-SPEC-0235 rule 7, example 14) but, like the projection's suggested
+/// test location, is not a strict-actionability target. The same packet with
+/// a `direct_owner_call` relation clears the relation gate, so the refusal is
+/// the relation kind alone.
+#[test]
+fn relation_gate_rejects_helper_call_that_keeps_weak_credit() -> Result<(), String> {
+    let ctx = complete_perl_actionability_context();
+    let change = "change:lib/My/App.pm:15:return";
+    let direct = consume(EXACT_RETURN_PACKET)?;
+    let direct_result = direct.strict_actionability_for_change(change, &ctx);
+    assert!(
+        !matches!(
+            direct_result.as_ref().err(),
+            Some(PerlActionabilityBlocker::MissingStrongRelatedEvidence)
+        ),
+        "control: direct_owner_call clears the relation gate: {direct_result:?}"
+    );
+    let helper_text = EXACT_RETURN_PACKET.replace("\"direct_owner_call\"", "\"helper_call\"");
+    let helper = consume(&bless_fingerprint(&helper_text))?;
+    assert_eq!(
+        helper.classify_change_from_related_tests(change),
+        ExposureClass::WeaklyExposed,
+        "helper_call keeps its weak oracle credit"
+    );
+    let helper_result = helper.strict_actionability_for_change(change, &ctx);
+    assert!(
+        matches!(
+            helper_result.as_ref().err(),
+            Some(PerlActionabilityBlocker::MissingStrongRelatedEvidence)
+        ),
+        "helper_call must not be a strict-actionability target: {helper_result:?}"
+    );
+    Ok(())
 }
 
 // ── Typed runner-command validation (Campaign 31 PR 13, #1406) ──
@@ -2933,11 +2970,12 @@ fn h2_non_aligned_sink_stays_weakly_exposed() -> Result<(), String> {
     let finding = findings
         .first()
         .ok_or_else(|| "expected one finding".to_string())?;
-    assert_ne!(
+    // #6606: pin the exact class, so a regression to `static_unknown` or
+    // `no_static_path` cannot pass as "not exposed".
+    assert_eq!(
         finding.class,
-        crate::domain::ExposureClass::Exposed,
-        "non-aligned sink must NOT promote to Exposed; got {:?}",
-        finding.class
+        crate::domain::ExposureClass::WeaklyExposed,
+        "non-aligned sink keeps the strong oracle's weak credit, never Exposed"
     );
     assert!(
         !finding
@@ -3267,7 +3305,7 @@ fn uncovered_top_level_line_beside_file_boundaries_is_a_stated_limit() -> Result
         Ok(unowned_change_findings(
             &packet,
             std::slice::from_ref(file),
-            std::path::Path::new("."),
+            &super::ObservedSources::new(std::path::Path::new(".")),
         ))
     };
 
@@ -3334,11 +3372,10 @@ fn h2_advisory_relation_with_matching_sink_does_not_promote() -> Result<(), Stri
     let finding = findings
         .first()
         .ok_or_else(|| "expected one finding".to_string())?;
-    assert_ne!(
+    assert_eq!(
         finding.class,
-        crate::domain::ExposureClass::Exposed,
-        "file_proximity relation must not promote to Exposed even with matching sink; got {:?}",
-        finding.class
+        crate::domain::ExposureClass::ReachableUnrevealed,
+        "file_proximity is capped at ReachableUnrevealed even with a matching sink (rule 7)"
     );
     Ok(())
 }
@@ -3363,11 +3400,10 @@ fn h2_token_substring_coincidence_does_not_align() -> Result<(), String> {
     let finding = findings
         .first()
         .ok_or_else(|| "expected one finding".to_string())?;
-    assert_ne!(
+    assert_eq!(
         finding.class,
-        crate::domain::ExposureClass::Exposed,
-        "token-substring coincidence (buffer vs buffered_stream) must not align; got {:?}",
-        finding.class
+        crate::domain::ExposureClass::WeaklyExposed,
+        "token-substring coincidence (buffer vs buffered_stream) must not align"
     );
     Ok(())
 }
@@ -3537,25 +3573,43 @@ fn h1_related_test_line_uses_test_range_not_hardcoded_one() -> Result<(), String
 
 /// A `file_proximity` relation must NOT promote the change to `WeaklyExposed`.
 /// It is advisory-only and is capped at `ReachableUnrevealed`, and carries no
-/// repair-gap fields (no `perl_suggested_test_location`).
+/// repair-gap fields (no `perl_suggested_test_location`). The packet carries a
+/// concrete `discriminator:` digest, so the `direct_owner_call` control does
+/// emit a location and the location check discriminates (#6606).
 #[test]
 fn h1_file_proximity_relation_is_not_eligible() -> Result<(), String> {
-    let packet = EXACT_RETURN_PACKET.replace("\"direct_owner_call\"", "\"file_proximity\"");
+    let with_discriminator = EXACT_RETURN_PACKET.replace(
+        "\"changed_text_digest\": \"sha256:return\"",
+        "\"changed_text_digest\": \"discriminator:$amount == $threshold\"",
+    );
+    let location = |finding: &crate::domain::Finding| {
+        finding
+            .evidence
+            .iter()
+            .any(|e| e.starts_with("perl_suggested_test_location"))
+    };
+    let control = findings_from_packet(&with_discriminator)?;
+    let control = control
+        .first()
+        .ok_or_else(|| "expected one control finding".to_string())?;
+    assert_eq!(control.class, crate::domain::ExposureClass::WeaklyExposed);
+    assert!(
+        location(control),
+        "control: direct_owner_call with a concrete discriminator emits a location"
+    );
+
+    let packet = with_discriminator.replace("\"direct_owner_call\"", "\"file_proximity\"");
     let findings = findings_from_packet(&packet)?;
     let finding = findings
         .first()
         .ok_or_else(|| "expected one finding".to_string())?;
-    assert_ne!(
+    assert_eq!(
         finding.class,
-        crate::domain::ExposureClass::WeaklyExposed,
-        "file_proximity must not promote to WeaklyExposed; got {:?}",
-        finding.class
+        crate::domain::ExposureClass::ReachableUnrevealed,
+        "file_proximity is capped at ReachableUnrevealed"
     );
     assert!(
-        !finding
-            .evidence
-            .iter()
-            .any(|e| e.starts_with("perl_suggested_test_location")),
+        !location(finding),
         "file_proximity must not emit a repair-gap test location"
     );
     Ok(())
@@ -5138,6 +5192,146 @@ fn perl_finding_through_a_symlink_out_of_the_root_stays_unresolved() -> Result<(
     std::fs::remove_dir_all(root.join("lib/My")).map_err(|error| error.to_string())?;
     std::os::unix::fs::symlink(&outside, root.join("lib/My")).map_err(|error| error.to_string())?;
     assert_eq!(currentness()?, SourceCurrentness::UnresolvedSubject);
+    Ok(())
+}
+
+/// #6849: currentness needs every in-range added line to be the source line,
+/// compares against the bytes whose digest the packet declares, reads each
+/// file once, and settles CRLF diff text and a line-1 BOM.
+#[test]
+fn perl_currentness_requires_every_in_range_line_and_the_verified_bytes() -> Result<(), String> {
+    use crate::analysis::diff::{ChangedFile, ChangedLine};
+    use crate::domain::SourceCurrentness;
+    let root =
+        std::env::temp_dir().join(format!("ripr-perl-currentness-6849-{}", std::process::id()));
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _guard = TempDirGuard(root.clone());
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("lib/My")).map_err(|error| error.to_string())?;
+    let source_path = root.join("lib/My/App.pm");
+
+    let packet = consume(&bless_fingerprint(EXACT_RETURN_PACKET))?;
+    let mut file = packet
+        .file("file:lib/My/App.pm")
+        .cloned()
+        .ok_or("expected the source file fact")?;
+    let mut change = packet
+        .changes
+        .first()
+        .cloned()
+        .ok_or("expected one change")?;
+    // The change covers lines 15 and 16.
+    change.range.start_line = 15;
+    change.range.end_line = 16;
+
+    let mut lines = vec!["# filler"; 14];
+    lines.extend(["    return $amount / 2;", "1;", "# tail"]);
+    let source = lines.join("\n") + "\n";
+    std::fs::write(&source_path, &source).map_err(|error| error.to_string())?;
+    file.digest = format!("sha256:{}", super::hex_sha256(source.as_bytes()));
+
+    let diff = |added: &[(usize, &str)]| {
+        vec![ChangedFile {
+            path: std::path::PathBuf::from("lib/My/App.pm"),
+            added_lines: added
+                .iter()
+                .map(|&(line, text)| ChangedLine {
+                    line,
+                    text: text.to_string(),
+                    new_side_line: line,
+                })
+                .collect(),
+            removed_lines: Vec::new(),
+        }]
+    };
+    let currentness = |sources: &ObservedSources<'_>,
+                       file: &FileFact,
+                       change: &ChangeFact,
+                       changed: &[ChangedFile]| {
+        perl_change_currentness(
+            sources,
+            changed,
+            file,
+            change,
+            CoordinateLineBasis::OneBased,
+        )
+    };
+
+    // Every in-range added line matches: current.
+    let both = diff(&[(15, "    return $amount / 2;"), (16, "1;")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &both),
+        SourceCurrentness::CandidateCurrent
+    );
+    // A trivial line that happens to match (`1;` at 16) beside one that does
+    // not (line 15) is a stale diff, not an observed change.
+    let one_trivial = diff(&[(15, "    return $amount;"), (16, "1;")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &one_trivial),
+        SourceCurrentness::UnresolvedSubject
+    );
+    // An added line outside the range does not count either way.
+    let outside = diff(&[(15, "    return $amount / 2;"), (17, "# changed tail")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &outside),
+        SourceCurrentness::CandidateCurrent
+    );
+
+    // CRLF diff text against an LF source is the same line.
+    let crlf = diff(&[(15, "    return $amount / 2;\r"), (16, "1;\r")]);
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &crlf),
+        SourceCurrentness::CandidateCurrent
+    );
+
+    // Bytes that no longer hash to the declared digest (the file changed
+    // after ingestion) are not the verified source, even when the text would
+    // match.
+    let mut stale_file = file.clone();
+    stale_file.digest = "sha256:0000".to_string();
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &stale_file, &change, &both),
+        SourceCurrentness::UnresolvedSubject
+    );
+
+    // One read per file: once observed, a later on-disk edit cannot change
+    // the answer within the same analysis.
+    let sources = ObservedSources::new(&root);
+    assert_eq!(
+        currentness(&sources, &file, &change, &both),
+        SourceCurrentness::CandidateCurrent
+    );
+    std::fs::write(&source_path, "rewritten\n").map_err(|error| error.to_string())?;
+    assert_eq!(
+        currentness(&sources, &file, &change, &both),
+        SourceCurrentness::CandidateCurrent
+    );
+    // A fresh analysis reads the new bytes, which fail the digest.
+    assert_eq!(
+        currentness(&ObservedSources::new(&root), &file, &change, &both),
+        SourceCurrentness::UnresolvedSubject
+    );
+
+    // A line-1 change in a source that starts with a BOM.
+    let bom_source = "\u{feff}package My::App;\n1;\n";
+    std::fs::write(&source_path, bom_source).map_err(|error| error.to_string())?;
+    file.digest = format!("sha256:{}", super::hex_sha256(bom_source.as_bytes()));
+    change.range.start_line = 1;
+    change.range.end_line = 1;
+    assert_eq!(
+        currentness(
+            &ObservedSources::new(&root),
+            &file,
+            &change,
+            &diff(&[(1, "package My::App;")])
+        ),
+        SourceCurrentness::CandidateCurrent
+    );
     Ok(())
 }
 

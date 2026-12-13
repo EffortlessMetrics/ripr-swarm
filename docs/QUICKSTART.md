@@ -161,12 +161,12 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
-If the Windows Git install reports `error: path too long` during checkout, run
-`git config --global core.longpaths true` and retry. This enables long paths
-for Git repositories used by your Windows account. Some files under `metrics/`
-can exceed the 260-character Windows path limit inside
-`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
-(`cargo install ripr`) does not include them.
+Repository paths are kept short enough for this checkout under
+`%USERPROFILE%\.cargo\git\checkouts` on Windows (see
+[Windows long paths](WINDOWS.md#long-paths)). If the install still reports
+`error: path too long`, for example with a `CARGO_HOME` deeper than the
+default, run `git config --global core.longpaths true` and retry. This enables
+long paths for Git repositories used by your Windows account.
 
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
 Every source route compiles, and a cold build takes a while: on GitHub-hosted
@@ -643,9 +643,11 @@ ripr init --ci github
 ```
 
 Review the generated files before committing them. `init` writes a `ripr.toml`
-beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
-adds `python` or `typescript` when `init` detects that project (for example
-`enabled = ["rust", "python"]`). Once the file exists that list is
+beside the workflow. Its `[languages] enabled` list names the languages `init`
+detects: `python` or `typescript` for those projects, with `rust` first when the
+repository has Rust (for example `enabled = ["rust", "python"]`, or just
+`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other

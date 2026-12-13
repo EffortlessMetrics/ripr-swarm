@@ -94,6 +94,7 @@ fn with_candidates<'a>(
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         computed_module_load: context.computed_module_load.clone(),
+        named_object_sites: context.named_object_sites.clone(),
     }
 }
 

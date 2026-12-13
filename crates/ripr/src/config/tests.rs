@@ -1108,7 +1108,7 @@ fn generated_init_config_banner_discloses_defaults_and_language_pin() -> Result<
     let generated = generated_init_config();
     for needle in [
         "every value below is a built-in",
-        "which starts at [\"rust\"] plus any Python or",
+        "which lists the languages `ripr init` detected",
         "enables languages it detects from project markers",
         "deleting this file is not identical",
         "ripr config validate",
@@ -1526,6 +1526,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "typescript.resolve_tsconfig_paths",
     ];
     let captured_elsewhere = [
+        "analysis.base_ref",
         "analysis.include_unchanged_tests",
         "analysis.mode",
         "languages.enabled",
@@ -1567,7 +1568,7 @@ fn check_artifact_identity_fields_classify_every_config_field() -> Result<(), St
         "source_path",
         "source_text",
         "languages_enabled_explicit",
-        "deprecation_warnings",
+        "load_warnings",
         "workspace_crates",
         "verification_contract_decision",
     ] {
@@ -1734,6 +1735,7 @@ proptest! {
             analysis: Some(RawAnalysisConfig {
                 mode: spanned_value(mode),
                 include_unchanged_tests,
+                base_ref: None,
                 production_like_targets: None,
                 test_harnesses: None,
             }),
