@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Predicate boundary witness through a free function call (#16496).
 //!
 //! The asserted value must be the whole owner call, or a modeled
