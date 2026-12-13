@@ -2750,33 +2750,35 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 
 The rules that withhold `exposed` because every strong related call passes an
 input both versions treat alike (a changed numeric literal, #16973, and the
-call-variant edits of #16203) read only the inputs a test spells. A function
-of the owner's module that calls the owner can reach the changed line with
-another input: `months(1)` returns `default_months()`, which returns
-`months(137)`.
+call-variant edits of #16203) read only the inputs a test spells. When the
+owner calls a function of its own module that calls the owner back, the
+changed line runs again on another input: `months(1)` returns
+`default_months()`, which returns `months(137)`.
 
-Those rules therefore do not apply when the code of the owner's module calls
-the owner anywhere but its `def` header, read from the module's tokens: a bare
-`owner(` call (recursion included), any `recv.owner(` call for a method owner,
-and for a function owner a `mod.owner(` call whose receiver chain starts at a
-name one of the module's imports binds. The finding then keeps the verdict the
-other rules give. A method call on another receiver (`"a-b".count("-")`,
-`sep.count(x)`, `self.count()`) is not the module function and does not stop
-the rules for a function owner named `count`; neither does a mention in a
-comment or string literal, nor does f-string text outside a replacement field.
-A replacement field that spells `owner(` does.
+Those rules therefore do not apply when the owner reaches itself through the
+functions of its module: the module's top-level functions and the methods of
+its top-level classes, starting from the owner's body, recursion included. A
+call is read from the tokens: a bare `name(`; `recv.name(` on any receiver when
+a method has that name; for a module function, `mod.name(` whose receiver
+chain starts at a name one of the module's imports binds; and an f-string
+replacement field that spells `name(`. The finding then keeps the verdict the
+other rules give. A method of another object (`"a-b".count("-")`,
+`text.count(sep)`), a mention in a comment, string literal or f-string text
+outside a field, and a caller of the owner that the owner never reaches do not
+stop the rules. Such a caller is a helper, which the existing caller scans read
+through its own tests.
 
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
-(`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`)
-or through a variable bound to the module (`lib = src.lib`), and a bare call
-under an alias the module imports for its own owner (`from src.lib import
-owner as other`) is not read either. The owner passed
-as a value (`map(owner, xs)`) is not read as a call here.
+(`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),
+through a variable bound to the module (`lib = src.lib`), or through an alias
+the module imports for its own function (`from src.lib import owner as
+other`). A function passed as a value (`map(fallback, xs)`) and a `def` nested
+in a block other than a class body are not read as call-graph edges.
 
 Tests:
 `constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`,
-`constant_arithmetic_tests.rs::a_same_named_method_of_another_receiver_keeps_the_demotion`.
+`constant_arithmetic_tests.rs::only_a_call_back_from_a_function_the_owner_calls_keeps_exposed`.
 
 ## Route Factory and Router Inclusion Amendment (#14144, #14145)
 
