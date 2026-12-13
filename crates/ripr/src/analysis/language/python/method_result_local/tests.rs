@@ -379,6 +379,10 @@ fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
         line_selectors("    return Resp(meta=Inner(kind=\"x\"), status=1)"),
         vec!["meta", "status"]
     );
+    assert_eq!(
+        line_selectors("    return Resp(Inner(kind=\"x\"), status=1)"),
+        vec!["status"]
+    );
     assert_eq!(line_selectors("    out[\"a\"] = {\"b\": 1}"), vec!["a"]);
     assert!(line_selectors("    out[\"a\"][\"b\"] = 1").is_empty());
     assert!(line_selectors("    out.meta.kind = 1").is_empty());

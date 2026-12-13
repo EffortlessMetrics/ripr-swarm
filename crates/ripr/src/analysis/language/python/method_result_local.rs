@@ -235,11 +235,20 @@ fn nesting_before(source: &str, start_line: usize, line: usize) -> Nesting {
 
 /// Whether the bracket opening at `index` of quote-blanked `blank` holds a
 /// nested value, read from the code before it. A bracket that opens a line
-/// counts as nested: the line before it is not read.
+/// counts as nested: the line before it is not read. `return Resp(`,
+/// `return {` and `out = {` build the result itself.
 fn opener_nested(blank: &str, index: usize, open: &[Opener]) -> bool {
-    let before = blank[..index].trim_end();
+    let mut before = blank[..index].trim_end();
+    // A call's `(` takes the context before its dotted callee:
+    // `meta=Inner(` is a keyword's value.
+    if blank.as_bytes().get(index) == Some(&b'(') {
+        before = before
+            .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+            .trim_end();
+    }
     match before.chars().next_back() {
-        None | Some(':') => true,
+        // A dict value, or an element or argument of another display or call.
+        None | Some(':' | '(' | '[' | '{' | ',') => true,
         Some('=') => {
             let target = before[..before.len() - 1].trim_end();
             // `==`, `<=`, `>=`, `!=` compare; `>>=` and `<<=` are rare enough
