@@ -7630,7 +7630,11 @@ fn assertion_compared_operand_resolves(
         };
         match operand {
             ast::Expr::MethodCallExpr(operand) => {
-                names_method(&operand) && resolves(operand.syntax().clone(), Some(call.syntax()))
+                names_method(&operand)
+                    && operand
+                        .receiver()
+                        .is_some_and(|receiver| plain_receiver(&receiver))
+                    && resolves(operand.syntax().clone(), Some(call.syntax()))
             }
             ast::Expr::PathExpr(local) => {
                 let name = local.syntax().text().to_string();
@@ -7647,7 +7651,11 @@ fn assertion_compared_operand_resolves(
                         .and_then(|value| compared_value(value, false))
                         .is_some_and(|value| match value {
                             ast::Expr::MethodCallExpr(bound) => {
-                                names_method(&bound) && resolves(bound.syntax().clone(), None)
+                                names_method(&bound)
+                                    && bound
+                                        .receiver()
+                                        .is_some_and(|receiver| plain_receiver(&receiver))
+                                    && resolves(bound.syntax().clone(), None)
                             }
                             _ => false,
                         })
@@ -7674,6 +7682,22 @@ fn compared_value(mut expression: ast::Expr, negatable: bool) -> Option<ast::Exp
             other => return Some(other),
         };
     }
+}
+
+/// A receiver expression that opens no scope of its own: no closure, loop,
+/// `match`, `let`, block, nested macro or item that could bind the receiver's
+/// names or type differently from the scope the call is read in.
+fn plain_receiver(receiver: &ast::Expr) -> bool {
+    !receiver.syntax().descendants().any(|node| {
+        ast::ClosureExpr::can_cast(node.kind())
+            || ast::ForExpr::can_cast(node.kind())
+            || ast::MatchArm::can_cast(node.kind())
+            || ast::LetExpr::can_cast(node.kind())
+            || ast::LetStmt::can_cast(node.kind())
+            || ast::BlockExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+            || ast::Item::can_cast(node.kind())
+    })
 }
 
 fn is_plain_identifier(name: &str) -> bool {
