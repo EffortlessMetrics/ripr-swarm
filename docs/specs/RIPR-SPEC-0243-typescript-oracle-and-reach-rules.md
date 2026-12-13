@@ -378,6 +378,23 @@ must hold; otherwise the call keeps the #18542 relation above:
   callee in place (`(function_ as unknown as F)(...args)` reads as
   `normalize(...args)`), so lines and offsets stay those of the file.
 
+Three further shapes read the same way (#19527):
+
+- the table argument may be a name instead of a literal when a top-level
+  `const` statement with that one declarator stands before the call, binds a
+  literal table that meets the condition above, and the file binds the name
+  once and names it nowhere else. A `let` or `var`, a second use (another
+  call, `cases.pop()`, a read inside the helper), a destructured binding and
+  a declaration after the call keep the #18542 relation;
+- an object table's written-out entry may have a numeric key (`{ 1: '/1' }`);
+- the registration callback may bind the call's result in a declaration
+  (`const result = function_(...args); expect(result)...`) when every later
+  statement of the callback is an expression statement or a declaration, so
+  no `if` stands around the assertion. What the later assertion observes
+  through that name is judged as for a test written directly.
+
+A parameter name shorter than the import's name is still not rewritten.
+
 A registration stops counting as an unindexed test only when every call of the
 helper is credited; one call with a table that may be empty keeps the
 `typescript_test_extraction_partial` limitation for the file. Row values are

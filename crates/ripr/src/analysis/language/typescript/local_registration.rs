@@ -109,6 +109,8 @@ fn has_a_row(table: &Expression<'_>) -> bool {
             let key = match &property.key {
                 PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
                 PropertyKey::StringLiteral(literal) => literal.value.as_str(),
+                // `{ 1: 3 }` has the own key "1".
+                PropertyKey::NumericLiteral(_) => "",
                 _ => return false,
             };
             !property.computed && property.kind == PropertyKind::Init && key != "__proto__"
@@ -168,12 +170,31 @@ fn callback_calls(call: &CallExpression<'_>, param: &str) -> bool {
     else {
         return false;
     };
-    for stmt in body {
+    for (at, stmt) in body.iter().enumerate() {
         match stmt {
             Statement::ExpressionStatement(statement)
                 if evaluates(&statement.expression, param) =>
             {
                 return true;
+            }
+            // #19527: `const r = fn(...args); expect(r)...` evaluates the
+            // parameter in the initializer. The assertion comes later, so
+            // the rest of the callback must be straight-line: an `if`
+            // around `expect(r)` would be read as an assertion that runs.
+            Statement::VariableDeclaration(local)
+                if local.declarations.iter().any(|declared| {
+                    declared
+                        .init
+                        .as_ref()
+                        .is_some_and(|init| evaluates(init, param))
+                }) =>
+            {
+                return body[at + 1..].iter().all(|later| {
+                    matches!(
+                        later,
+                        Statement::ExpressionStatement(_) | Statement::VariableDeclaration(_)
+                    )
+                });
             }
             Statement::ExpressionStatement(_) | Statement::VariableDeclaration(_) => {}
             _ => break,
@@ -509,13 +530,10 @@ impl<'a> Suite<'a> {
         stmt: &Statement<'a>,
         param: &str,
         arg: &str,
-        call: &CallExpression<'a>,
+        table: &Expression<'a>,
         table_uses: &TableUses,
         source: &str,
     ) -> bool {
-        let Some(table) = call.arguments[self.table_slot].as_expression() else {
-            return false;
-        };
         // An object table is iterable only through the normalization.
         let iterable = matches!(runtime_expression(table), Expression::ArrayExpression(_))
             || !self.prelude.is_empty();
@@ -614,6 +632,8 @@ struct Invocations<'a> {
     bound_once: std::rc::Rc<std::collections::BTreeSet<String>>,
     /// Every name the file binds.
     bound: std::rc::Rc<std::collections::BTreeSet<String>>,
+    /// Top-level `const NAME = init` bound once and named once.
+    named_tables: std::rc::Rc<BTreeMap<&'a str, &'a Expression<'a>>>,
     function: &'a Function<'a>,
     /// How often the file names `param`.
     param_references: usize,
@@ -633,7 +653,7 @@ impl<'a> Invocations<'a> {
         imports: &[TypeScriptImport],
         source: &str,
     ) -> bool {
-        let Some(table) = call.arguments[self.suite.table_slot].as_expression() else {
+        let Some(table) = self.table(call) else {
             return false;
         };
         // The call passes the function, the table and constants: another
@@ -658,7 +678,31 @@ impl<'a> Invocations<'a> {
             && self.names_stay_put(stmt, arg, table, imports, source)
             && self
                 .suite
-                .credits(stmt, self.param, arg, call, table_uses, source)
+                .credits(stmt, self.param, arg, table, table_uses, source)
+    }
+
+    /// The table this call hands the suite: the argument itself, or
+    /// (#19527) the initializer of the top-level `const` it names, when the
+    /// file binds that name once and names it nowhere but in this call, so
+    /// nothing can have changed it and no other call has consumed its rows,
+    /// and the declaration stands before the call.
+    fn table(&self, call: &CallExpression<'a>) -> Option<&'a Expression<'a>> {
+        let argument = call.arguments.get(self.suite.table_slot)?;
+        if let Argument::Identifier(named) = argument {
+            // A `const` read before its declaration runs throws, and the
+            // file then registers nothing.
+            return self
+                .named_tables
+                .get(named.name.as_str())
+                .copied()
+                .filter(|init| init.span().end <= call.span.start);
+        }
+        let call: &'a CallExpression<'a> = self
+            .calls
+            .iter()
+            .copied()
+            .find(|known| std::ptr::eq(*known, call))?;
+        call.arguments[self.suite.table_slot].as_expression()
     }
 
     /// What the registration compares is fixed by the registration itself:
@@ -729,6 +773,8 @@ fn invocations<'a>(
         std::cell::OnceCell::new();
     let bound: std::cell::OnceCell<std::rc::Rc<std::collections::BTreeSet<String>>> =
         std::cell::OnceCell::new();
+    let named_tables: std::cell::OnceCell<std::rc::Rc<BTreeMap<&'a str, &'a Expression<'a>>>> =
+        std::cell::OnceCell::new();
     for function in program.body.iter().filter_map(local_function) {
         let uses = identities.get_or_init(|| {
             let mut index = Identities::default();
@@ -794,6 +840,30 @@ fn invocations<'a>(
                                 .iter()
                                 .filter(|(_, uses)| uses.bindings > 0)
                                 .map(|(name, _)| name.clone())
+                                .collect(),
+                        )
+                    })
+                    .clone(),
+                named_tables: named_tables
+                    .get_or_init(|| {
+                        std::rc::Rc::new(
+                            program
+                                .body
+                                .iter()
+                                .filter_map(|stmt| {
+                                    let Statement::VariableDeclaration(declared) = stmt else {
+                                        return None;
+                                    };
+                                    let [only] = declared.declarations.as_slice() else {
+                                        return None;
+                                    };
+                                    let name = owners::binding_identifier_name(&only.id)?;
+                                    let used = uses.0.get(name)?;
+                                    (declared.kind.is_const()
+                                        && used.bindings == 1
+                                        && used.references == 1)
+                                        .then_some((name, only.init.as_ref()?))
+                                })
                                 .collect(),
                         )
                     })

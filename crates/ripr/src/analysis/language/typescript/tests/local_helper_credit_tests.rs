@@ -331,3 +331,507 @@ function run(name, f, items) {
     assert!(related[0].oracle.is_none());
     Ok(())
 }
+
+/// #19527: a table named by a once-used top-level `const`, a numeric key and
+/// a result bound before the assertion read like the literal-table call.
+#[test]
+fn a_named_table_a_numeric_key_and_a_bound_result_are_credited() -> Result<(), String> {
+    for (label, source) in [
+        (
+            "bound-result",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        const joined = function_(item[0], item[1]);
+        expect(joined).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "bound-result-let",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        let joined = function_(item[0], item[1]);
+        expect(joined).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "numeric-key",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+  if (!Array.isArray(items)) {
+    items = Object.entries(items).map((e) => e.flat());
+  }
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], '/')).toBe(item[1]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, { 1: '/1' });
+"#,
+        ),
+        (
+            "named-table",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-table-typed",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases: string[][] = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-object-table",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = { a: '/a' };
+function runTest(name, function_, items) {
+  if (!Array.isArray(items)) {
+    items = Object.entries(items).map((e) => e.flat());
+  }
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], '/')).toBe(item[1]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+    ] {
+        let (finding, unindexed) = analyzed(&format!("helper-more-{label}"), source)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+        assert!(!unindexed, "{label}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// #19527 controls: a bound result the assertion does not pin, and a named
+/// table the file can change, use twice or read before it exists.
+#[test]
+fn a_named_table_or_bound_result_that_proves_less_gets_no_credit() -> Result<(), String> {
+    for (label, source) in [
+        (
+            "bound-result-reassigned",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        let joined = function_(item[0], item[1]);
+        joined = item[2];
+        expect(joined).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "bound-result-unread",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        const joined = function_(item[0], item[1]);
+        expect(item[2]).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "bound-result-loose",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        const joined = function_(item[0], item[1]);
+        expect(joined).toBeTruthy();
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "bound-result-asserted-under-if",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        const joined = function_(item[0], item[1]);
+        if (item.length > 99) {
+          expect(joined).toBe(item[2]);
+        }
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "bound-closure",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        const joined = () => function_(item[0], item[1]);
+        expect(joined).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, [['a', '/', '/a']]);
+"#,
+        ),
+        (
+            "named-let",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+let cases = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-var",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+var cases = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-emptied",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', '/a']];
+cases.length = 0;
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-popped",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', '/a']];
+cases.pop();
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-empty",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-two-calls",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+runTest('again', withBase, cases);
+"#,
+        ),
+        (
+            "named-after-call",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+const cases = [['a', '/', '/a']];
+"#,
+        ),
+        (
+            "named-from-function",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', withBase('a', '/')]];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-from-local",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const rows = [['a', '/', '/a']];
+const cases = [...rows];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-destructured",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const [cases] = [[['a', '/', '/a']]];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-two-declarators",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const spare = 1, cases = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-read-by-helper",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', '/a']];
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        cases.length;
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-shadowed",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = [['a', '/', '/a']];
+function spare() { const cases = 1; return cases; }
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], item[1])).toBe(item[2]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+        (
+            "named-object-without-normalization",
+            r#"import { describe, expect, it } from 'vitest';
+import { withBase } from '../src/url';
+const cases = { a: '/a' };
+function runTest(name, function_, items) {
+
+  describe(name, () => {
+    for (const item of items) {
+      it(String(item[0]), () => {
+        expect(function_(item[0], '/')).toBe(item[1]);
+      });
+    }
+  });
+}
+runTest('withBase', withBase, cases);
+"#,
+        ),
+    ] {
+        let finding = finding(&format!("helper-less-{label}"), source)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
