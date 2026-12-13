@@ -6657,6 +6657,16 @@ fn static_limit_detection_covers_python_preview_limit_kinds() {
             .map(|limit| limit.kind),
         Some(StaticLimitKind::Metaprogramming)
     );
+    // A one-argument `type(x)` reads a class and creates none (#18824).
+    assert_eq!(
+        static_limit_for_change(
+            "    raise TypeError(f'text must be str, not {type(text).__name__}')",
+            &plain_owner,
+            &[]
+        )
+        .map(|limit| limit.kind),
+        None
+    );
     assert_eq!(
         static_limit_for_change("    return 1", &decorated_owner, &[]).map(|limit| limit.kind),
         Some(StaticLimitKind::DecoratorIndirection)
@@ -7541,6 +7551,88 @@ fn changed_file_syntax_error_is_a_named_producer_failure_not_a_zero() -> Result<
     Ok(())
 }
 
+/// #17648: valid Python 3.14 `except A, B:` (PEP 758) is not a syntax error
+/// the user should fix: the limitation names the unsupported form instead.
+#[test]
+fn pep758_except_clause_names_the_unsupported_form() -> Result<(), String> {
+    let root = unique_test_root("diff-pep758-except");
+    std::fs::create_dir_all(&root).map_err(|err| format!("create root: {err}"))?;
+    write_repo_file(
+        &root.join("pricing.py"),
+        "def apply_discount(amount, threshold):\n    if amount >= threshold:\n        return amount - 1\n\n\ndef parse(value):\n    try:\n        return int(value)\n    except ValueError, TypeError:\n        return None\n",
+    )?;
+    let changed_files = vec![ChangedFile {
+        path: PathBuf::from("pricing.py"),
+        added_lines: vec![ChangedLine {
+            line: 2,
+            text: "    if amount >= threshold:".to_string(),
+            new_side_line: 2,
+        }],
+        removed_lines: vec![ChangedLine {
+            line: 2,
+            text: "    if amount > threshold:".to_string(),
+            new_side_line: 2,
+        }],
+    }];
+    let result = PythonAdapter::analyze_diff_with_limits(
+        &repo_options(&root),
+        &changed_files,
+        generous_walk_limits(),
+    )?;
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    let [limitation] = result.limitations.as_slice() else {
+        return Err(format!(
+            "exactly one producer failure expected, got {:?}",
+            result.limitations
+        ));
+    };
+    assert_eq!(limitation.kind, AnalysisLimitationKind::ProducerFailure);
+    assert_eq!(
+        limitation.recovery.detail,
+        crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
+    );
+    let detail = limitation.bounded_detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("PEP 758"), "{detail}");
+    Ok(())
+}
+
+#[test]
+fn pep758_except_clause_shapes() {
+    for line in [
+        "    except ValueError, TypeError:",
+        "except* ValueError, TypeError:",
+        "    except (ValueError), TypeError:  # c",
+        "    except errors.A, errors.B, errors.C: pass",
+    ] {
+        assert!(super::pep758_except_clause(line), "{line}");
+    }
+    for line in [
+        "    except (ValueError, TypeError):",
+        "    except ValueError:",
+        "    except ValueError, TypeError as error:",
+        "    except:",
+        "    exception_types = A, B",
+        "    excepted, other = 1, 2",
+        "    except f(a, b):",
+    ] {
+        assert!(!super::pep758_except_clause(line), "{line}");
+    }
+    let source = "try:\n    pass\nexcept KeyError, OSError:\n    pass\n";
+    let comma = source.find(',').unwrap_or_default();
+    assert!(super::pep758_except_at_error(
+        source,
+        &format!("parse_error: invalid syntax. Got unexpected token ',' at byte offset {comma}")
+    ));
+    assert!(!super::pep758_except_at_error(
+        source,
+        "parse_error: invalid syntax at byte offset 0"
+    ));
+    assert!(!super::pep758_except_at_error(
+        source,
+        "parse_error: no offset"
+    ));
+}
+
 /// #7386: a changed file under a built-in excluded directory (`build/`) is
 /// dropped from diff analysis unless its exact repository-relative path is
 /// declared in `[languages.python] handwritten_files`; the declaration
@@ -8360,6 +8452,69 @@ fn analyze_diff_discloses_unreadable_changed_file() -> Result<(), String> {
     // The unreadable file also counts as a skipped file (the #4099 model).
     assert_eq!(result.skipped_files, 1);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn analyze_diff_names_declared_encoding_on_changed_source_and_unchanged_test() -> Result<(), String>
+{
+    let root = unique_test_root("diff-source-encoding");
+    std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+    let app = "def price(n):\n    return n * 3\n";
+    let test = "from app import price\n\ndef test_price():\n    assert price(2) == 4\n";
+    for (file, source, line) in [("test_app.py", test, 2), ("app.py", app, 4)] {
+        let mut change = changed("app.py");
+        change.added_lines.push(ChangedLine {
+            line,
+            new_side_line: line,
+            text: "    return n * 3".into(),
+        });
+        change.removed_lines.push(ChangedLine {
+            line,
+            new_side_line: line,
+            text: "    return n * 2".into(),
+        });
+        write_repo_file(&root.join("app.py"), app)?;
+        write_repo_file(&root.join("test_app.py"), test)?;
+        let mut encoded = b"# -*- coding: latin-1 -*-\n# caf\xe9\n".to_vec();
+        encoded.extend_from_slice(source.as_bytes());
+        std::fs::write(root.join(file), encoded).map_err(|err| err.to_string())?;
+        let result = PythonAdapter::analyze_diff_with_limits(
+            &repo_options(&root),
+            std::slice::from_ref(&change),
+            generous_walk_limits(),
+        )?;
+        let limitation = result
+            .limitations
+            .iter()
+            .find(|row| row.path.as_deref() == Some(file))
+            .ok_or_else(|| {
+                format!(
+                    "missing encoding limitation on {file}: {:?}",
+                    result.limitations
+                )
+            })?;
+        assert_eq!(
+            limitation.kind,
+            AnalysisLimitationKind::LanguageScopeUnsupported
+        );
+        assert_eq!(limitation.affected_items, Some(1));
+        assert!(
+            limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("declares encoding 'latin-1'"))
+        );
+        assert!(
+            limitation
+                .recovery
+                .detail
+                .contains("re-encode them as UTF-8")
+        );
+        assert!(!limitation.recovery.detail.contains("permissions"));
+        assert_eq!(result.skipped_files, 1);
+    }
+    std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
     Ok(())
 }
 
@@ -10744,6 +10899,65 @@ fn missing_boundary_discriminators(finding: &crate::domain::Finding) -> Vec<Stri
         .collect()
 }
 
+/// #17857: a changed default on a signature line with a return annotation has
+/// no comparison, so no `True == None` boundary is asked for; a guard that
+/// really compares keeps its equality discriminator.
+#[test]
+fn a_signature_default_with_a_return_arrow_names_no_boundary_equality() -> Result<(), String> {
+    let tests = extract_tests(
+        Path::new("tests/test_lock.py"),
+        "from kwlib import Lock\n\n\ndef test_default_lock_yields():\n    lock = Lock()\n    assert lock.yields is True\n",
+    );
+    for signature in [
+        "    def __init__(self, *, fast: bool = True) -> None:",
+        "    def __init__(self, fast: bool = True) -> None:",
+        "    async def __init__(self, *, fast: int = 3) -> None:",
+    ] {
+        let source = format!("class Lock:\n{signature}\n        self.yields = not fast\n");
+        let owners = extract_owners(Path::new("src/kwlib/__init__.py"), &source);
+        let finding = classify_change(
+            Path::new("src/kwlib/__init__.py"),
+            2,
+            signature,
+            &owners,
+            &tests,
+        )
+        .ok_or_else(|| format!("signature default change should classify: {signature}"))?;
+        assert_eq!(
+            missing_boundary_discriminators(&finding),
+            Vec::<String>::new(),
+            "{signature}"
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .all(|line| !line.contains("== None")),
+            "{signature}: {:?}",
+            finding.evidence
+        );
+    }
+    let guard = "def cap(n, limit):\n    if n > limit:\n        return limit\n    return n\n";
+    let owners = extract_owners(Path::new("src/kwlib/__init__.py"), guard);
+    let tests = extract_tests(
+        Path::new("tests/test_cap.py"),
+        "from kwlib import cap\n\n\ndef test_cap():\n    assert cap(9, 5) == 5\n",
+    );
+    let finding = classify_change(
+        Path::new("src/kwlib/__init__.py"),
+        2,
+        "    if n > limit:",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "guard change should classify".to_string())?;
+    assert_eq!(
+        missing_boundary_discriminators(&finding),
+        vec!["n == limit".to_string()]
+    );
+    Ok(())
+}
+
 /// #11103: a once-bound `visible = len(s)` over a literal string argument is a
 /// derivable operand, so the boundary gate names the equality input shape.
 #[test]
@@ -12720,6 +12934,55 @@ fn caplog_snapshot_record_aliases_keep_native_comprehension_reads() -> Result<()
     assert_eq!(
         classify_log_text_edit(AUDIT_OWNER, "log.warning(\"deprecated warning\")", &test)?,
         (ExposureClass::Exposed, None)
+    );
+    Ok(())
+}
+
+/// Classify `old` -> `new` on line 6 of a `StatusView.get` owner whose line
+/// assigns a conditional expression, under `test_source`.
+fn classify_status_view_edit(
+    old: &str,
+    new: &str,
+    test_source: &str,
+) -> Result<ExposureClass, String> {
+    let owner_source = format!(
+        "class StatusView:\n    def __init__(self, healthy):\n        self.healthy = healthy\n\n\
+         \x20   def get(self, request):\n{new}\n        return {{\"status\": status_code}}\n"
+    );
+    let finding = classify_change_with_old(
+        Path::new("app/views.py"),
+        6,
+        new,
+        Some(old),
+        &extract_owners(Path::new("app/views.py"), &owner_source),
+        &extract_tests(Path::new("tests/test_views.py"), test_source),
+    )
+    .ok_or_else(|| "the edit should classify".to_string())?;
+    Ok(finding.class)
+}
+
+/// #17644: a conditional expression assigned to a method local writes a name
+/// no test can read, so a foreign object's same-named field in an assertion
+/// (`response.status_code`) is not the changed sink.
+#[test]
+fn a_local_assignment_target_is_not_a_changed_sink_token() -> Result<(), String> {
+    let old = "        status_code = 200 if self.healthy else 500";
+    let new = "        status_code = 200 if self.healthy else 503";
+    let foreign = "from app.views import StatusView\n\n\n\
+                   class FakeClient:\n    def get(self, path):\n        return None\n\n\n\
+                   def test_unrelated_client_get():\n    response = FakeClient().get(\"/\")\n    \
+                   assert response.status_code == 200\n";
+    assert_ne!(
+        classify_status_view_edit(old, new, foreign)?,
+        ExposureClass::Exposed
+    );
+    // The owner's own result, read through a bound receiver, keeps credit.
+    let direct = "from app.views import StatusView\n\n\n\
+                  def test_unhealthy_status():\n    view = StatusView(False)\n    \
+                  assert view.get(None) == {\"status\": 500}\n";
+    assert_eq!(
+        classify_status_view_edit(old, new, direct)?,
+        ExposureClass::Exposed
     );
     Ok(())
 }

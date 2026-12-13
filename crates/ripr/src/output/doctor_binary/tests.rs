@@ -475,3 +475,40 @@ fn missing_path_ripr_without_launching_config_stays_quiet() -> Result<(), String
     let _ = std::fs::remove_dir_all(&root);
     result
 }
+
+/// #18877: a FIFO at a launch config path must not block the doctor. The
+/// config is read only from a regular file, so the read is refused and the
+/// config is not a dependent. The read runs on its own thread with a
+/// deadline, so a regression fails the test with a named reason instead of
+/// stalling the suite.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_launch_config_path_does_not_block_the_dependents_read() -> Result<(), String> {
+    let root = temp_dir("config-fifo")?;
+    let result = (|| -> Result<(), String> {
+        let fifo = root.join(".mcp.json");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .map_err(|error| format!("mkfifo {}: {error}", fifo.display()))?;
+        if !status.success() {
+            return Err(format!("mkfifo {}: {status}", fifo.display()));
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let dir = root.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(ripr_config_dependents(&dir));
+        });
+        let dependents = receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .map_err(|_timeout| {
+                "the launch-config read did not return: a FIFO blocked the doctor".to_string()
+            })?;
+        if !dependents.is_empty() {
+            return Err(format!("a FIFO config is not a dependent: {dependents:?}"));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
