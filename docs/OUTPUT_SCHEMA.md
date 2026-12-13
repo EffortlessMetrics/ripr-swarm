@@ -21978,8 +21978,9 @@ top-level `source_subject`:
   A top-level `portable_workspace_identity` string (#10166) sits beside them
   when the tree can be described without machine-bound inputs; it is absent for
   a workspace member outside the root, a link leaving the root, a root nested
-  under a parent `[workspace]` or `Cargo.lock`, and an unreadable in-root Cargo
-  configuration. A gate recomputes them to admit baseline
+  under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
+  missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
+  in-root Cargo configuration. A gate recomputes them to admit baseline
   coverage. The seven hash fields use
   64-bit FNV change detection; `analyzer_version` is the build identity string.
   Neither is producer authentication.

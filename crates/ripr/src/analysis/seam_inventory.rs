@@ -645,6 +645,9 @@ fn inventory_classified_seams_report_collect(
     if let Some((key, portable_inputs)) =
         fingerprint_cached_key_and_portable_inputs(root, &inputs, fingerprint.as_deref())
     {
+        // Fold now, beside the key, so an in-root configuration edit during
+        // the run cannot make the identity describe a newer tree (#10166).
+        let portable_workspace_identity = portable_inputs.fold(root);
         trace_latency_phase(
             "collect_workspace_state",
             "fingerprint",
@@ -668,7 +671,7 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
-                    portable_workspace_identity: portable_inputs.fold(root),
+                    portable_workspace_identity,
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
@@ -757,6 +760,10 @@ fn inventory_classified_seams_report_collect(
         (state, None)
     };
     let (key, portable_inputs) = state.cache_key_and_portable_inputs();
+    // Folded beside the key, before the classification walk, so every read
+    // behind the identity (including the in-root `.cargo/config*` and
+    // `rust-toolchain*` bytes) precedes the analysis it describes (#10166).
+    let portable_workspace_identity = portable_inputs.fold(root);
     let pre_read_fingerprint = fingerprint.clone();
     store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
@@ -792,7 +799,7 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
-                    portable_workspace_identity: portable_inputs.fold(root),
+                    portable_workspace_identity,
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
@@ -941,10 +948,7 @@ fn inventory_classified_seams_report_collect(
         // The key names the corpus inputs (provenance stamping), not this
         // result, and no consumer replays a result by it, so a failed-closed
         // walk keeps it even though its result was not stored (#13340).
-        portable_workspace_identity: key
-            .is_reusable()
-            .then(|| portable_inputs.fold(root))
-            .flatten(),
+        portable_workspace_identity: portable_workspace_identity.filter(|_| key.is_reusable()),
         corpus_key: key.is_reusable().then_some(key),
         analyzed_production_files,
         diff_bound_corpus,

@@ -8237,8 +8237,9 @@ fn e2e_ledger_coverage_of_a_root_nested_in_a_parent_workspace_stays_path_bound()
 }
 
 /// #10166 review: the writer emits the portable identity the analysis captured
-/// beside the corpus key; a manifest edit between analysis and write does not
-/// make the artifact describe the newer tree.
+/// beside the corpus key; a lockfile or in-root Cargo configuration edit
+/// between analysis and write does not make the artifact describe the newer
+/// tree.
 #[test]
 fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
 -> Result<(), String> {
@@ -8253,6 +8254,13 @@ fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
     // The tree moves after the analysis, before the artifact is written.
     fs::write(root.join("Cargo.lock"), "# moved after the analysis\n")
         .map_err(|err| err.to_string())?;
+    // An in-root Cargo configuration edit is not re-read by the writer either.
+    fs::create_dir_all(root.join(".cargo")).map_err(|err| err.to_string())?;
+    fs::write(
+        root.join(".cargo").join("config.toml"),
+        "[env]\nMOVED_AFTER_ANALYSIS = \"1\"\n",
+    )
+    .map_err(|err| err.to_string())?;
     let moved =
         crate::analysis::seam_cache::portable_workspace_identity(&root, &config.languages().rust)
             .ok_or("the moved tree still has an identity")?;

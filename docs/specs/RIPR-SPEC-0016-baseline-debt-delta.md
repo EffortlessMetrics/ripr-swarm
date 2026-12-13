@@ -358,12 +358,13 @@ bucket:
   alone is refused (the machine-bound manifests identity then matched, so
   nothing but a real environment change explains it). The identity also binds
   whether the Cargo configuration may select a build target, the one
-  machine-level input that changes analysis results; computing that boolean
+  machine-level fact folded into the identity; computing that boolean
   reads ancestor and Cargo-home configuration and `CARGO_BUILD_TARGET`, but
   none of those bytes is hashed. The producer folds it from the values its
   corpus cache key computed in the same run (on a stat-only cache hit as on a
-  rebuilt key), so it adds no workspace walk and describes the bytes the key
-  hashed, and writes it as captured, never recomputed at write time. The gate
+  rebuilt key), so it adds no workspace walk; the fold, including its in-root
+  configuration reads, runs beside the key before the classification walk,
+  and the writer emits it as captured, never recomputed at write time. The gate
   reads the same value standalone, only after a machine-bound mismatch; the
   two are equal for the same tree. The identity is withheld, so the route stays closed and the
   refusal stays named, for a workspace member outside the root, a symlink that
@@ -371,8 +372,9 @@ bucket:
   configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
   manifest from a parent directory (the root has no lockfile of its own but a
   parent has one; or the root's `Cargo.toml` declares no `[workspace]` and a
-  parent `Cargo.toml` declares one or cannot be parsed; or its `Cargo.toml` sets
-  `package.workspace` to anything but the root itself; both the canonical and
+  parent `Cargo.toml` declares one or cannot be parsed; or its `Cargo.toml` is
+  missing, cannot be parsed, or sets `package.workspace` to anything but the
+  root itself; both the canonical and
   the as-given parent chains are checked); a ledger from an older producer has
   none. Path dependencies, `[patch]` entries and Cargo configuration `include`
   that leave the root are not followed on this route, and are not followed on
