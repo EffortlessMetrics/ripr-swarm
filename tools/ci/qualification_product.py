@@ -110,6 +110,10 @@ def native_job(args):
             and job["head_sha"] == args.group and job["status"] == "completed"
             and job["conclusion"] == "success" and job.get("started_at") and job.get("completed_at"),
             "packed job incomplete, unsuccessful or stale")
+    require(type(job.get("runner_group_id")) is int and job["runner_group_id"] == 0
+            and job["runner_group_name"] == "GitHub Actions" and job["labels"] == ["ubuntu-latest"]
+            and positive_int(job.get("runner_id")) and isinstance(job.get("runner_name"), str) and job["runner_name"].strip(),
+            "unexpected native runner identity")
     # The same name from a skipped fallback must never earn a required obligation.
     numbers = []
     for name in REQUIRED_STEPS:

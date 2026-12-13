@@ -41,8 +41,6 @@ on:
         required: true
 permissions:
   contents: read
-  actions: read
-  checks: read
 jobs:
   plan:
     runs-on: ubuntu-latest

@@ -71,7 +71,7 @@ def inputs(args):
 def create(args, directory, alter=None):
     shards=inputs(args)
     rows=[]
-    job={"id":101,"name":q.PACKED_JOB,"run_id":args.run_id,"run_attempt":args.attempt,"head_sha":args.group,
+    job={"id":101,"runner_name":"GitHub Actions fixture","runner_id":14,"runner_group_name":"GitHub Actions","runner_group_id":0,"labels":["ubuntu-latest"],"name":q.PACKED_JOB,"run_id":args.run_id,"run_attempt":args.attempt,"head_sha":args.group,
          "status":"completed","conclusion":"success","started_at":"2026-12-13T00:01:00Z","completed_at":"2026-12-13T00:02:00Z",
          "steps":[{"name":name,"status":"completed","conclusion":"success","number":i} for i,name in enumerate(q.REQUIRED_STEPS,1)]}
     run={"status":"in_progress","conclusion":None,"id":args.run_id,"run_attempt":args.attempt,"head_sha":args.group,"event":"merge_group","path":q.ROOT_WORKFLOW,
@@ -121,6 +121,9 @@ def test(cli):
                 if not good: raise ValueError(f"unexpected acceptance: {label}")
                 print(f"accepted {label}",flush=True)
         judge("two-partition",good=True)
+        judge("missing-runner",alter=lambda s,j,r:j.update(runner_name=""))
+        judge("boolean-runner-group-id",alter=lambda s,j,r:j.update(runner_group_id=False))
+        judge("foreign-runner",alter=lambda s,j,r:j.update(runner_group_name="Default",runner_group_id=1))
         judge("cancelled-job",alter=lambda s,j,r:j.update(conclusion="cancelled"))
         judge("stale-attempt",alter=lambda s,j,r:j.update(run_attempt=7))
         judge("cancelled-run",alter=lambda s,j,r:r.update(status="completed",conclusion="cancelled"))
