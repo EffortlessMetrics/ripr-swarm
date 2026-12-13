@@ -51,7 +51,7 @@ fn commonjs_test(binding: &str) -> String {
     )
 }
 
-const ESM_TEST: &str = "import test from 'node:test';\nimport assert from 'node:assert';\nimport { price } from '../lib/calc.js';\ntest('price', () => {\n  assert.strictEqual(price(2), 6);\n});\n";
+const ESM_TEST: &str = "import test from 'node:test';\nimport assert from 'node:assert';\nimport { price } from '../lib/calc.mjs';\ntest('price', () => {\n  assert.strictEqual(price(2), 6);\n});\n";
 
 #[test]
 fn an_export_name_bound_to_another_value_does_not_credit_the_declaration() -> Result<(), String> {
