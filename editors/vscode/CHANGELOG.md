@@ -55,6 +55,13 @@ shows through its diagnostics and commands, are in the
 - Agent-loop copy commands run from the Command Palette, without a ripr
   diagnostic to act on, explain how to reach them from a code action instead
   of a generic "not available" message ([#2152](https://github.com/EffortlessMetrics/ripr-swarm/issues/2152)).
+- `ripr: Show Status` prints the status summary, the live run state and the
+  next step first. On a first run with no saved gap report, one plain line
+  says the report is optional and the editor repair cockpit fields move to a
+  labelled details section at the end; a saved queue, a fail-closed queue or a
+  setup problem still leads. `ripr: Show Main Analysis Limit` opens with a
+  plain sentence and what to do, and keeps the raw server fields under
+  Details ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 - The Command Palette shows nine primary commands (such as Show Status,
   Diagnose Setup, Start or Continue Repair and Copy Repair Packet at Cursor).
   About 20 copy and specialised commands, including the First PR, Copy Top
@@ -62,6 +69,18 @@ shows through its diagnostics and commands, are in the
   their key bindings, code actions and menus still work [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161).
 
 ### Fixed
+
+- When the matching ripr release has no server download published yet (its
+  server manifest returns 404), the missing-server message now offers Copy
+  Install Command and the `cargo install ripr` route. Installing ripr on PATH
+  is what fixes it, and the message offered only settings, diagnostics and
+  retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- Status bar: every state now has its own words. Three first-action states
+  all read `ripr: first action` and differed only by icon and background;
+  they now read `ripr: first action ready`, `ripr: first action needs
+  attention` and `ripr: no repair needed`. `ripr: circuit open` is now
+  `ripr: server stopped`, and the output line says automatic restarts are
+  paused ([#17835](https://github.com/EffortlessMetrics/ripr-swarm/issues/17835)).
 
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They

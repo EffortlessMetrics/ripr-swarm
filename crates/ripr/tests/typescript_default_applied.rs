@@ -33,6 +33,7 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The classification of one finding and its whole JSON text.
 struct OwnerFinding {
     class: String,
+    family: String,
     text: String,
 }
 
@@ -113,8 +114,13 @@ fn owner_finding(
         .as_str()
         .ok_or_else(|| format!("{label}: finding has no classification"))?
         .to_string();
+    let family = finding["probe"]["family"]
+        .as_str()
+        .ok_or_else(|| format!("{label}: finding has no probe family"))?
+        .to_string();
     Ok(OwnerFinding {
         class,
+        family,
         text: finding.to_string(),
     })
 }
@@ -142,6 +148,55 @@ fn assert_unknown(found: &OwnerFinding, label: &str) -> Result<(), String> {
             found.text
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn a_standalone_literal_default_is_a_signature_edit() -> Result<(), String> {
+    for (label, head, tail, import) in [
+        (
+            "declared",
+            "export function pick(",
+            "}",
+            "import { pick } from '../src/lib';",
+        ),
+        (
+            "assigned",
+            "exports.pick = function pick(",
+            "};",
+            "const { pick } = require('../src/lib');",
+        ),
+    ] {
+        let source = format!("{head}\n  name,\n  pad = '-',\n) {{\n  return name + pad;\n{tail}\n");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\n{import}\ntest('picks', () => {{\n  const ch = String.fromCharCode(33);\n  expect(pick('x', ch)).toBe('x!');\n}});\n"
+        );
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", &source), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (3, "  pad = ' ',"),
+            "pick",
+        )?;
+        assert_unknown(&found, label)?;
+        assert_ne!(found.family, "field_construction", "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_standalone_literal_assignment_to_a_parameter_in_the_body_is_still_a_write()
+-> Result<(), String> {
+    let source = "export function f(name, pad = ' ') {\n  pad = 'y'\n  return name + pad;\n}\n";
+    let test = "import { expect, test } from 'vitest';\nimport { f } from '../src/lib';\ntest('assigns', () => { expect(f('z')).toBe('zx'); });\n";
+    let found = owner_finding(
+        "body-assignment",
+        &[("src/lib.ts", source), ("tests/lib.test.ts", test)],
+        "src/lib.ts",
+        (2, "  pad = 'x'"),
+        "f",
+    )?;
+    assert_eq!(found.family, "field_construction");
     Ok(())
 }
 

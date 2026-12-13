@@ -12,23 +12,36 @@ pub(super) fn owner_for_changed_line<'a>(
     owners: &'a [PythonOwner],
 ) -> Option<&'a PythonOwner> {
     let changed_file = normalized_path(file);
-    // Allocation-free per owner (#10021): this scan runs once per changed
-    // line, and `normalized_path` allocated a String for every workspace
-    // owner on every line. The component-wise Path compare covers the
-    // common same-spelling case; the normalizing compare stays the
-    // fallback for divergent spellings (`\` vs `/`, a leading `./`).
+    let changed_name = last_path_segment(&changed_file);
+    // This scan runs once per changed line over every workspace owner
+    // (#10021, #12515), so each owner is first held to the cheap integer
+    // line test, then to the component-wise Path compare for the common
+    // same-spelling case. The normalizing compare stays the fallback for
+    // divergent spellings (`\` vs `/`, a leading `./`), and it allocates, so
+    // it only runs when the last path segment already matches:
+    // `normalized_path` keeps the last segment, so a different one can never
+    // normalize equal.
     owners
         .iter()
-        .filter(|owner| {
-            owner.file.as_path() == file || normalized_path(&owner.file) == changed_file
-        })
         .filter(|owner| {
             (line >= owner.start_line && line <= owner.end_line)
                 || owner
                     .decorator_lines
                     .is_some_and(|(first, last)| line >= first && line <= last)
         })
+        .filter(|owner| {
+            owner.file.as_path() == file
+                || last_path_segment(&owner.file.to_string_lossy()) == changed_name
+                    && normalized_path(&owner.file) == changed_file
+        })
         .min_by_key(|owner| (owner.span_width(), owner.specificity_rank()))
+}
+
+/// The text after the last `/` or `\` of a path spelling. Replacing `\`
+/// with `/` and stripping leading `./` (what [`normalized_path`] does) keeps
+/// it, so two spellings with different last segments never normalize equal.
+fn last_path_segment(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// The workspace walk with the `[languages.python] handwritten_files`

@@ -320,6 +320,67 @@ fn symlinked_path_edit_resolves_through_the_file_system() -> Result<(), String> 
     Ok(())
 }
 
+/// Importing a local module can rebind an earlier conftest path variable
+/// through `sys.modules`. Timing matters: a completed edit keeps its string
+/// entry, and an assignment after the import establishes a fresh value.
+#[test]
+fn local_import_can_rebind_conftest_path_before_insertion() -> Result<(), String> {
+    let prelude = "import sys\nfrom pathlib import Path\n";
+    let bind = "ROOT = Path(__file__).resolve().parents[1]\n";
+    let edit = "sys.path.insert(0, str(ROOT / 'src'))\n";
+    let rootfix = "import sys\nfrom pathlib import Path\nsys.modules['conftest'].ROOT = Path(__file__).resolve().parents[1] / 'vendor'\n";
+    for (name, statements, expected) in [
+        ("between", format!("{bind}import rootfix\n{edit}"), "medium"),
+        (
+            "from import",
+            format!("{bind}from rootfix import Path\n{edit}"),
+            "medium",
+        ),
+        (
+            "path derived after import",
+            format!("{bind}import rootfix\nSRC = ROOT / 'src'\nsys.path.insert(0, str(SRC))\n"),
+            "medium",
+        ),
+        (
+            "before binding",
+            format!("import rootfix\n{bind}{edit}"),
+            "high",
+        ),
+        (
+            "after edit",
+            format!("{bind}{edit}import rootfix\n"),
+            "high",
+        ),
+        (
+            "stdlib import",
+            format!("{bind}import math\n{edit}"),
+            "high",
+        ),
+        (
+            "direct path",
+            format!("{bind}import rootfix\nsys.path.insert(0, 'src')\n"),
+            "high",
+        ),
+    ] {
+        let conftest = format!("{prelude}{statements}");
+        let (_guard, root) = materialize(
+            "src",
+            &[
+                ("tests/conftest.py", &conftest),
+                ("tests/rootfix.py", rootfix),
+                ("vendor/src/decoy.py", ""),
+            ],
+        )?;
+        let (command, confidence) = route(&root)?;
+        assert_eq!(
+            command, "python -m pytest tests/test_price.py::test_discount",
+            "{name}"
+        );
+        assert_eq!(confidence, expected, "{name}");
+    }
+    Ok(())
+}
+
 /// pytest also loads every intermediate `conftest.py` between the project and
 /// the test's directory. A bare import in `tests/conftest.py` fails collection
 /// of `tests/unit/test_price.py`, and a `sys.path` edit there establishes it.
@@ -1327,5 +1388,206 @@ fn dynamic_plugin_registration_targets_the_current_module() -> Result<(), String
         );
         assert_eq!(confidence, expected, "{registration}");
     }
+    Ok(())
+}
+
+/// #17317: follow local helper-module imports when capping verify confidence.
+const HELPER_PATH_SETUP: &str = "import sys\nsys.path.insert(0, 'src')\n";
+const HELPER_TEST_BODY: &str = "\n\n\ndef test_discount():\n    assert discount(10, 10) > 0\n";
+
+fn helper_import_confidence(root: &Path) -> Result<String, String> {
+    route(root).map(|(_command, confidence)| confidence)
+}
+
+#[test]
+fn helper_importing_only_through_src_reads_high_with_package_import() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "from src.acme.price import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from tests.helpers import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "high",
+        "tests.helpers re-exporting through src.*"
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_importing_only_through_src_reads_high_when_conftest_loads_helper() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            (
+                "tests/conftest.py",
+                &format!("{HELPER_PATH_SETUP}from tests.helpers import discount  # noqa: F401\n"),
+            ),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "from src.acme.price import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from src.acme.price import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "high",
+        "conftest loading tests.helpers that imports only via src.*"
+    );
+    Ok(())
+}
+
+#[test]
+fn package_import_of_helper_submodule_with_bare_import_keeps_medium() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "from acme.price import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from tests import helpers{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "medium",
+        "from tests import helpers must follow tests/helpers.py"
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_importing_bare_package_keeps_medium() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            ("tests/helpers.py", "from acme.price import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from tests.helpers import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "medium",
+        "bare package import inside a followed helper"
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_helpers_importing_only_through_src_read_high() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            ("tests/inner.py", "from src.acme.price import discount\n"),
+            ("tests/helpers.py", "from tests.inner import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from tests.helpers import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "high",
+        "two-level helper chain via src.*"
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_import_cycle_keeps_medium() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            ("tests/a.py", "from tests.b import discount\n"),
+            ("tests/b.py", "from tests.a import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from tests.a import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "medium",
+        "cyclic helper imports"
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_package_wins_over_module_file_collision() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            (
+                "tests/helpers.py",
+                "# stale module file; pytest loads the package\n",
+            ),
+            (
+                "tests/helpers/__init__.py",
+                "from acme.price import discount\n",
+            ),
+            (
+                "tests/test_price.py",
+                &format!("from tests.helpers import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "medium",
+        "package __init__.py must be followed when it collides with helpers.py"
+    );
+    Ok(())
+}
+
+#[test]
+fn helper_chain_beyond_depth_bound_keeps_medium() -> Result<(), String> {
+    let (_guard, root) = materialize(
+        "src",
+        &[
+            ("tests/conftest.py", HELPER_PATH_SETUP),
+            ("tests/__init__.py", ""),
+            ("tests/h0.py", "from tests.h1 import discount\n"),
+            ("tests/h1.py", "from tests.h2 import discount\n"),
+            ("tests/h2.py", "from tests.h3 import discount\n"),
+            ("tests/h3.py", "from tests.h4 import discount\n"),
+            ("tests/h4.py", "from tests.h5 import discount\n"),
+            ("tests/h5.py", "from src.acme.price import discount\n"),
+            (
+                "tests/test_price.py",
+                &format!("from tests.h0 import discount{HELPER_TEST_BODY}"),
+            ),
+        ],
+    )?;
+    assert_eq!(
+        helper_import_confidence(&root)?,
+        "medium",
+        "helper chain longer than the follow bound"
+    );
     Ok(())
 }
