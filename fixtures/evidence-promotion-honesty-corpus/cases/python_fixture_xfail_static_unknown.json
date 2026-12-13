@@ -1,0 +1,23 @@
+{
+  "id": "python_fixture_xfail_static_unknown",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_fixture_xfail_static_unknown",
+  "vector": "xfail_raised_in_a_requested_fixture_controls_the_test",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

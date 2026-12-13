@@ -313,6 +313,130 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
     mentions == binding_count(statements, name)
 }
 
+/// Whether a fixture or setup hook `body` skips on every run before the test
+/// body could start (#17964): a direct statement of the body, ahead of any
+/// `yield`, `return` or `raise`, and after no earlier compound statement that
+/// can `return` or `yield`, that calls `pytest.skip`, `pytest.xfail` (it
+/// raises, so the body never runs), `self.skipTest`
+/// or `pytest.importorskip` of a module the interpreter may lack (bare,
+/// bound or returned), or raises `unittest.SkipTest`.
+pub(super) fn body_skips_unconditionally(body: &[Stmt], imports: &[PythonImport]) -> bool {
+    let resolve = |expr: &Expr| -> Option<String> {
+        let name = expr_full_name(expr)?;
+        let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
+        Some(
+            match imports.iter().rev().find(|import| import.alias == root) {
+                Some(import) if import.source_module.is_empty() => {
+                    join_tail(&import.imported, tail)
+                }
+                Some(import) => join_tail(
+                    &format!("{}.{}", import.source_module, import.imported),
+                    tail,
+                ),
+                None => name.clone(),
+            },
+        )
+    };
+    let skip_call = |value: &Expr| -> bool {
+        let Expr::Call(call) = value else {
+            return false;
+        };
+        match resolve(value).as_deref() {
+            Some("pytest.skip" | "pytest.xfail" | "self.skipTest" | "cls.skipTest") => true,
+            Some("pytest.importorskip") => !imports_always_present_module(call),
+            _ => false,
+        }
+    };
+    for stmt in body {
+        match stmt {
+            Stmt::Expr(expr) => {
+                if skip_call(expr.value.as_ref()) {
+                    return true;
+                }
+                if suspends(expr.value.as_ref()) {
+                    return false;
+                }
+            }
+            Stmt::Assign(assign) => {
+                if skip_call(assign.value.as_ref()) {
+                    return true;
+                }
+                if suspends(assign.value.as_ref()) {
+                    return false;
+                }
+            }
+            // #18338 review: `result: int = yield from gen()` and
+            // `total += yield value` hand a value to the test like a bare
+            // `yield`, so a later skip runs only at teardown.
+            Stmt::AnnAssign(assign) => {
+                if let Some(value) = assign.value.as_deref() {
+                    if skip_call(value) {
+                        return true;
+                    }
+                    if suspends(value) {
+                        return false;
+                    }
+                }
+            }
+            Stmt::AugAssign(assign) => {
+                if suspends(assign.value.as_ref()) {
+                    return false;
+                }
+            }
+            Stmt::Return(statement) => {
+                return statement.value.as_deref().is_some_and(skip_call);
+            }
+            Stmt::Raise(statement) => {
+                return statement.exc.as_deref().is_some_and(|raised| {
+                    matches!(
+                        resolve(raised).as_deref(),
+                        Some("unittest.SkipTest" | "unittest.case.SkipTest")
+                    )
+                });
+            }
+            // #17964 review: a compound statement that can return or yield
+            // may hand control to the test before a later skip, so the skip is
+            // conditional on that branch not being taken. A `raise` there
+            // errors the test instead, so the test body still never runs.
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
+            compound => {
+                if super::admission::nested_blocks(compound)
+                    .into_iter()
+                    .any(block_may_leave)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether `value` suspends the fixture body: `yield`, `yield from` or
+/// `await`. A generator fixture hands its first yielded value to the test, so
+/// a statement after it runs only when pytest resumes it at teardown
+/// (#18338 review: `result = yield from [42]`).
+fn suspends(value: &Expr) -> bool {
+    matches!(value, Expr::Yield(_) | Expr::YieldFrom(_) | Expr::Await(_))
+}
+
+/// Whether a nested block can hand control to the test: a `return` or
+/// `yield` anywhere inside it, outside nested definitions. A `raise` cannot:
+/// a raising fixture or setup hook errors the test before its body runs.
+fn block_may_leave(block: &[Stmt]) -> bool {
+    block.iter().any(|stmt| match stmt {
+        Stmt::Return(_) => true,
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => false,
+        Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Yield(_) | Expr::YieldFrom(_)),
+        Stmt::Assign(assign) => {
+            matches!(assign.value.as_ref(), Expr::Yield(_) | Expr::YieldFrom(_))
+        }
+        compound => super::admission::nested_blocks(compound)
+            .into_iter()
+            .any(block_may_leave),
+    })
+}
+
 /// How many statements of `statements` may bind `name` (a superset).
 pub(super) fn binding_count(statements: &[Stmt], name: &str) -> usize {
     let mut names = Vec::new();

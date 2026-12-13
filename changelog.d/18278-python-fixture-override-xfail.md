@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a skipping fixture that a nearer fixture of the same name overrides (the test's class, its module, or a nearer conftest) or a `setup_module` redefined by a later def no longer withholds the credit, matching pytest's nearest-definition resolution; and `pytest.xfail(...)` in a requested fixture or setup hook is read as the same activation control as a skip instead of crediting the change as `exposed` (#18278).

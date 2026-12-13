@@ -1,0 +1,14 @@
+# RIPR-SPEC-0238 rule 24: a skip raised in a fixture or setup hook (#17964).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_requested_fixture_that_skips_controls_the_test",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_fixture_that_may_not_skip_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::skipping_autouse_usefixtures_and_setup_hooks_control_the_test",
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_skipping_hook_of_another_class_or_another_pytest_hook_keeps_the_credit",
+]
+fixtures = [
+  "fixtures/python_fixture_skip_static_unknown",
+  "fixtures/python_setup_hook_skip_static_unknown",
+  "fixtures/python_unrequested_skip_fixture_control",
+]
