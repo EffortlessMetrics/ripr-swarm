@@ -64,11 +64,6 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Orthogonal,
         1,
     ),
-    (
-        "python_adversarial_method_owner_imported_unbound_receiver",
-        Orthogonal,
-        1,
-    ),
     ("python_adversarial_mock_call_not_value", NoStrongOracle, 1),
     (
         "python_adversarial_operator_delta_input_operand",
@@ -80,7 +75,6 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Orthogonal,
         1,
     ),
-    ("python_adversarial_same_method_other_class", Orthogonal, 1),
     ("python_api_json_field_repair_gap", NoStrongOracle, 1),
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),

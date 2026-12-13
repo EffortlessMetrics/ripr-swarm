@@ -137,7 +137,9 @@ const PARSE_RAISE_DIFF: &str = "diff --git a/src/app.py b/src/app.py\nindex 1111
 
 /// A same-named method on another class, observed only by an exception
 /// assertion, must not hand an agent a repair aimed at that other owner's
-/// test (review probe W).
+/// test (review probe W). The test never calls the changed owner's method on a
+/// receiver bound to `TokenValidator`, so no repair card names it at all
+/// (#17852); the finding stays a weak, undelegated advisory.
 #[test]
 fn no_family_relevant_row_for_same_method_on_other_class_stays_advisory() -> Result<(), String> {
     let check = check_python(
@@ -158,7 +160,18 @@ fn no_family_relevant_row_for_same_method_on_other_class_stays_advisory() -> Res
         ],
         "diff --git a/src/auth.py b/src/auth.py\nindex 0000000..1111111 100644\n--- a/src/auth.py\n+++ b/src/auth.py\n@@ -3,4 +3,4 @@ class TokenValidator:\n         self._valid = valid\n\n     def validate(self, token):\n-        return token in self._valid\n+        return token.strip() in self._valid\n",
     )?;
-    assert_not_delegated(&check, "no_family_relevant_assertion")
+    let finding = check.only_finding()?;
+    if str_field(finding, "classification") != Some("weakly_exposed")
+        || finding.get("python_repair_card").is_some()
+    {
+        return Err(format!(
+            "a foreign-receiver test must not get a repair card: {finding}"
+        ));
+    }
+    if check.agent_packet_eligible(finding)? {
+        return Err(format!("foreign-receiver finding was delegated: {finding}"));
+    }
+    Ok(())
 }
 
 /// A changed raise whose only related assertion observes a wrapper's normal
