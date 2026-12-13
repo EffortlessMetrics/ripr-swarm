@@ -43,11 +43,11 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
 - #19486 (class prototype reached through an escaped prototype or class, a
   late alias, `__proto__` or `.constructor.prototype`; rule 29)
-- #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
@@ -3707,6 +3707,27 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
+- #16314 (rule 29, replaced class method):
+  `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
+  runs `analyze_diff` on a method replaced by a constructor `this.total = ...`
+  (an arrow, or a read of another object's member), a top-level
+  `Cart.prototype.total = ...`, a static `Cart.total = ...` and a constructor
+  replacement in an ES-exported class, plus the three receivers behind a
+  TypeScript `as any` cast in a `.ts` file: each relates to no test, and the guidance
+  names the assignment and keeps the method through the same receiver
+  (`this.total = this.total.bind(this)`, `Cart.prototype.total =
+  wrap(Cart.prototype.total)`). A wrapper that
+  calls a different saved method still replaces. Controls that keep their
+  relation: no assignment, a constructor self-bind (dotted or bracketed), a
+  saved original in the constructor, a constructor parameter default
+  (`constructor(original = this.total)`) or at the top level, a prototype or static
+  wrap of the same member, a conditional constructor assignment, one after an
+  early `return`, assignments of another name, assignments of the other
+  placement, and a write to a local named like an inline
+  `exports.Cart = class {}`, including one beside a declared `class Cart`
+  whose own method the write does replace. The owner is marked `Replaced`, while a
+  constructor assignment to an accessor leaves the setter and getter as they
+  are. Each test body asserts the runtime value.
 - #19460 (rule 29, source prototype write; rule 19, writes beside a class
   whole export):
   `crates/ripr/tests/typescript_class_source_prototype_writes.rs` runs
@@ -3741,27 +3762,6 @@ keys); do not take the next number.
   `fixtures/javascript_class_source_prototype_escape_withheld` and its
   honesty-corpus case pin the `patch(Negotiator.prototype)` row at
   `no_static_path`.
-- #16314 (rule 29, replaced class method):
-  `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
-  runs `analyze_diff` on a method replaced by a constructor `this.total = ...`
-  (an arrow, or a read of another object's member), a top-level
-  `Cart.prototype.total = ...`, a static `Cart.total = ...` and a constructor
-  replacement in an ES-exported class, plus the three receivers behind a
-  TypeScript `as any` cast in a `.ts` file: each relates to no test, and the guidance
-  names the assignment and keeps the method through the same receiver
-  (`this.total = this.total.bind(this)`, `Cart.prototype.total =
-  wrap(Cart.prototype.total)`). A wrapper that
-  calls a different saved method still replaces. Controls that keep their
-  relation: no assignment, a constructor self-bind (dotted or bracketed), a
-  saved original in the constructor, a constructor parameter default
-  (`constructor(original = this.total)`) or at the top level, a prototype or static
-  wrap of the same member, a conditional constructor assignment, one after an
-  early `return`, assignments of another name, assignments of the other
-  placement, and a write to a local named like an inline
-  `exports.Cart = class {}`, including one beside a declared `class Cart`
-  whose own method the write does replace. The owner is marked `Replaced`, while a
-  constructor assignment to an accessor leaves the setter and getter as they
-  are. Each test body asserts the runtime value.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
