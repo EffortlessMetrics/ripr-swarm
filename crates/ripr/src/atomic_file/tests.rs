@@ -2,6 +2,7 @@ use super::{
     CreateNewError, STALE_TEMP_GRACE, TEMP_FILE_SEQUENCE, create_new, is_stranded_temp_name,
     sweep_stale_temp_files, write, write_cache,
 };
+use super::{ErrorPathPolicy, ReplaceFailure, Stage, map_replace_failure};
 // `ensure_default_output_contained_with` is called by tests on every
 // platform, so its import is unconditional: gating it to unix left the
 // Windows test build without the function (#9339).
@@ -959,4 +960,52 @@ fn cache_write_refusal_for_a_special_node_omits_host_paths() -> Result<(), Strin
         "cache error leaked root: {error}"
     );
     Ok(())
+}
+
+#[test]
+fn a_failed_temp_write_on_a_full_disk_names_the_next_step() {
+    let message = map_replace_failure(
+        ReplaceFailure {
+            stage: Stage::Fill,
+            subject: PathBuf::from("out/.ripr-atomic-1.tmp"),
+            error: std::io::Error::from(std::io::ErrorKind::StorageFull),
+        },
+        "check artifact",
+        ErrorPathPolicy::Include,
+    );
+    assert!(
+        message.starts_with("failed to write check artifact temp file"),
+        "{message}"
+    );
+    assert!(
+        message.ends_with(
+            "; the disk is full: free space there or write to another location, then rerun"
+        ),
+        "{message}"
+    );
+    // A refused special destination keeps its own explanation.
+    let message = map_replace_failure(
+        ReplaceFailure {
+            stage: Stage::SpecialDestination,
+            subject: PathBuf::from("out/report.json"),
+            error: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        },
+        "check artifact",
+        ErrorPathPolicy::Include,
+    );
+    assert!(!message.contains("then rerun"), "{message}");
+}
+
+#[test]
+fn a_held_file_refusal_keeps_only_the_holder_hint() {
+    let held = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        format!(
+            "Access is denied. (os error 5); {}",
+            super::replace_retry::HOLDER_HINT
+        ),
+    );
+    assert_eq!(super::write_destination_next_step(&held), None);
+    let plain = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    assert!(super::write_destination_next_step(&plain).is_some());
 }

@@ -36,6 +36,28 @@ fn limitation_plain_labels_are_words_not_schema_tokens() {
     }
 }
 
+#[test]
+fn workspace_discovery_and_diff_limits_have_distinct_labels() -> Result<(), String> {
+    let discovery = AnalysisLimitation::new(
+        AnalysisLimitationKind::DiffScopeOversized,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::IncreaseConfiguredLimit,
+            TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
+        )?,
+    );
+    assert_eq!(
+        discovery.plain_label(),
+        "TypeScript workspace discovery reached its scan limit"
+    );
+    let diff = limitation(AnalysisLimitationKind::DiffScopeOversized)?;
+    assert_eq!(
+        diff.plain_label(),
+        "the diff is larger than the configured limit"
+    );
+    Ok(())
+}
+
 /// #12416: the shared empty-scope wording is pinned byte-identically so
 /// the MCP `empty_scope_hint` refactor to this owner cannot drift the
 /// cause sentences or the verbatim retry routes.
