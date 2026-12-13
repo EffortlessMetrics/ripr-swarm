@@ -1742,10 +1742,11 @@ enum ExpectedLiteral {
 }
 
 impl ExpectedLiteral {
-    /// Reads `text` as a char or string literal (escapes decoded; an
-    /// unhashed raw string read verbatim; a bare quote inside, a hashed raw
-    /// string and a line continuation are not read), an integer literal in any radix (an integer type
-    /// suffix is dropped), or `true`/`false`, in balanced parentheses or
+    /// Reads `text` as a char or string literal (escapes decoded; a raw
+    /// string, hashed or not, read verbatim; a bare quote inside, a raw string
+    /// holding a quote and a line continuation are not read), an integer
+    /// literal in any radix (an integer type suffix is dropped), or
+    /// `true`/`false`, in balanced parentheses or
     /// not. Anything else, including floats, is `None`: it shows no value.
     fn parse(text: &str) -> Option<Self> {
         let mut text = text.trim();
