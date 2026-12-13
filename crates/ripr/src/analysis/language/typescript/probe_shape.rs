@@ -217,6 +217,16 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     {
         return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
     }
+    // A line that opens with a logical operator continues a condition
+    // (`|| Array.isArray(value)`): no statement starts that way, so a call
+    // in it is an operand of the condition, not a side-effect statement
+    // (#18982).
+    if ["||", "&&", "??"]
+        .iter()
+        .any(|operator| leading.starts_with(operator) && !leading[2..].starts_with('='))
+    {
+        return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
+    }
     if is_object_literal_field_line(leading) {
         return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
     }
@@ -1535,7 +1545,13 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
     // embedded `-` or space would name a truncated value (#11256).
+    // A literal that ends a concatenation (`prefix + "a" === kind`) is part
+    // of a larger operand, so it names nothing (#17365).
     if let Some(literal) = trailing_string_literal(left) {
+        let prefix = left.get(..left.len() - literal.len())?;
+        if ends_computed_operand(prefix) {
+            return None;
+        }
         return Some(literal.to_string());
     }
     let start = left
@@ -1563,7 +1579,12 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
 fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<String> {
     let right = expression.get(operator_end..)?.trim_start();
     if right.starts_with(['"', '\'']) {
-        return leading_string_literal(right).map(str::to_string);
+        let literal = leading_string_literal(right)?;
+        // `kind === "a" + suffix` compares the concatenation, not `"a"` (#17365).
+        if continues_computed_operand(right.get(literal.len()..)?) {
+            return None;
+        }
+        return Some(literal.to_string());
     }
     let (sign, unsigned) = match right.strip_prefix('-') {
         Some(rest) => ("-", rest.trim_start()),
@@ -1595,21 +1616,27 @@ fn typescript_minus_is_unary(before: &str) -> bool {
                 .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
                 .next()
                 .unwrap_or("");
-            matches!(
-                word,
-                "return"
-                    | "typeof"
-                    | "case"
-                    | "in"
-                    | "of"
-                    | "void"
-                    | "yield"
-                    | "await"
-                    | "else"
-                    | "delete"
-                    | "instanceof"
-                    | "throw"
-            )
+            // `foo.delete - 1` subtracts from a property that shares a
+            // keyword's name; only a bare keyword makes the `-` a sign.
+            let property = before
+                .get(..before.len() - word.len())
+                .is_some_and(|head| head.trim_end().ends_with('.'));
+            !property
+                && matches!(
+                    word,
+                    "return"
+                        | "typeof"
+                        | "case"
+                        | "in"
+                        | "of"
+                        | "void"
+                        | "yield"
+                        | "await"
+                        | "else"
+                        | "delete"
+                        | "instanceof"
+                        | "throw"
+                )
         }
         Some(_) => true,
     }
@@ -2218,12 +2245,10 @@ fn returned_object_body(line: &str) -> Option<&str> {
     expression.strip_prefix('{')?.strip_suffix('}')
 }
 
-/// `(key, value)` per field of the object literal a `return` line returns,
-/// split at top-level commas; `None` when the line is not exactly one
-/// literal of simple `key: value` fields.
-fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+/// The top-level comma-separated members of the object literal a `return`
+/// line returns; `None` when the line is not one balanced literal.
+fn returned_object_pieces(line: &str) -> Option<Vec<&str>> {
     let body = returned_object_body(line)?;
-    let mut fields = Vec::new();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -2255,6 +2280,15 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         return None;
     }
     pieces.push(&body[start..]);
+    Some(pieces)
+}
+
+/// `(key, value)` per field of the object literal a `return` line returns,
+/// split at top-level commas; `None` when the line is not exactly one
+/// literal of simple `key: value` fields.
+fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+    let pieces = returned_object_pieces(line)?;
+    let mut fields = Vec::new();
     for piece in pieces {
         let piece = piece.trim();
         if piece.is_empty() {
@@ -2268,4 +2302,142 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         fields.push((key.to_string(), value.trim().to_string()));
     }
     Some(fields)
+}
+
+/// #18007: the fields of a one-line returned object literal that an edit
+/// adding, removing or renaming a key, or adding, removing or changing a
+/// spread member, provably leaves alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeScriptObjectKeyChange {
+    /// Keys present in both versions with the same value that no changed
+    /// spread member can override: each sits after every spread member
+    /// that changed.
+    pub(crate) untouched: Vec<String>,
+    /// Keys added, removed, renamed or given a new value.
+    pub(crate) touched: Vec<String>,
+}
+
+/// One member of a returned object literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ObjectMember {
+    /// `key: value`, or a shorthand `key` (value = key).
+    Field(String, String),
+    /// `...expr`, as written.
+    Spread(String),
+}
+
+fn returned_object_members(line: &str) -> Option<Vec<ObjectMember>> {
+    let mut members = Vec::new();
+    for piece in returned_object_pieces(line)? {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if let Some(spread) = piece.strip_prefix("...") {
+            let spread = spread.trim();
+            if spread.is_empty() {
+                return None;
+            }
+            members.push(ObjectMember::Spread(spread.to_string()));
+            continue;
+        }
+        let (key, value) = match piece.split_once(':') {
+            Some((key, value)) => (key.trim(), value.trim()),
+            None => (piece, piece),
+        };
+        if !is_simple_typescript_object_key(key) || value.is_empty() {
+            return None;
+        }
+        members.push(ObjectMember::Field(key.to_string(), value.to_string()));
+    }
+    Some(members)
+}
+
+/// The key-level change between two one-line returned literals. `None` when
+/// either line is not such a literal, a key repeats, the key list and
+/// spread members are the same (a value-only edit, read by
+/// [`ts_changed_object_fields`]), or no field is provably untouched.
+pub(crate) fn ts_object_key_change(
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TypeScriptObjectKeyChange> {
+    let old = returned_object_members(old_line?)?;
+    let new = returned_object_members(new_line)?;
+    let keys = |members: &[ObjectMember]| -> Vec<String> {
+        members
+            .iter()
+            .filter_map(|member| match member {
+                ObjectMember::Field(key, _) => Some(key.clone()),
+                ObjectMember::Spread(_) => None,
+            })
+            .collect()
+    };
+    let spreads = |members: &[ObjectMember]| -> Vec<String> {
+        members
+            .iter()
+            .filter_map(|member| match member {
+                ObjectMember::Spread(text) => Some(text.clone()),
+                ObjectMember::Field(..) => None,
+            })
+            .collect()
+    };
+    let (old_keys, new_keys) = (keys(&old), keys(&new));
+    let unique = |keys: &[String]| {
+        let mut sorted = keys.to_vec();
+        sorted.sort();
+        sorted.windows(2).all(|pair| pair[0] != pair[1])
+    };
+    if !unique(&old_keys) || !unique(&new_keys) {
+        return None;
+    }
+    let spreads_changed = spreads(&old) != spreads(&new);
+    if old_keys == new_keys && !spreads_changed {
+        return None;
+    }
+    let value_of = |members: &[ObjectMember], key: &str| {
+        members.iter().find_map(|member| match member {
+            ObjectMember::Field(field, value) if field == key => Some(value.clone()),
+            _ => None,
+        })
+    };
+    // The spread expressions that follow a key in a literal, in order; any
+    // of them may override it. `None` when the key is absent.
+    let spreads_after = |members: &[ObjectMember], key: &str| {
+        let position = members
+            .iter()
+            .position(|member| matches!(member, ObjectMember::Field(field, _) if field == key))?;
+        Some(
+            members[position..]
+                .iter()
+                .filter_map(|member| match member {
+                    ObjectMember::Spread(text) => Some(text.clone()),
+                    ObjectMember::Field(..) => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut untouched = Vec::new();
+    let mut touched = Vec::new();
+    for key in old_keys.iter().chain(new_keys.iter()) {
+        if untouched.contains(key) || touched.contains(key) {
+            continue;
+        }
+        let same_value = matches!(
+            (value_of(&old, key), value_of(&new, key)),
+            (Some(old_value), Some(new_value)) if old_value == new_value
+        );
+        // A field that moves across any spread changes which value wins even
+        // when the spread text itself is the same, so the spreads that follow
+        // it must match in both literals; when the spread members changed,
+        // only a field no spread follows is left alone.
+        let (old_after, new_after) = (spreads_after(&old, key), spreads_after(&new, key));
+        let shielded = old_after == new_after
+            && (!spreads_changed || new_after.as_ref().is_some_and(Vec::is_empty));
+        if same_value && shielded {
+            untouched.push(key.clone());
+        } else {
+            touched.push(key.clone());
+        }
+    }
+    (!untouched.is_empty()).then_some(TypeScriptObjectKeyChange { untouched, touched })
 }
