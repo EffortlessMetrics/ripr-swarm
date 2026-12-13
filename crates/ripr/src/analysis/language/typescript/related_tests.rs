@@ -194,6 +194,17 @@ struct EnumBindingContext<'a> {
 }
 
 impl ReExportIndex {
+    pub(super) fn named_object_export_reaches(
+        &self,
+        module: &str,
+        object: &str,
+        owner_file: &Path,
+    ) -> bool {
+        let target = normalized_module_path(owner_file);
+        !self.ambiguous_modules.contains(&target)
+            && matches!(self.resolve_export(module, object, 0, &mut Vec::new(), &|m| self.ambiguous_modules.contains(m)), ExportResolution::Found(file, local) if file == target && local == object)
+    }
+
     /// Construct an empty index (no re-export tracing).
     /// Used by unit-test callers that do not exercise the re-export path.
     ///
@@ -2187,10 +2198,13 @@ impl ReExportIndex {
         alias_map: Option<&TsAliasMap>,
         workspace_root: Option<&Path>,
     ) {
+        // A whole-module CommonJS forward (`module.exports = require('./x')`)
+        // is a barrel hop too (#18084).
         if classes.is_empty()
             || (self.entries.is_empty()
                 && self.star_edges.is_empty()
-                && self.import_forwards.is_empty())
+                && self.import_forwards.is_empty()
+                && self.commonjs_forwards.is_empty())
         {
             return;
         }
@@ -6865,11 +6879,11 @@ fn related_candidate<'a>(
 /// with no owner-name call is proximity or name evidence only. A heuristic
 /// relation whose test does call the owner name is unanchored unless a gate
 /// found POSITIVE evidence that the name does not reach the owner: a
-/// body-local declaration, an unrelated import/destructure shadow, an
-/// owner-module mock, or a spy fabrication all make the assertion observe a
-/// different function or a fabricated value. Affirmative rejections win over
-/// an unresolved binding, which stays unknown: the resolver could not place
-/// the import or `require` specifier at all. A missing declaration anchor
+/// body-local or enclosing-`describe` declaration (#6940), an unrelated
+/// import/destructure shadow, an owner-module mock, or a spy fabrication all
+/// make the assertion observe a different function or a fabricated value.
+/// Affirmative rejections win over an unresolved binding, which stays unknown:
+/// the resolver could not place the import or `require` specifier at all. A missing declaration anchor
 /// alone is unproven rather than disproven — the test really calls a
 /// function of the owner's name — so its assertion shape stays readable
 /// while the finding discloses the uncertain relation and withholds exposure
@@ -6896,7 +6910,11 @@ pub(crate) fn owner_path_disposition(
     if !contains_call_name(&test.body_text, &owner.name) {
         return TypeScriptOwnerPathDisposition::HeuristicOnly;
     }
-    if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
+    // A declaration of the owner name in the test body or in an enclosing
+    // `describe` scope (#6940) binds the call to that local, not the owner.
+    if local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        || enclosing_scope_shadows(test, &owner.name)
+    {
         return TypeScriptOwnerPathDisposition::RejectedLocalShadow;
     }
     let import_binding = owner_name_import_binding_mismatch(test, owner, alias_map, workspace_root);
@@ -9288,8 +9306,15 @@ pub(super) fn declaration_line_declarators(line: &str) -> Vec<(&str, usize)> {
                     if pattern.starts_with(['{', '[']) {
                         return None;
                     }
+                    // `<` ends the name too: a generic `function clamp<T>(..)`
+                    // declares `clamp`, not `clamp<T` (#18870).
                     let is_separator = |ch: char| {
-                        ch == ':' || ch == '=' || ch == '(' || ch == ';' || ch.is_whitespace()
+                        ch == ':'
+                            || ch == '='
+                            || ch == '('
+                            || ch == '<'
+                            || ch == ';'
+                            || ch.is_whitespace()
                     };
                     let name_start = code.find(|ch: char| !is_separator(ch))?;
                     let name_len = code[name_start..]
