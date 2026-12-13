@@ -96,11 +96,6 @@ fn a_render_that_may_select_the_changed_arm_keeps_exposed() -> Result<(), String
             "  const on = true;\n  expect(render(<Btn loading={on} />).container.textContent).toBe('go');",
         ),
         (
-            "jsx-arm-computed-type",
-            BTN,
-            "  const C = (<Btn /> as any)['ty' + 'pe'];\n  expect(render(<C loading />).container.textContent).toBe('wait');",
-        ),
-        (
             "jsx-arm-local-render",
             BTN,
             "  const render = (el: any) => el.type({ loading: true });\n  expect(render(<Btn />).container.textContent).toBe('wait');",
@@ -224,5 +219,19 @@ fn an_imported_undefined_keeps_exposed() -> Result<(), String> {
         ),
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_element_read_for_its_type_by_a_computed_key_is_not_withdrawn() -> Result<(), String> {
+    // `<C loading />` renders the owner under another tag; the guard must
+    // not read `<Btn />` as the only render (CodeRabbit on #18310). The base
+    // verdict stands (the oracle grip of `<C />` is the classifier's own).
+    let finding = finding(
+        "jsx-arm-computed-type",
+        BTN,
+        "  const C = (<Btn /> as any)['ty' + 'pe'];\n  expect(render(<C loading />).container.textContent).toBe('wait');",
+    )?;
+    assert_ne!(finding.class, ExposureClass::ReachableUnrevealed);
     Ok(())
 }
