@@ -295,6 +295,11 @@ pub(crate) struct AgentBriefSelection<'a> {
     /// framework oracle). These are changed seams ripr could not judge, so a
     /// consumer must not read their absence as a clean result (#14082).
     pub(crate) omitted_static_limited: usize,
+    /// The part of `omitted_by_policy` whose class is `strongly_gripped`
+    /// (configured off, the default, or simply not a gap). ripr evaluated
+    /// these seams and found a discriminating test, so a baseline gap whose
+    /// seam is now among them was resolved, not dropped unread (#18050).
+    pub(crate) omitted_strongly_gripped: usize,
     /// The gap-class seams among `omitted_by_policy` that sit on a changed
     /// line or in a changed owner and were withheld as static limitations,
     /// itemized so PR guidance discloses each one by name (#13892).
@@ -501,6 +506,7 @@ pub(crate) fn select_agent_brief_seams<'a>(
         omitted_by_policy: direct.omitted_by_policy,
         withheld_changed_gaps: direct.withheld_changed_gaps,
         omitted_static_limited: direct.omitted_static_limited,
+        omitted_strongly_gripped: direct.omitted_strongly_gripped,
     }
 }
 
@@ -627,6 +633,7 @@ struct AgentBriefCandidateSelection<'a> {
     omitted_by_policy: usize,
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     omitted_static_limited: usize,
+    omitted_strongly_gripped: usize,
 }
 
 fn direct_candidates<'a>(
@@ -642,6 +649,7 @@ fn direct_candidates<'a>(
             omitted_by_policy: 0,
             withheld_changed_gaps: Vec::new(),
             omitted_static_limited: 0,
+            omitted_strongly_gripped: 0,
         };
     }
 
@@ -651,6 +659,7 @@ fn direct_candidates<'a>(
     let mut omitted_by_policy = 0usize;
     let mut withheld_changed_gaps = Vec::new();
     let mut omitted_static_limited = 0usize;
+    let mut omitted_strongly_gripped = 0usize;
     let mut more_omissions: Vec<(AgentBriefOmission, usize)> = Vec::new();
     let mut named_groups: Vec<(AgentBriefOmission, String)> = Vec::new();
     let normalized_working_set = NormalizedAgentBriefWorkingSet::new(working_set);
@@ -667,6 +676,7 @@ fn direct_candidates<'a>(
                 omission,
             ));
             omitted_static_limited += usize::from(omission.is_static_limited());
+            omitted_strongly_gripped += usize::from(omission.is_strongly_gripped());
             // A large diff can match thousands of hidden seams; name
             // the first few and count the rest per reason.
             if named_omissions < AGENT_BRIEF_MAX_NAMED_OMISSIONS {
@@ -706,6 +716,7 @@ fn direct_candidates<'a>(
         omitted_by_policy,
         withheld_changed_gaps,
         omitted_static_limited,
+        omitted_strongly_gripped,
     }
 }
 
@@ -1264,6 +1275,16 @@ impl AgentBriefOmission {
             Self::NotActionable(class) => class.is_static_limitation(),
             Self::ConfiguredOff(_) => false,
         }
+    }
+
+    /// The seam was withheld because it is strongly gripped: evaluated, with
+    /// a discriminating test, whether configured off or merely not a gap.
+    fn is_strongly_gripped(self) -> bool {
+        matches!(
+            self,
+            Self::ConfiguredOff(SeamGripClass::StronglyGripped)
+                | Self::NotActionable(SeamGripClass::StronglyGripped)
+        )
     }
 
     fn for_entry(entry: &ClassifiedSeam, policy: AgentBriefPolicy<'_>) -> Option<Self> {
