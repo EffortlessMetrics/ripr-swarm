@@ -5,8 +5,10 @@
 //! observation of the changed line. Two shapes make that reading false, and
 //! both withhold the credit here (fail closed, never invent credit):
 //!
-//! 1. The changed line is a `self.<field>` store (`self.f = v`, `self.f += v`,
-//!    `self.f[k] = v`) the returned value need not carry
+//! 1. The changed line is (part of) a `self.<field>` store (`self.f = v`,
+//!    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a
+//!    tuple/list target holding one), read from the parsed statement holding
+//!    the line, that the returned value need not carry
 //!    (`self.total += amount * 2` before `return amount`): the result is the
 //!    same before and after the edit. [`unreturned_field_store`] parses the
 //!    owner and answers true unless a read of `self.<field>` can reach the
@@ -21,7 +23,10 @@
 //!    its assignment) starts after the store in source order or in the same
 //!    loop (a later iteration reads what an earlier one stored; a `return`
 //!    that is a direct child of the loop body ends the iteration and never
-//!    carries): a guard clause or earlier return cannot see the store.
+//!    carries), and outside a shared loop not in the other branch of an `if`
+//!    holding the store: a guard clause, an earlier return or an `else`
+//!    return cannot see the store. A local rebound by a second or non-plain
+//!    assignment, a `for`/`with` header or a walrus does not carry.
 //!    A store a test reads back through the
 //!    field itself (the side-effect branch) is not decided here.
 //! 2. The test replaces the method on the receiver before calling it, so the
@@ -43,9 +48,10 @@ use std::collections::BTreeSet;
 
 /// Whether the changed `line_text` of method owner `owner` stores to a
 /// `self.<field>` that no part of the owner can carry into its returned
-/// value. `owner_source` is the owner's file; fails closed to `false` (credit
-/// unchanged) when the line is not a field store or the owner is not a method,
-/// and to `true` (credit withheld) when the owner cannot be parsed.
+/// value. `owner_source` is the owner's file; answers `false` (credit
+/// unchanged) when the line is not part of a field store or the owner is not a
+/// method, and `true` (credit withheld) when the owner cannot be parsed and
+/// the changed text itself is a field store.
 pub(super) fn unreturned_field_store(
     owner_source: &str,
     owner: &PythonOwner,
@@ -57,9 +63,7 @@ pub(super) fn unreturned_field_store(
     {
         return false;
     }
-    let Some(field) = stored_field(line_text.trim()) else {
-        return false;
-    };
+    let text_field = stored_field(line_text.trim());
     let span = owner_source
         .lines()
         .skip(owner.start_line.saturating_sub(1))
@@ -69,23 +73,95 @@ pub(super) fn unreturned_field_store(
     // `if 1:` keeps the method's own indentation valid for the parser; the
     // wrapper line shifts source lines by one.
     let wrapped = format!("if 1:\n{span}");
-    let Ok(Mod::Module(module)) =
-        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), &wrapped)
-    else {
-        return true;
+    let parsed =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), &wrapped);
+    let body = match &parsed {
+        Ok(Mod::Module(module)) => match module.body.first() {
+            Some(Stmt::If(wrapper)) => match wrapper.body.first() {
+                Some(Stmt::FunctionDef(function)) => Some(&function.body),
+                Some(Stmt::AsyncFunctionDef(function)) => Some(&function.body),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
     };
-    let Some(Stmt::If(wrapper)) = module.body.first() else {
-        return true;
-    };
-    let body = match wrapper.body.first() {
-        Some(Stmt::FunctionDef(function)) => &function.body,
-        Some(Stmt::AsyncFunctionDef(function)) => &function.body,
-        _ => return true,
+    // Unparsable: withhold only when the changed text itself is a store.
+    let Some(body) = body else {
+        return text_field.is_some();
     };
     let line_of = |offset: usize| {
         owner.start_line + wrapped[..offset.min(wrapped.len())].matches('\n').count() - 1
     };
-    !field_reaches_result(body, field, line, &line_of)
+    // The statement(s) holding the changed line decide whether it is a store,
+    // so a wrapped continuation line (`self.total += (\n amount * 3\n)`), a
+    // tuple or annotated target, or a one-line `if x: self.f = v` is read
+    // from the parse, not from the line text.
+    let mut fields: BTreeSet<&str> = BTreeSet::new();
+    for statement in leaf_statements(body) {
+        let range = statement.range();
+        let (first, last) = (
+            line_of(usize::from(range.start())),
+            line_of(usize::from(range.end())),
+        );
+        if (first..=last).contains(&line) {
+            stored_self_fields(statement, &mut fields);
+        }
+    }
+    if let Some(field) = text_field {
+        fields.insert(field);
+    }
+    !fields.is_empty()
+        && !fields
+            .iter()
+            .any(|field| field_reaches_result(body, field, line, &line_of))
+}
+
+/// The `self.<field>` names a store statement writes: each target (a
+/// tuple/list/starred element included) that is `self.f`, or a subscript or
+/// attribute chain rooted at `self.f` (`self.f[k] = v`, `self.f.g = v`).
+fn stored_self_fields<'a>(statement: &'a Stmt, fields: &mut BTreeSet<&'a str>) {
+    let targets: Vec<&Expr> = match statement {
+        Stmt::Assign(stmt) => stmt.targets.iter().collect(),
+        Stmt::AugAssign(stmt) => vec![&*stmt.target],
+        Stmt::AnnAssign(stmt) if stmt.value.is_some() => vec![&*stmt.target],
+        _ => return,
+    };
+    for target in targets {
+        target_self_fields(target, fields);
+    }
+}
+
+fn target_self_fields<'a>(target: &'a Expr, fields: &mut BTreeSet<&'a str>) {
+    match target {
+        Expr::Tuple(tuple) => {
+            for element in &tuple.elts {
+                target_self_fields(element, fields);
+            }
+        }
+        Expr::List(list) => {
+            for element in &list.elts {
+                target_self_fields(element, fields);
+            }
+        }
+        Expr::Starred(starred) => target_self_fields(&starred.value, fields),
+        _ => {
+            let mut node = target;
+            loop {
+                match node {
+                    Expr::Attribute(attribute)
+                        if matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self") =>
+                    {
+                        fields.insert(attribute.attr.as_str());
+                        return;
+                    }
+                    Expr::Attribute(attribute) => node = &attribute.value,
+                    Expr::Subscript(subscript) => node = &subscript.value,
+                    _ => return,
+                }
+            }
+        }
+    }
 }
 
 /// The field a `self.<field>` store writes: `self.f = v`, `self.f += v` or a
@@ -132,20 +208,40 @@ struct OwnerFlow<'a> {
     results: Vec<(Expr, usize, bool)>,
     /// `(bound names, right side, start line)` of each plain assignment.
     assigns: Vec<(Vec<&'a str>, &'a Expr, usize)>,
-    /// Names bound by anything other than a plain single-target assignment
-    /// (loops, `with`, augmented assignment, imports, ...) or twice.
-    rebound: BTreeSet<&'a str>,
 }
 
-/// The line ranges of loop bodies, and the start lines of `return`
-/// statements that are direct children of one.
-fn loop_context(
-    body: &[Stmt],
-    line_of: &dyn Fn(usize) -> usize,
-    loops: &mut Vec<(usize, usize)>,
-    direct_returns: &mut BTreeSet<usize>,
-) {
+/// The line range a suite spans, `None` when it is empty.
+fn suite_lines(suite: &[Stmt], line_of: &dyn Fn(usize) -> usize) -> Option<(usize, usize)> {
+    Some((
+        line_of(usize::from(suite.first()?.range().start())),
+        line_of(usize::from(suite.last()?.range().end())),
+    ))
+}
+
+/// Control facts of an owner body: the line ranges of loop bodies, the start
+/// lines of `return` statements that are direct children of one, and the
+/// `(body, orelse)` line ranges of each `if` (one call runs at most one of
+/// them).
+#[derive(Default)]
+struct ControlContext {
+    loops: Vec<(usize, usize)>,
+    direct_returns: BTreeSet<usize>,
+    branches: Vec<((usize, usize), (usize, usize))>,
+    /// Local names a `for`/`with` header, a walrus, a non-plain or augmented
+    /// target, or a second assignment binds: flow through them is not read.
+    rebound: BTreeSet<String>,
+}
+
+fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut ControlContext) {
     for statement in body {
+        if let Stmt::If(stmt) = statement
+            && let (Some(then_lines), Some(else_lines)) = (
+                suite_lines(&stmt.body, line_of),
+                suite_lines(&stmt.orelse, line_of),
+            )
+        {
+            context.branches.push((then_lines, else_lines));
+        }
         let loop_body = match statement {
             Stmt::For(stmt) => Some(&stmt.body),
             Stmt::AsyncFor(stmt) => Some(&stmt.body),
@@ -157,18 +253,52 @@ fn loop_context(
             loop_body.and_then(|b| b.first()),
             loop_body.and_then(|b| b.last()),
         ) {
-            loops.push((
+            context.loops.push((
                 line_of(usize::from(first.range().start())),
                 line_of(usize::from(last.range().end())),
             ));
             for child in loop_body {
                 if matches!(child, Stmt::Return(_)) {
-                    direct_returns.insert(line_of(usize::from(child.range().start())));
+                    context
+                        .direct_returns
+                        .insert(line_of(usize::from(child.range().start())));
                 }
             }
         }
+        // Names a loop or `with` header binds rebind a local.
+        match statement {
+            Stmt::For(stmt) => {
+                let mut names = Vec::new();
+                target_names(&stmt.target, &mut names);
+                context.rebound.extend(names.into_iter().map(str::to_string));
+            }
+            Stmt::AsyncFor(stmt) => {
+                let mut names = Vec::new();
+                target_names(&stmt.target, &mut names);
+                context.rebound.extend(names.into_iter().map(str::to_string));
+            }
+            Stmt::With(stmt) => {
+                for item in &stmt.items {
+                    if let Some(vars) = &item.optional_vars {
+                        let mut names = Vec::new();
+                        target_names(vars, &mut names);
+                        context.rebound.extend(names.into_iter().map(str::to_string));
+                    }
+                }
+            }
+            Stmt::AsyncWith(stmt) => {
+                for item in &stmt.items {
+                    if let Some(vars) = &item.optional_vars {
+                        let mut names = Vec::new();
+                        target_names(vars, &mut names);
+                        context.rebound.extend(names.into_iter().map(str::to_string));
+                    }
+                }
+            }
+            _ => {}
+        }
         for suite in compound_suites(statement).unwrap_or_default() {
-            loop_context(suite, line_of, loops, direct_returns);
+            loop_context(suite, line_of, context);
         }
     }
 }
@@ -183,8 +313,17 @@ fn field_reaches_result(
     let mut returns_self = false;
     let mut bound_once = BTreeSet::new();
     let mut store_end = changed_line;
-    let (mut loops, mut direct_returns) = (Vec::new(), BTreeSet::new());
-    loop_context(body, line_of, &mut loops, &mut direct_returns);
+    let mut context = ControlContext::default();
+    loop_context(body, line_of, &mut context);
+    // A walrus anywhere in the owner rebinds its name (a nested scope's
+    // walrus included, which only over-withholds).
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::NamedExpr(named) = expr
+            && let Expr::Name(name) = &*named.target
+        {
+            context.rebound.insert(name.id.to_string());
+        }
+    });
     for statement in leaf_statements(body) {
         let range = statement.range();
         let (first, last) = (
@@ -198,8 +337,11 @@ fn field_reaches_result(
         let exprs: Vec<&Expr> = match statement {
             Stmt::Return(stmt) => {
                 if let Some(value) = &stmt.value {
-                    flow.results
-                        .push(((**value).clone(), first, direct_returns.contains(&first)));
+                    flow.results.push((
+                        (**value).clone(),
+                        first,
+                        context.direct_returns.contains(&first),
+                    ));
                 }
                 continue;
             }
@@ -212,10 +354,14 @@ fn field_reaches_result(
                 if plain {
                     for name in &names {
                         if !bound_once.insert(*name) {
-                            flow.rebound.insert(name);
+                            context.rebound.insert((*name).to_string());
                         }
                     }
                     flow.assigns.push((names, &stmt.value, first));
+                } else {
+                    context
+                        .rebound
+                        .extend(names.into_iter().map(str::to_string));
                 }
                 vec![&*stmt.value]
             }
@@ -226,7 +372,7 @@ fn field_reaches_result(
                 {
                     for name in &names {
                         if !bound_once.insert(*name) {
-                            flow.rebound.insert(name);
+                            context.rebound.insert((*name).to_string());
                         }
                     }
                     flow.assigns.push((names, value, first));
@@ -236,7 +382,9 @@ fn field_reaches_result(
             Stmt::AugAssign(stmt) => {
                 let mut names = Vec::new();
                 target_names(&stmt.target, &mut names);
-                flow.rebound.extend(names);
+                context
+                    .rebound
+                    .extend(names.into_iter().map(str::to_string));
                 vec![&*stmt.value]
             }
             Stmt::Expr(stmt) => vec![&*stmt.value],
@@ -256,14 +404,23 @@ fn field_reaches_result(
         }
     }
     // A statement carries the store only when it starts after the store in
-    // source order, or sits in a loop body with it (a later iteration reads
-    // what an earlier one stored) and is not a loop-body `return`, which
-    // ends the iteration before the store can run again. Anything else
-    // (a guard clause, an earlier return) cannot see the store.
+    // source order and not in the other branch of an `if` holding the store
+    // (one call runs only one branch), or sits in a loop body with it (a
+    // later iteration reads what an earlier one stored) and is not a
+    // loop-body `return`, which ends the iteration before the store can run
+    // again. Anything else (a guard clause, an earlier return, an `else`
+    // return) cannot see the store.
+    let exclusive = |first: usize| {
+        context.branches.iter().any(|&(then_lines, else_lines)| {
+            let within = |(start, end): (usize, usize), at: usize| (start..=end).contains(&at);
+            (within(then_lines, changed_line) && within(else_lines, first))
+                || (within(else_lines, changed_line) && within(then_lines, first))
+        })
+    };
     let carries = |first: usize, direct_return: bool| {
-        first > store_end
+        (first > store_end && !exclusive(first))
             || (!direct_return
-                && loops.iter().any(|&(start, end)| {
+                && context.loops.iter().any(|&(start, end)| {
                     (start..=end).contains(&changed_line) && (start..=end).contains(&first)
                 }))
     };
@@ -289,7 +446,8 @@ fn field_reaches_result(
     flow.assigns.iter().any(|(names, value, first)| {
         carries(*first, false)
             && names.iter().any(|name| {
-                result_names.contains(&Some((*name).to_string())) && !flow.rebound.contains(name)
+                result_names.contains(&Some((*name).to_string()))
+                    && !context.rebound.contains(*name)
             })
             && {
                 let mut read = false;

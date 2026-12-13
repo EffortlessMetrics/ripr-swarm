@@ -813,8 +813,8 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
-    /// The changed line is a `self.<field>` store no other owner line reads, so
-    /// the returned value cannot carry it (#19409).
+    /// The changed line is a `self.<field>` store that no `return`/`yield`
+    /// able to follow it reads, so the returned value cannot carry it (#19409).
     pub(super) unreturned_field_store: bool,
 }
 

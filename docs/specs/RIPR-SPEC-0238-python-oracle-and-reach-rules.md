@@ -1211,7 +1211,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    removed only).
    The bound-receiver credit reads the method's return value, so two shapes
    withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
-   `self.f += v`, `self.f[k] = v`) is credited only when a read of
+   `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
+   or list target holding one) is credited only when a read of
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
@@ -1220,10 +1221,17 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    store in source order or in the same loop body as the store; a guard
    clause or earlier return (`if big: return self.total` before the store)
    cannot see it, and a `return` that is a direct child of the loop body
-   ends the iteration, so it never carries. The owner is
+   ends the iteration, so it never carries. Outside a shared loop, a read in
+   the other branch of an `if` that holds the store (its `else` or an
+   `elif`) does not carry either, since one call runs one branch. The
+   statement holding the changed line decides whether it is a store, so a
+   continuation line of a wrapped store (`self.total += (` / `amount * 3` /
+   `)`) or a one-line `if x: self.f = v` is one too. The owner is
    parsed, so a mention in a string or comment, a read on any other line (a
    call argument, a branch condition), an augmented store of the field, and a
-   flow through a second local or a rebound local do not count. The credit is
+   flow through a second local or a rebound local (bound twice, by an
+   augmented or non-plain target, a `for` or `with` header, or a walrus) do
+   not count. The credit is
    then withheld: `self.total += amount * 2` before `return amount` is not
    observed by `assert ledger.add(3) == 3`, while `return self.total` keeps
    it, and a test that reads the field back is judged by the side-effect rule

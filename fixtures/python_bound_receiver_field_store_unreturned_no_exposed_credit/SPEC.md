@@ -18,8 +18,8 @@ Analyze the committed change in `diff.patch`.
 ## Then
 
 The finding stays `weakly_exposed`: the bound-receiver branch reads the
-method's return value, and no other line of the owner reads `self.total`, so
-the changed store cannot reach it.
+method's return value, and no `return` or `yield` of the owner reads
+`self.total`, so the changed store cannot reach it.
 
 ```expected-classes
 probe:app_ledger.py:python_preview:e5d17c53 -> weakly_exposed

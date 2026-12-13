@@ -14,12 +14,17 @@ tests = [
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::an_unconditional_loop_body_return_before_the_store_does_not_keep_credit",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_after_the_store_keeps_its_credit_despite_an_earlier_guard",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_conditional_read_earlier_in_the_same_loop_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_in_the_other_branch_of_the_stores_if_does_not_keep_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_return_after_the_whole_if_or_in_a_shared_loop_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_store_is_read_from_the_parse_not_the_changed_line_text",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_local_rebound_by_a_loop_walrus_or_tuple_target_does_not_carry",
 ]
 fixtures = [
   "fixtures/python_bound_receiver_field_store_unreturned_no_exposed_credit",
   "fixtures/python_bound_receiver_field_store_returned_control",
   "fixtures/python_bound_receiver_replaced_method_no_exposed_credit",
   "fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit",
+  "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
@@ -29,4 +34,5 @@ outputs = [
   "fixtures/python_bound_receiver_field_store_returned_control/expected/check.json",
   "fixtures/python_bound_receiver_replaced_method_no_exposed_credit/expected/check.json",
   "fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit/expected/check.json",
+  "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/expected/check.json",
 ]

@@ -322,3 +322,169 @@ fn a_conditional_read_earlier_in_the_same_loop_keeps_its_credit() -> Result<(), 
     )?);
     Ok(())
 }
+
+/// `unreturned_field_store` at the first owner line whose trimmed text is
+/// `needle`.
+fn withholds_at(source: &str, needle: &str) -> Result<bool, String> {
+    let owners = extract_owners(Path::new("src/ledger.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "add")
+        .ok_or("expected the add owner")?;
+    let (index, text) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.trim() == needle)
+        .ok_or("fixture must carry the changed line")?;
+    Ok(unreturned_field_store(source, owner, index + 1, text))
+}
+
+/// Classify the change at the first line whose trimmed text is `needle`
+/// (its old text has `* 2` for `* 3`).
+fn ledger_at(source: &str, needle: &str, body: &str) -> Result<Finding, String> {
+    let path = "src/ledger.py";
+    let owners = extract_owners(Path::new(path), source);
+    let tests = extract_tests(
+        Path::new("tests/test_ledger.py"),
+        &format!("from src.ledger import Ledger\n\n\ndef test_it():\n{body}\n"),
+    );
+    assert_eq!(tests.len(), 1, "fixture must parse exactly one test");
+    let (index, text) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.trim() == needle)
+        .ok_or("fixture must carry the changed line")?;
+    let old = text.replace("* 3", "* 2");
+    classify_change_with_source(
+        Path::new(path),
+        index + 1,
+        text,
+        Some(&old),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the change should classify".to_string())
+}
+
+#[test]
+fn a_return_in_the_other_branch_of_the_stores_if_does_not_keep_credit() -> Result<(), String> {
+    // Review round 3, B1: one call runs only one branch of an `if`.
+    let source = ledger_with(
+        "        if amount:\n            self.total += amount * 3\n        else:\n            return self.total\n",
+        "        return amount\n",
+    );
+    let store = "self.total += amount * 3";
+    assert!(withholds_at(&source, store)?);
+    assert_withheld(&ledger_at(&source, store, ASSERT_RETURN)?);
+    assert_withheld(&ledger_at(&source, store, EARLY_BODY)?);
+    // An `elif` branch is the outer `else` too, and so is the local path.
+    let source = ledger_with(
+        "        if amount > 100:\n            self.total += amount * 3\n        elif amount < 0:\n            t = self.total\n            return t\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    assert_withheld(&ledger_at(
+        &source,
+        store,
+        "    c = Ledger()\n    assert c.add(200) == 200",
+    )?);
+    // The store in the `else` and the read in the `if` body.
+    let source = ledger_with(
+        "        if amount < 0:\n            return self.total\n        else:\n            self.total += amount * 3\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    Ok(())
+}
+
+#[test]
+fn a_return_after_the_whole_if_or_in_a_shared_loop_keeps_its_credit() -> Result<(), String> {
+    let store = "self.total += amount * 3";
+    // After the `if`/`else`, the return sees the store.
+    let source = ledger_with(
+        "        if amount:\n            self.total += amount * 3\n        else:\n            self.total = 0\n",
+        "        return self.total\n",
+    );
+    assert!(!withholds_at(&source, store)?);
+    assert_credited_by_receiver(&ledger_at(
+        &source,
+        store,
+        "    c = Ledger()\n    assert c.add(3) == 9",
+    )?);
+    // Exclusive branches inside a loop: a later iteration reads the store.
+    let source = ledger_with(
+        "        for i in range(2):\n            if i == 0:\n                self.total += amount * 3\n            else:\n                return self.total\n",
+        "        return amount\n",
+    );
+    assert!(!withholds_at(&source, store)?);
+    Ok(())
+}
+
+#[test]
+fn a_store_is_read_from_the_parse_not_the_changed_line_text() -> Result<(), String> {
+    // Review round 3, B2: a continuation line, a tuple, an annotated or a
+    // one-line `if` store is still a field store.
+    for (extra, needle) in [
+        (
+            "        self.total += (\n            amount * 3\n        )\n",
+            "amount * 3",
+        ),
+        (
+            "        self.total = max(\n            0, amount * 3\n        )\n",
+            "0, amount * 3",
+        ),
+        (
+            "        self.total, self.log = amount * 3, []\n",
+            "self.total, self.log = amount * 3, []",
+        ),
+        (
+            "        if amount: self.total += amount * 3\n",
+            "if amount: self.total += amount * 3",
+        ),
+        (
+            "        self.total: int = amount * 3\n",
+            "self.total: int = amount * 3",
+        ),
+        (
+            "        self.items.count = amount * 3\n",
+            "self.items.count = amount * 3",
+        ),
+    ] {
+        let source = ledger_with(extra, "        return amount\n");
+        assert!(withholds_at(&source, needle)?, "{extra}");
+        assert_withheld(&ledger_at(&source, needle, ASSERT_RETURN)?);
+        // The same store read back by the return keeps its credit.
+        let source = ledger_with(extra, "        return self.total, self.items, self.log\n");
+        assert!(!withholds_at(&source, needle)?, "{extra}");
+    }
+    // A continuation line of a non-store statement is not this shape.
+    let source = ledger_with(
+        "        print(\n            amount * 3\n        )\n",
+        "        return amount\n",
+    );
+    assert!(!withholds_at(&source, "amount * 3")?);
+    Ok(())
+}
+
+#[test]
+fn a_local_rebound_by_a_loop_walrus_or_tuple_target_does_not_carry() -> Result<(), String> {
+    // Review round 3, N1.
+    let store = "self.total += amount * 3";
+    for extra in [
+        "        self.total += amount * 3\n        t = self.total\n        for t in range(1):\n            pass\n",
+        "        self.total += amount * 3\n        t = self.total\n        print((t := amount))\n",
+        "        self.total += amount * 3\n        t = self.total\n        t, self.log = amount, []\n",
+        "        self.total += amount * 3\n        t = self.total\n        with open('x') as t:\n            pass\n",
+    ] {
+        let source = ledger_with(extra, "        return t\n");
+        assert!(withholds_at(&source, store)?, "{extra}");
+    }
+    // Without the rebinding, the local carries.
+    let source = ledger_with(
+        "        self.total += amount * 3\n        t = self.total\n",
+        "        return t\n",
+    );
+    assert!(!withholds_at(&source, store)?);
+    Ok(())
+}
