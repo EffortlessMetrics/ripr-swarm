@@ -540,8 +540,13 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             }
             // #18185: an exact assertion whose every owner reference sits in
             // a collapsing projection (`f(1) > 0`, `Math.sign(f(1))`,
-            // `String(f(1)).length`) passes on both versions.
+            // `String(f(1)).length`) passes on both versions. A projection
+            // #17980 computed as different for the old and the new returned
+            // literal is a witness, so the guard steps aside for it.
             if assertion.oracle_kind == OracleKind::ExactValue
+                && !changed_return.is_some_and(|change| {
+                    change.separated_by(observed, &owner_names, &namespace_receivers)
+                })
                 && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
                     observed,
                     &owner_names,
