@@ -216,6 +216,16 @@ impl<'a> ProbeContext<'a> {
         }
     }
 
+    pub(in crate::analysis) fn owner_runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        match self.unseen_reach_names {
+            Some(names) => names.runs_through_language_dispatch(owner),
+            None => super::owner_runs_through_language_dispatch(owner, self.index),
+        }
+    }
+
     /// Share one classification run's per-test value facts across probes.
     pub(in crate::analysis) fn with_test_value_facts(
         mut self,
