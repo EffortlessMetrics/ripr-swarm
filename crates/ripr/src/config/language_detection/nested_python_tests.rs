@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 use super::*;
 
 fn scratch(name: &str, files: &[&str]) -> Result<std::path::PathBuf, String> {

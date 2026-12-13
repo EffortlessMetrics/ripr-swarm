@@ -1777,6 +1777,9 @@ impl ClassifiedProbeEvidence {
                             owner,
                         )
                     }),
+                owner_is_free_function: context.owner_fn.is_some_and(|owner| {
+                    owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+                }),
                 owner_return_pin: &owner_return_pin_admits,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required,
@@ -3261,6 +3264,8 @@ impl ClassifiedProbeEvidence {
                 detail.binding,
                 if detail.tuple_element {
                     " as a tuple element"
+                } else if detail.struct_field {
+                    " as a struct field"
                 } else {
                     ""
                 },

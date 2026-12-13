@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for the TypeScript preview adapter.
 
 mod classification_property_tests;
@@ -19966,7 +19967,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         single.path.as_deref(),
         Some("tests/tmpltitle_many_1.test.ts")
     );
-    assert_eq!(single.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        single.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         single.bounded_detail.as_deref(),
         Some(
@@ -19978,7 +19982,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         .ok_or("five gaps must collapse into one summary")?;
     assert_eq!(summary.affected_items, Some(5));
     assert_eq!(summary.path, None);
-    assert_eq!(summary.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        summary.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         summary.bounded_detail.as_deref(),
         Some(
@@ -22163,6 +22170,7 @@ mod function_replacement_tests;
 mod gap_reach_config_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod hook_require_tests;
 mod implementation_table_tests;
 mod import_equals_runner_tests;
 mod infection_tests;
@@ -22190,6 +22198,7 @@ mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
 mod module_entry_tests;
+mod module_load_reach_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
