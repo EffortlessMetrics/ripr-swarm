@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — whole_value_earlier_let_old_only_let (3)
+
+Reason:
+RIPR-SPEC-0225: main added a binding_return_relation evidence line; class unchanged
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_old_only_let --reason "..."`
+
+Updated:
+- `expected/check.json`
