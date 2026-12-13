@@ -850,6 +850,173 @@ fn a_primitive_inherent_method_of_the_name_withholds_the_literal_receiver() -> R
     Ok(())
 }
 
+/// The bytes-shaped adapter: `BufMut::writer` returns `Writer<Self>`, and
+/// `std::io::Write` is implemented for every `Writer<B>` whose `B` is a
+/// `BufMut`. The trait impl of `BufMut` is what proves the receiver type
+/// implements the factory method's trait.
+const WRITER: &str = "pub trait BufMut {\n\
+    fn advance_mut(&mut self, cnt: usize);\n\
+    fn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n\
+}\n\
+pub struct BytesMut { len: usize, cap: usize }\n\
+pub struct Limit { left: usize }\n\
+impl BytesMut {\n\
+    pub fn new() -> BytesMut { BytesMut { len: 0, cap: 8 } }\n\
+}\n\
+impl BufMut for BytesMut {\n\
+    fn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n\
+}\n\
+impl BufMut for Limit {\n\
+    fn advance_mut(&mut self, cnt: usize) { self.left -= cnt; }\n\
+}\n\
+pub struct Writer<B> { buf: B }\n\
+pub struct Sink;\n\
+pub trait WriteAll {\n    fn write_all(&mut self, src: &[u8]);\n}\n\
+impl WriteAll for Sink {\n    fn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n\
+impl<B: BufMut + Sized> std::io::Write for Writer<B> {\n\
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\n\
+    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n\
+}\n";
+
+const WRITER_WRITE_ALL: &str = "impl std::io::Write for Writer<B>::write_all";
+
+/// A receiver bound to the return of an indexed method reaches the trait
+/// impl on that return type: both the issue's local-receiver shape and the
+/// inline-constructor shape bytes tests use.
+#[test]
+fn a_receiver_typed_by_a_method_return_reaches_the_trait_impl() -> Result<(), String> {
+    for body in [
+        "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");",
+        "let mut w = BytesMut::new().writer(); w.write_all(b\"hi\");",
+        "BytesMut::new().writer().write_all(b\"hi\");",
+    ] {
+        assert!(direct(WRITER, WRITER_WRITE_ALL, body)?, "{body}");
+    }
+    Ok(())
+}
+
+/// The real crate writes the impl as `io::Write` beneath a `std::io`
+/// import. Fully qualified and bare-`Write` import spellings use the same
+/// standard-trait exception; an unimported `io::Write` does not.
+#[test]
+fn the_standard_write_exception_needs_the_impls_own_import_shape() -> Result<(), String> {
+    let inline = "let mut w = BytesMut::new().writer(); w.write_all(b\"hi\");";
+    let io_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write",
+        "impl<B: BufMut + Sized> io::Write",
+        1,
+    );
+    let grouped_io = format!("use std::{{cmp, io}};\n{io_impl}");
+    assert!(direct(
+        &grouped_io,
+        "impl io::Write for Writer<B>::write_all",
+        inline
+    )?);
+    let bare_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write",
+        "impl<B: BufMut + Sized> Write",
+        1,
+    );
+    let bare_import = format!("use std::io::{{self, Write}};\n{bare_impl}");
+    assert!(direct(
+        &bare_import,
+        "impl Write for Writer<B>::write_all",
+        inline
+    )?);
+    assert!(!direct(
+        &io_impl,
+        "impl io::Write for Writer<B>::write_all",
+        inline
+    )?);
+    Ok(())
+}
+
+/// Coverage evidence must satisfy the generic impl's own bounds, and an
+/// impl override or a second applicable trait method decides/ambiguously
+/// blocks the factory method before its return is trusted.
+#[test]
+fn method_return_coverage_and_factory_selection_fail_closed() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
+    let unsatisfied_bound = WRITER.replacen(
+        "impl<B: BufMut + Sized>",
+        "impl<B: BufMut + Clone + Sized>",
+        1,
+    );
+    assert_ne!(unsatisfied_bound, WRITER);
+    assert!(!direct(&unsatisfied_bound, WRITER_WRITE_ALL, body)?);
+
+    let override_writer = WRITER.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut",
+        "impl BufMut for BytesMut {\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\nfn advance_mut",
+        1,
+    );
+    assert_ne!(override_writer, WRITER);
+    assert!(direct(&override_writer, WRITER_WRITE_ALL, body)?);
+    let overriding_wrong_return = override_writer.replacen(
+        "impl BufMut for BytesMut {\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }",
+        "impl BufMut for BytesMut {\nfn writer(self) -> Limit where Self: Sized { Limit { left: 0 } }",
+        1,
+    );
+    assert_ne!(overriding_wrong_return, override_writer);
+    assert!(!direct(&overriding_wrong_return, WRITER_WRITE_ALL, body)?);
+
+    let ambiguous_trait = format!(
+        "{WRITER}pub trait AlsoWriter {{\n\
+            fn mark(&self);\n\
+            fn writer(self) -> Writer<Self> where Self: Sized {{ Writer {{ buf: self }} }}\n\
+        }}\n\
+        impl AlsoWriter for BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
+    );
+    assert!(!direct(&ambiguous_trait, WRITER_WRITE_ALL, body)?);
+
+    let without_actual_impl = WRITER.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n",
+        "",
+        1,
+    );
+    assert_ne!(without_actual_impl, WRITER);
+    let namesake_only = format!(
+        "{without_actual_impl}pub mod other {{\n    pub trait BufMut {{\n        fn mark(&self);\n    }}\n}}\n\
+        impl other::BufMut for BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
+    );
+    assert!(!direct(&namesake_only, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
+/// The method-return reading fails closed when the factory method or its
+/// return is not established, and when a same-named inherent method can take
+/// the call instead of the trait default.
+#[test]
+fn a_method_return_receiver_needs_the_one_indexed_method_and_its_return() -> Result<(), String> {
+    for body in [
+        "let mut buf = BytesMut::new(); let mut w = buf.missing(); w.write_all(b\"hi\");",
+        "let mut buf = BytesMut::new(); let mut w = buf.writer().unwrap(); w.write_all(b\"hi\");",
+    ] {
+        assert!(!direct(WRITER, WRITER_WRITE_ALL, body)?, "{body}");
+    }
+    let wrong_return = WRITER.replacen(
+        "fn writer(self) -> Writer<Self>",
+        "fn writer(self) -> Limit",
+        1,
+    );
+    assert!(!direct(
+        &wrong_return,
+        WRITER_WRITE_ALL,
+        "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");"
+    )?);
+    let inherent_rival = format!(
+        "{WRITER}pub struct Rival;\n\
+         impl Rival {{\n    pub fn writer(self) -> Rival {{ Rival }}\n}}\n\
+         impl BufMut for Rival {{\n    fn advance_mut(&mut self, _cnt: usize) {{}}\n}}\n"
+    );
+    assert!(!direct(
+        &inherent_rival,
+        WRITER_WRITE_ALL,
+        "let mut buf = Rival; let mut w = buf.writer(); w.write_all(b\"hi\");"
+    )?);
+    Ok(())
+}
+
 #[test]
 fn the_primitive_inherent_method_list_is_sorted() {
     assert!(
