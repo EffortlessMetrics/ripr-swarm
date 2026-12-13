@@ -284,10 +284,10 @@ pub struct OwnedProcess {
     /// successful group signal and never renewed by polls or cleanup retries.
     #[cfg(target_os = "linux")]
     group_settlement_deadline: Option<Instant>,
-    /// Linux, ungrouped owners only: before the direct kill in
+    /// Unix, ungrouped owners only: before the direct kill in
     /// [`Self::terminate_tree`], stop and kill the primary's descendants
-    /// (#19412). Set by [`Self::sweep_descendants_on_terminate`].
-    #[cfg(target_os = "linux")]
+    /// (#19412, #19417). Set by [`Self::sweep_descendants_on_terminate`].
+    #[cfg(all(unix, not(windows)))]
     sweep_descendants: bool,
     /// Model a persistently nonterminal snapshot without creating an
     /// unkillable kernel process. The public owner paths still enforce time.
@@ -409,7 +409,6 @@ impl OwnedProcess {
             group_quiescent: false,
             #[cfg(target_os = "linux")]
             group_settlement_deadline: None,
-            #[cfg(target_os = "linux")]
             sweep_descendants: false,
             #[cfg(all(test, target_os = "linux"))]
             injected_group_nonterminal: false,
@@ -446,22 +445,23 @@ impl OwnedProcess {
     /// An owner that stays in ripr's own process group, so that a terminal
     /// Ctrl-C reaches it directly, can only kill its direct child on a
     /// timeout or cooperative cancellation. A wrapper program's children then
-    /// keep running. On Linux this opts the owner into a best-effort sweep:
+    /// keep running. On Unix this opts the owner into a best-effort sweep:
     /// stop the primary, stop every process whose parent chain reaches it,
     /// kill them, then kill and reap the primary as before. Stopped parents
     /// cannot reap, so a found PID stays valid until it is terminated. A process
     /// already re-parented away from the tree (a double-forked daemon) is not
-    /// found. Group-owned and Windows owners already contain the whole tree,
-    /// and other platforms keep the direct kill.
+    /// found. Linux reads parent links from `/proc`; other Unix platforms
+    /// (macOS, the BSDs) list them with `/bin/ps` (#19417). Group-owned and
+    /// Windows owners already contain the whole tree.
     #[must_use]
     pub fn sweep_descendants_on_terminate(self) -> Self {
-        #[cfg(target_os = "linux")]
+        #[cfg(all(unix, not(windows)))]
         {
             let mut owner = self;
             owner.sweep_descendants = true;
             owner
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(all(unix, not(windows))))]
         {
             self
         }
@@ -776,9 +776,9 @@ impl OwnedProcess {
             }
             return Ok(());
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(all(unix, not(windows)))]
         if self.sweep_descendants && !self.group_owned {
-            linux_stop_and_kill_descendants(self.child.id());
+            stop_and_kill_descendants(self.child.id(), parent_links);
         }
         let termination = self.request_kill().map_err(|err| err.to_string());
         if let Err(termination_err) = termination {
@@ -902,17 +902,17 @@ fn linux_stat_group_is_quiescent(stat: impl AsRef<[u8]>, group: u32) -> std::io:
 /// Rounds of the descendant discovery below. Each round stops what it finds,
 /// so a round finds only processes forked before their parent was stopped;
 /// the bound keeps a hostile fork chain from holding termination open.
-#[cfg(target_os = "linux")]
+#[cfg(all(unix, not(windows)))]
 const DESCENDANT_SWEEP_ROUNDS: usize = 16;
 
-/// Best-effort Linux descendant termination for an ungrouped owner (#19412):
-/// stop `root`, repeatedly stop every process whose parent chain reaches it
-/// until no new one appears, then kill the stopped descendants. `root` itself
-/// is left stopped for the caller's own kill and reap. Unreadable `/proc`
-/// entries and refused signals are skipped; the caller's direct kill still
-/// runs.
-#[cfg(target_os = "linux")]
-fn linux_stop_and_kill_descendants(root: u32) {
+/// Best-effort Unix descendant termination for an ungrouped owner (#19412,
+/// #19417): stop `root`, repeatedly stop every process whose parent chain
+/// reaches it in a fresh `links` snapshot until no new one appears, then kill
+/// the stopped descendants. `root` itself is left stopped for the caller's
+/// own kill and reap. Unlisted processes and refused signals are skipped;
+/// the caller's direct kill still runs.
+#[cfg(all(unix, not(windows)))]
+fn stop_and_kill_descendants(root: u32, links: fn() -> Vec<(u32, u32)>) {
     use rustix::process::{Pid, Signal, kill_process};
     let signal = |pid: u32, signal: Signal| {
         if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
@@ -922,7 +922,7 @@ fn linux_stop_and_kill_descendants(root: u32) {
     signal(root, Signal::STOP);
     let mut stopped = std::collections::BTreeSet::new();
     for _ in 0..DESCENDANT_SWEEP_ROUNDS {
-        let parents = linux_parent_links();
+        let parents = links();
         let mut tree = std::collections::BTreeSet::from([root]);
         loop {
             let before = tree.len();
@@ -951,6 +951,18 @@ fn linux_stop_and_kill_descendants(root: u32) {
     }
 }
 
+/// `(pid, parent pid)` for every live process this platform can list.
+#[cfg(target_os = "linux")]
+fn parent_links() -> Vec<(u32, u32)> {
+    linux_parent_links()
+}
+
+/// `(pid, parent pid)` for every live process this platform can list.
+#[cfg(all(unix, not(windows), not(target_os = "linux")))]
+fn parent_links() -> Vec<(u32, u32)> {
+    ps_parent_links()
+}
+
 /// `(pid, parent pid)` for every readable `/proc/<pid>/stat`.
 #[cfg(target_os = "linux")]
 fn linux_parent_links() -> Vec<(u32, u32)> {
@@ -969,6 +981,41 @@ fn linux_parent_links() -> Vec<(u32, u32)> {
                 .parse::<u32>()
                 .ok()?;
             Some((pid, parent))
+        })
+        .collect()
+}
+
+/// `(pid, parent pid)` from `/bin/ps -A -o pid= -o ppid=`, the listing that
+/// macOS and the BSDs share without `/proc` (#19417). POSIX `ps` takes the
+/// same options, so Linux tests exercise this path too. The absolute path
+/// keeps the checkout's `PATH` out of termination; a failed or unparsable
+/// listing yields no links, so the caller's direct kill still runs.
+#[cfg(all(unix, not(windows), any(test, not(target_os = "linux"))))]
+fn ps_parent_links() -> Vec<(u32, u32)> {
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    parse_ps_parent_links(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Parse `pid ppid` rows; any row that is not two numbers is skipped.
+#[cfg(all(unix, not(windows), any(test, not(target_os = "linux"))))]
+fn parse_ps_parent_links(listing: &str) -> Vec<(u32, u32)> {
+    listing
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid = fields.next()?.parse::<u32>().ok()?;
+            let parent = fields.next()?.parse::<u32>().ok()?;
+            fields.next().is_none().then_some((pid, parent))
         })
         .collect()
 }

@@ -147,11 +147,11 @@ qualify other native platforms, arbitrary descendants or real exporter parity.
 
 On Unix the exporter stays in RIPR's process group, so a terminal interrupt
 reaches it directly and RIPR's own timeout or cancellation kill reaches only
-the exporter process. On Linux that kill first stops and kills the exporter's
-descendants found through their parent chain, so a wrapper's children do not
-outlive the timeout (#19412). A process already re-parented away (a
-double-forked daemon) is not found; other Unix platforms keep the direct kill;
-Windows contains the tree through its Job Object.
+the exporter process. That kill first stops and kills the exporter's
+descendants found through their parent chain (from `/proc` on Linux, from
+`/bin/ps` on macOS and the BSDs), so a wrapper's children do not outlive the
+timeout (#19412, #19417). A process already re-parented away (a double-forked
+daemon) is not found; Windows contains the tree through its Job Object.
 
 
 ### Packet status

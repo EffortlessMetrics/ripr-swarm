@@ -1264,3 +1264,160 @@ fn unix_public_spawn_preserves_the_callers_group() -> Result<(), String> {
     assert_eq!(owned.test_group_kills, 0);
     Ok(())
 }
+
+/// `ps -A -o pid= -o ppid=` rows parse to `(pid, ppid)`; headers, blanks and
+/// rows that are not exactly two numbers are skipped (#19417).
+#[cfg(unix)]
+#[test]
+fn ps_parent_rows_parse_and_skip_noise() {
+    let listing = "  PID  PPID\n    1     0\n  412     1\n\n 97 12 extra\nabc 1\n  9   412\n";
+    assert_eq!(
+        parse_ps_parent_links(listing),
+        vec![(1, 0), (412, 1), (9, 412)]
+    );
+}
+
+/// The real `/bin/ps` listing names this test process with its real parent,
+/// so the non-Linux discovery source reads live parent links (#19417).
+#[cfg(unix)]
+#[test]
+fn ps_parent_links_list_this_process_with_its_parent() {
+    let me = std::process::id();
+    let parent = rustix::process::getppid()
+        .map(|pid| pid.as_raw_nonzero().get().unsigned_abs())
+        .unwrap_or(0);
+    let links = ps_parent_links();
+    assert!(
+        links.contains(&(me, parent)),
+        "ps listing lacks ({me}, {parent}); {} rows",
+        links.len()
+    );
+}
+
+/// Spawn `sh` that starts a backgrounded `sleep` (the wrapper's child),
+/// records its PID in `marker`, and waits. Returns the owner and that PID.
+#[cfg(unix)]
+fn spawn_wrapper_with_child(
+    marker: &std::path::Path,
+    sweep: bool,
+) -> Result<(OwnedProcess, u32), String> {
+    let _ = std::fs::remove_file(marker);
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg("sleep 30 & echo $! > \"$1\"; wait")
+        .arg("sh")
+        .arg(marker)
+        .stdin(Stdio::null());
+    let mut owned = OwnedProcess::spawn(command).map_err(|error| error.to_string())?;
+    if sweep {
+        owned = owned.sweep_descendants_on_terminate();
+    }
+    let started = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(marker)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return Ok((owned, pid));
+        }
+        if started.elapsed() >= Duration::from_secs(10) {
+            let _ = owned.terminate_tree();
+            return Err("wrapper never recorded its child PID".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether `pid` stopped running within two seconds: signal 0 answers
+/// ESRCH, or on Linux it is a zombie waiting for a reaper.
+#[cfg(unix)]
+fn gone_within_two_seconds(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        if rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH) {
+            return true;
+        }
+        // A container's PID 1 may never reap an orphaned zombie; a zombie
+        // is no longer running.
+        #[cfg(target_os = "linux")]
+        if std::fs::read(format!("/proc/{}/stat", pid.as_raw_nonzero()))
+            .ok()
+            .and_then(|stat| {
+                linux_stat_tail(&stat)
+                    .ok()
+                    .and_then(|tail| tail.split_whitespace().next().map(str::to_owned))
+            })
+            .is_some_and(|state| state == "Z" || state == "X")
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    false
+}
+
+#[cfg(unix)]
+fn reap_leftover(pid: u32) {
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+}
+
+/// An ungrouped owner that opted into the sweep leaves no wrapper child
+/// running after `terminate_tree`, on every Unix (Linux reads `/proc`,
+/// macOS and the BSDs list with `ps`; #19412, #19417). The control without
+/// the sweep shows the same tree really does leak that child.
+#[cfg(unix)]
+#[test]
+fn sweep_terminates_an_ungrouped_wrappers_child_and_the_control_leaks_it() -> Result<(), String> {
+    let marker = std::env::temp_dir().join(format!("ripr-owner-sweep-{}.pid", std::process::id()));
+
+    let (mut control, leaked) = spawn_wrapper_with_child(&marker, false)?;
+    control.terminate_tree()?;
+    let control_leaked = !gone_within_two_seconds(leaked);
+    reap_leftover(leaked);
+    assert!(
+        control_leaked,
+        "control: without the sweep the wrapper's child {leaked} was expected to keep running"
+    );
+
+    let (mut swept, child) = spawn_wrapper_with_child(&marker, true)?;
+    swept.terminate_tree()?;
+    let gone = gone_within_two_seconds(child);
+    reap_leftover(child);
+    let _ = std::fs::remove_file(&marker);
+    assert!(
+        gone,
+        "the wrapper's child {child} kept running after terminate_tree"
+    );
+    Ok(())
+}
+
+/// The `ps` discovery source alone ends the wrapper's child, so the
+/// non-Linux route is exercised on Linux too (#19417).
+#[cfg(target_os = "linux")]
+#[test]
+fn ps_listing_route_terminates_the_wrappers_child() -> Result<(), String> {
+    let marker =
+        std::env::temp_dir().join(format!("ripr-owner-sweep-ps-{}.pid", std::process::id()));
+    let (mut owned, child) = spawn_wrapper_with_child(&marker, false)?;
+    stop_and_kill_descendants(owned.id(), ps_parent_links);
+    owned.terminate_tree()?;
+    let gone = gone_within_two_seconds(child);
+    reap_leftover(child);
+    let _ = std::fs::remove_file(&marker);
+    assert!(
+        gone,
+        "the ps route left the wrapper's child {child} running"
+    );
+    Ok(())
+}

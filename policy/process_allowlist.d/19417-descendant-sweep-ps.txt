@@ -1,0 +1,1 @@
+crates/ripr/src/process_owner.rs|Command::new|1|process-owner-3803|#19417: the opt-in descendant sweep for an ungrouped owner lists parent links with `/bin/ps -A -o pid= -o ppid=` on Unix platforms without `/proc` (macOS, BSDs). Absolute path, no shell, stdin/stderr null; a failed listing only skips the sweep, so the caller's direct kill still runs.
