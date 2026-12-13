@@ -455,6 +455,63 @@ pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result
     })
 }
 
+/// Whether a regular file exists at the `HEAD` snapshot for name-only layout
+/// resolution. Worktree-only alternates (untracked under a committed-source
+/// overlay) are absent; clean tracked paths not listed in the overlay match
+/// `HEAD` through the worktree.
+pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> Option<bool> {
+    let relative = file.strip_prefix(workspace_root).ok()?;
+    if let Some(overlay) = current_overlay()
+        && overlay.serves(workspace_root)
+    {
+        let key = normalized_key(relative)?;
+        if overlay.untracked.contains(&key) {
+            return Some(false);
+        }
+        if let Some(content) = overlay.entries.get(&key) {
+            return Some(content.is_some());
+        }
+        return regular_file_at_head_snapshot(workspace_root, relative);
+    }
+    match lookup(workspace_root, relative) {
+        CommittedSourceRead::Committed(_) => Some(true),
+        CommittedSourceRead::AbsentAtHead => Some(false),
+        CommittedSourceRead::Worktree => worktree_regular_file_present(workspace_root, relative),
+    }
+}
+
+fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Option<bool> {
+    match std::fs::symlink_metadata(workspace_root.join(relative)) {
+        Ok(meta) if meta.is_file() => Some(true),
+        Ok(_) => Some(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Option<bool> {
+    let key = normalized_key(relative)?;
+    let listing = git_bytes(
+        workspace_root,
+        &[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "HEAD",
+            "--",
+            key.as_str(),
+        ],
+        None,
+    )
+    .ok()?;
+    for (path, entry) in parse_ls_tree_z(&listing).ok()? {
+        if path == key {
+            return Some(is_regular_file_mode(&entry.mode));
+        }
+    }
+    Some(false)
+}
+
 fn read_selected_bytes(
     root: &Path,
     relative: &Path,
