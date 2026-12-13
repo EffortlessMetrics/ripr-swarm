@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::is_test_surface_path;
 use crate::domain::DiscriminatorShape;
