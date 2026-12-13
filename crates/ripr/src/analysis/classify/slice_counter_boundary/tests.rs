@@ -170,6 +170,7 @@ fn the_predicate_is_judged_over_every_counter_value_not_the_last() {
 
 #[test]
 fn only_adjacent_lengths_flipping_the_predicate_pin_the_boundary() {
+    let elements = vec!["102".to_string(); 100];
     let outcome = |lengths: &[usize]| {
         lengths
             .iter()
@@ -177,6 +178,7 @@ fn only_adjacent_lengths_flipping_the_predicate_pin_the_boundary() {
                 (
                     *length,
                     predicate_ever_true("64 < count", "count", *length) == Some(true),
+                    Some(&elements[..*length]),
                 )
             })
             .collect::<Vec<_>>()
@@ -323,4 +325,52 @@ fn values_compare_without_whitespace_or_relative_path_roots() {
     assert!(mentions_word("Err(E::A)", "Err"));
     assert!(!mentions_word("MyErr(E::A)", "Err"));
     assert!(!mentions_word("chunk_sizes(1)", "chunk_size"));
+}
+
+/// #14372 review: an expected value must name only constants, so a local or a
+/// helper bound to an earlier owner call cannot stand in for one.
+#[test]
+fn an_expected_value_names_only_constants() {
+    for text in [
+        "Ok(255)",
+        "Ok(u64::MAX >> 4)",
+        "Err(ChunkError::TooLong)",
+        "Some(b'f' as u64)",
+        "(true, 0xffu8)",
+        "E::A",
+    ] {
+        assert!(names_only_constants(text), "{text}");
+    }
+    for text in [
+        "x",
+        "Ok(x)",
+        "reference()",
+        "Ok(EXPECTED)",
+        "expected.clone()",
+    ] {
+        assert!(!names_only_constants(text), "{text}");
+    }
+}
+
+/// #14372 review: the longer row of a flipping pair must start with the
+/// shorter row's elements, so an element that leaves early through `?`
+/// cannot stand in for the guard.
+#[test]
+fn a_flip_needs_the_longer_row_to_extend_the_shorter_one() {
+    let f16 = slice_elements("&[b'f'; 16]");
+    let f17 = slice_elements("&[b'f'; 17]");
+    let g17 = slice_elements("&[b'g'; 17]");
+    assert_eq!(slice_elements("b\"ff\""), slice_elements("&[0x66, b'f']"));
+    assert!(adjacent_flip(&[
+        (16, false, f16.as_deref()),
+        (17, true, f17.as_deref())
+    ]));
+    assert!(!adjacent_flip(&[
+        (16, false, f16.as_deref()),
+        (17, true, g17.as_deref())
+    ]));
+    assert!(!adjacent_flip(&[
+        (16, false, None),
+        (17, true, f17.as_deref())
+    ]));
 }

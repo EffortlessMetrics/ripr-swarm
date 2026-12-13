@@ -34,6 +34,9 @@ pub(in crate::analysis) struct SliceCounterBoundary {
 
 struct SliceCounterRow {
     count: usize,
+    /// The slice's elements, each normalized (`b'f'`, `0x66` and the byte of
+    /// `b"f"` read alike); `None` when an element is not a literal.
+    elements: Option<Vec<String>>,
     test_file: PathBuf,
     call_line: usize,
     call_text: String,
@@ -59,7 +62,7 @@ impl SliceCounterBoundary {
         let mut outcomes = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
             let ever_true = predicate_ever_true(&self.expression, &self.counter, row.count)?;
-            outcomes.push((row.count, ever_true));
+            outcomes.push((row.count, ever_true, row.elements.as_deref()));
         }
         adjacent_flip(&outcomes).then(|| {
             StageEvidence::new(
@@ -169,6 +172,7 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
             }
             rows.push(SliceCounterRow {
                 count: length,
+                elements: slice_elements(argument),
                 test_file: test.file.clone(),
                 call_line: call.line,
                 call_text: call.text.to_string(),
@@ -195,8 +199,8 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
     {
         return None;
     }
-    rows.sort_by_key(|row| row.count);
-    rows.dedup_by_key(|row| row.count);
+    rows.sort_by(|left, right| (left.count, &left.elements).cmp(&(right.count, &right.elements)));
+    rows.dedup_by(|left, right| left.count == right.count && left.elements == right.elements);
     Some(SliceCounterBoundary {
         owner: owner.id.clone(),
         expression: context.probe.expression.clone(),
@@ -248,11 +252,15 @@ fn row_agrees_with_counter_model(
             return false;
         }
     }
+    if !names_only_constants(&expected) {
+        return false;
+    }
     let expected = normalized_value(&expected);
     if fires {
         guard_value.is_some_and(|guard| normalized_value(guard) == expected)
     } else {
         !expected.starts_with("Err(")
+            && expected != "None"
             && guard_value.is_none_or(|guard| normalized_value(guard) != expected)
     }
 }
@@ -273,6 +281,60 @@ fn asserted_expected(line: &str, owner: &str) -> Option<String> {
         (false, true) => Some(left.clone()),
         _ => None,
     }
+}
+
+/// Whether every identifier in an expected value names a constant the test
+/// cannot have computed from the owner: a capitalised path segment (a type or
+/// variant such as `Ok`, `ChunkError::TooLong`), any segment after `::`
+/// (`u64::MAX`), a primitive type before `::`, `true`, `false` or `as`. A
+/// lower-case local, a function call or a free `SCREAMING` constant (which a
+/// `const fn` owner could have computed) is refused.
+fn names_only_constants(text: &str) -> bool {
+    const PRIMITIVES: &[&str] = &[
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        "f32", "f64", "char", "bool",
+    ];
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let chars: Vec<(usize, char)> = masked.char_indices().collect();
+    let mut index = 0;
+    while index < chars.len() {
+        let (start, ch) = chars[index];
+        if !(ch.is_alphabetic() || ch == '_') {
+            // Skip a numeric literal with its suffix (`255u64`, `0xff`).
+            if ch.is_ascii_digit() {
+                while index < chars.len()
+                    && (chars[index].1.is_alphanumeric() || chars[index].1 == '_')
+                {
+                    index += 1;
+                }
+                continue;
+            }
+            index += 1;
+            continue;
+        }
+        let mut end = index;
+        while end < chars.len() && (chars[end].1.is_alphanumeric() || chars[end].1 == '_') {
+            end += 1;
+        }
+        let stop = chars.get(end).map_or(masked.len(), |(offset, _)| *offset);
+        let word = &masked[start..stop];
+        let after_path = masked[..start].trim_end().ends_with("::");
+        let before_path = masked[stop..].trim_start().starts_with("::");
+        let byte_literal = word == "b" && masked[stop..].starts_with('\'');
+        let capitalised = word.starts_with(|ch: char| ch.is_uppercase());
+        let free_screaming =
+            word.len() > 1 && word.chars().all(|ch| !ch.is_lowercase()) && !before_path;
+        let allowed = after_path
+            || byte_literal
+            || matches!(word, "true" | "false" | "as")
+            || (before_path && PRIMITIVES.contains(&word))
+            || (capitalised && !free_screaming);
+        if !allowed {
+            return false;
+        }
+        index = end;
+    }
+    true
 }
 
 /// Whether `word` appears in `text` as a whole identifier.
@@ -627,13 +689,85 @@ fn evaluates_predicate(expression: &str, counter: &str, value: usize) -> Option<
 /// Whether two rows with adjacent lengths `k` and `k + 1` flip the predicate
 /// from never-true to true. Non-adjacent lengths straddling the predicate do not
 /// pin the boundary: neither could tell `64 < count` from `64 <= count`.
-/// Rows are sorted by length and deduplicated.
-fn adjacent_flip(outcomes: &[(usize, bool)]) -> bool {
-    outcomes.windows(2).any(|pair| {
-        let (low, low_true) = pair[0];
-        let (high, high_true) = pair[1];
-        high == low.saturating_add(1) && !low_true && high_true
+///
+/// The longer row's first `k` elements must be the shorter row's (#14372).
+/// The shorter row's asserted value shows its loop ran all `k` iterations
+/// without leaving early, so the longer row, starting from the same elements
+/// and state, reaches iteration `k + 1`, where the predicate is the first
+/// thing that can leave. Without that, an element that leaves early through
+/// `?` (a `None`, or an error equal to the guard's) could stand in for the
+/// guard's value.
+fn adjacent_flip(outcomes: &[(usize, bool, Option<&[String]>)]) -> bool {
+    outcomes.iter().any(|(low, low_true, low_elements)| {
+        !low_true
+            && outcomes.iter().any(|(high, high_true, high_elements)| {
+                *high == low.saturating_add(1)
+                    && *high_true
+                    && matches!(
+                        (low_elements, high_elements),
+                        (Some(low), Some(high)) if high.starts_with(low)
+                    )
+            })
     })
+}
+
+/// The elements of a literal slice argument (`&[b'f'; 16]`, `&[1, 2]`,
+/// `b"ff"`), each normalized to its numeric value where it is a byte, char
+/// or integer literal, else its compact text. `None` for anything else.
+fn slice_elements(argument: &str) -> Option<Vec<String>> {
+    if argument.len() > 4096 {
+        return None;
+    }
+    let parse = parse_clean_source_file(&format!("fn input() {{ let value = {argument}; }}"))?;
+    let binding = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?;
+    let element = |expr: &ast::Expr| -> Option<String> {
+        let ast::Expr::Literal(literal) = expr else {
+            return Some(compact(&expr.syntax().text().to_string()));
+        };
+        Some(match literal.kind() {
+            ast::LiteralKind::Byte(byte) => byte.value().ok()?.to_string(),
+            ast::LiteralKind::Char(ch) => u32::from(ch.value().ok()?).to_string(),
+            ast::LiteralKind::IntNumber(number) => number.value().ok()?.to_string(),
+            _ => compact(&literal.syntax().text().to_string()),
+        })
+    };
+    match binding.initializer()? {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::ByteString(text) => {
+                Some(text.value().ok()?.iter().map(u8::to_string).collect())
+            }
+            _ => None,
+        },
+        ast::Expr::RefExpr(reference) => {
+            let ast::Expr::ArrayExpr(array) = reference.expr()? else {
+                return None;
+            };
+            let exprs: Vec<_> = array.exprs().collect();
+            if array.semicolon_token().is_some() {
+                let [value, repeat] = exprs.as_slice() else {
+                    return None;
+                };
+                let ast::Expr::Literal(repeat) = repeat else {
+                    return None;
+                };
+                let ast::LiteralKind::IntNumber(number) = repeat.kind() else {
+                    return None;
+                };
+                let repeat = usize::try_from(number.value().ok()?).ok()?;
+                if repeat > 256 {
+                    return None;
+                }
+                Some(vec![element(value)?; repeat])
+            } else {
+                exprs.iter().map(element).collect()
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Whether the predicate is true for any counter value the loop reaches on a
