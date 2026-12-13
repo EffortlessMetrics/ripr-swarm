@@ -233,7 +233,7 @@ registers nothing until it is called, and its assertions name the owner only
 through a parameter. Each top-level call `factory("sum", sumAll);` reads as
 the factory's statements with every parameter replaced by its argument, as if
 written out at that point (the line reported is the call's). It expands only
-when all of these hold, and otherwise the call registers nothing as before:
+when all of the following conditions hold:
 
 - the factory is a non-async, non-generator declaration whose parameters are
   distinct plain names (no default, rest or destructuring) and whose body is
@@ -254,6 +254,16 @@ when all of these hold, and otherwise the call registers nothing as before:
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
 - the file contains no `\u` escape, and at most eight calls expand per file.
+
+A local Vitest table helper can supply a related-test location without expanding
+its rows (#18542). The file must call the helper directly with an imported
+function. A `describe` callback must iterate the supplied table and register an
+active `it` or `test` whose callback calls that function parameter. The reader
+accepts a table used directly or normalized with `Object.entries(...).map(...)`.
+Rebinding the function, replacing the table with an unrelated value, or passing
+the table to an unknown function withholds the relation. The report groups the
+dynamic registrations at the helper call line and leaves their oracle strength
+unknown.
 
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
@@ -1065,10 +1075,14 @@ Candidates come from the first non-empty tier:
    counts as none of the factory's own calls, and a named CommonJS
    export binds its module binding, never the inline whole-export function that
    shares its name), a class name
-   the file declares more than once, and static methods
-   contribute no edge. A test that replaces the changed method or a method on
-   the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
-   a prototype, `defineProperty`; the gate does not track which object a
+   the file declares more than once, decorated methods, methods of a decorated
+   class and static methods contribute no edge. A literal bracket write to
+   `this` or a named key in an object literal copied by `Object.assign(this, ...)`
+   can replace either endpoint. A read through brackets or a copy from
+   `this` to another target keeps the edge (#9942).
+   A test that replaces the changed method or a method on the chain
+   (a fabricating `spyOn`, including one in a hook in that file, an assignment
+   on any receiver, `delete` on a prototype, `defineProperty`; the gate does not track which object a
    receiver names, so an assignment on an unrelated object withholds too) is not related through the chain; a bare
    call-through spy is. The relation stays weak and never reads `exposed`.
    A module-level non-function `const` (regex, string, symbol, lookup object
@@ -1582,10 +1596,13 @@ the barrel resolves to another module is not a binding of the owner's module;
 one whose chain is ambiguous, cyclic or over-deep counts as reaching every
 module the graph does, and mocks are ignored, so the barrel reading can only
 over-withhold.
+An inline `createRequire(import.meta.url)('../src/utils')` also counts when
+the factory is a named value import from `node:module` or `module`, including
+an imported alias. The literal resolves from the test file. A different
+factory, an alternate base, or a dynamically computed path establishes no
+second module identity through this rule.
 Known limits: a second binding whose source the import resolver cannot match
-to any workspace module, an inline loader call such as
-`createRequire(import.meta.url)('../src/utils')` (only the callees `import`,
-`require`, `requireActual` and `importActual` are read as loads), and a sibling that reaches the module only through a
+to any workspace module and a sibling that reaches the module only through a
 path alias such as `@/utils` (only sources starting with `.` count as possibly
 self-reachable), are not covered. The test file must use `local` for nothing but direct
 calls `local.member(` (any number of distinct members, each credited only to
@@ -4018,6 +4035,22 @@ keys); do not take the next number.
   `a_braceless_arm_no_test_input_enters_withdraws_exposed` and
   `a_braceless_arm_some_test_input_can_enter_keeps_exposed` are the
   production-path positive and negative.
+- #17978: a first-level `if (c)` before the changed line whose arm always
+  leaves the function is one more condition of the same rule, needed false: a
+  call whose literal inputs make `c` hold returns or throws before the line.
+  Only a plain `if` directly in the function body is read (`if (c) { ..;
+  return x; }`, or the braceless `if (c) return x;`), and only when the last
+  statement at the arm's own level is a `return` or `throw`. An `else if`
+  arm, an arm that ends in a nested block or an object literal, a guard inside
+  a loop or `try`, a changed line inside a nested function, and a changed line
+  that declares a `function` (which is hoisted above the exit) read no
+  condition, and a parameter the body rewrites is not the argument, so each
+  keeps the verdict. The finding then says the line runs only past the early
+  exit rather than naming an enclosing guard.
+  `crates/ripr/tests/typescript_early_exit_before_change.rs` holds the
+  production-path positives and negatives, with the fixtures
+  `typescript_early_exit_taken_before_change` and
+  `typescript_early_exit_passed_before_change`.
 - #8569: a line inside a lone `case <literal>:` clause of `switch (identifier)`
   reads `identifier === literal` when the clause above ends in `break`,
   `return`, `throw` or `continue`, so only dispatch can enter it. Stacked
@@ -4028,6 +4061,23 @@ keys); do not take the next number.
   and `a_switch_clause_no_test_input_selects_withdraws_exposed` and
   `a_switch_clause_some_test_input_can_select_keeps_exposed` are the
   production-path positive and negative.
+- #17978: the same rule reads two more guard operands from a literal
+  argument. `p.length` is the length of a text literal argument made of ASCII
+  characters, wherever the guard sits, as long as the body never rewrites
+  `p`; for an array literal argument without a spread or a hole it is the
+  element count, read only at a first-level guard that nothing but inert
+  declarations precedes, because the body could grow or shrink the array
+  before a later guard. An array, object or function literal argument is
+  truthy, is never strictly equal to a primitive literal, and is never loosely
+  equal to `null` or `undefined`; other loose comparisons coerce and stay
+  unread. A non-literal argument, a rewritten parameter and every other member
+  read keep the verdict.
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
+  production-path positives and negatives, with the fixture pairs
+  `typescript_text_length_guard_skipped_input` /
+  `typescript_text_length_guard_entered_input` and
+  `typescript_null_guard_object_argument` /
+  `typescript_null_guard_null_argument`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,

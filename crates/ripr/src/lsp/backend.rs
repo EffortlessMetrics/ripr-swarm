@@ -19,9 +19,9 @@ use super::config::{
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
     WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, diagnostic_refresh_plan,
-    empty_scope_marker_payload, is_empty_scope_marker, snapshot_serves_empty_scope_marker,
-    take_all_uris, withdrawn_quarantine_diagnostics,
+    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
+    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
+    withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -37,7 +37,6 @@ use super::payload_bounds::{
     check_list_actionable_items_params, check_previous_result_ids,
 };
 use super::progress::{AnalysisProgressEnd, AnalysisProgressPhase, AnalysisProgressTracker};
-use super::progress_stages::{STAGE_DRAIN_BUDGET, StageReportBridge, drain_stage_reports};
 use super::refresh_scheduler::{
     RefreshAttemptOutcome, RefreshDecision, RefreshReason, RefreshRequest, RefreshScheduler,
     RefreshScope,
@@ -82,13 +81,15 @@ use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, parse_gap_records_json_for_root,
 };
+#[cfg(test)]
+pub(super) use refresh_orchestrator::RefreshTransaction;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Debounce window for interactive refresh triggers (did_open, did_save,
 /// did_close). Rapid saves within this window collapse into a single
@@ -354,35 +355,6 @@ struct DiagnosticsInputWatch {
     checkout: Option<super::git_ref_watch::Checkout>,
 }
 
-pub(super) struct RefreshTransaction {
-    pub(super) plan: DiagnosticRefreshPlan,
-    pub(super) snapshot: AnalysisSnapshot,
-    pub(super) previous_diagnostics: CommittedDiagnostics,
-    /// The analyzed saved-content identity this transaction would record
-    /// for each open document, computed at prepare time from the persisted
-    /// bytes the analysis read (#1970). Applied to the document store only
-    /// by `commit_refresh_snapshot`, so a superseded or failed transaction
-    /// never advances document identities. Publication reads it to decide
-    /// quarantine against the identity this snapshot will carry.
-    pub(super) pending_analyzed: BTreeMap<Uri, Option<String>>,
-    /// Documents that are currently clean but enter quarantine under the
-    /// pending identity. They must be withdrawn during publication even when
-    /// the plan considers their diagnostics unchanged.
-    pub(super) pending_entered: Vec<Uri>,
-}
-
-/// Aborts a spawned deadline timer on drop (#1972): the explicit `drop` after
-/// the blocking await is the normal path, but if the refresh-worker future is
-/// itself dropped mid-await (shutdown, supersede-adjacent paths), the timer
-/// task must not outlive the attempt and fire into a dead token later.
-struct AbortTimerOnDrop<T>(tokio::task::JoinHandle<T>);
-
-impl<T> Drop for AbortTimerOnDrop<T> {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
 impl Backend {
     pub(super) fn new(client: Client, root: PathBuf) -> Self {
         Self {
@@ -626,625 +598,6 @@ impl Backend {
         self.refresh.drive(self, decision).await;
     }
 
-    async fn run_refresh_request(&self, request: &RefreshRequest) -> RefreshAttemptOutcome {
-        let generation = request.generation;
-        self.mark_attempt_running(request);
-        self.publish_analysis_status().await;
-        self.log_refresh_queued(generation).await;
-        if !self.refresh_request_is_current(request) {
-            return RefreshAttemptOutcome::NotStarted;
-        }
-        // An ordinary analysis attempt can recover an inconclusive startup probe.
-        // Synchronize before analysis so a subsequent checkout is observable.
-        self.sync_diagnostics_input_watch().await;
-        let enabled_languages = request.config.repo_config().languages().enabled().to_vec();
-        let started = Instant::now();
-        self.log_refresh_started(request).await;
-        let root = request.root.clone();
-        let config = request.config.clone();
-        // Snapshot only admitted open paths before the blocking analysis.
-        // The Rust adapter still discovers and reads the saved bytes itself;
-        // a later document change cannot add paths to this invocation.
-        let open_rust_index_paths = self.open_rust_index_paths_for_root(&root);
-        let defer_seam_inventory = request.scope.defer_seam_inventory();
-        let cancellation = request.cancellation.clone();
-        let execution_gate = self.refresh.scheduler.execution_gate();
-        let analysis_root = root.clone();
-        // Physical deadline (#1972): arm a timer for this attempt. On expiry
-        // the attempt's token is cancelled with the named `DeadlineExceeded`
-        // kind; the blocking closure exits cooperatively at its checkpoints
-        // and the refresh is dropped fail-closed. First-cancel-wins means a
-        // deadline cancel loses to an earlier supersede/client cancel. The
-        // timer is aborted as soon as the blocking await returns, either way.
-        let deadline = request.config.refresh_deadline;
-        let deadline_token = request.cancellation.clone();
-        let deadline_timer = AbortTimerOnDrop(tokio::spawn(async move {
-            tokio::time::sleep(deadline).await;
-            deadline_token.cancel(AnalysisAbortKind::DeadlineExceeded);
-        }));
-        // #4811: bridge the producer-owned stage boundaries onto this
-        // attempt's work-done token while the blocking analysis runs. The
-        // sink side only queues events; a drain task on the async runtime
-        // forwards them as bounded `$/progress` reports. Best-effort: the
-        // bridge can never change the analysis result, and the drain budget
-        // bounds how long a stalled client may delay result handling.
-        let stage_bridge = Arc::new(StageReportBridge::new());
-        let stage_drain = {
-            let bridge = Arc::clone(&stage_bridge);
-            let tracker = Arc::clone(&self.progress);
-            tokio::spawn(async move { drain_stage_reports(&bridge, &tracker, generation).await })
-        };
-        let bridge_for_blocking = Arc::clone(&stage_bridge);
-        // One long-lived thread runs every refresh so its allocations stay
-        // in one malloc arena (see `analysis_thread`).
-        let analysis_thread = self.refresh.scheduler.analysis_thread();
-        let diagnostics_result = analysis_thread
-            .run(move || {
-                let _execution = match execution_gate.lock() {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                cancellation
-                    .checkpoint()
-                    .map_err(|error| error.to_string())?;
-                super::diagnostics::workspace_diagnostics_with_config_and_cancellation(
-                    &analysis_root,
-                    &config,
-                    defer_seam_inventory,
-                    &cancellation,
-                    &open_rust_index_paths,
-                    Some(bridge_for_blocking.as_ref() as &dyn crate::app::AnalysisProgressSink),
-                )
-            })
-            .await;
-        drop(deadline_timer);
-        // The producer has returned: finish the bridge and let the drain
-        // task forward everything queued. The drain is bounded: a stalled
-        // client may delay, never block, diagnostics handling or the next
-        // refresh. Stage reports always precede the outcome-derived end
-        // emitted by the refresh loop after this request resolves.
-        stage_bridge.finish();
-        let _ = stage_drain.await;
-        // Defensive final forward under the same budget (the tracker
-        // suppresses consecutive duplicates, so a double forward is a
-        // no-op). Only runs when the drain task could not cover the queue.
-        let progress = &self.progress;
-        let _ = tokio::time::timeout(STAGE_DRAIN_BUDGET, async {
-            while let Some(event) = stage_bridge.pop() {
-                progress.report_stage(generation, event.stage).await;
-            }
-        })
-        .await;
-        let diagnostics = match diagnostics_result {
-            Ok(Ok(mut diagnostics)) => {
-                diagnostics.snapshot.input_identity = Some(request.input_identity.clone());
-                diagnostics.snapshot.refresh.snapshot_id =
-                    Some(snapshot_id_for_generation(generation));
-                diagnostics
-                    .snapshot
-                    .refresh
-                    .record_duration(started.elapsed());
-                diagnostics
-            }
-            Ok(Err(err)) => {
-                let cancelled = analysis_error_was_cancellation(&request.cancellation);
-                if self.refresh_request_is_current(request) && !cancelled {
-                    self.report_refresh_failure_after(
-                        request,
-                        err.message,
-                        started.elapsed(),
-                        err.kind,
-                    )
-                    .await;
-                    return RefreshAttemptOutcome::Failed;
-                }
-                if !cancelled {
-                    self.client
-                        .log_message(
-                            MessageType::WARNING,
-                            format!(
-                                "ripr analysis error on superseded generation {generation}: {err}"
-                            ),
-                        )
-                        .await;
-                }
-                return cancellation_outcome(request);
-            }
-            Err(err) => {
-                if self.refresh_request_is_current(request) {
-                    self.report_refresh_failure_after(
-                        request,
-                        format!("analysis task failed: {err}"),
-                        started.elapsed(),
-                        AnalysisFailureKind::TaskFailure,
-                    )
-                    .await;
-                    return RefreshAttemptOutcome::Failed;
-                }
-                self.client
-                    .log_message(
-                        MessageType::WARNING,
-                        format!(
-                            "ripr analysis task failed on superseded generation {generation}: {err}"
-                        ),
-                    )
-                    .await;
-                return cancellation_outcome(request);
-            }
-        };
-        if !self.refresh_request_is_current(request) {
-            return cancellation_outcome(request);
-        }
-        if !workspace_diagnostics_are_root_contained(&root, &diagnostics) {
-            self.report_refresh_failure_after(
-                request,
-                "diagnostic projection escaped the selected workspace root".to_string(),
-                started.elapsed(),
-                AnalysisFailureKind::RootProjection,
-            )
-            .await;
-            return RefreshAttemptOutcome::Failed;
-        }
-        #[cfg(test)]
-        self.wait_consumed_source_barrier(generation, &diagnostics.snapshot)
-            .await;
-        let summary = RefreshLogSummary::from_snapshot(
-            generation,
-            &diagnostics.snapshot,
-            self.analysis_config()
-                .as_ref()
-                .and_then(|config| config.base_ref.as_deref()),
-        )
-        .with_enabled_languages(&enabled_languages);
-        let Some(transaction) = self.prepare_refresh_transaction(diagnostics) else {
-            self.report_refresh_failure_after(
-                request,
-                "diagnostic snapshot was inconsistent with publish batches".to_string(),
-                started.elapsed(),
-                AnalysisFailureKind::AnalysisError,
-            )
-            .await;
-            return RefreshAttemptOutcome::Failed;
-        };
-        let RefreshTransaction {
-            plan,
-            snapshot,
-            previous_diagnostics,
-            pending_analyzed,
-            pending_entered,
-        } = transaction;
-        // Bounded report at a real phase boundary: analysis produced a
-        // consistent snapshot and diagnostic publication is next.
-        self.progress.report_publishing(request.generation).await;
-        let push_delivery = !self.pull_diagnostics_enabled();
-        let published_uri_count = if push_delivery {
-            plan.publish_batches.len()
-        } else {
-            0
-        };
-        let cleared_uri_count = if push_delivery {
-            plan.clear_uris.len()
-        } else {
-            0
-        };
-        let unchanged_uri_count = plan.unchanged_uri_count;
-        let published_payload_bytes = if push_delivery {
-            plan.published_payload_bytes
-        } else {
-            0
-        };
-        let suppressed_payload_bytes = if push_delivery {
-            plan.suppressed_payload_bytes
-        } else {
-            plan.published_payload_bytes
-                .saturating_add(plan.suppressed_payload_bytes)
-        };
-        // Serialize the final authority check with root transitions and the
-        // diagnostic publication/commit sequence.  An epoch check alone can
-        // still race between the check and the first publish; holding this
-        // guard makes a transition either complete before this block or wait
-        // until the current snapshot has committed.
-        let _root_transition = self.workspace_root_transition.lock().await;
-        if !self.refresh_request_is_current(request) {
-            self.rollback_refresh_transaction_if_authority_is_current(
-                request,
-                &previous_diagnostics,
-                &plan,
-            )
-            .await;
-            return cancellation_outcome(request);
-        }
-        #[cfg(test)]
-        self.wait_refresh_publication_barrier(request.generation)
-            .await;
-        if !self.pull_diagnostics_enabled() {
-            // Read the stored delivery selection computed at refresh-transaction
-            // prepare time (#1973). The push path no longer evaluates the
-            // budget at publish time; it applies the same stored outcome the
-            // pull handlers serve. The full budget result is retained: when
-            // the budget trims diagnostics, the client is told the
-            // publication is partial (bounded omission summary); when the
-            // budget itself failed, the unfiltered fallback is named as a
-            // partial state instead of passing silently.
-            let selection = match &snapshot.delivery_selection {
-                Some(selection) => Arc::clone(selection),
-                // Defensive only: prepare always computes the selection
-                // before publication. Never publish without one.
-                None => compute_delivery_selection(&snapshot),
-            };
-            // Distinguish "budget computation failed" (None → publish
-            // everything, no honest budget to apply) from "computation
-            // succeeded with an empty selection" (Some(empty) → publish
-            // nothing: the budget legitimately dropped every item).
-            match &selection.outcome {
-                DiagnosticDeliveryOutcome::Applied {
-                    result,
-                    document_by_canonical_id,
-                    ..
-                } => {
-                    if let Some(disclosure) = push_budget_omission_disclosure(
-                        result,
-                        &selection.budget,
-                        document_by_canonical_id,
-                    ) {
-                        self.client
-                            .log_message(MessageType::WARNING, disclosure)
-                            .await;
-                    }
-                    if result.selected.is_empty() && result.total_canonical_items > 0 {
-                        // The publish-everything fallback rule fires when the
-                        // selection collapses; name it instead of silently
-                        // presenting an unenforced delivery as budgeted.
-                        self.client
-                            .log_message(
-                                MessageType::WARNING,
-                                push_budget_zero_selection_log_message(result),
-                            )
-                            .await;
-                    }
-                }
-                DiagnosticDeliveryOutcome::Unavailable { detail, .. } => {
-                    self.client
-                        .log_message(
-                            MessageType::WARNING,
-                            push_budget_unavailable_log_message(detail),
-                        )
-                        .await;
-                }
-            }
-
-            let document_omissions = selection.document_omissions();
-            for batch in &plan.publish_batches {
-                if !self.refresh_request_is_current(request) {
-                    self.rollback_refresh_transaction_if_authority_is_current(
-                        request,
-                        &previous_diagnostics,
-                        &plan,
-                    )
-                    .await;
-                    return cancellation_outcome(request);
-                }
-                // The stored selection is the membership authority: an
-                // unavailable budget publishes the batch unfiltered (named by
-                // the fallback disclosure); a computed selection is applied
-                // strictly, so zero selected means zero published. A
-                // document quarantined under this transaction's pending
-                // analyzed identity is withdrawn instead (#1970): its
-                // saved-state line identity no longer matches the client's
-                // buffer.
-                let mut diagnostics_to_publish =
-                    selection.diagnostics_for_document(batch.uri.as_str(), &batch.diagnostics);
-                if let Some(omission) = document_omissions.get(batch.uri.as_str()) {
-                    diagnostics_to_publish.push(delivery_omission_diagnostic(omission));
-                }
-                self.publish_served_diagnostics_for_transaction(
-                    &batch.uri,
-                    diagnostics_to_publish,
-                    &pending_analyzed,
-                )
-                .await;
-            }
-            for uri in &plan.clear_uris {
-                if !self.refresh_request_is_current(request) {
-                    self.rollback_refresh_transaction(&previous_diagnostics, &plan)
-                        .await;
-                    return cancellation_outcome(request);
-                }
-                self.publish_diagnostics(uri.clone(), Vec::new(), Self::clear_version())
-                    .await;
-            }
-            // Documents that enter quarantine under this transaction's
-            // pending identity are withdrawn even when the plan considers
-            // their diagnostics unchanged: the analyzed saved content moved
-            // under them. Their withdrawal is disclosed directly — the
-            // quarantine episode only exists once the snapshot commits, and
-            // the commit marks these URIs as already disclosed.
-            for uri in &pending_entered {
-                if plan
-                    .publish_batches
-                    .iter()
-                    .any(|batch| file_uris_match(&batch.uri, uri))
-                {
-                    continue;
-                }
-                if !self.refresh_request_is_current(request) {
-                    self.rollback_refresh_transaction_if_authority_is_current(
-                        request,
-                        &previous_diagnostics,
-                        &plan,
-                    )
-                    .await;
-                    return cancellation_outcome(request);
-                }
-                // One projection couples the disclosure decision to the
-                // bound version (#1747). Unknown buffer authority binds no
-                // version: the recorded version tags text the server
-                // cannot trust (#1746 rejection).
-                let (pending_quarantine, raw_version) = self
-                    .with_document_state(uri, |state| {
-                        let pending = quarantine_for_pending_from_state(state, &pending_analyzed);
-                        let version = if state.buffer_authority_unknown {
-                            None
-                        } else {
-                            state.version
-                        };
-                        (pending, version)
-                    })
-                    .unwrap_or((None, None));
-                let pending_quarantine = self.disclosed_quarantine(pending_quarantine);
-                if !snapshot.served_diagnostics_for_uri(uri).is_empty()
-                    && let Some((path, reason)) = pending_quarantine.as_ref()
-                {
-                    self.client
-                        .log_message(
-                            MessageType::WARNING,
-                            quarantine_withdrawal_log_message(path, *reason),
-                        )
-                        .await;
-                }
-                let version = self.negotiated_version(raw_version);
-                let items = pending_quarantine
-                    .as_ref()
-                    .map(|(_, reason)| withdrawn_quarantine_diagnostics(*reason))
-                    .unwrap_or_default();
-                self.publish_diagnostics(uri.clone(), items, version).await;
-            }
-        }
-        if !self.refresh_request_is_current(request) {
-            self.rollback_refresh_transaction_if_authority_is_current(
-                request,
-                &previous_diagnostics,
-                &plan,
-            )
-            .await;
-            return cancellation_outcome(request);
-        }
-        // Compute the lens-view identity from the completed snapshot before
-        // the commit consumes it; the refresh request below compares it
-        // against the last requested view (#2032, RIPR-SPEC-0138).
-        let lens_view = lens_view_identity(&snapshot);
-        // Retain the typed component outcomes for the deduplicated
-        // degradation warning emitted after a successful commit (#1997).
-        let component_outcomes = snapshot.component_outcomes.clone();
-        // Retain the profile-filtered disclosure inputs for after the commit:
-        // how many canonical findings the diagnostic profile withholds, on a
-        // run whose status is otherwise complete.
-        let profile_filtered = (
-            snapshot.diagnostic_profile,
-            super::diagnostics::profile_filtered_finding_count(
-                &snapshot.findings,
-                snapshot.diagnostic_profile,
-            ),
-            workspace_status_run_status(&snapshot),
-        );
-        // #13441: the empty-scope marker payload of the snapshot being
-        // replaced, compared with the new one after commit. A payload change
-        // (different base or empty-scope cause) is a marker-state change too.
-        let previous_marker = self
-            .latest_pull_snapshot()
-            .and_then(|(previous, _)| empty_scope_marker_payload(&previous));
-        let previous_marked = previous_marker.is_some();
-        let new_marker = empty_scope_marker_payload(&snapshot);
-        let marker_state_changed = previous_marker != new_marker;
-        let Some(quarantine_edges) =
-            self.commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
-        else {
-            self.rollback_refresh_transaction_if_authority_is_current(
-                request,
-                &previous_diagnostics,
-                &plan,
-            )
-            .await;
-            self.report_refresh_failure_after(
-                request,
-                "could not commit the completed diagnostic snapshot".to_string(),
-                started.elapsed(),
-                AnalysisFailureKind::SnapshotCommitFailure,
-            )
-            .await;
-            return RefreshAttemptOutcome::Failed;
-        };
-        // #8732: retract every analysis-pending marker published to a push
-        // client while no snapshot existed (or a blocking failure was
-        // latched). A URI the commit just published real payloads for is
-        // already reconciled, and a URI the plan cleared is already emptied;
-        // every other tracked marker URI is re-served from the committed
-        // baseline — the established empty-clear retraction when the
-        // document has no findings, so the pending state never outlives the
-        // first real snapshot.
-        let mut retracted = BTreeSet::<Uri>::new();
-        if !self.pull_diagnostics_enabled() {
-            let published: BTreeSet<&Uri> = plan
-                .publish_batches
-                .iter()
-                .map(|batch| &batch.uri)
-                .collect();
-            let cleared: BTreeSet<&Uri> = plan.clear_uris.iter().collect();
-            for uri in self.take_pending_push_marker_uris() {
-                if published.contains(&&uri) || cleared.contains(&&uri) {
-                    continue;
-                }
-                retracted.insert(uri.clone());
-                // Mirror the transaction publisher's quarantine projection
-                // (#1970, review of #8732): a quarantined document's buffer
-                // moved under the saved-state line identity, so it receives
-                // the quarantine marker, never the committed findings — the
-                // plan above compared raw batches against the committed
-                // baseline and cannot know the client's view was a pending
-                // marker all along.
-                let (quarantine, raw_version) = self
-                    .with_document_state(&uri, |state| {
-                        let quarantine = quarantine_from_state(state);
-                        let version = if state.buffer_authority_unknown {
-                            None
-                        } else {
-                            state.version
-                        };
-                        (quarantine, version)
-                    })
-                    .unwrap_or((None, None));
-                if let Some((_, reason)) = self.disclosed_quarantine(quarantine) {
-                    let version = self.negotiated_version(raw_version);
-                    self.publish_diagnostics(
-                        uri,
-                        withdrawn_quarantine_diagnostics(reason),
-                        version,
-                    )
-                    .await;
-                    continue;
-                }
-                let diagnostics = self.committed_served_diagnostics_for_uri(&uri);
-                let version = if diagnostics.is_empty() {
-                    Self::clear_version()
-                } else {
-                    self.negotiated_version(raw_version)
-                };
-                self.publish_diagnostics(uri, diagnostics, version).await;
-            }
-        }
-        // #13441: the empty-scope marker is served, not stored, so the plan
-        // above never touches an open document that gained or lost it. When
-        // the marker state changed, re-serve every other open document from
-        // the committed snapshot (a cleared URI gets its unversioned clear
-        // first, then the marker): the marker appears on a clean tree and is
-        // withdrawn when real rows appear. An unchanged state publishes
-        // nothing, so refreshes stay de-duplicated.
-        if marker_state_changed
-            && !self.pull_diagnostics_enabled()
-            && let Some(committed) = self.latest_analysis.lock().ok().and_then(|g| g.clone())
-        {
-            let omissions = committed
-                .delivery_selection
-                .as_ref()
-                .map(|selection| selection.document_omissions())
-                .unwrap_or_default();
-            let uris = self
-                .quarantine
-                .documents
-                .lock()
-                .map(|documents| documents.documents.keys().cloned().collect::<Vec<_>>())
-                .unwrap_or_default();
-            for uri in uris {
-                if plan
-                    .publish_batches
-                    .iter()
-                    .any(|batch| file_uris_match(&batch.uri, &uri))
-                    || retracted.contains(&uri)
-                {
-                    continue;
-                }
-                // One projection of the document state, as in the retraction
-                // loop above: the quarantine decision and the bound version
-                // come from the same lock hold.
-                let (quarantined, raw_version) = self
-                    .with_document_state(&uri, |state| {
-                        let version = if state.buffer_authority_unknown {
-                            None
-                        } else {
-                            state.version
-                        };
-                        (quarantine_from_state(state).is_some(), version)
-                    })
-                    .unwrap_or((false, None));
-                if quarantined {
-                    // A quarantined document holds no served rows, but it may
-                    // still show the earlier snapshot's marker: clear it when
-                    // the marker is withdrawn so it is not a stale all-clear,
-                    // and refresh its text when the marker payload changed.
-                    if previous_marked {
-                        let items = delivered_diagnostics_for_uri(&committed, &uri, &omissions);
-                        let version = if items.is_empty() {
-                            Self::clear_version()
-                        } else {
-                            self.negotiated_version(raw_version)
-                        };
-                        self.publish_diagnostics(uri.clone(), items, version).await;
-                    }
-                    continue;
-                }
-                let items = delivered_diagnostics_for_uri(&committed, &uri, &omissions);
-                let version = if items.is_empty() {
-                    Self::clear_version()
-                } else {
-                    self.negotiated_version(raw_version)
-                };
-                self.publish_diagnostics(uri.clone(), items.clone(), version)
-                    .await;
-                self.set_last_diagnostics_for_uri(&uri, items);
-            }
-        }
-        // Release the transition guard now that the terminal check, publish,
-        // and commit are done. Everything below is post-commit disclosure:
-        // log notifications plus `workspace/diagnostic/refresh` and code-lens
-        // refresh client round-trips that wait for a client response. Holding
-        // the guard across those round-trips would let an unresponsive client
-        // stall shutdown (which must acquire this guard to reach
-        // `refresh_scheduler.stop()` and the terminal clear) (#5202).
-        drop(_root_transition);
-        // Disclose lifted quarantines symmetrically (#1970): the fresh
-        // publication (push) or the next pull re-serves the document against
-        // the newly analyzed saved content.
-        for (uri, was_disclosed) in &quarantine_edges.exited {
-            if *was_disclosed && let Some(path) = self.document_path_for_uri(uri) {
-                self.client
-                    .log_message(MessageType::INFO, quarantine_restored_log_message(&path))
-                    .await;
-            }
-        }
-        if self.pull_diagnostics_enabled()
-            && self.diagnostic_refresh_support_enabled()
-            && let Err(error) = self
-                .bounded_client_request(self.client.workspace_diagnostic_refresh())
-                .await
-        {
-            self.client
-                .log_message(
-                    MessageType::WARNING,
-                    format!("pull diagnostic refresh request failed: {error}"),
-                )
-                .await;
-        }
-        self.request_code_lens_refresh_if_view_changed(lens_view)
-            .await;
-        self.log_component_degradations(&component_outcomes).await;
-        self.log_profile_filtered_findings(profile_filtered).await;
-        self.disclose_unavailable_languages_to_generic_client()
-            .await;
-        self.log_refresh_completed(
-            &summary,
-            published_uri_count,
-            unchanged_uri_count,
-            cleared_uri_count,
-            published_payload_bytes,
-            suppressed_payload_bytes,
-        )
-        .await;
-        // #12416: the not-all-clear empty-scope sentence rides after the
-        // counter line it explains, deduplicated per distinct scope sentence.
-        self.log_scope_outcome_disclosure(&summary).await;
-        RefreshAttemptOutcome::Published
-    }
-
     fn invalidate_rust_index_key(&self, uri: &Uri) {
         if let Ok(mut documents) = self.quarantine.documents.lock() {
             documents.invalidate_rust_index_key(uri);
@@ -1305,7 +658,9 @@ impl Backend {
                 ),
             );
         }
-        let transaction = self.prepare_refresh_transaction(diagnostics)?;
+        let transaction = self
+            .refresh_execution_for_test()
+            .prepare_refresh_transaction(diagnostics)?;
         let RefreshTransaction {
             plan,
             snapshot,
@@ -1313,7 +668,8 @@ impl Backend {
             pending_entered,
             ..
         } = transaction;
-        self.commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
+        self.refresh_execution_for_test()
+            .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
             .map(|_| plan)
     }
 
@@ -1392,194 +748,6 @@ impl Backend {
         if let Some(barrier) = barrier {
             let _ = barrier.reached.send(generation);
             let _ = barrier.release.await;
-        }
-    }
-
-    pub(super) fn prepare_refresh_transaction(
-        &self,
-        diagnostics: WorkspaceDiagnostics,
-    ) -> Option<RefreshTransaction> {
-        let WorkspaceDiagnostics {
-            mut snapshot,
-            mut batches,
-        } = diagnostics;
-        if snapshot.refresh.snapshot_id.is_none() {
-            snapshot.refresh.snapshot_id = Some("snapshot:legacy".to_string());
-        }
-        bind_seam_evidence_identity(&mut snapshot, &mut batches);
-        snapshot.prepare_diagnostic_uri_index();
-        let Ok(last_diagnostics) = self.quarantine.last_diagnostics.lock() else {
-            return None;
-        };
-        if snapshot.diagnostics_by_uri != diagnostics_by_uri_from_batches(&batches) {
-            return None;
-        }
-        // Compute the one delivery selection before any publication (#1973):
-        // push publication and both pull handlers read this stored outcome
-        // instead of re-evaluating the budget per transport.
-        if snapshot.delivery_selection.is_none() {
-            snapshot.delivery_selection = Some(compute_delivery_selection(&snapshot));
-        }
-        let plan = diagnostic_refresh_plan(&last_diagnostics, batches);
-        // Rust uses the raw-byte commitments carried by the completed producer,
-        // never a reread after analysis. Other languages retain their existing
-        // saved-content identity behavior. State advances only at commit.
-        let Ok(documents) = self.quarantine.documents.lock() else {
-            return None;
-        };
-        let (pending_analyzed, pending_entered) =
-            documents.pending_analyzed_digests(&snapshot.root, &snapshot.rust_consumed_sources);
-        drop(documents);
-        debug_assert!(snapshot.is_consistent());
-        Some(RefreshTransaction {
-            plan,
-            snapshot,
-            // Arc clone of the previous generation plus its sparse overlay.
-            previous_diagnostics: last_diagnostics.clone(),
-            pending_analyzed,
-            pending_entered,
-        })
-    }
-
-    /// Commit a completed snapshot as the analysis authority. Document
-    /// identities advance here and only here (#1970): the pending analyzed
-    /// digests computed at prepare time are applied to the document store
-    /// atomically with the snapshot commit, so a transaction that is
-    /// superseded or fails before this point never leaves document state
-    /// ahead of `latest_analysis`. Returns the quarantine edges the
-    /// committed identities produced so the caller can disclose lifts;
-    /// `None` when the commit could not complete.
-    pub(super) fn commit_refresh_snapshot(
-        &self,
-        mut snapshot: AnalysisSnapshot,
-        plan: &DiagnosticRefreshPlan,
-        pending_analyzed: &BTreeMap<Uri, Option<String>>,
-        pending_entered: &[Uri],
-    ) -> Option<super::state::QuarantineEdges> {
-        snapshot.input_identity.as_ref()?;
-        if !snapshot.diagnostic_uri_index_is_current() {
-            snapshot.prepare_diagnostic_uri_index();
-        }
-        // Final authority guard: a committed snapshot always carries its
-        // delivery selection (#1973). The refresh-transaction prepare step
-        // already computed it on the real path; this fills snapshots that
-        // bypassed prepare so pull never re-evaluates the budget.
-        if snapshot.delivery_selection.is_none() {
-            snapshot.delivery_selection = Some(compute_delivery_selection(&snapshot));
-        }
-        let input_identity = snapshot.input_identity_id();
-        let snapshot = Arc::new(snapshot);
-        let diagnostic_result_ids =
-            Arc::new(DiagnosticResultIdCache::for_snapshot(Arc::clone(&snapshot)));
-        let Ok(mut last_diagnostic_uris) = self.last_diagnostic_uris.lock() else {
-            return None;
-        };
-        let Ok(mut last_diagnostics) = self.quarantine.last_diagnostics.lock() else {
-            return None;
-        };
-        let Ok(mut latest_analysis) = self.latest_analysis.lock() else {
-            return None;
-        };
-        let Ok(mut stored_result_ids) = self.diagnostic_result_ids.lock() else {
-            return None;
-        };
-        let Ok(mut resolved_findings) = self.resolved_findings.lock() else {
-            return None;
-        };
-        let Ok(mut documents) = self.quarantine.documents.lock() else {
-            return None;
-        };
-        // Advance document identities atomically with the snapshot commit.
-        // Entries disclosed during publication keep their disclosed marker
-        // so the new episode does not disclose a second time.
-        let transitions =
-            documents.note_refresh_analyzed(input_identity, pending_analyzed, pending_entered);
-        // Quarantined documents keep an empty committed baseline even though
-        // the client receives a quarantine marker. When quarantine lifts, the
-        // next plan re-publishes the full saved-state set instead of diffing
-        // against findings the client was not shown as line-local diagnostics
-        // (#1970/#7771). Overlay only the quarantined URIs; the generation
-        // itself stays shared with the snapshot (#4998).
-        let cleared = snapshot
-            .diagnostics_by_uri
-            .keys()
-            .filter(|uri| {
-                documents
-                    .state_or_untracked(uri)
-                    .is_some_and(|state| state.is_quarantined())
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        drop(documents);
-        *last_diagnostics = CommittedDiagnostics::from_generation_with_cleared(
-            snapshot.diagnostics_by_uri.clone(),
-            cleared,
-        );
-        *last_diagnostic_uris = plan.current_uris.clone();
-        // #13636: name the gaps a saved test now appears to expose, so the
-        // editor does not just go quiet when their diagnostics stop.
-        *resolved_findings = latest_analysis
-            .as_deref()
-            .map(|previous| super::resolved_findings::resolved_since(previous, &snapshot))
-            .unwrap_or_default();
-        *latest_analysis = Some(snapshot);
-        *stored_result_ids = Some(diagnostic_result_ids);
-        Some(transitions)
-    }
-
-    async fn rollback_refresh_transaction(
-        &self,
-        previous_diagnostics: &CommittedDiagnostics,
-        plan: &DiagnosticRefreshPlan,
-    ) {
-        if self.pull_diagnostics_enabled() {
-            return;
-        }
-        // A stopped scheduler is shutting down: shutdown publishes the
-        // terminal empty state itself, so a cancelled refresh must not
-        // resurrect the previous diagnostics after that clear (#5202). This
-        // single choke point covers every rollback call site, including the
-        // mid-clear-loop cancellation that bypasses the authority check.
-        if self.refresh.scheduler.is_stopping() {
-            return;
-        }
-        let mut uris = previous_diagnostics.uris();
-        uris.extend(plan.current_uris.iter().cloned());
-        let previous_selection = self
-            .latest_analysis
-            .lock()
-            .ok()
-            .and_then(|snapshot| snapshot.as_ref()?.delivery_selection.clone());
-        let previous_omissions = previous_selection
-            .as_ref()
-            .map(|selection| selection.document_omissions())
-            .unwrap_or_default();
-        for uri in uris {
-            let diagnostics = rollback_push_diagnostics(
-                &uri,
-                previous_diagnostics.get(&uri).unwrap_or(&[]),
-                previous_selection.as_deref(),
-                previous_omissions.get(uri.as_str()),
-                self.document_quarantine(&uri).is_some(),
-            );
-            // Rollback restores the pre-refresh client state, whose version
-            // binding is unknown — the previous diagnostics predate this
-            // transaction. Bind no version (fail-closed unknown) rather
-            // than sampling a live version the restored content was never
-            // analyzed against.
-            self.publish_diagnostics(uri, diagnostics, None).await;
-        }
-    }
-
-    async fn rollback_refresh_transaction_if_authority_is_current(
-        &self,
-        request: &RefreshRequest,
-        previous_diagnostics: &CommittedDiagnostics,
-        plan: &DiagnosticRefreshPlan,
-    ) {
-        if self.refresh_authority_is_unchanged(request) {
-            self.rollback_refresh_transaction(previous_diagnostics, plan)
-                .await;
         }
     }
 
@@ -2066,25 +1234,6 @@ impl Backend {
         let changed = next.is_none() || next != watch.checkout;
         watch.checkout = next;
         changed
-    }
-
-    fn refresh_request_is_current(&self, request: &RefreshRequest) -> bool {
-        if !self
-            .refresh
-            .scheduler
-            .is_current_generation(request.generation)
-        {
-            return false;
-        }
-        if self.workspace_root_epoch.load(Ordering::SeqCst) != request.authority_epoch {
-            return false;
-        }
-        let authority = self.workspace_root_authority();
-        authority.allows_analysis() && authority.effective_root.as_ref() == Some(&request.root)
-    }
-
-    pub(super) fn refresh_authority_is_unchanged(&self, request: &RefreshRequest) -> bool {
-        self.workspace_root_epoch.load(Ordering::SeqCst) == request.authority_epoch
     }
 
     #[cfg(test)]
@@ -4286,26 +3435,78 @@ impl Backend {
     }
 
     /// Adopt the committed snapshot's analyzed identity for a clean open of a
-    /// Rust file the snapshot already analyzed byte-for-byte, so reopening an
-    /// unchanged file does not quarantine it as never analyzed. Returns
-    /// whether the document is now clean.
-    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> bool {
+    /// file the snapshot already analyzed (byte-for-byte for Rust; see below
+    /// for other languages), so opening an unchanged file does not quarantine
+    /// it as never analyzed. Returns whether the document is now clean, and
+    /// whether a running or queued refresh refused an analyzed non-Rust source.
+    ///
+    /// A non-Rust file has no producer-captured byte commitment: the Python
+    /// and TypeScript adapters read persisted bytes, and a refresh records an
+    /// open non-Rust document's persisted saved digest as its analyzed basis
+    /// (`pending_analyzed_digests`). A clean open after that refresh committed
+    /// gets the same basis, so an unchanged Python or TypeScript file the
+    /// user opens is not paused as never analyzed (#18070). Watched-file
+    /// events do not refresh on a non-Rust content edit, so the file's
+    /// timestamps must predate the committed analysis's start: a file created
+    /// or rewritten on disk after that keeps the quarantine. While a
+    /// refresh is running or queued the open keeps the quarantine, because
+    /// that refresh may read bytes the committed snapshot did not, and the
+    /// result says so, so the open keeps its own refresh even when that
+    /// refresh commits before the open decides.
+    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> CleanOpenAdoption {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let digest = snapshot.rust_consumed_sources.digest(&relative)?;
-            Some((digest, snapshot.input_identity_id()))
+            let basis = if relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                CommittedOpenBasis::RustConsumed(snapshot.rust_consumed_sources.digest(&relative)?)
+            } else {
+                // The refresh duration bounds when the analysis began; a
+                // snapshot without one cannot vouch for any persisted bytes.
+                let duration = snapshot.refresh.duration?;
+                CommittedOpenBasis::PersistedNonRust {
+                    analysis_started: snapshot.refresh.generated_at.checked_sub(duration)?,
+                }
+            };
+            Some((
+                basis,
+                snapshot.input_identity_id(),
+                path_is_analyzed_non_rust_source(&relative),
+            ))
         });
-        let Some((digest, input_identity)) = committed else {
-            return false;
+        let Some((basis, input_identity, analyzed_non_rust)) = committed else {
+            return CleanOpenAdoption::Refused;
         };
-        self.quarantine
-            .documents
-            .lock()
-            .ok()
-            .is_some_and(|mut documents| {
-                documents.adopt_committed_identity(uri, &digest, input_identity)
-            })
+        if matches!(basis, CommittedOpenBasis::PersistedNonRust { .. })
+            && self.refresh.scheduler.has_active_or_pending()
+        {
+            // Only an analyzed source needs the open's own refresh; other
+            // files (Markdown, TOML) open without one, as before #18070.
+            return if analyzed_non_rust {
+                CleanOpenAdoption::RefusedDuringRefresh
+            } else {
+                CleanOpenAdoption::Refused
+            };
+        }
+        let adopted =
+            self.quarantine
+                .documents
+                .lock()
+                .ok()
+                .is_some_and(|mut documents| match basis {
+                    CommittedOpenBasis::RustConsumed(digest) => {
+                        documents.adopt_committed_identity(uri, &digest, input_identity)
+                    }
+                    CommittedOpenBasis::PersistedNonRust { analysis_started } => documents
+                        .adopt_persisted_non_rust_identity(uri, input_identity, analysis_started),
+                });
+        if adopted {
+            CleanOpenAdoption::Adopted
+        } else {
+            CleanOpenAdoption::Refused
+        }
     }
 
     /// Whether a clean open still carries an input the committed snapshot
@@ -4317,15 +3518,52 @@ impl Backend {
     /// keeps the interactive refresh. An absent commitment (the file is
     /// outside the committed snapshot, or the snapshot holds no captured
     /// bytes for it) preserves the clean-open skip.
+    ///
+    /// A non-Rust file has no captured digest; its persisted bytes count as
+    /// changed when their timestamps do not clearly predate the committed
+    /// analysis's start (#18070), the same bound non-Rust adoption uses, so
+    /// a file created or rewritten on disk since then gets a refresh instead
+    /// of a lasting "paused" marker. A non-Rust source opened while a refresh
+    /// is running or queued also keeps its refresh, which coalesces with the
+    /// queued one. Only Python and TypeScript/JavaScript sources, the files
+    /// the non-Rust adapters read, take this route.
     fn opened_file_differs_from_committed_snapshot(&self, uri: &Uri) -> bool {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let analyzed_digest = snapshot.rust_consumed_sources.digest(&relative);
-            Some((relative, analyzed_digest))
+            if !relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                if !path_is_analyzed_non_rust_source(&relative) {
+                    return None;
+                }
+                let analysis_started = snapshot
+                    .refresh
+                    .duration
+                    .and_then(|duration| snapshot.refresh.generated_at.checked_sub(duration))?;
+                return Some(CommittedOpenCheck::PersistedNonRust {
+                    path: snapshot.root.join(&relative),
+                    analysis_started,
+                });
+            }
+            Some(CommittedOpenCheck::RustConsumed(
+                snapshot.rust_consumed_sources.digest(&relative)?,
+            ))
         });
-        let Some((_relative, Some(analyzed_digest))) = committed else {
-            return false;
+        let analyzed_digest = match committed {
+            Some(CommittedOpenCheck::RustConsumed(digest)) => digest,
+            // A refresh in flight may already have prepared its analyzed
+            // digests without this document, so it cannot be relied on to
+            // cover the open; queue one that will.
+            Some(CommittedOpenCheck::PersistedNonRust {
+                path,
+                analysis_started,
+            }) => {
+                return self.refresh.scheduler.has_active_or_pending()
+                    || !super::state::persisted_file_predates(&path, analysis_started);
+            }
+            None => return false,
         };
         let saved_digest_matches = self
             .quarantine
@@ -4998,56 +4236,6 @@ impl Backend {
         let (pending, version, quarantined) =
             self.transaction_publication_projection(uri, &BTreeMap::new());
         (pending.is_some(), version, quarantined)
-    }
-
-    /// Publish one document's selection-filtered diagnostics during a
-    /// refresh transaction, honoring the dirty-buffer quarantine against the
-    /// transaction's pending analyzed identity (#1970/#7771): a document
-    /// quarantined under the pending identity is published as the
-    /// quarantine marker and its withdrawal disclosed, instead of receiving
-    /// saved-state line-local diagnostics whose line identity no longer
-    /// matches the client's buffer. Does not touch `last_diagnostics`; the
-    /// refresh transaction commit owns that baseline.
-    async fn publish_served_diagnostics_for_transaction(
-        &self,
-        uri: &Uri,
-        diagnostics: Vec<Diagnostic>,
-        pending_analyzed: &BTreeMap<Uri, Option<String>>,
-    ) {
-        // One projection couples the quarantine decision to the bound
-        // version (#1747): both derive from one read, so a concurrent
-        // edit cannot make analyzed diagnostics look current. Unknown
-        // buffer authority binds no version (see the pending-entered
-        // pass).
-        let (pending_quarantine, raw_version, is_quarantined) =
-            self.transaction_publication_projection(uri, pending_analyzed);
-        let version = self.negotiated_version(raw_version);
-        if pending_quarantine.is_some() {
-            if !diagnostics.is_empty() {
-                // When the quarantine episode is already registered the
-                // once-per-episode marker applies; a pending-entered episode
-                // is disclosed by the pending_entered publication pass (or
-                // here directly when the batch covers it) and marked at
-                // commit.
-                if is_quarantined {
-                    self.disclose_withdrawal_once(uri).await;
-                } else if let Some((path, reason)) = pending_quarantine.as_ref() {
-                    self.client
-                        .log_message(
-                            MessageType::WARNING,
-                            quarantine_withdrawal_log_message(path, *reason),
-                        )
-                        .await;
-                }
-            }
-            let items = pending_quarantine
-                .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
-                .unwrap_or_default();
-            self.publish_diagnostics(uri.clone(), items, version).await;
-            return;
-        }
-        self.publish_diagnostics(uri.clone(), diagnostics, version)
-            .await;
     }
 
     fn saved_content_digest_matches(
@@ -7370,10 +6558,14 @@ impl LanguageServer for Backend {
         // captured for the same Rust path keeps the refresh too: the file
         // changed on disk while closed, so the session's committed evidence
         // predates the input it would otherwise keep serving.
-        if transition == QuarantineTransition::Entered
+        let adoption = if transition == QuarantineTransition::Entered
             && self.refresh_scheduler_has_analysis_state()
-            && self.adopt_committed_snapshot_for_clean_open(&uri)
         {
+            self.adopt_committed_snapshot_for_clean_open(&uri)
+        } else {
+            CleanOpenAdoption::Refused
+        };
+        if adoption == CleanOpenAdoption::Adopted {
             // The open created the document already quarantined as never
             // analyzed and the adoption lifted that. Report the lift so the
             // committed diagnostics are re-served: a stale withdrawal marker
@@ -7384,6 +6576,16 @@ impl LanguageServer for Backend {
         }
         let open_matches_saved = self.open_document_matches_saved_content(&uri);
         let session_has_analysis = self.refresh_scheduler_has_analysis_state();
+        // Decide before the awaits below whether the open still needs a
+        // refresh (#18070): a refresh in flight refused the non-Rust
+        // adoption above, and if it commits before this point or during the
+        // awaits below without this document, a later check would see an
+        // idle scheduler and skip the refresh, leaving the document paused.
+        // The adoption's own refusal reason covers the first window and this
+        // check the second. The later check still runs, so this only adds
+        // refreshes.
+        let differed_at_open = adoption == CleanOpenAdoption::RefusedDuringRefresh
+            || self.opened_file_differs_from_committed_snapshot(&uri);
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
         if !matches!(transition, QuarantineTransition::Exited { .. }) {
@@ -7396,6 +6598,7 @@ impl LanguageServer for Backend {
         // failure does not see silence or a stale restore.
         if open_matches_saved
             && session_has_analysis
+            && !differed_at_open
             && !self.opened_file_differs_from_committed_snapshot(&uri)
             && self.configuration_failure().is_none()
         {
@@ -10501,6 +9704,9 @@ mod empty_scope_retry_route_tests;
 mod quarantine_message_tests;
 
 #[cfg(test)]
+mod non_rust_clean_open_tests;
+
+#[cfg(test)]
 mod list_actionable_items_tests;
 
 #[cfg(test)]
@@ -10729,6 +9935,48 @@ fn disk_path_may_be_remote(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// Whether `path` has an extension the Python or TypeScript/JavaScript
+/// adapters analyze. Other non-Rust files (Markdown, TOML, JSON) open
+/// without a refresh, as before #18070.
+fn path_is_analyzed_non_rust_source(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("py" | "pyi" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+    )
+}
+
+/// What a clean `didOpen` compares against the committed snapshot to decide
+/// whether it still needs a refresh (#18070).
+enum CommittedOpenCheck {
+    RustConsumed(String),
+    PersistedNonRust {
+        path: PathBuf,
+        analysis_started: std::time::SystemTime,
+    },
+}
+
+/// Outcome of a clean open's adoption of the committed snapshot (#18070).
+/// `RefusedDuringRefresh` records that a running or queued refresh refused
+/// the adoption, so the open must keep its own refresh even if that refresh
+/// commits before the open decides whether to refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanOpenAdoption {
+    Adopted,
+    Refused,
+    RefusedDuringRefresh,
+}
+
+/// The analyzed basis a clean `didOpen` may adopt from the committed snapshot
+/// (#18070): a Rust path's producer-captured digest, or, for a non-Rust path,
+/// its persisted saved bytes, the basis a refresh records for an open
+/// non-Rust document, when those bytes predate the analysis start.
+enum CommittedOpenBasis {
+    RustConsumed(String),
+    PersistedNonRust {
+        analysis_started: std::time::SystemTime,
+    },
 }
 
 type DiskEqualityDigestCache = Mutex<BTreeMap<PathBuf, (DiskContentStatKey, Option<String>)>>;

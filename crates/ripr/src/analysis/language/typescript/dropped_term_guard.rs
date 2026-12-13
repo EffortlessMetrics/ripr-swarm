@@ -685,7 +685,8 @@ fn owner_module_source(
     if let Some(root) = workspace_root
         && let Ok(Some(bytes)) =
             crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        && let Ok(text) = String::from_utf8(bytes).map(super::bounded_read::normalize_crlf)
+        && let Some(text) =
+            super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
         && same_module_function_source(&text, callee).is_some()
     {
         return Some(text);

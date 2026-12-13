@@ -24,6 +24,9 @@ pub(crate) struct GuardCondition {
     pub(crate) want: bool,
     /// Statements before a braced top-level if, indexed in the owner source.
     entry_prefix: Option<std::ops::Range<usize>>,
+    /// The condition guards an early `return` / `throw` before the changed
+    /// line, not a block around it.
+    pub(crate) early_exit: bool,
 }
 
 impl GuardCondition {
@@ -107,12 +110,15 @@ pub(crate) fn isolated_throw_after_return(
         text: condition.trim().to_owned(),
         want: false,
         entry_prefix: None,
+        early_exit: false,
     })
 }
 
 /// The `if` / `else if` / `else` conditions enclosing the changed line, from
 /// the owner's own source, or `None` when the line is not exactly located or
-/// sits under no readable conditional arm.
+/// sits under no readable conditional arm. A first-level `if` before the line
+/// whose arm always returns or throws (#17978) is one more condition, needed
+/// false: a call that takes that early exit never runs the line.
 pub(crate) fn enclosing_conditions(
     owner_source: &str,
     start_line: usize,
@@ -157,11 +163,13 @@ pub(crate) fn enclosing_conditions(
     let mut segment_start = 0usize;
     let mut body_start = None;
     let mut parens = 0usize;
+    let mut prior_exits = PriorExits::default();
     for (at, c) in masked_chars.iter().enumerate().take(target) {
         match c {
             '(' => parens += 1,
             ')' => parens = parens.saturating_sub(1),
             ';' if parens == 0 => {
+                prior_exits.statement(&mut stack, &masked_chars, &original, segment_start..at);
                 if let Some(block) = stack.last_mut().filter(|block| block.switch.is_some()) {
                     let segment: String = masked_chars[segment_start..at].iter().collect();
                     let segment_original: String = original[segment_start..at].iter().collect();
@@ -189,12 +197,17 @@ pub(crate) fn enclosing_conditions(
                         .filter(|_| stack.len() == 1)
                         .map(|start| start..segment_start),
                 );
+                let exit = prior_exits.arm(&stack, &header, &next_chain);
                 closing_conditions.push(next_chain);
                 body_start.get_or_insert(at + 1);
-                stack.push(Block::new(conditions, switch));
+                let mut block = Block::new(conditions, switch);
+                block.control = opens_control_block(&header);
+                block.exit = exit;
+                stack.push(block);
                 segment_start = at + 1;
             }
             '}' if parens == 0 => {
+                prior_exits.close(&mut stack, &masked_chars, segment_start..at);
                 stack.pop()?;
                 if let Some(parent) = stack.last_mut() {
                     parent.terminal = false;
@@ -241,13 +254,16 @@ pub(crate) fn enclosing_conditions(
             stack.push(Block::new(conditions, None));
         }
     }
-    let conditions: Vec<GuardCondition> = stack
+    let prior = prior_exits.before(&stack, masked.lines().nth(index).unwrap_or_default());
+    let conditions: Vec<GuardCondition> = prior
         .into_iter()
+        .chain(stack)
         .flat_map(|block| {
             let case = block.case_cond.map(|text| GuardCondition {
                 text,
                 want: true,
                 entry_prefix: None,
+                early_exit: false,
             });
             block.conditions.into_iter().chain(case)
         })
@@ -265,6 +281,15 @@ struct Block {
     /// `d === label` for the clause the scan is in, when it is the only
     /// way in (a lone, reachable-only-by-dispatch `case` label).
     case_cond: Option<String>,
+    /// The block's header is a control statement (`if`, a loop, `try`), so
+    /// its body runs in place, in statement order.
+    control: bool,
+    /// The last statement read at this block's own level is a `return` or
+    /// `throw`.
+    exits: bool,
+    /// For the arm of a plain first-level `if`: what a call needs to get
+    /// past it should the arm always exit.
+    exit: Option<Vec<GuardCondition>>,
 }
 impl Block {
     fn new(conditions: Vec<GuardCondition>, switch: Option<String>) -> Self {
@@ -273,7 +298,150 @@ impl Block {
             switch,
             terminal: true,
             case_cond: None,
+            control: false,
+            exits: false,
+            exit: None,
         }
+    }
+}
+
+/// Whether a block header opens a control statement's body.
+fn opens_control_block(masked_header: &str) -> bool {
+    let header = masked_header.trim();
+    [
+        "if", "else", "for", "while", "do", "try", "catch", "finally", "switch",
+    ]
+    .iter()
+    .any(|word| starts_with_word(header, word))
+}
+
+fn starts_exit(statement: &str) -> bool {
+    let statement = statement.trim_start();
+    starts_with_word(statement, "return") || starts_with_word(statement, "throw")
+}
+
+/// First-level `if` arms before the changed line that always return or
+/// throw (#17978): `if (p < 10) { return a; }` and `if (p < 10) return a;`.
+/// Only a plain `if` directly in the function body is read, and only when
+/// the last statement of its arm, at the arm's own level, is a `return` or
+/// `throw`. An `else if` arm, an arm that ends in a nested block or an
+/// object literal, and a guard inside a loop or `try` are not read, which
+/// keeps the verdict.
+#[derive(Default)]
+struct PriorExits {
+    conditions: Vec<GuardCondition>,
+}
+
+impl PriorExits {
+    /// A `;` closed the statement in `span`.
+    fn statement(
+        &mut self,
+        stack: &mut [Block],
+        masked: &[char],
+        original: &[char],
+        span: std::ops::Range<usize>,
+    ) {
+        let depth = stack.len();
+        let Some(block) = stack.last_mut() else {
+            return;
+        };
+        let statement: String = masked[span.clone()].iter().collect();
+        block.exits = starts_exit(&statement);
+        if depth != 1 || block.switch.is_some() {
+            return;
+        }
+        // Braceless: `if (c) return a;` directly in the function body.
+        let text: String = original[span].iter().collect();
+        let lead = statement.len() - statement.trim_start().len();
+        let Some(rest) = statement[lead..]
+            .strip_prefix("if")
+            .filter(|rest| !rest.starts_with(is_identifier_char))
+        else {
+            return;
+        };
+        let open = statement.len() - rest.trim_start().len();
+        if !statement[open..].starts_with('(') {
+            return;
+        }
+        let mut level = 0usize;
+        let mut close = None;
+        for (at, c) in statement[open..].char_indices() {
+            match c {
+                '(' => level += 1,
+                ')' => {
+                    level = level.saturating_sub(1);
+                    if level == 0 {
+                        close = Some(open + at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            return;
+        };
+        if !starts_exit(&statement[close + 1..]) || statement.len() != text.len() {
+            return;
+        }
+        let condition = strip_comments(text[open + 1..close].trim())
+            .trim()
+            .to_string();
+        if !condition.is_empty() {
+            self.conditions.push(GuardCondition {
+                text: condition,
+                want: false,
+                entry_prefix: None,
+                early_exit: true,
+            });
+        }
+    }
+
+    /// What a call needs to get past the arm `header` opens, when `header`
+    /// is a plain `if` directly in the function body.
+    fn arm(
+        &self,
+        stack: &[Block],
+        masked_header: &str,
+        next_chain: &[GuardCondition],
+    ) -> Option<Vec<GuardCondition>> {
+        let plain_if = starts_with_word(masked_header.trim(), "if");
+        (stack.len() == 1 && stack[0].switch.is_none() && plain_if && next_chain.len() == 1)
+            .then(|| next_chain.to_vec())
+    }
+
+    /// A `}` closes the innermost block; `span` is the text since its last
+    /// statement ended (a final statement written without `;`).
+    fn close(&mut self, stack: &mut [Block], masked: &[char], span: std::ops::Range<usize>) {
+        let Some(block) = stack.last_mut() else {
+            return;
+        };
+        let tail: String = masked[span].iter().collect();
+        if !tail.trim().is_empty() {
+            block.exits = starts_exit(&tail);
+        }
+        if block.exits
+            && let Some(conditions) = block.exit.take()
+        {
+            self.conditions
+                .extend(conditions.into_iter().map(|condition| GuardCondition {
+                    early_exit: true,
+                    ..condition
+                }));
+        }
+        let depth = stack.len();
+        if let Some(parent) = depth.checked_sub(2).and_then(|at| stack.get_mut(at)) {
+            parent.exits = false;
+        }
+    }
+
+    /// The exits a call must get past to run the changed line: none when the
+    /// line is not in the body's own statement order (a nested function, or
+    /// a hoisted declaration on the line itself).
+    fn before(self, stack: &[Block], masked_line: &str) -> Option<Block> {
+        let in_order = stack.iter().skip(1).all(|block| block.control);
+        (in_order && !contains_word(masked_line, "function") && !self.conditions.is_empty())
+            .then(|| Block::new(self.conditions, None))
     }
 }
 
@@ -484,11 +652,13 @@ fn block_conditions(
         text: condition.clone(),
         want: true,
         entry_prefix: entry_prefix.clone(),
+        early_exit: false,
     });
     next.push(GuardCondition {
         text: condition,
         want: false,
         entry_prefix,
+        early_exit: false,
     });
     (needs, next)
 }
@@ -1468,13 +1638,85 @@ impl CallInputs<'_> {
             if let Some((left, right)) = split_once_top_level(condition, operator) {
                 // Carry the strict-only policy through operand grouping.
                 let allow_typeof = !matches!(operator, "==" | "!=");
+                if let Some(equal) = self.reference_equals(left, operator, right, entry) {
+                    return Some(equal == matches!(operator, "===" | "=="));
+                }
                 let left = self.operand(left, 0, allow_typeof, entry)?;
                 let right = self.operand(right, 0, allow_typeof, entry)?;
                 return compare(&left, operator, &right);
             }
         }
-        self.operand(condition, 0, true, entry)
-            .map(|value| value.truthy())
+        match self.operand(condition, 0, true, entry) {
+            Some(value) => Some(value.truthy()),
+            // An array, object or function literal argument is truthy.
+            None => self.reference_shape(condition, entry).map(|_| true),
+        }
+    }
+
+    /// The array, object or function literal argument `text` names, when it
+    /// names one: a value that is never `null`, `undefined` or a primitive.
+    fn reference_shape(&self, text: &str, entry: Option<&EntryScope>) -> Option<Shape> {
+        let text = text.trim();
+        let text = strip_outer_parens(text).map_or(text, str::trim);
+        self.operand_shape(text, entry)
+            .filter(|shape| !matches!(shape, Shape::Prim(_)))
+    }
+
+    /// #17978: whether `left <operator> right` compares an array, object or
+    /// function literal argument with a primitive literal it can never equal:
+    /// any primitive under `===` / `!==`, `null` or `undefined` under `==` /
+    /// `!=` (other loose comparisons coerce). `Some(false)` is "not equal";
+    /// `None` when the comparison is not of that form.
+    fn reference_equals(
+        &self,
+        left: &str,
+        operator: &str,
+        right: &str,
+        entry: Option<&EntryScope>,
+    ) -> Option<bool> {
+        let strict = matches!(operator, "===" | "!==");
+        if !strict && !matches!(operator, "==" | "!=") {
+            return None;
+        }
+        [(left, right), (right, left)]
+            .into_iter()
+            .find_map(|(literal, reference)| {
+                let literal = parse_literal(literal)?;
+                if !strict && !literal.nullish() {
+                    return None;
+                }
+                self.reference_shape(reference, entry).map(|_| false)
+            })
+    }
+
+    /// #17978: `param.length` for a text literal argument, or for an array
+    /// literal argument at an entry guard (before the body can grow or
+    /// shrink the array). Text of other than ASCII characters, an array with
+    /// a spread or a hole, and a parameter the body rewrites are not read.
+    fn length_of(&self, text: &str, entry: Option<&EntryScope>) -> Option<Lit> {
+        let receiver = text.strip_suffix(".length")?.trim();
+        if !is_plain_identifier(receiver) {
+            return None;
+        }
+        if let Some(Lit::Str(value)) = self.lookup(receiver) {
+            return value.is_ascii().then_some(Lit::Num(value.len() as f64));
+        }
+        entry?;
+        let index = self.params.iter().position(|param| param == receiver)?;
+        let argument = self.arguments.get(index)?.trim();
+        if !matches!(self.entry_value(entry?, receiver), Some(Shape::Array)) {
+            return None;
+        }
+        let inner = argument.strip_prefix('[')?.strip_suffix(']')?.trim();
+        if inner.is_empty() {
+            return Some(Lit::Num(0.0));
+        }
+        let elements = split_top_level(inner, ",").unwrap_or_else(|| vec![inner]);
+        let plain = elements.iter().all(|element| {
+            let element = element.trim();
+            !element.is_empty() && !element.starts_with("...")
+        });
+        plain.then_some(Lit::Num(elements.len() as f64))
     }
 
     /// The shape of a guard operand: at entry a parameter, derived local or
@@ -1527,6 +1769,9 @@ impl CallInputs<'_> {
             let kind = self.operand_shape(name, entry)?.typeof_name();
             return Some(Lit::Str(kind.to_string()));
         }
+        if let Some(length) = self.length_of(text, entry) {
+            return Some(length);
+        }
         if let Some(scope) = entry {
             return match self.entry_value(scope, text)? {
                 Shape::Prim(literal) => Some(literal),
@@ -1548,6 +1793,18 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
         .arguments
         .iter()
         .any(|argument| argument.trim_start().starts_with("..."))
+    {
+        return false;
+    }
+    // The evaluator reads these words as literals before it looks up a
+    // binding, so a parameter that takes one of them as its name is unread.
+    let literal_word = |name: &str| matches!(name, "undefined" | "NaN" | "Infinity");
+    if inputs.params.iter().any(|param| literal_word(param))
+        || inputs
+            .options
+            .iter()
+            .flat_map(|options| options.props.iter())
+            .any(|prop| literal_word(&prop.local))
     {
         return false;
     }

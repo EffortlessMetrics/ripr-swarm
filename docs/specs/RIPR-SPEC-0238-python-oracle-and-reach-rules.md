@@ -914,6 +914,16 @@ admits.
    workspace module that defines `name`, under the RIPR-SPEC-0028 module
    identity rules. That import is a local binding for the reference check
    of R6. A bare call with no import of the name keeps R1.
+   A bare call of a builtin name is the builtin (#17858): a bare `name(`
+   does not relate a free-function owner in another file, by R1 or by the
+   reference and proximity rules after it, when `name` is a Python builtin
+   (`sum`, `all`, `len`, ...) and the test module binds it nowhere: no
+   import under that name or alias, no star import, no module, global or
+   test-body rebinding, and no module the scan could not read. A dotted
+   call through an imported module (`pkg.sum(`) and a bound name keep
+   their relation. Pinned by
+   `python_builtin_call_not_module_function` and its control
+   `python_builtin_named_function_imported_control`.
 
 ### Static limits
 
@@ -1732,7 +1742,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     same way a `@pytest.mark.skip` decorator does (a condition is not
     evaluated, so a `skipif` on a name or comparison that is false on the
     host still abstains): the finding is `static_unknown` with
-    `decorator_indirection`. A control that provably keeps the body from
+    `decorator_indirection`. A module may also skip when its optional
+    dependency is unavailable (#17963). For a module-level `try` containing
+    a single import statement and one `ImportError` or `ModuleNotFoundError`
+    handler, a direct `pytest.skip(..., allow_module_level=True)` at the
+    start of the handler leaves activation unknown. The import can succeed
+    on another host. Require a stable pytest binding and the original
+    exception name. A plain import of a known always-present module,
+    a fallback without a skip or a nested conditional skip adds no control.
+    A control that provably keeps the body from
     running under the default invocation is the exception: an unconditional
     `@pytest.mark.skip` or `@unittest.skip`, a module-level
     `pytest.skip(..., allow_module_level=True)`,
@@ -1776,6 +1794,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     (`def skip(...)`, `skip = ...`, at any block depth) is not counted, nor
     is a module-level `pytest.skip` called through a root the file rebinds
     or patches through an attribute (`pytest.skip = ...`).
+    The following limits apply to local mark aliases. The separate
+    optional-import rule above checks the handler statement itself.
     A skip, skipif or xfail mark reached through a name controls the same
     tests as its inline spelling (#17963): a module-level name bound exactly
     once, by a plain single-target assignment, to a recognized mark
@@ -1788,8 +1808,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     name bound to anything else, and a mark whose literal condition never
     triggers control nothing. Not read: a mark imported from another module
     or a conftest, a `pytest.param(..., marks=...)` row mark, a subclass of a
-    marked class, a module-level `pytest.skip` inside `try`/`except`, and a
-    project decorator that replaces the test function.
+    marked class, or a module-level `pytest.skip` inside `try`/`except`.
+    A local decorator that returns a no-op function also controls the
+    decorated test (#17963). A top-level synchronous test has just one
+    bare decorator, defined earlier in the same module. Both names must
+    have one stable binding. The plain decorator takes one argument,
+    defines a zero-argument function whose sole statement is `pass`,
+    `return` or `return None`, and returns that function. Neither definition
+    may carry decorators, annotations or defaults. Pytest can run the
+    replacement, so the original assertion earns no credit and the finding
+    keeps `static_unknown` with `decorator_indirection`. A separate active
+    test can still supply its own evidence. Imported decorators, methods,
+    identity decorators and wrappers that call the test keep their prior
+    readings.
     A pytest mark (skip, empty or refused parametrize) on a test that also
     carries a decorator other than a pytest mark or unittest decorator is not
     counted: that wrapper may return a fresh callable without the mark, which
@@ -1850,6 +1881,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+
+    A decorator can use a runner alias imported earlier in the chosen arm of
+    a literal boolean `if`, or in a `try` whose handlers consist solely of a
+    bare `raise`. To establish the alias, the suite must contain only imports.
+    An import in a mixed suite still shadows an earlier binding of the
+    same name. A two-import `try` can also bind `pytest` or `pytest.mark`
+    before an optional import of a different name. A pass-only handler
+    leaves that earlier binding in place when the second import fails.
+    A handler that supplies a fallback, an unreadable condition, or an assignment
+    in the suite cannot establish the alias through this rule (#6344).
+    Later writes can shadow the alias before decorator evaluation. A direct
+    assignment back to an imported runner name or attribute restores its identity.
+    A top-level test whose first executable statement calls an imported
+    `pytest.importorskip` is activation-controlled when module availability
+    is unknown. An import of pytest itself or an always-present standard
+    library module with a literal diagnostic reason leaves the test active.
+    A minimum version can still skip an installed module. An optional
+    import after an assertion or inside a conditional does not establish
+    that all assertions in the test are gated.
+
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in
@@ -2172,14 +2223,28 @@ mutant calibrates the rule; ripr reports only the static shape.
     other way (`return inner`, `register(inner)` and `x = inner` let a caller
     run it later) anywhere in the enclosing body, deferred lambda and
     sibling-def bodies included, the nested function's result reaches
-    nothing the enclosing function returns. The downgrade also needs the
-    changed `return` line, and the line it replaced, to be free of calls,
-    `await`, `yield` and `lambda`, since a call in
-    the returned expression can have an effect a test observes. So a strong assertion on the
-    enclosing function's result gives a changed `return` in the nested body no
-    direct return-value credit: the finding is `weakly_exposed` with the
-    missing discriminator "an assertion on a value computed from the result of
-    `outer.inner`". A call whose value may be returned, bound, passed or
+    nothing the enclosing function returns. An overloaded operator or a
+    caught division error can still affect the enclosing result. For a
+    plain return with no calls, binding, suspension or yield, the finding
+    is `weakly_exposed` when both sides are literal results or the single
+    return expression evaluates on every observed scalar binding before
+    and after the edit. The missing discriminator asks for an assertion
+    on a value computed from the result of `outer.inner`.
+
+    When the source is available, the guarded-arm reader also checks the
+    nested call sites against the **enclosing** function's observed inputs
+    (#19169). If every call site is excluded, the gap names the input
+    condition. An entering call that passes its result on keeps its credit.
+    Calls that only discard their result or bind it to an unread local
+    can also leave predicate and assignment edits unobserved. This check
+    accepts simple local assignments, conditionals and returns, including
+    `isinstance` checks against intact scalar builtins. It declines unknown
+    calls and possible writes through shared objects on either side of the
+    edit. For these additional cases it requires scalar arguments and
+    declines arithmetic and unresolved names. User-defined comparisons
+    can mutate shared objects and the parent can catch evaluation errors.
+    The call-site reader requires direct references and handles up to
+    sixteen calls. A live call whose result is returned, passed on or
     asserted keeps the credit, and so does a related test that calls the
     nested name itself.
 32. **An assertion helper called as a module attribute reads like an
@@ -2348,6 +2413,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     over the closure's own argument, a longer closure body, a module-level
     callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
     whose `user` object tells the two arguments apart still reads `exposed`.
+    The call must resolve to that closure at the edited position (#19111).
+    A comprehension target or lambda parameter that binds the same name
+    inside its scope prevents this downgrade. A comprehension's first
+    iterable and a lambda's defaults run in the surrounding scope.
+
+    A single-line `return` edit that only changes a scalar argument of
+    `name(<literal>)` in the element of a list or set comprehension, or the
+    key or value of a dict comprehension, emits no finding when neither
+    version can evaluate the call. The proof requires a literal `if False`
+    filter or a literal empty tuple or list iterable. It does not suppress
+    changes in the iterable, a filter or a sibling expression.
 
 ### Verdict ladder
 
@@ -2367,6 +2443,16 @@ the first matching row wins (reach / observe / discriminate):
 | 6 | strong, credited, boundary or changed term (rule 20) not activated | `weakly_exposed` | yes / yes / weak |
 | 7 | strong otherwise (orthogonal or error-path gate) | `weakly_exposed` | yes / weak / weak |
 | 8 | weaker than strong | `weakly_exposed` | yes / weak / weak |
+
+A changed signature default can be a fallback for an indexed lookup
+(#5573). For a single return of `items[i] if i < len(items) else default`
+or `next(islice(items, i, None), default)`, a strong check on an in-range
+call that omits the default cannot combine with a second call that passes
+an explicit fallback. To credit the change, a direct equality check must
+observe a call that both omits the default and reaches the end of the
+sequence. If the analyzer cannot confirm this on an otherwise credited
+lookup, row 1 applies with `unsupported_syntax`. When every call provides
+an explicit fallback, row 5 still applies.
 
 Confidence is 0.6 for `exposed`, 0.2 for `static_unknown` and 0.4
 otherwise. Python emits `reachable_unrevealed` only for row 2a, where every
@@ -3255,7 +3341,7 @@ strong assertions is retained.
   `property_read` relation and its Decision 10 credit, applied by
   `static_limits.rs` (L5) and `classify.rs`, pinned by
   `property_read_tests.rs` and `py-spec0233-ex30-property`.
-- `oracles.rs` (`is_property_compare`: idempotence and loop-variable identity
+- `crates/ripr/src/analysis/language/python/oracles.rs` (`is_property_compare`: idempotence and loop-variable identity
   checks, rule 25), pinned by `property_assertion_tests.rs` and the
   `py-grid-*-property` corpus cases.
 - `crates/ripr/src/analysis/language/python/package_aliases.rs`: rule 33,
