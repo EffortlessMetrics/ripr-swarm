@@ -8,6 +8,9 @@
 //!   computed key, `Object.getPrototypeOf(...)`, an alias). The related call
 //!   may run the written value, so the relation is withheld with a named
 //!   reason;
+//! - the same through a prototype handed to other code, a class handed to
+//!   code that writes its prototype, a late alias, `__proto__` or
+//!   `.constructor.prototype` (#19486);
 //! - the source file adds a static property or a second named export after
 //!   the whole export. `require()` still hands back the class, so the
 //!   relation holds.
@@ -343,6 +346,184 @@ fn a_prototype_or_interop_write_through_the_export_stays_withheld() -> Result<()
             },
         )?;
         assert_eq!(reading.class, "no_static_path", "{label}");
+    }
+    Ok(())
+}
+
+/// #19486: the prototype reaches the write through a call argument, an array
+/// element, a late alias, `__proto__` or `.constructor.prototype`.
+#[test]
+fn a_prototype_reached_through_an_escape_or_a_late_alias_withholds_the_method() -> Result<(), String>
+{
+    // Jest 29.7 and Vitest pass on the old and the new body in every row.
+    let rows = [
+        (
+            "prototype-argument",
+            format!(
+                "function patch(p) {{ p.first = {REPLACEMENT}; }}\npatch(Negotiator.prototype);\n"
+            ),
+        ),
+        (
+            "prototype-argument-for-in",
+            format!(
+                "function mix(p) {{ var s = {{ first: {REPLACEMENT} }}; for (var k in s) p[k] = s[k]; }}\nmix(Negotiator.prototype);\n"
+            ),
+        ),
+        (
+            "prototype-second-argument",
+            format!(
+                "function patch(n, p) {{ p[n] = {REPLACEMENT}; }}\npatch('first', Negotiator.prototype);\n"
+            ),
+        ),
+        (
+            "alias-argument",
+            format!(
+                "var p = Negotiator.prototype;\nfunction patch(q) {{ q.first = {REPLACEMENT}; }}\npatch(p);\n"
+            ),
+        ),
+        (
+            "get-prototype-argument",
+            format!(
+                "function patch(q) {{ q.first = {REPLACEMENT}; }}\npatch(Object.getPrototypeOf(new Negotiator([])));\n"
+            ),
+        ),
+        (
+            "prototype-in-array",
+            format!(
+                "[Negotiator.prototype].forEach(function (p) {{ p.first = {REPLACEMENT}; }});\n"
+            ),
+        ),
+        (
+            "class-argument",
+            format!(
+                "function patch(C) {{ C.prototype.first = {REPLACEMENT}; }}\npatch(Negotiator);\n"
+            ),
+        ),
+        (
+            "class-in-array",
+            format!(
+                "[Negotiator].forEach(function (C) {{ C.prototype.first = {REPLACEMENT}; }});\n"
+            ),
+        ),
+        (
+            "late-alias",
+            format!("var p;\np = Negotiator.prototype;\np.first = {REPLACEMENT};\n"),
+        ),
+        (
+            "late-alias-one-line",
+            format!("var p; p = Negotiator.prototype; p.first = {REPLACEMENT};\n"),
+        ),
+        (
+            "proto-member",
+            format!("new Negotiator([]).__proto__.first = {REPLACEMENT};\n"),
+        ),
+        (
+            "constructor-prototype-member",
+            format!("new Negotiator([]).constructor.prototype.first = {REPLACEMENT};\n"),
+        ),
+        (
+            "get-prototype-member",
+            format!("Object.getPrototypeOf(new Negotiator([])).first = {REPLACEMENT};\n"),
+        ),
+        (
+            "static-this-prototype",
+            format!(
+                "Negotiator.install = function () {{ this.prototype.first = {REPLACEMENT}; }};\nNegotiator.install();\n"
+            ),
+        ),
+    ];
+    for (label, text) in &rows {
+        let reading = reading(label, before(text))?;
+        assert_eq!(
+            reading.class, "no_static_path",
+            "{label}: the source replaces `first` on the prototype, so the call does not run the changed body"
+        );
+        assert!(
+            reading.missing.contains("writes to a prototype")
+                && reading
+                    .missing
+                    .contains("a call of `first` may run a written value"),
+            "{label}: the withheld relation names the prototype write, got: {}",
+            reading.missing
+        );
+    }
+    Ok(())
+}
+
+/// #19486 controls: the same spellings naming another member, and prototype
+/// or class values handed to code that writes no member.
+#[test]
+fn an_escape_spelling_that_leaves_the_method_alone_keeps_exposed() -> Result<(), String> {
+    // Jest 29.7 and Vitest pass on the old body and fail on the new one in
+    // every row.
+    let proto_other = format!("new Negotiator([]).__proto__.other = {REPLACEMENT};\n");
+    let constructor_other =
+        format!("new Negotiator([]).constructor.prototype.other = {REPLACEMENT};\n");
+    let class_other =
+        format!("function patch(C) {{ C.prototype.other = {REPLACEMENT}; }}\npatch(Negotiator);\n");
+    let late_other = format!("var p;\np = Negotiator.prototype;\np.other = {REPLACEMENT};\n");
+    let rows = [
+        ("proto-member-other", before(&proto_other)),
+        (
+            "constructor-prototype-member-other",
+            before(&constructor_other),
+        ),
+        ("class-argument-other", before(&class_other)),
+        ("late-alias-other", before(&late_other)),
+        (
+            "late-alias-read",
+            before("var p;\np = Negotiator.prototype;\nvar f = p.first;\n"),
+        ),
+        (
+            "class-argument-register",
+            before(
+                "var seen = [];\nfunction register(C) { seen.push(C); }\nregister(Negotiator);\n",
+            ),
+        ),
+        (
+            "set-prototype-of-new-target",
+            Layout {
+                constructor: " Object.setPrototypeOf(this, new.target.prototype);",
+                ..Layout::default()
+            },
+        ),
+        (
+            "keys-read",
+            before("var names = Object.keys(Negotiator.prototype);\n"),
+        ),
+        (
+            "get-prototype-read",
+            before("var parent = Object.getPrototypeOf(Negotiator.prototype);\n"),
+        ),
+        (
+            "create-one-argument",
+            before("var o = Object.create(Negotiator.prototype);\n"),
+        ),
+        ("freeze", before("Object.freeze(Negotiator.prototype);\n")),
+        (
+            "comparison",
+            Layout {
+                constructor: " this.plain = Object.getPrototypeOf(this) === Negotiator.prototype;",
+                ..Layout::default()
+            },
+        ),
+        (
+            "condition",
+            before("if (Negotiator.prototype) { var ok = true; }\n"),
+        ),
+        ("typeof", before("var t = typeof (Negotiator.prototype);\n")),
+        (
+            "member-comparison",
+            before("var same = Negotiator.prototype.first == null;\n"),
+        ),
+    ];
+    for (label, layout) in rows {
+        let reading = reading(label, layout)?;
+        assert_eq!(
+            reading.class, "exposed",
+            "{label}: the call runs the changed body; missing: {}",
+            reading.missing
+        );
     }
     Ok(())
 }

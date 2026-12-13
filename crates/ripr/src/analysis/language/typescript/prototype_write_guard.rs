@@ -98,9 +98,12 @@ pub(crate) fn prototype_writes(source: &str) -> PrototypeWrites {
 
 /// The members a class's own source file may replace on a prototype in a
 /// form `overwritten_methods::top_level_replaced_members` does not read
-/// (#19460): `Object.assign(X.prototype, {...})`, `X.prototype[k] = ...`,
-/// `Object.getPrototypeOf(x)[k] = ...`, a destructured `prototype`, and a
-/// member written through an alias (`const p = X.prototype; p.total = ...`,
+/// (#19460, #19486): `Object.assign(X.prototype, {...})`, `X.prototype[k] =
+/// ...`, `Object.getPrototypeOf(x)[k] = ...`, a destructured `prototype`, a
+/// prototype handed to other code (`patch(X.prototype)`, `[X.prototype]`),
+/// and a member written on any prototype-shaped base (`p.total = ...`
+/// through an alias, `C.prototype.total = ...` on a parameter,
+/// `x.__proto__.total = ...`, `x.constructor.prototype.total = ...`;
 /// recorded by name).
 ///
 /// Narrower than [`prototype_writes`], because source files re-parent
@@ -120,35 +123,201 @@ pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
     let aliases = prototype_aliases(source);
     let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
     let indexed = prototype_index_written(source, &aliases, &mut writes.named);
-    alias_members_written(source, &aliases, &mut writes.named);
-    writes.dynamic = called || indexed || prototype_destructured(source);
+    prototype_members_written(source, &aliases, &mut writes.named);
+    writes.dynamic =
+        called || indexed || prototype_destructured(source) || prototype_escapes(source, &aliases);
     writes
 }
 
-/// Pushes `NAME` for every `alias.NAME = ...` (any assignment form) through
-/// a prototype alias.
-fn alias_members_written(source: &str, aliases: &[String], named: &mut Vec<String>) {
-    for alias in aliases {
-        let key = format!("{alias}.");
-        for (idx, _) in source.match_indices(&key) {
-            if source[..idx]
-                .chars()
-                .next_back()
-                .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+/// Pushes `NAME` for every `<prototype-shaped>.NAME = ...` (any assignment
+/// form): through an alias (`p.NAME`), a prototype of any base
+/// (`C.prototype.NAME` with `C` a parameter,
+/// `new X().constructor.prototype.NAME`), `x.__proto__.NAME` and
+/// `Object.getPrototypeOf(x).NAME` (#19486). The base may sit in any scope,
+/// so a write inside a function body counts.
+fn prototype_members_written(source: &str, aliases: &[String], named: &mut Vec<String>) {
+    for (idx, _) in source.match_indices('.') {
+        let rest = &source[idx + 1..];
+        let name_len: usize = rest
+            .chars()
+            .take_while(|ch| is_javascript_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum();
+        if name_len > 0
+            && assignment_follows(&rest[name_len..])
+            && prototype_shaped(base_expression(&source[..idx]), aliases)
+        {
+            named.push(rest[..name_len].to_string());
+        }
+    }
+}
+
+/// Callees that take a prototype and hand it to no code that could write one
+/// of its members, spelled with their intrinsic receiver. `setPrototypeOf`
+/// re-parents its target and leaves both objects' own members alone;
+/// `Object.assign` reads every argument after the first.
+const NON_WRITING_CALLEES: [&str; 16] = [
+    "Object.keys",
+    "Object.values",
+    "Object.entries",
+    "Object.getOwnPropertySymbols",
+    "Object.getPrototypeOf",
+    "Reflect.getPrototypeOf",
+    "Reflect.ownKeys",
+    "Object.isFrozen",
+    "Object.isSealed",
+    "Object.isExtensible",
+    "Object.freeze",
+    "Object.seal",
+    "Object.preventExtensions",
+    "Object.setPrototypeOf",
+    "Reflect.setPrototypeOf",
+    "Object.assign",
+];
+
+/// Words that precede a parenthesised expression without calling anything.
+const NON_CALL_KEYWORDS: [&str; 19] = [
+    "function",
+    "if",
+    "while",
+    "for",
+    "switch",
+    "with",
+    "return",
+    "typeof",
+    "void",
+    "await",
+    "yield",
+    "catch",
+    "in",
+    "of",
+    "instanceof",
+    "delete",
+    "throw",
+    "case",
+    "else",
+];
+
+/// `true` when a prototype-shaped value is handed to code this scan does not
+/// follow (#19486): a call argument that [`prototype_passed_to_call`] does
+/// not read (the only argument, or any argument after the first:
+/// `patch(X.prototype)`, `patch('m', X.prototype)`) or an array-literal
+/// element (`[X.prototype].forEach(...)`). The receiving code may write any
+/// member through its own parameter name. Calls of [`READ_ONLY_CALLEES`],
+/// [`NON_WRITING_CALLEES`] and borrowed read-only methods are exempt.
+fn prototype_escapes(source: &str, aliases: &[String]) -> bool {
+    for (idx, open) in source.match_indices(['(', '[']) {
+        let before = source[..idx].trim_end();
+        let path_len: usize = before
+            .chars()
+            .rev()
+            .take_while(|ch| is_javascript_identifier_char(*ch) || *ch == '.')
+            .map(char::len_utf8)
+            .sum();
+        let path = &before[before.len() - path_len..];
+        let after_value = before
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || matches!(ch, ')' | ']' | '>'));
+        let skip_first = if open == "[" {
+            // An index (`a[i]`) is not an array literal; a keyword before
+            // the bracket (`return [..]`) is.
+            if after_value && !NON_CALL_KEYWORDS.contains(&path) {
+                continue;
+            }
+            false
+        } else {
+            if !after_value
+                || NON_CALL_KEYWORDS.contains(&path)
+                || declares_function(&before[..before.len() - path_len])
+                || (NON_WRITING_CALLEES.contains(&path) && !path_receiver_rebound(source, path))
+                || read_only_intrinsic_call(source, before)
+                || intrinsic_method_borrowed(source, before)
             {
                 continue;
             }
-            let rest = &source[idx + key.len()..];
-            let name_len: usize = rest
-                .chars()
-                .take_while(|ch| is_javascript_identifier_char(*ch))
-                .map(char::len_utf8)
-                .sum();
-            if name_len > 0 && assignment_follows(&rest[name_len..]) {
-                named.push(rest[..name_len].to_string());
-            }
+            true
+        };
+        let inner = &source[idx + 1..];
+        let close = if open == "[" { ']' } else { ')' };
+        let Some(end) = matching_close_offset(inner, close) else {
+            continue;
+        };
+        let items = top_level_items(&inner[..end]);
+        // `prototype_passed_to_call` reads a prototype first argument that a
+        // further argument follows (a named member or a dynamic write).
+        let unread = if skip_first && items.len() > 1 {
+            &items[1..]
+        } else {
+            &items[..]
+        };
+        if unread.iter().any(|item| prototype_shaped(item, aliases)) {
+            return true;
         }
     }
+    false
+}
+
+/// Byte offset in `inner` (the text after an opening bracket) of the `close`
+/// that matches it, string-aware and within [`MAX_ARGUMENT_BYTES`].
+fn matching_close_offset(inner: &str, close: char) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (offset, ch) in inner.char_indices() {
+        if offset > MAX_ARGUMENT_BYTES {
+            return None;
+        }
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return (ch == close).then_some(offset),
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `true` when `before` (the text ahead of a name and its `(`) ends with the
+/// `function` keyword, so the parentheses hold parameters.
+fn declares_function(before: &str) -> bool {
+    let before = before.trim_end().trim_end_matches('*').trim_end();
+    before.strip_suffix("function").is_some_and(|head| {
+        !head
+            .chars()
+            .next_back()
+            .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+    })
+}
+
+/// `true` when the receiver of the dotted `path` is bound locally.
+fn path_receiver_rebound(source: &str, path: &str) -> bool {
+    path.split_once('.')
+        .is_none_or(|(receiver, _)| receiver_rebound(source, receiver))
+}
+
+/// The top-level comma-separated items of `text` (call arguments or array
+/// elements).
+fn top_level_items(text: &str) -> Vec<&str> {
+    let mut items = Vec::new();
+    let mut rest = text;
+    while let Some(first) = first_argument(rest) {
+        items.push(first);
+        rest = &rest[first.len() + 1..];
+    }
+    items.push(rest);
+    items
 }
 
 /// `true` for an expression that evaluates to a prototype object.
@@ -239,8 +408,46 @@ fn prototype_aliases(source: &str) -> Vec<String> {
                 }
             }
         }
+        late_prototype_aliases(source, &mut aliases);
         if aliases.len() == before {
             return aliases;
+        }
+    }
+}
+
+/// Adds every bare name assigned a prototype outside its declaration
+/// (`var p; p = X.prototype;`, #19486). A member target (`this.p = ...`) is
+/// not a local.
+fn late_prototype_aliases(source: &str, aliases: &mut Vec<String>) {
+    for (idx, _) in source.match_indices('=') {
+        let value = &source[idx + 1..];
+        if value.starts_with(['=', '>']) {
+            continue;
+        }
+        let target = &source[..idx];
+        if target
+            .chars()
+            .next_back()
+            .is_some_and(|ch| "=!<>+-*/%&|^?".contains(ch))
+        {
+            continue;
+        }
+        let target = target.trim_end();
+        let name_len: usize = target
+            .chars()
+            .rev()
+            .take_while(|ch| is_javascript_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum();
+        let (head, name) = target.split_at(target.len() - name_len);
+        // `let p: Proto = X.prototype` names `p`, which the declaration scan
+        // reads; `Proto` is its type.
+        if name.is_empty() || head.trim_end().ends_with(['.', ':']) {
+            continue;
+        }
+        let end = value.find([';', '\n']).unwrap_or(value.len());
+        if prototype_shaped(&value[..end], aliases) && !aliases.iter().any(|alias| alias == name) {
+            aliases.push(name.to_string());
         }
     }
 }
