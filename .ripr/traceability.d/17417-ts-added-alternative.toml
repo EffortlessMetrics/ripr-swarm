@@ -1,0 +1,25 @@
+# Registers the added input-conditional alternative witness (#17417) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::appended_searched_array_element_is_an_added_alternative",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::leading_and_middle_elements_are_added_alternatives",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::unsearched_or_non_literal_arrays_are_not_alternatives",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::callback_searches_read_only_an_input_holding_test",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::appended_replace_reads_literal_regex_and_string_patterns",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::unreadable_replace_pattern_has_no_needles",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::other_edits_are_not_added_alternatives",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs::limitation_names_the_added_element_and_activating_input",
+  "crates/ripr/tests/typescript_added_alternative.rs::an_added_search_element_keeps_credit_only_with_an_activating_input",
+  "crates/ripr/tests/typescript_added_alternative.rs::a_table_row_holding_the_added_text_keeps_credit",
+  "crates/ripr/tests/typescript_added_alternative.rs::an_appended_replace_keeps_credit_only_with_an_activating_input",
+]
+fixtures = [
+  "fixtures/typescript_vitest_added_search_element_unactivated",
+  "fixtures/typescript_vitest_appended_replace_unactivated",
+  "fixtures/typescript_vitest_added_search_element_activated_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs::ts_added_alternative",
+  "crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs::ts_added_alternative_witnessed",
+]
