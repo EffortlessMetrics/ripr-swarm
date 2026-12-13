@@ -443,3 +443,14 @@ fn a_bound_closure_that_imports_a_shadowing_owner_is_not_exposed() -> Result<(),
     assert_ne!(return_value, ExposureClass::Exposed, "return_value");
     Ok(())
 }
+
+/// A cast on a parameter hides the value the owner receives: rows `1` and
+/// `2` never reach the boundary, so the returned value is not credited.
+#[test]
+fn a_bound_closure_that_casts_a_parameter_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |q: i64, e: bool| assert_eq!(over(q as u32), e);\n        check(1, false);\n        check(2, false);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}

@@ -8478,6 +8478,9 @@ fn closure_call_rows(
                         | "mod"
                         | "impl"
                         | "macro_rules"
+                        // A cast hides the value the owner receives:
+                        // `over(q as u32)` with `q = -1`.
+                        | "as"
                 )
             })
     {
