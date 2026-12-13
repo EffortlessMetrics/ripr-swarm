@@ -3169,6 +3169,14 @@ fn missing_boundary_discriminator(
     unresolved: &mut Option<String>,
 ) -> Option<MissingDiscriminatorFact> {
     let owner = owner_fn?;
+    // #18002: a call whose case-by-table expansion passed the budget fed the
+    // owner inputs ripr did not read. Reading the remaining rows alone could
+    // name a boundary test as missing when the dropped rows held it, so the
+    // boundary is unresolved and the reason names the budget.
+    if case_table_budget_exhausted(owner, related_tests, helper_chain, index) {
+        *unresolved = Some(case_table_budget_reason());
+        return None;
+    }
     let legacy = |unresolved: &mut Option<String>| {
         missing_boundary_discriminator_in(
             probe,
@@ -4792,6 +4800,75 @@ fn is_simple_operand(operand: &str) -> bool {
         && opens == closes
 }
 
+/// Whether `owner`'s parameter list starts with a `self` receiver.
+fn owner_takes_self_receiver(owner: &FunctionSummary) -> bool {
+    let Some(arguments) = signature_arguments(owner) else {
+        return false;
+    };
+    split_top_level_args(&arguments)
+        .first()
+        .is_some_and(|first| {
+            let first = first.trim();
+            let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+            // `&'a self` / `&'a mut self`: step past the lifetime.
+            let first = match first.strip_prefix('\'') {
+                Some(rest) => rest
+                    .trim_start_matches(|ch: char| ch == '_' || ch.is_ascii_alphanumeric())
+                    .trim_start(),
+                None => first,
+            };
+            let first = first.strip_prefix("mut ").unwrap_or(first).trim_start();
+            first == "self" || first.starts_with("self:")
+        })
+}
+
+/// The `(` opening the owner call's argument list in `text`, with how many
+/// leading call arguments are the receiver rather than a declared
+/// parameter. The owner name must sit at an identifier boundary (so
+/// `rescore(` is not `score(`) and be followed by `(`. A free owner is a
+/// bare call (the caller already trimmed `text` to it). An associated owner
+/// is reached through a receiver (`x.score(a)`: no receiver argument) or a
+/// path (`Type::score(x, a)`: the receiver is argument 0 when the owner
+/// takes `self`); a bare same-named call cannot be the method, and any
+/// other spelling is unresolved (#18005). An owner whose item context is
+/// not established (lexical fallback, generic impls) keeps every spelling
+/// except a bare call of a `self`-taking owner. Masked text locates the site so a
+/// quoted or commented mention is skipped; the offset indexes the raw text.
+fn owner_call_open(
+    text: &str,
+    name: &str,
+    context: &crate::analysis::facts::FunctionImplContext,
+    owner_takes_receiver: bool,
+) -> Option<(usize, usize)> {
+    use crate::analysis::facts::FunctionImplContext;
+    let qualified_may_be_owner = !matches!(context, FunctionImplContext::Free);
+    let bare_may_be_owner = match context {
+        FunctionImplContext::Free => true,
+        FunctionImplContext::Impl { .. } => false,
+        FunctionImplContext::Unknown => !owner_takes_receiver,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked.match_indices(name).find_map(|(at, _)| {
+        let end = at + name.len();
+        if !super::related_tests::ident_boundary(&masked, at, end)
+            || !masked[end..].starts_with('(')
+        {
+            return None;
+        }
+        let before = masked[..at].trim_end();
+        if before.ends_with('.') && !before.ends_with("..") {
+            return qualified_may_be_owner.then_some((end, 0));
+        }
+        if before.ends_with("::") {
+            return qualified_may_be_owner.then_some((end, usize::from(owner_takes_receiver)));
+        }
+        bare_may_be_owner.then_some((end, 0))
+    })
+}
+
 /// Why a compared parameter's input is unreadable when it comes from a
 /// call (RIPR-SPEC-0032, #6615): no row gives the parameter a value, and a
 /// direct owner call passes it an argument the syntax tree reads as built
@@ -4810,6 +4887,7 @@ fn call_built_input_reason(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<String> {
     let free_owner = is_free(owner);
+    let owner_takes_receiver = owner_takes_self_receiver(owner);
     compared.into_iter().flatten().find_map(|parameter| {
         if call_values
             .iter()
@@ -4823,11 +4901,12 @@ fn call_built_input_reason(
                 .filter(|call| call.name == owner.name)
                 .find_map(|call| {
                     let text = owner_name_call_text(&call.text, &owner.name, free_owner)?;
-                    let open = text.find(&format!("{}(", call.name))? + call.name.len();
+                    let (open, receiver_argument) =
+                        owner_call_open(text, &call.name, &owner.impl_context, owner_takes_receiver)?;
                     let contents = delimited_contents_at(text, open)?;
                     let arguments =
                         crate::analysis::syntax::fn_signature::call_argument_facts(&contents)?;
-                    let argument = arguments.get(position)?;
+                    let argument = arguments.get(position + receiver_argument)?;
                     (argument.built_by_call
                         && owner_row_argument_values(
                             test,
@@ -5504,13 +5583,95 @@ fn missing_guard_entry_discriminator(
         return None;
     }
     let mut inputs = Vec::new();
+    let mut read_a_call = false;
+    let path_module = std::cell::OnceCell::new();
     for test in related_tests {
         if may_reach_owner_unread(test, &owner.name, &functions_by_name) {
             return None;
         }
+        // #18328: every mention of the owner is in a related test (checked
+        // above) and no helper this test calls reaches it, so a test linked
+        // only by file or name that never spells the owner cannot run it.
+        if !test_spells_name(test, &owner.name)
+            && !*path_module.get_or_init(|| mounts_path_module(index))
+        {
+            continue;
+        }
         inputs.extend(guard.unentered_inputs(test)?);
+        read_a_call = true;
     }
-    Some(guard_unentered_fact(&guard, inputs, flow_sinks))
+    read_a_call.then(|| guard_unentered_fact(&guard, inputs, flow_sinks))
+}
+
+/// Whether any indexed source mounts a module with `#[path = ..]`. Such a
+/// file may sit outside the index (generated, ignored), so a call there that
+/// runs the owner is never seen; readings that drop a test for never
+/// spelling the owner keep it instead (#18328 review).
+pub(in crate::analysis) fn mounts_path_module(
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    index
+        .files()
+        .values()
+        .any(|file| source_mounts_path_module(&file.source))
+}
+
+/// Spacing is free inside an attribute (`#[ path = ..]`), and
+/// `#[cfg_attr(cond, path = ..)]` mounts a module too, so any `path =` in a
+/// file that uses `cfg_attr` counts. Reads without allocating, since a
+/// reading may ask once per finding.
+fn source_mounts_path_module(source: &str) -> bool {
+    let assigns = |rest: &str| rest.trim_start().starts_with('=');
+    let attr_path = source.match_indices('#').any(|(at, _)| {
+        source[at + 1..]
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|rest| rest.trim_start().strip_prefix("path"))
+            .is_some_and(assigns)
+    });
+    attr_path
+        || (source.contains("cfg_attr")
+            && source.match_indices("path").any(|(at, _)| {
+                let before = source[..at].chars().next_back();
+                !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && assigns(&source[at + 4..])
+            }))
+}
+
+/// Whether any of `tests` calls an indexed helper that (transitively) names
+/// `owner` or invokes an unread macro, or itself invokes an unread macro, so
+/// it may run the owner without spelling it (#18328 review). The function map
+/// is built only when there is a test to check.
+pub(in crate::analysis) fn tests_may_reach_owner_unread<'t>(
+    tests: impl IntoIterator<Item = &'t TestSummary>,
+    owner: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let mut functions_by_name = None;
+    tests.into_iter().any(|test| {
+        let functions_by_name = functions_by_name.get_or_insert_with(|| {
+            let mut map = std::collections::BTreeMap::<&str, Vec<_>>::new();
+            for function in index.functions() {
+                map.entry(function.name.as_str())
+                    .or_default()
+                    .push(function);
+            }
+            map
+        });
+        may_reach_owner_unread(test, owner, functions_by_name)
+    })
+}
+
+/// Whether `test`'s body or attributes spell `name` as a whole word, or the
+/// test is macro-generated. Comments and strings are not masked, so a
+/// spelling there counts and keeps the test in a reading (#18328).
+fn test_spells_name(test: &TestSummary, name: &str) -> bool {
+    test.generated.is_some()
+        || super::reveal::contains_as_whole_word(&test.body, name)
+        || test
+            .attrs
+            .iter()
+            .any(|attr| super::reveal::contains_as_whole_word(attr, name))
 }
 
 /// Whether `owner` may run again from inside its own call, so a test input
@@ -5671,7 +5832,7 @@ fn may_reach_owner_unread(
 /// ([`unread_mentions`]), nor do mentions inside a function that provably
 /// never runs ([`never_runs`]); every other mention must be one a related
 /// test's body holds, since only those calls are read.
-fn owner_named_outside_related_tests(
+pub(in crate::analysis) fn owner_named_outside_related_tests(
     index: &crate::analysis::rust_index::RustIndex,
     owner: &str,
     related_tests: &[&TestSummary],
@@ -5955,13 +6116,17 @@ pub(in crate::analysis) fn macro_names_rebound(
     key.dedup();
     index
         .call_identity_memos
-        .macro_rebound(key, || rebound_scan(index, names))
+        .macro_rebound(key, || rebound_scan(index, names, &|_, _, _| false))
 }
 
 /// The unmemoized whole-index rebound scan [`macro_names_rebound`]
 /// caches: whether any indexed file binds a requested macro name to
 /// something other than the standard macro.
-fn rebound_scan(index: &crate::analysis::rust_index::RustIndex, names: &[&str]) -> bool {
+pub(super) fn rebound_scan(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
+) -> bool {
     index.files().iter().any(|(path, file)| {
         if file
             .macro_candidates
@@ -5974,7 +6139,7 @@ fn rebound_scan(index: &crate::analysis::rust_index::RustIndex, names: &[&str]) 
             &file.source,
             index.macro_scope_crates(),
             names,
-            &|_, _| false,
+            &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
         )
         .is_empty()
@@ -8876,6 +9041,62 @@ impl<'a> ReceiverParameters<'a> {
     }
 }
 
+/// The most input rows one owner call may contribute from rstest `#[case]`
+/// rows crossed with a constant-row `for` table (RIPR-SPEC-0186, #18002).
+/// Both factors are literal rows written in the test, so the product is
+/// bounded by source size, but it is quadratic; this keeps one call's
+/// expansion small next to the other activation work.
+const CASE_TABLE_ROW_BUDGET: usize = 4096;
+
+/// Whether `case_rows` rstest cases times `table_rows` constant-table rows
+/// fit [`CASE_TABLE_ROW_BUDGET`]. An overflowing product is over budget.
+fn case_table_product_within_budget(case_rows: usize, table_rows: usize) -> bool {
+    case_rows
+        .checked_mul(table_rows)
+        .is_some_and(|rows| rows <= CASE_TABLE_ROW_BUDGET)
+}
+
+/// Whether any related-test call to the owner, or to its helper chain's entry
+/// function, crossed rstest `#[case]` rows with a constant-row table past
+/// [`CASE_TABLE_ROW_BUDGET`] (#18002). Every same-named call counts: a call
+/// this over-counts only turns a reading into an unresolved one.
+pub(in crate::analysis) fn case_table_budget_exhausted(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    if !related_tests
+        .iter()
+        .any(|test| crate::analysis::value_resolution::rstest_case_row_count(test) > 0)
+    {
+        return false;
+    }
+    let entry = helper_chain
+        .and_then(|chain| chain.hops.last())
+        .map(|hop| &hop.caller);
+    std::iter::once(owner).chain(entry).any(|function| {
+        let mut exhausted = false;
+        owner_call_parameter_values_reporting(
+            related_tests,
+            &function.name,
+            is_free(function),
+            &function_parameters(function),
+            |_, _| true,
+            &ReceiverParameters::reading_text_cells(true).reading_files_of(index),
+            &mut exhausted,
+        );
+        exhausted
+    })
+}
+
+/// Why a boundary is unresolved when [`case_table_budget_exhausted`] holds.
+pub(in crate::analysis) fn case_table_budget_reason() -> String {
+    format!(
+        "a related rstest test runs its `#[case]` rows across a constant-row `for` table, giving one call more than {CASE_TABLE_ROW_BUDGET} input rows, so ripr reads none of that call's inputs and cannot tell which side of the boundary they reach; fewer cases or table rows in that test would keep its inputs readable"
+    )
+}
+
 /// `owner_call_parameter_values` over only the calls `keep` admits.
 fn owner_call_parameter_values_where(
     related_tests: &[&TestSummary],
@@ -8884,6 +9105,30 @@ fn owner_call_parameter_values_where(
     parameters: &[String],
     keep: impl Fn(&TestSummary, &crate::analysis::facts::CallFact) -> bool,
     receivers: &ReceiverParameters<'_>,
+) -> Vec<Vec<ParameterValue>> {
+    let mut budget_exhausted = false;
+    owner_call_parameter_values_reporting(
+        related_tests,
+        owner_name,
+        free_owner,
+        parameters,
+        keep,
+        receivers,
+        &mut budget_exhausted,
+    )
+}
+
+/// [`owner_call_parameter_values_where`], also setting `budget_exhausted`
+/// when a call's case-by-table expansion passed [`CASE_TABLE_ROW_BUDGET`]
+/// and so contributed no rows (#18002).
+fn owner_call_parameter_values_reporting(
+    related_tests: &[&TestSummary],
+    owner_name: &str,
+    free_owner: bool,
+    parameters: &[String],
+    keep: impl Fn(&TestSummary, &crate::analysis::facts::CallFact) -> bool,
+    receivers: &ReceiverParameters<'_>,
+    budget_exhausted: &mut bool,
 ) -> Vec<Vec<ParameterValue>> {
     let mut rows = Vec::new();
     if owner_name.is_empty() || parameters.is_empty() {
@@ -8903,9 +9148,9 @@ fn owner_call_parameter_values_where(
             // and cells of the same row belong together: the call runs once
             // per row, so it contributes one input row per table row. A
             // single value spreads to every row only when it holds for all
-            // of them (a literal or `let`); an rstest `#[case]` column drops
-            // the cases it cannot read, so its slots no longer line up with
-            // rows and it keeps contributing its first value alone.
+            // of them (a literal or `let`). An rstest `#[case]` column reads
+            // whole case rows (columns of one row stay together), crossed
+            // with the table when there is one (#7127, #18002).
             let cells = arguments
                 .iter()
                 .enumerate()
@@ -8986,6 +9231,13 @@ fn owner_call_parameter_values_where(
             if let Some(table_height) = table_height.filter(|_| !readable_case_rows.is_empty()) {
                 // Each rstest case runs the inner constant-row loop, so case
                 // rows and table rows are independent dimensions (#7127).
+                // Past the expansion budget the call contributes no rows,
+                // never a truncated or invented subset, and the caller is
+                // told so it can keep the boundary unresolved (#18002).
+                if !case_table_product_within_budget(readable_case_rows.len(), table_height) {
+                    *budget_exhausted = true;
+                    continue;
+                }
                 for &case_index in &readable_case_rows {
                     for table_index in 0..table_height {
                         push_row(Some(case_index), Some(table_index));
