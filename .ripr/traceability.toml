@@ -9474,7 +9474,7 @@ tests = [
   "crates/ripr/src/analysis/classify/reveal/tests.rs::match_arm_proximity_test_cannot_confirm_beside_reaching_test",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::error_variant_proximity_test_cannot_confirm_beside_reaching_test",
   "crates/ripr/src/analysis/classify/flow/tests.rs::turbofish_err_return_sinks_to_the_error_variant",
-  "crates/ripr/src/analysis/classify/reveal/tests.rs::owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::owner_parameter_name_confirms_only_as_a_local_holding_the_owner_result",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::self_computed_expected_value_is_weak_and_unconfirmed",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::comparison_with_own_copy_is_weak_and_unconfirmed",

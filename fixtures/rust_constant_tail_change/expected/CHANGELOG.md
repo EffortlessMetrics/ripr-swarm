@@ -147,3 +147,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_constant_tail_change (14)
+
+Reason:
+RIPR-SPEC-0094 (#19467): the test's own local spelled like the owner's parameter no longer confirms observation; the class is unchanged and the discriminate summary now reads observation_unverified, as it already did with the local renamed
+
+Command:
+`cargo xtask goldens bless rust_constant_tail_change --reason "..."`
+
+Updated:
+- `expected/check.json`

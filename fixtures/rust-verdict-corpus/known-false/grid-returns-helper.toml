@@ -1,0 +1,4 @@
+case = "grid-returns-helper"
+issue = 19471
+accepted_growth = 19467
+reason = "grid-returns-helper is a known false gap: its three mutants fail cargo test, and the row read credited only because the test helper `check_tags(list: &str, ..)` spells its parameter like the owner's (`tags(list: &str)`), the name coincidence #19467 removes. With the helper parameter renamed the row read gap before #19467 too. The owner-return pin does not yet credit an exact pin of a Vec<String>-returning owner (#19471); delete this entry when it does."

@@ -1,0 +1,17 @@
+{
+  "subject_id": "authored-19467-name-coincidence",
+  "origin": "authored",
+  "version_label": "authored 2026-12-12 for a test local named like the owner's parameter, beside its renamed twin (#19467)",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "Cargo.toml",
+      "sha256": "9722c783f81a60c5ed30264e4b5763a5a092bdf7d17d48513218e42909c47b39"
+    },
+    {
+      "path": "src/lib.rs",
+      "sha256": "ba407c54fdf2e7be897768cff69e59583a17fbdd41c09061d0b045515f70b2cf"
+    }
+  ]
+}
