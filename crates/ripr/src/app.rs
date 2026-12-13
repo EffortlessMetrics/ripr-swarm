@@ -131,7 +131,7 @@ pub(crate) use navigation::{
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
-    repo_inventory_with_progress,
+    ProgressRun, repo_inventory_with_progress,
 };
 
 use crate::analysis::{AnalysisMode, PreviewLanguageAdvisory};

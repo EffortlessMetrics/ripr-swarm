@@ -594,11 +594,63 @@ pub(crate) fn discover_python_test_files(
 /// `.venv`'s `activate.ps1` is not repository source). Pilot uses it so a
 /// repository written in such a language gets a named non-claim instead of an
 /// empty "complete" ranking.
-pub(crate) fn discover_unanalyzed_source_files(root: &Path) -> Vec<(&'static str, PathBuf)> {
+/// Unanalyzed source files with a visited-entry budget shared
+/// with language detection (#16387). The second return value is `true` when
+/// the walk stopped at the budget, so callers can disclose that the counts
+/// are a lower bound instead of presenting a partial scan as complete.
+pub(crate) fn discover_unanalyzed_source_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> (Vec<(&'static str, PathBuf)>, bool) {
+    fn visit_bounded(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(&'static str, PathBuf)>,
+        visited: &mut usize,
+        max_entries: usize,
+        partial: &mut bool,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if *partial {
+                return;
+            }
+            if cancellation::checkpoint().is_err() {
+                return;
+            }
+            *visited += 1;
+            if *visited > max_entries {
+                *partial = true;
+                return;
+            }
+            let path = entry.path();
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
+                    continue;
+                }
+                visit_bounded(root, &path, out, visited, max_entries, partial);
+            } else if let Some(language) = unanalyzed_source_language(&path) {
+                let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                out.push((language, relative));
+            }
+        }
+    }
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &unanalyzed_source_language, true);
+    let mut visited = 0usize;
+    let mut partial = false;
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &mut visited,
+        max_entries,
+        &mut partial,
+    );
     out.sort_by(|a, b| a.1.cmp(&b.1));
-    out
+    (out, partial)
 }
 
 /// Whether the workspace holds any regular source file ripr reads (Rust),
