@@ -403,17 +403,31 @@ fn a_match_capture_of_the_parameter_keeps_credit() -> Result<(), String> {
 }
 
 #[test]
-fn an_else_clause_behind_a_returning_body_keeps_the_existing_reading() -> Result<(), String> {
+fn an_else_clause_behind_a_returning_body_names_no_missing_input() -> Result<(), String> {
     // The body returns or raises, so no input reaches the `else` clause.
-    // Naming "int(s) does not raise" as the missing input would be advice
-    // nobody can follow, so the rule gives no reading here.
+    // The reading stays weak, and the text must not ask for an input where
+    // `int(s)` does not raise: `to_int("4")` already is one.
     let owner = "def to_int(s):\n    try:\n        return int(s)\n    except ValueError:\n        return -1\n    else:\n        return 2\n";
-    let class = classify_at(
-        owner,
-        7,
-        "        return 1",
+    let owners = extract_owners(Path::new(OWNER_FILE), owner);
+    let tests = extract_tests(
+        Path::new(TEST_FILE),
         &test_of("to_int", "assert to_int(\"4\") == 4"),
-    )?;
-    assert_eq!(class, ExposureClass::Exposed);
+    );
+    let finding = classify_change_with_context(
+        Path::new(OWNER_FILE),
+        7,
+        "        return 2",
+        Some("        return 1"),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext::default(),
+        Some(owner),
+    )
+    .ok_or("changed line should classify")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let text = format!("{finding:?}");
+    assert!(text.contains("runs under no input"), "{text}");
+    assert!(!text.contains("does not raise\""), "{text}");
+    assert!(!text.contains("Add a test input"), "{text}");
     Ok(())
 }
