@@ -188,6 +188,32 @@ their conservative over-approximation, and an incomplete walk still keeps
 the file. Ordinary `cfg(test)` declarations and renamed literal-path modules
 retain their eligible tests, including nested fixture directories.
 
+A test file a built test target loads reads as the same source declared with
+`mod` (#19210). A `#[path]` in any `tests/` file leaves every `tests/` helper
+without a placed call identity (the layout cannot say where a remapped module
+sits), so a check helper's call of the owner read `infection_unknown`. A
+same-file call of a free helper needs no placement, so the helper takes the
+same-file lexical identity, but only when the file is proven loaded by a built
+target. That identity answers wherever the placed identity would (entry rows,
+chain edges and the unresolved-identity decline alike), so a loaded helper never
+reads above its `mod`-declared twin: every edge from the file up to its root is a resolved module edge that
+is the file's only parent and an item-level `mod name;` or one literal
+`#[path = ".."]` (no `..` segment, not absolute) with no `cfg` or `cfg_attr`
+on it, directly in the loader's file, outside any inline module, function body
+or macro; no file of the chain is a symbolic link or carries an inner
+`#![cfg(..)]`; and the root is a `tests/<name>.rs` target Cargo discovers
+(`autotests` on, no target `path` in the package or `tests/` directory) that no
+`[[test]]` table of that name replaces (`harness = false`, `test = false`,
+`required-features` and a moved `path` all do). The package must also have no
+include limitation, lexical-fallback file, unresolved `#[path]` or item-position
+macro that could add an unmodeled load. A loader no target builds (a
+subdirectory of `tests/` nothing loads, `autotests = false`, an explicit list
+that omits it, a shadowing `[[test]]`), a conditional or computed loader, a
+file loaded twice, a bench-only loader, a multi-file `tests/<name>/main.rs`
+root and every `include!` keep the layout reading. An `include!`d fragment
+stays uncredited on two independent grounds: its scopes are its includer's, and
+its assertions are refused as `rust_assertion_context_unestablished`.
+
 At item granularity, the typed `FunctionSourceRole` model (#3531)
 classifies each function: `Production`, `TestAttribute` (exact
 supported test-defining attribute; registers an executable
@@ -531,6 +557,15 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   resolution records the limitation naming the declaration, while a
   resolved sibling, a comment-only change, a file a plain `#[path]`
   never loads, and a `cfg` predicate's own `path = ".."` do not.
+
+- Loaded test files (#19210): a check-helper test file a built
+  `tests/<name>.rs` loads through a literal `#[path]` module, directly or
+  through a second `#[path]` file, reads as the `mod`-declared source; the
+  unloaded, `autotests = false`, explicit-list, shadowed `[[test]]`,
+  `harness = false`, `cfg`-gated loader or file, `cfg_attr` path, computed
+  path, inline-module, function-body, macro-written, doubled, `..`, bench-only,
+  missing-file, comment-only, multi-file-root, symlink and `include!` controls
+  each keep the class main gives them.
 
 - The repo production contract carries over exactly: `xtask/`, files
   without a `src` component, and `tests.rs` stems stay non-production;

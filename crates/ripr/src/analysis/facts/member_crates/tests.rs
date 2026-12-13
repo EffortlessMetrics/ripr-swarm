@@ -382,6 +382,84 @@ fn auto_discovered_target_roots_require_discovery_and_no_shadowing_root() -> Res
     Ok(())
 }
 
+// #19210: a loaded test file earns a reading only through a root Cargo
+// builds by discovery and runs through libtest.
+#[test]
+fn plainly_built_test_roots_refuse_every_explicit_table_of_the_name() -> Result<(), String> {
+    for (manifest, file, expected) in [
+        (PRICING.to_string(), "tests/it.rs", true),
+        (PRICING.to_string(), "tests/sub/it.rs", false),
+        (PRICING.to_string(), "benches/b.rs", false),
+        (PRICING.to_string(), "tests/it.txt", false),
+        (
+            format!("{PRICING}autotests = false\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"),
+            "tests/it.rs",
+            true,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"it\"\npath = \"suite/it.rs\"\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"it\"\nharness = false\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!("{PRICING}[[test]]\nname = \"it\"\ntest = false\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}[[test]]\nname = \"other\"\nrequired-features = [\"x\"]\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            true,
+        ),
+        (
+            format!("{PRICING}[[test]]\npath = \"suite/nameless.rs\"\n"),
+            "tests/it.rs",
+            false,
+        ),
+    ] {
+        let root = temp_workspace("plainly-built-root", &[("Cargo.toml", &manifest)])?;
+        let observed = MemberCrates::new(&root).is_plainly_built_test_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+    }
+    assert!(!MemberCrates::default().is_plainly_built_test_root(Path::new("tests/it.rs")));
+    Ok(())
+}
+
+#[test]
+fn a_path_with_a_symbolic_link_or_a_missing_file_has_no_confirmed_symlink_free_path()
+-> Result<(), String> {
+    let root = temp_workspace(
+        "symlink-free-path",
+        &[("Cargo.toml", PRICING), ("tests/real.rs", "")],
+    )?;
+    let members = MemberCrates::new(&root);
+    assert!(members.path_has_no_symlink(Path::new("tests/real.rs")));
+    assert!(!members.path_has_no_symlink(Path::new("tests/missing.rs")));
+    assert!(!members.path_has_no_symlink(Path::new("../tests/real.rs")));
+    assert!(!MemberCrates::default().path_has_no_symlink(Path::new("tests/real.rs")));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("tests/real.rs"), root.join("tests/linked.rs"))
+            .map_err(|error| format!("symlink: {error}"))?;
+        assert!(!members.path_has_no_symlink(Path::new("tests/linked.rs")));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
 // #16277: the root checks that admit a test file's module chain read the
 // manifest of the selected source epoch, so a dirty manifest cannot
 // confirm a root that the committed revision moved, nor refuse one it
