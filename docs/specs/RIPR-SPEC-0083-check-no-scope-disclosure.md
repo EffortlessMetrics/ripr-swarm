@@ -125,7 +125,10 @@ When the analysis root is nested below the Git work-tree top level and a
 default-scope run (no `--diff`, `--base`, `--committed`, `--worktree` or
 `--path`) finds changed files elsewhere in the repository, the fact is computed
 once. If the root's own diff is empty, the next action names those files and the
-`ripr check --root <top>` rerun (#16956). If the root's own diff was analyzed
+`ripr check --root <top> --base <base>` rerun (#16956). The rerun carries the
+base the files were listed against, because the nested root's own `ripr.toml`
+(`[analysis] base_ref`) can pick a different base than the top level would; an
+explicit `--base` keeps the default diff source. If the root's own diff was analyzed
 (#17537), the human output prints a `Scope note:` line after the analysis
 outcome saying that N file(s) changed elsewhere are outside the analysis root
 and were not analyzed, with the same rerun (`human` and `human-full`), and the

@@ -8614,7 +8614,9 @@ tests = [
   "crates/ripr/tests/nested_root_outside_changes.rs::human_full_states_the_partial_scope_once",
   "crates/ripr/tests/nested_root_outside_changes.rs::root_with_findings_prints_the_stderr_note_and_keeps_json_stdout_valid",
   "crates/ripr/tests/nested_root_outside_changes.rs::root_with_findings_and_no_outside_changes_has_no_scope_note",
-  "crates/ripr/tests/nested_root_outside_changes.rs::explicit_base_keeps_the_scope_note_off_when_the_root_has_findings"
+  "crates/ripr/tests/nested_root_outside_changes.rs::explicit_base_keeps_the_scope_note_off_when_the_root_has_findings",
+  "crates/ripr/tests/nested_root_outside_changes.rs::the_suggested_rerun_reads_the_named_file_when_the_nested_base_differs",
+  "crates/ripr/src/git/tests.rs::outside_root_command_names_the_base_the_files_were_listed_against"
 ]
 fixtures = []
 code = [

@@ -2345,9 +2345,9 @@ fn check_inner(
     // Computed once here; the human render formats it (next action when the
     // root is unchanged, scope note otherwise), other formats get the same fact
     // as one stderr note. Only a default-scope run gets it: the suggested
-    // `ripr check --root <top>` keeps the default source and base, so after an
-    // explicit --base, --worktree, --committed or --path it would analyze a
-    // different file set.
+    // `ripr check --root <top> --base <base>` keeps the default source and this
+    // run's base, so after an explicit --base, --worktree, --committed or
+    // --path it would analyze a different file set.
     if !scope_explicitly_provided
         && !committed_explicitly_provided
         && !file_scope_provided

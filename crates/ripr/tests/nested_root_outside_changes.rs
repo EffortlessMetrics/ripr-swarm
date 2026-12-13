@@ -404,3 +404,38 @@ fn human_full_states_the_partial_scope_once() -> Result<(), String> {
     assert_eq!(stderr.matches(PARTIAL_NOTE).count(), 0, "{stderr}");
     Ok(())
 }
+
+/// The nested root's own `ripr.toml` can pick a different comparison base
+/// than the top level would. The outside files are listed against the nested
+/// run's base, so the suggested rerun must carry that base: a bare
+/// `ripr check --root <top>` here compares against `main`, which already holds
+/// the outer change, and would not read the file the note names.
+#[test]
+fn the_suggested_rerun_reads_the_named_file_when_the_nested_base_differs() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.git(&["branch", "develop"])?;
+    std::fs::write(
+        fixture.top.join("sub/ripr.toml"),
+        "[analysis]\nbase_ref = \"develop\"\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fixture.edit_outer()?;
+    fixture.git(&["add", "-A"])?;
+    fixture.git(&["commit", "-q", "-m", "outer on main"])?;
+    fixture.git(&["checkout", "-q", "-b", "feature"])?;
+    fixture.edit_inner()?;
+    fixture.git(&["commit", "-q", "-am", "inner on feature"])?;
+
+    let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
+    assert!(stdout.contains("Scope note: 1 file(s)"), "{stdout}");
+    assert!(stdout.contains("(`src/lib.rs`)"), "{stdout}");
+    assert!(stdout.contains(" --base develop`"), "{stdout}");
+
+    // The rerun the note names reads the named file; the bare top-level run
+    // (the control) does not.
+    let rerun = fixture.check_from(&fixture.top, &["--base", "develop", "--format", "json"])?;
+    assert!(rerun.contains("\"src/lib.rs\""), "{rerun}");
+    let bare = fixture.check_from(&fixture.top, &["--format", "json"])?;
+    assert!(!bare.contains("\"src/lib.rs\""), "{bare}");
+    Ok(())
+}

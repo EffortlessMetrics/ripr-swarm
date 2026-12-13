@@ -2378,9 +2378,27 @@ fn outside_changes_fixture(root_has_changes: bool) -> OutsideRootChanges {
         root: PathBuf::from("/repo/pkg a"),
         top: PathBuf::from("/repo"),
         paths: vec!["b/x.py".to_string(), "b/y.py".to_string()],
+        base: None,
         root_has_changes: false,
     }
     .with_root_changes(root_has_changes)
+}
+
+#[test]
+fn outside_root_command_names_the_base_the_files_were_listed_against() {
+    let changes = OutsideRootChanges {
+        base: Some("release base".to_string()),
+        ..outside_changes_fixture(true)
+    };
+    assert_eq!(
+        changes.command(),
+        "ripr check --root /repo --base 'release base'"
+    );
+    assert!(
+        changes
+            .note()
+            .contains("Run `ripr check --root /repo --base 'release base'`")
+    );
 }
 
 #[test]
