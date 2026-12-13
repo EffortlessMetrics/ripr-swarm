@@ -2008,7 +2008,7 @@ change.
    not credit. A rewrite equal on every probed vector (`a + b` to `b + a`)
    and anything outside the subset keep their current result. This is a
    bounded static check, not a proof of equivalence.
-7. The old owner is the diff's old owner (sibling of #19190). Pairing
+7. The old owner is the diff's old owner (#19562, sibling of #19190). Pairing
    the changed line's old text with the rest of the new owner is the old
    owner only when that line is the owner's sole change. When the diff also
    changes another line of the owner (a guard's condition beside the tail),
