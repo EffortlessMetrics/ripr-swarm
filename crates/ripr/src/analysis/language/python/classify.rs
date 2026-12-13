@@ -1,3 +1,5 @@
+mod conditional_default;
+
 #[cfg(test)]
 mod property_tests;
 
@@ -51,8 +53,8 @@ use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
-    module_object_rebind_limit, static_limit_for_focused_change, unpinned_equality_dunder_limit,
-    unresolved_pytest_fixture_names,
+    module_object_rebind_limit, removed_decorator_limit, static_limit_for_focused_change,
+    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -194,6 +196,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
+    /// The changed line is a deleted decorator of the function owner it is
+    /// classified for (`deleted_lines::decorated_owner`, #18097).
+    pub(super) removed_decorator: bool,
 }
 
 /// An old declaration line (`def`, `async def`, `class` or a decorator) in
@@ -397,6 +402,17 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // A comprehension with a literal false filter or empty iterable
+    // never evaluates its element, regardless of which callable it binds.
+    if no_behavior.sole_line_replacement
+        && !no_behavior.new_line_in_multiline_string
+        && !no_behavior.brackets.new_in
+        && !no_behavior.brackets.old_in
+        && let Some(old) = old_line_text
+        && super::closure_argument::skipped_comprehension_argument(old, line_text)
+    {
+        return None;
+    }
     // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
     // changed to `return x * 3` returns `0` both ways on every call, so the
     // edit has no behavior delta and no test could notice it.
@@ -886,6 +902,10 @@ fn classify_change_for_owner_inner<'a>(
             .and_then(|credit| module_constant.string_pin(credit.assertion))
             .map(|pin| &pin.sink)
     });
+    let membership_sites = related
+        .as_deref_mut()
+        .map(|memo| memo.membership_sites(file))
+        .unwrap_or_default();
     let memo = related;
     let mut related = related_tests_for_candidates(&related_candidates, Some(&focus));
     // A class-only exception assertion is exact only for this raised-type
@@ -1192,8 +1212,10 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref()
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
-    let static_limit = static_limit_for_focused_change(
-        limit_text,
+    let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        .or_else(|| {
+            static_limit_for_focused_change(
+                limit_text,
         old_line_text,
         log_evidence.as_ref(),
         &focus,
@@ -1204,6 +1226,7 @@ fn classify_change_for_owner_inner<'a>(
         },
         &related_candidates,
     )
+        })
     .or_else(|| {
         super::range_activation::loop_context_limit(
             owner,
@@ -1312,15 +1335,32 @@ fn classify_change_for_owner_inner<'a>(
     // `verbose=True` default change — the changed default is never exercised, so a
     // strong observing oracle does not discriminate it (#1289 trap 45). Block
     // `exposed` in that case and name the parameter(s) to test by omission.
-    let changed_default_override = changed_default_overridden_params(
+    let changed_defaults = super::no_behavior::changed_default_parameters(
         old_line_text,
         line_text,
         no_behavior.multi_line_def_header_line,
         owner,
-        &related_candidates,
-        &focus,
     );
-    let changed_default_exercised_ok = changed_default_override.is_none();
+    let changed_default_override = changed_defaults.as_deref().and_then(|params| {
+        changed_default_overridden_params(params, owner, &related_candidates, &focus)
+    });
+    let changed_default_not_overridden = changed_default_override.is_none();
+    // A call can omit a fallback yet return an item instead (#5573).
+    let static_limit = static_limit.or_else(|| {
+        if !changed_default_not_overridden
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !alignment.observes()
+        {
+            return None;
+        }
+        conditional_default::fallback_limit(
+            changed_defaults.as_deref()?,
+            owner,
+            owner_source?,
+            &related_candidates,
+            &focus,
+        )
+    });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
     // before, so an oracle on an ordinary call cannot tell the two apart. A
@@ -1421,6 +1461,7 @@ fn classify_change_for_owner_inner<'a>(
             || match (owner_source.zip(old_line_text), deleted_membership) {
                 (Some((source, old)), _) => {
                     super::membership_activation::python_membership_member_gap(
+                        &membership_sites,
                         owner,
                         source,
                         line,
@@ -1431,6 +1472,7 @@ fn classify_change_for_owner_inner<'a>(
                     )
                 }
                 (None, Some(view)) => super::membership_activation::python_membership_deleted_gap(
+                    &membership_sites,
                     owner,
                     view.old_source,
                     view.old_line,
@@ -1564,6 +1606,7 @@ fn classify_change_for_owner_inner<'a>(
                 .or_else(|| {
                     owner_source.and_then(|source| {
                         super::closure_argument::python_inactive_closure_argument_evidence(
+                            line,
                             old,
                             line_text,
                             owner,
@@ -1705,6 +1748,29 @@ fn classify_change_for_owner_inner<'a>(
                 owner, owners, all_tests, &focus,
             )
     });
+    // #19169: a test of an enclosing function can miss the nested call or
+    // discard its result. Keep the ordinary guard and observation reporting.
+    let nested_gap = (static_limit.is_none()
+        && guarded_arm_gap.is_none()
+        && boundary_gap.is_none()
+        && inactive_term.is_none())
+    .then(|| {
+        super::nested_result::python_nested_result_gap(
+            owner,
+            owners,
+            owner_source,
+            line_text,
+            old_line_text,
+            &related_candidates,
+            &focus,
+        )
+    })
+    .flatten();
+    let (guarded_arm_gap, nested_result_gap) = match nested_gap {
+        Some(super::nested_result::NestedGap::Inactive(gap)) => (Some(gap), None),
+        Some(super::nested_result::NestedGap::Discarded(gap)) => (None, Some(gap)),
+        None => (guarded_arm_gap, None),
+    };
     // #17847: Hypothesis `@example` rows are not every input a `@given`
     // test passes. An activation gap read off them (no example enters the
     // guard or sits on the boundary) abstains as `property_based_test` instead
@@ -1744,6 +1810,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            .or_else(|| {
+                // #18850: the expected message is none the owner raises, and
+                // an argument call evaluated first can raise it instead.
+                matches!(family, ProbeFamily::Predicate)
+                    .then(|| {
+                        message_pin::argument_raise::python_argument_raise_gap(
+                            owner,
+                            owner_source,
+                            line,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                    .flatten()
+            })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
@@ -1828,12 +1909,26 @@ fn classify_change_for_owner_inner<'a>(
         && !no_behavior.multi_line_def_header_line
         && exception_variants.is_empty()
     {
+        // Resolving an imported expectation requires both the framework
+        // and the owner's actual module identity. Plain pins need neither.
+        let alias_scope = if no_behavior.sole_line_replacement
+            && no_behavior.module_import_unshadowed
+            && no_behavior.pytest_import_unshadowed
+        {
+            owners
+                .iter()
+                .find(|candidate| candidate.is_module_owner() && candidate.file == owner.file)
+                .map(|module| (owner, module))
+        } else {
+            None
+        };
         super::exception_variant::stale_raised_type_pins(
             line_text,
             old_line_text,
             owner_source,
             &related_candidates,
             &focus,
+            alias_scope,
         )
     } else {
         Vec::new()
@@ -1864,22 +1959,9 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
             no_behavior.sole_line_replacement,
         )
-        .or_else(|| {
-            // A nested function whose result the enclosing body discards is
-            // reached by a call, not observed by a result (#12182).
-            matches!(family, ProbeFamily::ReturnValue)
-                .then(|| {
-                    super::nested_result::python_nested_result_gap(
-                        owner,
-                        line_text,
-                        old_line_text,
-                        &related_candidates,
-                    )
-                })
-                .flatten()
-        })
     })
-    .flatten();
+    .flatten()
+    .or_else(|| nested_result_gap.filter(|_| static_limit.is_none()));
     let mut table_downgraded = false;
     // An `approx` band that provably admits both the old and the new result
     // lets a strong assertion pass either way (#9546, RIPR-SPEC-0238 rule 21).
@@ -2132,7 +2214,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && changed_default_exercised_ok
+        && changed_default_not_overridden
         && default_keyword.is_none()
         && positional_only_gap.is_none()
         && connective_gap.is_none()

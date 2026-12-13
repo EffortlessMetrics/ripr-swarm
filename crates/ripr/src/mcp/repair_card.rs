@@ -324,11 +324,16 @@ pub(super) fn verify_consumed_paths(
     paths: &[PathBuf],
     surface: &str,
 ) -> Result<(), AttemptFailure> {
-    if let Some(drift) = producers
-        .consumed_sources
-        .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
-            std::fs::read(root.join(relative)).ok()
-        })
+    if let Some(drift) =
+        producers
+            .consumed_sources
+            .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
+                // A checkout can hold a FIFO or a device at a source path, so the
+                // custody re-read takes the repository-file reader: it reads a
+                // regular file only and refuses anything else instead of
+                // blocking the adapter on `open` forever (#19222).
+                crate::bounded_input::read_repository_file_bytes(root.join(relative)).ok()
+            })
     {
         return Err(AttemptFailure::new(
             CODE_STALE_SNAPSHOT,
