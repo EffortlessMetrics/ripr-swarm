@@ -379,7 +379,7 @@ non-zero on any error, printing a human-readable message to stderr.
 
 ## Test Mapping
 
-Unit tests (app layer) — `crates/ripr/src/app/receipt.rs`:
+Unit tests (app layer) — `crates/ripr/src/app/receipt/tests.rs`:
 
 - `receipt_write_valid_args_writes_json`
 - `receipt_write_without_packet_id_records_null`
@@ -425,8 +425,8 @@ Emitter-alignment tests (PR 2):
 - `crates/ripr/src/output/tests.rs::agent_seam_packet_receipt_command_is_canonical`
 - `crates/ripr/src/output/tests.rs::first_pr_packet_receipt_command_is_canonical`
 - `crates/ripr/src/lsp/tests.rs::backend_repair_packet_receipt_command_is_canonical`
-- `crates/ripr/src/cli/commands.rs::tests::typescript_preview_receipt_command_parses_as_receipt_write`
-- `crates/ripr/src/cli/commands.rs::tests::typescript_preview_receipt_command_is_not_ripr_outcome`
+- `crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_parses_as_receipt_write`
+- `crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_is_not_ripr_outcome`
 
 ## Implementation Mapping
 

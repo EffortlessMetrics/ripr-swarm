@@ -174,7 +174,7 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs`
 - `crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no`
 - `fixtures/python_dunder_truthiness_foreign_import/`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
 - `fixtures/python_transitive_reach_positive/`
 - `fixtures/python_transitive_reach_negative/`
 

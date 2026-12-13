@@ -423,16 +423,16 @@ truncated scan.
 
 **Slice C**:
 
-- `crates/ripr/src/output/render.rs::tests::repo_sarif_discloses_a_failed_evidence_warm`
-- `crates/ripr/src/output/render.rs::tests::repo_exposure_json_discloses_a_failed_evidence_warm`
-- `crates/ripr/src/output/render.rs::tests::repo_exposure_md_discloses_a_failed_evidence_warm`
-- `crates/ripr/src/app/python_repair_verification.rs::python_repair_verification_semantics::failed_evidence_warm_snapshot_and_receipt_status_agree`
+- `crates/ripr/src/output/render/tests.rs::repo_sarif_discloses_a_failed_evidence_warm`
+- `crates/ripr/src/output/render/tests.rs::repo_exposure_json_discloses_a_failed_evidence_warm`
+- `crates/ripr/src/output/render/tests.rs::repo_exposure_md_discloses_a_failed_evidence_warm`
+- `crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs::failed_evidence_warm_snapshot_and_receipt_status_agree`
 
 **Slice A**:
 
-- `crates/ripr/src/output/repo_exposure.rs::tests::json_carries_run_status_complete_when_no_limit_applied`
-- `crates/ripr/src/output/repo_exposure.rs::tests::json_carries_run_status_and_limitations_when_limit_applied`
-- `crates/ripr/src/output/repo_exposure.rs::tests::json_carries_schema_version_scope_and_metrics`
+- `crates/ripr/src/output/repo_exposure/tests.rs::json_carries_run_status_complete_when_no_limit_applied`
+- `crates/ripr/src/output/repo_exposure/tests.rs::json_carries_run_status_and_limitations_when_limit_applied`
+- `crates/ripr/src/output/repo_exposure/tests.rs::json_carries_schema_version_scope_and_metrics`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_run_status_seam_limit_applied_and_complete`
 
 **Slice B**:
@@ -444,13 +444,13 @@ truncated scan.
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::below_default_cap_is_complete_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::at_default_cap_is_complete_cold_and_warm`
 - `crates/ripr/src/analysis/seam_inventory/default_cap_tests.rs::above_default_cap_is_bounded_cold_and_warm`
-- `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_with_limit_info_round_trips`
-- `crates/ripr/src/analysis/seam_cache.rs::tests::cache_envelope_missing_limit_info_field_deserializes_as_none`
-- `crates/ripr/src/analysis/seam_cache.rs::tests::complete_run_stores_none_limit_info_in_envelope`
+- `crates/ripr/src/analysis/seam_cache/tests.rs::cache_envelope_with_limit_info_round_trips`
+- `crates/ripr/src/analysis/seam_cache/tests.rs::cache_envelope_missing_limit_info_field_deserializes_as_none`
+- `crates/ripr/src/analysis/seam_cache/tests.rs::complete_run_stores_none_limit_info_in_envelope`
 - `crates/ripr/src/analysis/seam_inventory/tests.rs::capped_cold_run_stores_limit_info_and_warm_run_returns_seam_limit_applied`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_limit_source_configured_when_env_set`
 - `crates/ripr/tests/cli_smoke.rs::check_repo_exposure_json_cache_roundtrip_preserves_seam_limit_applied`
-- `crates/ripr/src/output/repo_exposure.rs::tests::json_discloses_generated_rust_skip_without_changing_run_status`
+- `crates/ripr/src/output/repo_exposure/tests.rs::json_discloses_generated_rust_skip_without_changing_run_status`
 
 ## Implementation Mapping
 

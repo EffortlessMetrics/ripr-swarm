@@ -399,22 +399,22 @@ then the recorded outcome stays superseded (first-cancel-wins).
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/capabilities.rs::tests::configuration_mode_follows_workspace_capabilities`
+- `crates/ripr/src/lsp/capabilities/tests.rs::configuration_mode_follows_workspace_capabilities`
   — negotiation from capabilities only; empty capabilities are
   initialization-only.
 - `crates/ripr/src/lsp/config.rs::tests::validated_pulled_options_*` —
   item-count, null-item, type/enum validation, fail-closed cases.
-- `crates/ripr/src/lsp/config.rs::tests::pulled_settings_override_initialization_options_for_returned_keys`
+- `crates/ripr/src/lsp/config/tests.rs::pulled_settings_override_initialization_options_for_returned_keys`
   and `empty_pull_layer_restores_initialization_and_repo_precedence` — the
   precedence contract.
-- `crates/ripr/src/lsp/config.rs::tests::repository_reload_preserves_pulled_overrides`
+- `crates/ripr/src/lsp/config/tests.rs::repository_reload_preserves_pulled_overrides`
   and `session_option_change_preserves_pulled_layer` — retained-layer
   semantics across reloads.
-- `crates/ripr/src/lsp/config.rs::tests::effective_settings_eq_ignores_layer_representation`
+- `crates/ripr/src/lsp/config/tests.rs::effective_settings_eq_ignores_layer_representation`
   — the no-reschedule guard.
-- `crates/ripr/src/lsp/config.rs::tests::session_value_sources_disclose_per_field_origin`
+- `crates/ripr/src/lsp/config/tests.rs::session_value_sources_disclose_per_field_origin`
   — per-field source disclosure.
-- `crates/ripr/src/lsp/config.rs::tests::malformed_initialization_option_does_not_claim_initialization_source`,
+- `crates/ripr/src/lsp/config/tests.rs::malformed_initialization_option_does_not_claim_initialization_source`,
   `valid_initialization_check_mode_still_claims_initialization_source`,
   and `malformed_initialization_option_discloses_repo_fallback_source`
   — a present-but-ignored initialization value discloses the effective
@@ -434,12 +434,12 @@ then the recorded outcome stays superseded (first-cancel-wins).
   runs it with the new root's `scopeUri`, and a settings-changing apply must
   reach the refresh path without deadlocking on the transition guard.
 - #2303 amendment:
-  `crates/ripr/src/git.rs::tests::deadline_kills_and_reaps_a_hung_invocation`,
+  `crates/ripr/src/git/tests.rs::deadline_kills_and_reaps_a_hung_invocation`,
   `zero_deadline_errors_before_spawning`,
   `cancellation_wins_over_a_long_deadline`, and
   `output_larger_than_the_pipe_buffer_does_not_deadlock` — the shared
   deadline-aware git invocation contract.
-- `crates/ripr/src/lsp/config.rs::tests::git_timeout_ms_applies_from_initialization_options`,
+- `crates/ripr/src/lsp/config/tests.rs::git_timeout_ms_applies_from_initialization_options`,
   `git_timeout_ms_defaults_to_thirty_seconds`,
   `git_timeout_ms_malformed_initialization_value_keeps_default`,
   `validated_pulled_options_rejects_wrong_typed_git_timeout_ms`,
@@ -448,9 +448,9 @@ then the recorded outcome stays superseded (first-cancel-wins).
 - `crates/ripr/src/lsp/diagnostics.rs::git_timeout_error_converts_to_a_committed_limited_snapshot`
   and `non_timeout_analysis_errors_are_not_converted` — the limited-snapshot
   conversion and its named-error guard.
-- `crates/ripr/src/lsp/git_inputs.rs::tests::timed_out_probe_fails_closed_as_unresolved`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::timed_out_probe_fails_closed_as_unresolved`
   — the scheduler probe fail-closed contract.
-- `crates/ripr/src/analysis/diff/load.rs::tests::zero_deadline_diff_load_fails_with_the_named_timeout_error`
+- `crates/ripr/src/analysis/diff/load/tests.rs::zero_deadline_diff_load_fails_with_the_named_timeout_error`
   and `zero_deadline_base_probes_fail_closed_instead_of_hanging` — the
   diff-load named error and probe fail-closed behavior.
 - `crates/ripr/src/app/check.rs::tests::cli_check_input_carries_no_git_deadline`
@@ -459,17 +459,17 @@ then the recorded outcome stays superseded (first-cancel-wins).
   `crates/ripr-contract/src/cancellation.rs::tests::deadline_exceeded_is_reported_by_checkpoint`
   and `deadline_cancel_loses_to_an_earlier_superseded` — the named abort
   kind and first-cancel-wins.
-- `crates/ripr/src/lsp/config.rs::tests::refresh_deadline_ms_applies_from_initialization_options`,
+- `crates/ripr/src/lsp/config/tests.rs::refresh_deadline_ms_applies_from_initialization_options`,
   `refresh_deadline_ms_defaults_to_ten_minutes`,
   `refresh_deadline_ms_malformed_initialization_value_keeps_default`,
   `validated_pulled_options_rejects_wrong_typed_refresh_deadline_ms`,
   `session_value_sources_disclose_refresh_deadline_ms_origin`, and
   `effective_settings_eq_compares_refresh_deadline` — the seventh governed
   key.
-- `crates/ripr/src/analysis/language/rust/mod.rs::tests::pre_cancelled_token_stops_the_diff_file_load_loop`
+- `crates/ripr/src/analysis/language/rust/tests.rs::pre_cancelled_token_stops_the_diff_file_load_loop`
   and `pre_cancelled_token_stops_the_classify_loop` — the new cooperative
   checkpoints in the two uncovered analysis loops.
-- `crates/ripr/src/lsp/backend.rs::work_done_progress_guard_tests::deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end`
+- `crates/ripr/src/lsp/backend/work_done_progress_guard_tests.rs::deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end`
   — the terminal chain: named `deadline_exceeded` outcome, exactly one
   "analysis deadline exceeded" progress end, idle scheduler.
 

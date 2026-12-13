@@ -70,7 +70,7 @@ parsing command construction.
 
 ## Test Mapping
 
-`cli/commands/check.rs` `candidate_tree_tests`; the R2
+`crates/ripr/src/cli/commands/check_candidate_tree_tests.rs`; the R2
 `git_candidate_execution` tests; the schema doc entry in
 `docs/OUTPUT_SCHEMA.md`.
 
