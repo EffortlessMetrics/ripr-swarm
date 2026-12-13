@@ -13417,13 +13417,13 @@ fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> 
     Ok(())
 }
 
-/// #4550: when the only test that plausibly reaches the owner imports it
-/// through an alias ripr did not resolve, the no-reach `missing` summary and
-/// next step name that import and the limitation's own recovery instead of
-/// claiming no test references the owner. A finding without the limitation
-/// keeps the generic text. The class reads `static_unknown` (#16971).
+/// #4550 / #16971: when the only test that plausibly reaches the owner imports it
+/// through an alias ripr did not resolve, the `missing` summary and the
+/// `static_unknown` preview advisory name that import, the specifier, and the
+/// limitation's own recovery instead of claiming no test references the owner.
+/// A finding without the limitation keeps the generic no-reach text.
 #[test]
-fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), String> {
+fn unresolved_alias_import_names_import_in_static_limit_next_step() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -13509,9 +13509,12 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         .as_deref()
         .ok_or("expected a next step")?;
     assert!(
-        next.contains("test `discounts` imports `applyDiscount` through `@/owner`")
+        next.starts_with(
+            "TypeScript preview advisory: test `discounts` imports `applyDiscount` through non-relative specifier `@/owner`, which ripr did not resolve"
+        ) && next.contains("alias resolution is not enabled")
+            && next.contains("`[typescript] resolve_tsconfig_paths` is false in ripr.toml")
             && next.contains("set `[typescript] resolve_tsconfig_paths = true` for credit"),
-        "next step must name the import and the recovery, got: {next}"
+        "next step must name the import, specifier, and recovery, got: {next}"
     );
 
     // Negative control: a test that neither imports nor calls the owner
