@@ -2710,8 +2710,8 @@ The activation rules read the strong related test calls as the inputs the
 changed line sees: the predicate boundary, a guarded arm, a `match` arm, a
 conditional-expression arm, a nested call under a parent guard, membership
 members, a single-operand test swap, an `and`/`or` swap, a removed term and a
-local closure argument, changed `match` alternatives. That reading holds only while every run of the owner
-starts at a test call. An owner that runs again inside one test call sees an
+local closure argument, changed `match` alternatives. That reading holds only
+while every run of the owner starts at a test call. An owner that runs again inside one test call sees an
 argument no test spells:
 
 ```python
@@ -2745,9 +2745,10 @@ the called function:
 `super().name(`, a call on any other receiver (`self._items.get(`), a bare
 call inside a method to a name the method shares (`round(self.v)`), a bare
 call to a name that is a parameter of the caller, a call to a nested function
-from outside the function that holds it, and anything after `lambda` on a line
-name no function here. A function that only calls the owner, with no call path from the
-owner to it, is not a cycle and changes nothing. A walk that visits more than
+from outside the function that holds it, and a call inside a lambda body on
+the lambda's own line name no function here; the code after the lambda body
+still counts. A function that only calls the owner, with no call path from
+the owner to it, is not a cycle and changes nothing. A walk that visits more than
 64 functions stops and answers "no". The mark is found per classification and
 is not stored with the file's facts.
 

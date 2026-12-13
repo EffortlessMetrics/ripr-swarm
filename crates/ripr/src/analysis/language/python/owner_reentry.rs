@@ -33,9 +33,9 @@
 //! `super().name(`, a call on any other receiver (`self._items.get(`), a bare
 //! call inside a method to a name the method shares (`round(self.v)`), a bare
 //! call to a name that is a parameter of the caller, a call to a nested
-//! function from outside the function that holds it, and anything after
-//! `lambda` on a line name no function here. A walk that visits more than 64
-//! functions stops and answers "no".
+//! function from outside the function that holds it, and a call inside a
+//! lambda body on the lambda's own line name no function here. A walk that
+//! visits more than 64 functions stops and answers "no".
 //!
 //! Not seen, so the earlier reading stays: a cycle through another module; a
 //! call through an alias, a lambda, a stored attribute or a base class; the
@@ -90,18 +90,52 @@ fn without_declared_name(line: &str) -> &str {
     line
 }
 
-/// `line` up to its first `lambda`: a lambda's body runs when something
-/// calls the lambda, not where it is written.
-fn before_lambda(line: &str) -> &str {
-    line.match_indices("lambda")
-        .find(|(start, _)| {
-            !line[..*start].chars().next_back().is_some_and(is_word)
-                && !line[start + "lambda".len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_word)
-        })
-        .map_or(line, |(start, _)| &line[..start])
+/// Whether `lambda` starts at byte `start` of `line` as a keyword.
+fn lambda_keyword_at(line: &str, start: usize) -> bool {
+    !line[..start].chars().next_back().is_some_and(is_word)
+        && !line[start + "lambda".len()..]
+            .chars()
+            .next()
+            .is_some_and(is_word)
+}
+
+/// `line` with each lambda body blanked: a lambda's body runs when something
+/// calls the lambda, not where it is written. A body ends at a `,` or a
+/// closing bracket outside its own brackets, or at the end of the line; the
+/// code after it stays.
+pub(super) fn without_lambda_bodies(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest
+        .match_indices("lambda")
+        .map(|(start, _)| start)
+        .find(|start| lambda_keyword_at(rest, *start))
+    {
+        out.push_str(&rest[..start]);
+        let mut depth = 0usize;
+        let mut in_body = false;
+        let mut end = rest.len();
+        for (offset, ch) in rest[start..].char_indices() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => {
+                    end = start + offset;
+                    break;
+                }
+                ')' | ']' | '}' => depth -= 1,
+                ':' if depth == 0 && !in_body => in_body = true,
+                ',' if depth == 0 && in_body => {
+                    end = start + offset;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        out.extend(std::iter::repeat_n(' ', rest[start..end].chars().count()));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// How a call names what it calls.
@@ -211,7 +245,8 @@ pub(super) fn runs_again_in_its_file(
             let Some(text) = line.checked_sub(1).and_then(|index| lines.get(index)) else {
                 return false;
             };
-            let text = before_lambda(text);
+            let text = without_lambda_bodies(text);
+            let text = text.as_str();
             call_forms(text, &callee.name)
                 .iter()
                 .any(|form| match form {

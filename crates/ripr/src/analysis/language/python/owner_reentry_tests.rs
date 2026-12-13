@@ -7,7 +7,7 @@
 //! withdrawn.
 
 use super::classify::classify_change_with_source;
-use super::owner_reentry::{CallForm, call_forms};
+use super::owner_reentry::{CallForm, call_forms, runs_again_in_its_file, without_lambda_bodies};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{ExposureClass, Finding};
 use std::path::Path;
@@ -257,6 +257,15 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
         "2",
     ),
     (
+        "call_after_a_lambda_cycle",
+        "def fee(n):\n    if n == 0:\n        return fallback()\n    if n > 100:\n        return 2\n    return 1\n\n\ndef fallback():\n    return {BACK}\n",
+        4,
+        "    if n >= 100:",
+        "from src.lib import fee\n\n\ndef test_fee():\n    assert fee(0) == 2\n    assert fee(5) == 1\n    assert fee(500) == 2\n",
+        "sum(map(lambda c: c, [0])) + fee(100)",
+        "sum(map(lambda c: c, [0])) + 2",
+    ),
+    (
         "nested_name_in_another_function_no_cycle",
         "def fee(n):\n    def inner(x):\n        return x\n\n    if n > 100:\n        return 2\n    return inner(1)\n\n\ndef other():\n    def inner():\n        return {BACK}\n\n    return inner\n",
         5,
@@ -326,7 +335,7 @@ fn a_call_back_into_the_owner_withdraws_the_missing_input_gap() -> Result<(), St
         assert_eq!(reentered, ExposureClass::Exposed, "{rule} re-entered");
         withdrawn += 1;
     }
-    assert_eq!(withdrawn, 16);
+    assert_eq!(withdrawn, 17);
     Ok(())
 }
 
@@ -443,4 +452,87 @@ fn a_call_form_names_the_function_it_calls() {
     ] {
         assert_eq!(call_forms(line, name), expected, "{line}");
     }
+}
+
+#[test]
+fn a_lambda_body_is_blanked_and_the_code_after_it_stays() {
+    for (line, expected) in [
+        (
+            "    return 1 + sum(map(lambda c: c, kids)) + depth(n - 1)",
+            "    return 1 + sum(map(           , kids)) + depth(n - 1)",
+        ),
+        (
+            "    return sum(map(lambda c: total(c), kids(n)))",
+            "    return sum(map(                  , kids(n)))",
+        ),
+        (
+            "    later = lambda x=f(1): g(x) if x else h(x)",
+            "    later =                                   ",
+        ),
+        (
+            "    pick = (lambda: fee(1))(), fee(2)",
+            "    pick = (              )(), fee(2)",
+        ),
+        ("    return lambda_count(n)", "    return lambda_count(n)"),
+        ("    x = é + lambda: fee(1)", "    x = é +               "),
+    ] {
+        assert_eq!(without_lambda_bodies(line), expected, "{line}");
+    }
+}
+
+fn runs_again(source: &str, qualified_name: &str) -> Result<bool, String> {
+    let owners = extract_owners(Path::new("src/lib.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == qualified_name)
+        .ok_or_else(|| format!("no owner {qualified_name}"))?;
+    Ok(runs_again_in_its_file(owner, &owners, Some(source)))
+}
+
+#[test]
+fn a_construction_method_named_once_is_called_through_its_class() -> Result<(), String> {
+    // `__init__` appears once in the file, in its own `def`; `norm` builds
+    // another `Money`, which runs `__init__` again.
+    let source = |norm: &str| {
+        format!(
+            "class Money:\n    def __init__(self, cents):\n        self.cents = norm(cents)\n\n\ndef norm(c):\n    return {norm}\n"
+        )
+    };
+    assert!(runs_again(
+        &source("Money(0).cents if c < 0 else c"),
+        "Money.__init__"
+    )?);
+    assert!(!runs_again(&source("0 if c < 0 else c"), "Money.__init__")?);
+    Ok(())
+}
+
+#[test]
+fn a_class_body_is_never_marked() -> Result<(), String> {
+    let source =
+        "class Money:\n    ZERO = 0\n\n    def zero(self):\n        return Money(self.ZERO)\n";
+    assert!(!runs_again(source, "Money")?);
+    Ok(())
+}
+
+#[test]
+fn string_text_and_other_receivers_name_no_call() -> Result<(), String> {
+    // `count` calls `label`; `label` calls `count` back only in the first
+    // source, from an f-string field, which is code.
+    let source = |label: &str| {
+        format!(
+            "def count(n):\n    if n > 100:\n        return 0\n    return label(n)\n\n\ndef label(n):\n    return {label}\n"
+        )
+    };
+    assert!(runs_again(&source("f\"{count(n - 1)}\""), "count")?);
+    for label in [
+        "f\"count({n})\"",
+        "\"count(n)\"",
+        "\"a-b\".count(\"-\")",
+        "f\"{n}\".count(\"1\")",
+        "str(n).count(\"1\")",
+        "len(\"x\")  # count(n)",
+    ] {
+        assert!(!runs_again(&source(label), "count")?, "{label}");
+    }
+    Ok(())
 }
