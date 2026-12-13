@@ -193,3 +193,52 @@ fn exact_error_variant_preserves_outer_nested_constructor() {
         Some("SomeError::Wrap")
     );
 }
+
+/// #18602: the payload line of a multi-line `Err(..)` reads its enclosing
+/// construction; a later line of the payload, a computed payload and a line
+/// outside any `Err` call do not.
+#[test]
+fn enclosing_err_construction_reads_the_payload_line_only() {
+    let body = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    if amount == 1 {\n        return Err::<u32, PayError>(\n            PayError::Other,\n        );\n    }\n    if amount == 2 {\n        return Err(match amount {\n            2 => PayError::Other,\n            _ => PayError::Code(1),\n        });\n    }\n    Ok(amount)\n}";
+    // The owner starts on file line 10.
+    let read = |line: usize, text: &str| enclosing_err_construction(body, 10, line, text);
+    assert_eq!(
+        read(13, "PayError::Code(8),").as_deref(),
+        Some("Err(\n            PayError::Code(8),\n        )")
+    );
+    assert_eq!(
+        read(18, "PayError::Other,").as_deref(),
+        Some("Err::<u32, PayError>(\n            PayError::Other,\n        )")
+    );
+    // A line inside a computed payload names no single variant.
+    assert_eq!(read(23, "2 => PayError::Other,"), None);
+    // A line outside every `Err` call, and the line that opens the call.
+    assert_eq!(read(27, "Ok(amount)"), None);
+    assert_eq!(read(12, "return Err("), None);
+    // A changed line that does not start with the constructed variant.
+    assert_eq!(read(13, "other(PayError::Code(8)),"), None);
+    // A line before the owner.
+    assert_eq!(read(3, "PayError::Code(8),"), None);
+}
+
+/// #18602: the one-line form a test writes for a multi-line call; a literal
+/// keeps its brackets and commas.
+#[test]
+fn one_line_call_text_drops_rustfmt_line_breaks_and_trailing_commas() {
+    assert_eq!(
+        one_line_call_text("Err(\n            PayError::Code(8),\n        )"),
+        "Err(PayError::Code(8))"
+    );
+    assert_eq!(
+        one_line_call_text("Err(PayError::Range {\n    low: 1,\n    high: 2,\n})"),
+        "Err(PayError::Range {low: 1, high: 2})"
+    );
+    assert_eq!(
+        one_line_call_text("Err(PayError::Code(8))"),
+        "Err(PayError::Code(8))"
+    );
+    assert_eq!(
+        one_line_call_text("Err(\n    PayError::Msg(\"a, )\"),\n)"),
+        "Err( PayError::Msg(\"a, )\"), )"
+    );
+}
