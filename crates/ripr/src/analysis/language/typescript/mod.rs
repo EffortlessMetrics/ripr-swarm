@@ -71,6 +71,7 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod assigned_field_return;
 mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
@@ -100,6 +101,7 @@ mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
 mod decorated_entries;
@@ -230,6 +232,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
 mod row_miss;
