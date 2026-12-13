@@ -165,7 +165,7 @@ runs:
         main=$(jq -r 'if .ref == "refs/heads/main" and .object.type == "commit" then .object.sha else error("ref") end' "$frame" 2>/dev/null) || unknown invalid_main_ref
         [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
         # Main further back than 64 groups, or not on this chain, is not judged.
-        ahead=$(printf '%s\n' "$chain" | awk -v main="$main" 'NR == 1 || found { next } $0 == main { found = 1; next } { print } END { exit !found }') || unknown main_not_in_chain
+        ahead=$(printf '%s\n' "$chain" | awk -v main="$main" 'NR == 1 || found { next } $0 "" == main "" { found = 1; next } { print } END { exit !found }') || unknown main_not_in_chain
         [ -n "$ahead" ] || { report clear no_group_ahead; exit 0; }
         ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
         # One page of the newest queue runs covers the live window; an older

@@ -765,6 +765,25 @@ class QueuePredecessorResult(unittest.TestCase):
         f.set_main(side)
         self.assert_continues(f, f.run_ahead(), "unknown", "main_not_in_chain")
 
+    def test_a_second_parent_is_not_read_as_main_or_as_a_group(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.base)
+        f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "side")
+        side = f.git("rev-parse", "HEAD").strip()
+        f.git("checkout", "-q", "--detach", f.sha)
+        f.git("-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "-m", "group", side)
+        head = f.git("rev-parse", "HEAD").strip()
+        updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.sha}
+        f.set_runs([f.run_row(side)])
+        f.set_checks([f.check_row(side)])
+        self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+        f.set_main(side)
+        self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
+
+    def test_all_digit_commit_names_compare_as_text(self):
+        source = predecessor_guard()
+        self.assertIn('$0 "" == main ""', source)
+
     def test_only_requested_phases_read_the_groups_ahead(self):
         requested = {
             ".github/workflows/rust-gates.yml": (
