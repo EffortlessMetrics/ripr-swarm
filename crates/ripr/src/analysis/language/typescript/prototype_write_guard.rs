@@ -326,6 +326,14 @@ fn prototype_shaped(expr: &str, aliases: &[String]) -> bool {
     loop {
         let before = text;
         text = text.trim().trim_end_matches('!').trim();
+        // One whole group first, so `(p as any)` unwraps before its cast is
+        // cut (#19486).
+        if let Some(inner) = text.strip_prefix('(')
+            && matching_close_offset(inner, ')') == Some(inner.len().saturating_sub(1))
+        {
+            text = inner[..inner.len() - 1].trim();
+            continue;
+        }
         if let Some((head, _)) = text.split_once(" as ") {
             text = head.trim();
         }
