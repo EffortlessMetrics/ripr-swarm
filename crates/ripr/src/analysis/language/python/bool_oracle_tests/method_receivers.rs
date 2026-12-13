@@ -501,7 +501,7 @@ fn given_a_package_init_that_rewrites_the_class_then_the_assert_stays_smoke() {
         "from .rules import P\nsetattr(P, \"is_dir\", None)\n",
         // The module's export is rebound: `from src.rules import P` then
         // reaches the replacement, not the class the owner defines.
-        "from . import rules\n\n\nclass R:\n    def is_dir(self):\n        return True\n\n\nrules.P = R\n",
+        "from . import rules\n\n\nclass Replacement:\n    def is_dir(self):\n        return True\n\n\nrules.P = Replacement\n",
         "from . import rules as impl\nimpl.P = object\n",
         "import src.rules\nsrc.rules.P = object\n",
         "from . import rules\ndel rules.P\n",
