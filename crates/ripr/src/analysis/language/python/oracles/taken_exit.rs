@@ -15,7 +15,9 @@
 //! of the test body whose condition evaluates from source alone, and whose
 //! taken arm leaves the test (`return`, `raise`, `self.skipTest`,
 //! `pytest.skip`, ...), ends the live part of the body: assertions are read
-//! from the statements before it and the taken arm only.
+//! from the statements before it and the taken arm up to its exit only. A
+//! process exit (`sys.exit`) in the arm does not count, since tests often
+//! stub it to return.
 //!
 //! The condition is evaluated only from literals, `not`, `and`/`or`, a
 //! test-local name bound once to a literal before the `if` (the
@@ -25,7 +27,8 @@
 //! assertions stay read, so a condition on the test's own data (`if total <
 //! 0: return`) keeps its credit. The class attribute is not read for a mixin
 //! member or a class another class of the file subclasses, where a subclass
-//! may rebind it.
+//! may rebind it, nor when the file spells a dynamic attribute write or
+//! lookup (`vars(`, `__dict__`, `setattr(`, `__getattr__`, ...).
 //!
 //! Known limit: a subclass or a write in another file (`SizeTest.enabled =
 //! True` in a conftest) is not seen.
@@ -34,7 +37,7 @@ use super::super::module_constants::visit_exprs_in_statements;
 use super::super::related_tests::is_python_identifier_char;
 use super::super::source_facts::parse_module_result;
 use super::super::test_local_literal::sole_body_binding;
-use super::{constant_truth, statement_exits_test};
+use super::{constant_truth, expr_full_name, statement_exits_test};
 use rustpython_parser::ast::{self, Expr, ExprContext, Stmt};
 use rustpython_parser::text_size::TextSize;
 use std::borrow::Cow;
@@ -72,15 +75,48 @@ pub(in super::super) fn live_statements<'a>(
         } else {
             &if_stmt.orelse
         };
-        if !arm.iter().any(statement_exits_test) {
+        // Only an exit that cannot be stubbed into returning ends the body,
+        // and the arm is live only through that exit: statements after it
+        // never run and must not sit beside an earlier `with` block.
+        let Some(exit_index) = arm.iter().position(arm_leaves_test) else {
             continue;
-        }
+        };
         let mut live = body[..index].to_vec();
-        live.extend(arm.iter().cloned());
+        live.extend(arm[..=exit_index].iter().cloned());
         return Cow::Owned(live);
     }
     Cow::Borrowed(body)
 }
+
+/// A statement of a taken arm that ends the test: `return`, `raise`, or a
+/// test-framework skip or fail. Process exits (`sys.exit`, `os._exit`,
+/// `exit`, `quit`) are often stubbed to return in tests, so they do not end
+/// the live body here.
+fn arm_leaves_test(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return(_) | Stmt::Raise(_) => true,
+        Stmt::Expr(expr) => matches!(
+            expr.value.as_ref(),
+            Expr::Call(call) if expr_full_name(call.func.as_ref()).is_some_and(|name| matches!(
+                name.as_str(),
+                "pytest.skip" | "pytest.fail" | "pytest.xfail" | "self.skipTest" | "self.fail"
+            ))
+        ),
+        _ => false,
+    }
+}
+
+/// Spellings that can set an instance or class attribute without naming it
+/// (`vars(self).update(...)`, `self.__dict__[key] = ...`, `setattr(self,
+/// key, ...)`) or answer the read dynamically.
+const DYNAMIC_ATTRIBUTE_SPELLINGS: [&str; 6] = [
+    "vars(",
+    "__dict__",
+    "setattr(",
+    "__setattr__",
+    "__getattr__",
+    "__getattribute__",
+];
 
 fn condition_truth(
     expr: &Expr,
@@ -144,6 +180,12 @@ fn class_attribute_truth(attribute: &ast::ExprAttribute, scope: &ExitScope<'_>) 
         return None;
     }
     let truth = constant_truth(value)?;
+    if DYNAMIC_ATTRIBUTE_SPELLINGS
+        .iter()
+        .any(|spelling| scope.source.contains(spelling))
+    {
+        return None;
+    }
     // Every spelling of the name in the file is the one binding or a
     // `self.NAME` read: no store, deletion, `setattr` string, decorator
     // keyword, other class's attribute or same-named definition.

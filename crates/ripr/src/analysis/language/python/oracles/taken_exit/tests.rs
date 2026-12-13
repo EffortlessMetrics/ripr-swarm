@@ -128,3 +128,50 @@ fn given_a_taken_arm_then_assertions_before_its_exit_are_read() {
     let untaken = "from pkg.sizes import size\n\n\ndef test_one():\n    if False:\n        return\n    assert size(1) == '1 Byte'\n";
     assert_eq!(assertions_of(untaken, "test_one"), 1);
 }
+
+#[test]
+fn given_a_dynamic_attribute_write_in_the_file_then_the_flag_is_not_evaluated() {
+    for set_up in [
+        "        vars(self).update(load_settings())",
+        "        self.__dict__.update(load_settings())",
+        "        for key, value in load_settings():\n            setattr(self, key, value)",
+    ] {
+        let source = unittest_class(
+            &format!("enabled = False\n\n    def setUp(self):\n{set_up}"),
+            GATED,
+        );
+        assert_eq!(assertions_of(&source, "test_one"), 1, "{set_up}");
+    }
+}
+
+#[test]
+fn given_a_process_exit_in_the_taken_arm_then_later_assertions_stay_read() {
+    // `sys.exit` is often stubbed to return in tests; only return, raise and
+    // framework skips end the live body.
+    for exit in ["sys.exit(0)", "os._exit(0)", "exit()"] {
+        let source = format!(
+            "import os\nimport sys\n\nfrom pkg.sizes import size\n\n\ndef test_one():\n    if True:\n        {exit}\n    assert size(1) == '1 Byte'\n"
+        );
+        assert_eq!(assertions_of(&source, "test_one"), 1, "{exit}");
+    }
+    let skipped = "import pytest\n\nfrom pkg.sizes import size\n\n\ndef test_one():\n    if True:\n        pytest.skip('off')\n    assert size(1) == '1 Byte'\n";
+    assert_eq!(assertions_of(skipped, "test_one"), 0);
+}
+
+#[test]
+fn given_statements_after_the_exit_in_the_taken_arm_then_they_are_not_read() {
+    let source = "import pytest\n\nfrom pkg.sizes import size\n\n\ndef test_one():\n    with pytest.raises(ValueError) as caught:\n        size(-1)\n    if True:\n        pytest.skip('off')\n        assert str(caught.value) == 'negative size'\n";
+    let tests = extract_tests(Path::new("tests/test_sizes.py"), source);
+    let test = tests.iter().find(|candidate| candidate.name == "test_one");
+    assert!(test.is_some(), "fixture must define test_one");
+    let exact = test.map_or(0, |test| {
+        test.assertions
+            .iter()
+            .filter(|assertion| {
+                assertion.text.contains("negative size")
+                    || assertion.gate_text.contains("negative size")
+            })
+            .count()
+    });
+    assert_eq!(exact, 0, "{:?}", test.map(|test| &test.assertions));
+}
