@@ -33,6 +33,7 @@ use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
 use super::call_variant::{PythonCallVariantEvidence, spellings};
+use super::module_callees::calls_own_name;
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
@@ -322,8 +323,14 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - No test anywhere in the run calls a source caller of the owner, same
 ///   module or one cross-module hop (`helper_owner_call_candidates`).
 ///
+/// - The owner's module spells the owner's name followed by `(` nowhere but
+///   its `def` (`calls_own_name` over the module text), so no function of
+///   that module re-enters the owner with an input the rows do not show
+///   (#19538).
+///
 /// Not seen: a test in another file that reaches the owner only through a
-/// helper defined in a test-support module beyond those hops.
+/// helper defined in a test-support module beyond those hops, and a function
+/// of another module that the owner calls and that calls the owner back.
 pub(super) fn owner_paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -344,6 +351,15 @@ pub(super) fn owner_paths_enumerated(
         return false;
     };
     if module_names.iter().any(run_names) {
+        return false;
+    }
+    // A function of the owner's module that calls the owner can re-enter the
+    // changed line with an input no test row spells: `months(1)` returning
+    // `default_months()`, which returns `months(137)` (#19538). The test
+    // calls only the owner, so the caller scans below see no other path.
+    // Textual over the module, so a mention in a docstring or comment also
+    // counts; the gate fails closed.
+    if owner_source.is_some_and(|source| calls_own_name(source, &owner.name)) {
         return false;
     }
     // Code outside the test functions runs too: a module-level

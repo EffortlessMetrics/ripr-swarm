@@ -2736,6 +2736,26 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
 
+## Owner Re-entry Amendment (#19538)
+
+The rules that withhold `exposed` because every strong related call passes an
+input both versions treat alike (a changed numeric literal, #16973, and the
+call-variant edits of #16203) read only the inputs a test spells. A function
+of the owner's module that calls the owner can reach the changed line with
+another input: `months(1)` returns `default_months()`, which returns
+`months(137)`.
+
+Those rules therefore do not apply when the text of the owner's module spells
+the owner's name followed by `(` anywhere but its `def`. The check is
+textual, so a mention in a docstring or a comment also counts, and the finding
+keeps the verdict the other rules give.
+
+Limit: a function of another module that the owner calls and that calls the
+owner back is not seen.
+
+Tests:
+`constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`.
+
 ## Route Factory and Router Inclusion Amendment (#14144, #14145)
 
 A route client may name the route's application indirectly. Two module-level

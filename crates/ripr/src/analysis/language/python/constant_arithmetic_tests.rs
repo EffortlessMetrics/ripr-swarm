@@ -340,6 +340,47 @@ fn an_owner_call_the_owner_module_runs_at_import_keeps_the_exposed_verdict() -> 
     Ok(())
 }
 
+/// A function of the owner's module that calls the owner back reaches the
+/// changed line with an input no test row spells (#19538): `months(1)` is 0
+/// under both divisors and returns `default_months()`, which returns
+/// `months(137)`, 4 before the edit and 5 after it. The test separates the
+/// versions, so the rows `months(1)` shows do not decide the edit.
+#[test]
+fn a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict() -> Result<(), String> {
+    const REENTERED: &str = "def months(days):\n    n = round(days / 30.5)\n    if n == 0:\n        return default_months()\n    return n\n\n\ndef default_months():\n    return months(137)\n";
+    let finding = classify_edit(
+        REENTERED,
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(1) == 4\n",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    assert!(
+        !finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("evaluate differently")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    // Control: the same owner with no caller in its module is demoted, so
+    // the verdict above comes from the re-entry gate.
+    let control = classify_edit(
+        "def months(days):\n    n = round(days / 30.5)\n    if n == 0:\n        return 0\n    return n\n",
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(1) == 0\n",
+    )?;
+    assert_eq!(control.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
 #[test]
 fn a_line_some_calls_skip_names_no_input() -> Result<(), String> {
     // Under a guard, or after an early return, the expressions can differ
