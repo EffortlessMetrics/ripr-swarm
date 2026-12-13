@@ -56,3 +56,22 @@ fn distinct_text_and_source_type_do_not_share_a_plan() {
         );
     }
 }
+
+#[test]
+fn rendered_children_reuse_the_expression_plan() {
+    let text = r#"show(<b>é🪴's total {price(1)}</b>)"#;
+    let helpers = [String::from("show")];
+    let tsx = SourceType::tsx();
+    prepare(text, Some(tsx));
+    let warm = parses_during(|| {
+        assert!(has_rendered_child_call(text, tsx, "price", &helpers));
+        assert!(!has_rendered_child_call(text, tsx, "show", &helpers));
+        assert!(!has_rendered_child_call(
+            text,
+            tsx,
+            "price",
+            &[String::from("other")]
+        ));
+    });
+    assert_eq!(warm, 0);
+}
