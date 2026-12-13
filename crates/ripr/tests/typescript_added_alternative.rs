@@ -332,7 +332,7 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
             "'a-b'",
             // Known under-credit: a two-character needle after a removal is
-            // not widened, so the killed mutant keeps main's withheld reading.
+            // not widened, so the noticed mutant keeps main's withheld reading.
             "weakly_exposed",
         ),
         (
@@ -362,7 +362,7 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replaceAll("a", "~").replace(/~/g, "-")"#,
             "'a'",
             "exposed",
-        ), // Gains the second review kept (mutant killed).
+        ), // Gains the second review kept (the test notices the mutant).
         (
             "class-a<b",
             r#"s.replace(/[&<]/g, "&amp;")"#,
@@ -434,7 +434,7 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'a'",
             "weakly_exposed",
         ),
-        // Known under-credit (mutant killed, reading stays withheld as on main).
+        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
         (
             "under-fn-a",
             r#"s.replace(/a/g, () => ";")"#,

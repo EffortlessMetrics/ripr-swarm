@@ -4371,11 +4371,12 @@ keys); do not take the next number.
   refusal and the exact-only replace-chain activating set;
   `widened_activating_inputs_match_the_review_matrix` in
   `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 29
-  review rows, each checked in node: killing inputs the rule reads exactly
-  stay `exposed`, surviving inputs (function and `$` replacements, a joined
-  needle, a case change in the wrong direction, an unreadable pattern or base)
-  stay `weakly_exposed`, and five killed rows the rule cannot read exactly are
-  pinned as known under-credit at `weakly_exposed`. The `must_not_promote` cases
+  review rows, each checked in node: inputs that change the result through a
+  step the rule reads exactly stay `exposed`, inputs that leave it unchanged
+  (function and `$` replacements, a joined needle, a case change in the wrong
+  direction, an unreadable pattern or base) stay `weakly_exposed`, and five
+  rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`. The `must_not_promote` cases
   `typescript_vitest_replace_chain_written_unactivated` and
   `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
   controls
