@@ -210,6 +210,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     let scans = RepoModuleTreeScanCache::at(root);
     let counts = RepoSeamCountCache::at(root);
     let scoped = RepoScopedInventoryCache::at(root);
+    let macro_sites = RepoMacroSiteScanCache::at(root).entry_dir().0;
     let mut produced: Vec<&std::path::Path> = vec![
         &full.dir,
         &full.sharded_dir,
@@ -222,7 +223,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     produced.push(ts_facts.dir_path());
     #[cfg(feature = "lang-python")]
     produced.push(py_facts.dir_path());
-    produced.extend([&scans.dir, &counts.dir, &scoped.dir].map(PathBuf::as_path));
+    produced.extend([&scans.dir, &macro_sites, &counts.dir, &scoped.dir].map(PathBuf::as_path));
     let actual: BTreeSet<_> = produced
         .into_iter()
         .map(|path| {
@@ -941,20 +942,25 @@ fn file_fact_store_compacts_bytes_without_changing_legacy_admission() -> Result<
     use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     let scratch = integrity_scratch("compact-file-facts")?;
     let cache = RepoFileFactCache::at_dir(scratch.0.clone());
+    // Production and tests: the fixture needs both functions and tests. The
+    // test file's leading lib-test area gate (#17707) is an inner attribute,
+    // which is not valid after the production items, so it is left out.
+    let macros = format!(
+        "{}{}",
+        include_str!("../classify/macro_item_names.rs"),
+        include_str!("../classify/macro_item_names/tests.rs")
+            .lines()
+            .filter(|line| !line.starts_with("#![cfg(not(ripr_lib_test_skip"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
     let samples = [
         ("src/empty.rs", ""),
         (
             "src/unicode.rs",
             "pub fn café() -> &'static str { \"line\\n\\\"quoted\\\"\" }\n#[test] fn check() { assert_eq!(café(), \"line\\n\\\"quoted\\\"\"); }\n",
         ),
-        (
-            "src/macros.rs",
-            // Production and tests: the fixture needs both functions and tests.
-            concat!(
-                include_str!("../classify/macro_item_names.rs"),
-                include_str!("../classify/macro_item_names/tests.rs")
-            ),
-        ),
+        ("src/macros.rs", macros.as_str()),
     ];
     let mut stored_bytes = 0;
     let mut legacy_bytes = 0;

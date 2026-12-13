@@ -2,8 +2,13 @@
 
 use super::*;
 
+#[path = "tests_extract_inline_loader.rs"]
+mod inline_loader;
+
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "local_registration.rs"]
+mod local_registration;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -336,6 +341,14 @@ fn extract_tests_expanding_suite_factories(
             &mut scope,
             &mut tests,
         );
+        local_registration::collect(
+            &ret.program,
+            file,
+            &SourceText::new(source),
+            &imports,
+            &scope,
+            &mut tests,
+        );
         // Comments, module specifiers and call-statement name literals are
         // the only text the rebinding check skips, each at its exact AST
         // span; every other string, template and regex stays visible, so no
@@ -412,7 +425,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
-        let loads = dynamic_load_specifiers(source);
+        let mut loads = dynamic_load_specifiers(source);
+        inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
             let loads: Shared<_> = loads.into();
             for test in &mut tests {
@@ -2337,6 +2351,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             // through the namespace.
             let mut path_end = tail;
             let mut reaches_prototype = false;
+            let mut chain: Vec<String> = Vec::new();
             loop {
                 let rest = path_end.trim_start();
                 let Some(next) = ["?.", "!.", "."]
@@ -2351,6 +2366,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
                 }
                 reaches_prototype |= segment == "prototype" || segment == "__proto__";
                 path_end = &next[segment.len()..];
+                chain.push(segment);
             }
             let after = path_end.trim_start();
             let assigned =
@@ -2372,6 +2388,14 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             }
             if tail.starts_with('(') && !members.contains(&name) {
                 members.push(name);
+            } else if !chain.is_empty() && after.starts_with('(') {
+                // A call through a member chain (`ns.a.b.fn(`, #18086) is
+                // recorded with its dotted path; consumers that read plain
+                // member names never match it.
+                let path = format!("{name}.{}", chain.join("."));
+                if !members.contains(&path) {
+                    members.push(path);
+                }
             }
         }
         if clean {
@@ -4190,6 +4214,13 @@ fn renamed_registration_is_known(
     let Some(resolved) = registration else {
         return false;
     };
+    if matches!(root, TestDeclarationRoot::Test) && resolved.context.tap_test_member(call).is_some()
+    {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
     // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
     // is not a renamed spelling and stays unindexed as before.
@@ -4314,8 +4345,10 @@ fn test_name_and_assertions_from_registration(
     // (#4638 review, fail-closed).
     let receiver =
         test_callback_receiver_name(callback).filter(|receiver| !bindings.binds_local(receiver));
-    let tap_registration = registration
-        .is_some_and(|scope| scope.context.binds_tap_test(callee_root_name(&call.callee)));
+    let tap_registration = registration.is_some_and(|scope| {
+        scope.context.binds_tap_test(callee_root_name(&call.callee))
+            || scope.context.tap_test_member(call).is_some()
+    });
     if tap_registration
         && (!registration.is_some_and(|scope| scope.tap_arguments.admits(call))
             || !super::tap::callback_has_assertion_authority(callback, receiver.as_deref(), source))
@@ -4346,7 +4379,7 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee))
+        .for_registration(callee_root_name(&call.callee), callback)
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)
@@ -7000,6 +7033,26 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
+    let mut names = member_replacement_names_scan(source);
+    let prototype = super::prototype_write_guard::prototype_writes(source);
+    // A literal key names the one member replaced (#18840 review).
+    names.extend(prototype.named);
+    if prototype.dynamic {
+        names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Marker in [`member_replacement_names`] (#18227): the file writes members
+/// through a prototype-shaped target in a form that names no member (see
+/// `prototype_write_guard`), so any class method may be replaced. A write
+/// with a string-literal key records that member's name instead.
+/// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
+pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
+
+fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const ANY_MENTION: [&str; 5] = [
         "defineProperty",
         "defineProperties",

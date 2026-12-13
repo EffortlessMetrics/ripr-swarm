@@ -367,6 +367,11 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     if output.analyzed_revisions.is_none() || no_source_examined(output) {
         return String::new();
     }
+    // #18038: the evidence-only disclosure's recovery already names this
+    // base route, with the files that triggered it.
+    if evidence_only_change(output) {
+        return String::new();
+    }
     let applies = output.analysis_outcome.as_ref().is_some_and(|outcome| {
         outcome.kind == NoBehavioralCandidates && outcome.counts.changed_file_count > 0
     });
@@ -412,8 +417,23 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
         _ if no_source_examined(output) => Cow::Borrowed(
             "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n",
         ),
+        // #18038, #18053, #18055: every changed source file is test code;
+        // name that instead of a bare "checked no changed behavior".
+        _ if evidence_only_change(output) => Cow::Borrowed(
+            "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.\n",
+        ),
         _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
     }
+}
+
+/// Whether the producers disclosed that every changed source file is test
+/// code (#18038, #18053, #18055).
+fn evidence_only_change(output: &CheckOutput) -> bool {
+    output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+    })
 }
 
 pub(crate) fn render_bounded_with_config_and_navigation(
@@ -1534,10 +1554,17 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             s.no_static_path
         )
     };
-    let mut note = format!(
-        "Note: {lead} {} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {}.",
-        scope_summary, repair
-    );
+    let mut note = if output
+        .findings
+        .iter()
+        .all(no_path_note::offers_first_rust_test)
+    {
+        format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
+    } else {
+        format!(
+            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {repair}."
+        )
+    };
     // #6340: name the tests ripr cannot link to a Rust change. Human output
     // only; the verdict and every other format are unchanged.
     if s.no_static_path > 0
