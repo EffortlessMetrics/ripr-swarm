@@ -465,9 +465,9 @@ fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
         return false;
     }
     let before = strip_block_comments(&lines[..offset].join("\n"));
-    // A regex literal (`/}/.test(x)`, `/>}</`) can hold braces the counter
-    // would read as blocks; a `/` is known only as part of a whole JSX tag.
-    if !slashes_only_in_jsx_tags(&before) {
+    // A regex literal (`/}/.test(x)`, `0</a><b}/>0`) can hold braces the
+    // counter would read as blocks; a `/` is known only on a render line.
+    if !slashes_only_in_render_lines(&before) {
         return false;
     }
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
@@ -519,43 +519,36 @@ fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
     !control && !open_operator
 }
 
-/// True when every `/` belongs to a closing tag `</Name>` or ends an opening
-/// tag `<Name ...>` as `/>`, scanned tag by tag; any other slash (a regex,
-/// a division) or a malformed tag reads as unknown.
-fn slashes_only_in_jsx_tags(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    let is_name =
-        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b':');
-    let mut idx = 0;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'/' => return false,
-            b'<' if bytes.get(idx + 1) == Some(&b'/') => {
-                let mut end = idx + 2;
-                while end < bytes.len() && is_name(bytes[end]) {
-                    end += 1;
-                }
-                if end == idx + 2 || bytes.get(end) != Some(&b'>') {
-                    return false;
-                }
-                idx = end + 1;
+/// True when every line holding a `/` is a one-line `render(<jsx>);`
+/// statement or a JSX-only line inside a call opened by a line ending in
+/// `render(`. The render-tree check already limits those trees to literal
+/// props, so their braces are real; a `/` anywhere else may start a regex.
+fn slashes_only_in_render_lines(source: &str) -> bool {
+    let jsx_only = |text: &str| {
+        text.starts_with('<') && text.ends_with('>') && !text.contains(['(', ')', ';'])
+    };
+    let mut in_render = false;
+    for line in source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if in_render && line.starts_with(')') {
+            in_render = false;
+        } else if line.contains('/') {
+            let ok = if in_render {
+                jsx_only(line.strip_suffix(',').unwrap_or(line))
+            } else {
+                line.split_once("render(").is_some_and(|(prefix, rest)| {
+                    !prefix.contains(['(', ')', ';', '/', '<', '>'])
+                        && rest.strip_suffix(");").is_some_and(jsx_only)
+                })
+            };
+            if !ok {
+                return false;
             }
-            b'<' if bytes.get(idx + 1).is_some_and(u8::is_ascii_alphabetic) => {
-                let Some(close) = bytes[idx..].iter().position(|&byte| byte == b'>') else {
-                    return false;
-                };
-                let end = idx + close;
-                if bytes[idx..end]
-                    .iter()
-                    .enumerate()
-                    .any(|(at, &byte)| byte == b'/' && idx + at + 1 != end)
-                {
-                    return false;
-                }
-                idx = end + 1;
-            }
-            _ => idx += 1,
         }
+        in_render |= line.ends_with("render(");
     }
     true
 }

@@ -6,7 +6,7 @@ Spec: RIPR-SPEC-0243
 
 `Badge` changes the capped text from `9+` to `10+`. Three tests render
 `<Badge n={10} />` and assert `9+` through a query the analyzer cannot trust:
-the assertion sits inside `if (/>}</.test(...))`, the destructured `getByText`
+the assertion sits inside `if (0</Name><b}/>0)` (a regex compared with 0), the destructured `getByText`
 is reassigned, and a module template substitution behind a `/* } */` comment
 replaces `screen.getByText`.
 
