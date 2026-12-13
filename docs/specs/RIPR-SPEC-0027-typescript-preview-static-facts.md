@@ -570,6 +570,28 @@ operator, are withheld. The named clause is a boundary fact only: under
 `&&` it is observable when the other clauses hold, so it never claims that a
 test can drive that clause independently.
 
+A test can also observe a changed comparison through a mutable argument
+(#18988). A synchronous, directly imported function with plain parameters
+must start with the changed guard and return its first argument. All edits
+in the file must be aligned replacements, with only one in this owner.
+The test must have one positive `toEqual` or `toStrictEqual` check.
+
+- At offset zero, changing `offset < 0` to `offset <= 0` can throw before
+  filling a fresh `Uint8Array`. The remaining upper bound must allow the
+  write. Literal writes must produce exactly the bytes the same test
+  checks on that buffer with `Uint8Array.of`.
+- Changing `now > state.ms` to `now >= state.ms` can select a different
+  set of assignments. A literal call or a destructured row of a local
+  literal table must reach equality. Only safe integer values, direct
+  assignments to existing data properties and simple field increments
+  are supported. The old result must match every expected field for
+  every row, and the new result must differ at the boundary.
+
+An unrelated buffer, a computed field, a spread, a table mutation or a
+second edit in the owner receives no additional credit. Only the proven
+assertion loses its unresolved dynamic argument limitation.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
+
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
 

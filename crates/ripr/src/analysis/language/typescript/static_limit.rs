@@ -801,6 +801,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     probe_family: &ProbeFamily,
+    argument_witnesses: &[bool],
 ) -> Vec<TypeScriptNamedLimitation> {
     // Only consider oracle-eligible candidates (direct call, imported call, etc.)
     // Heuristic-only (name/proximity) links are not oracle-eligible and cannot
@@ -815,7 +816,11 @@ pub(crate) fn named_limitations_for_oracle_candidates(
 
     let mut saw_conditional_registration = false;
 
-    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+    for (index, candidate) in candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.relation.uses_oracle())
+    {
         // #10438: a registration under an unevaluated `if` reaches the owner
         // but earns no credit; its emptied assertion list is not a helper-
         // gated or unresolved oracle, so name the real cause instead.
@@ -933,6 +938,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             // condition scopes the dynamic-assertion limitation only; the
             // table-case limitation below keeps its original rule.
             if assertion.has_dynamic_matcher_arg
+                && argument_witnesses.get(index) != Some(&true)
                 && assertion.expected_object_const.is_none()
                 && !saw_dynamic_assertion
             {
