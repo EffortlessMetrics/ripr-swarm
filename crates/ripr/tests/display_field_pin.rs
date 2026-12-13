@@ -896,6 +896,12 @@ fn display_credit_refuses_a_write_macro_the_rebinding_scan_cannot_see() -> Resul
             8,
         ),
         (
+            "import split across lines",
+            format!("{library}use\ndep2::write;\n"),
+            DIFF.to_string(),
+            8,
+        ),
+        (
             "macro_use",
             format!("{library}#[macro_use]\nmod macros;\n"),
             DIFF.to_string(),

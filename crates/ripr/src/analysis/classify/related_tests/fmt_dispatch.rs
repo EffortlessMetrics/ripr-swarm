@@ -127,7 +127,7 @@ impl FmtContext {
         for file in index.files().values() {
             let source: &str = &file.source;
             let names_type = source.contains(self_type.as_str());
-            let names_macro = source.contains("macro_rules") || source.contains("use ");
+            let names_macro = source.contains("macro_rules") || source.contains("use");
             if !names_type && !names_macro {
                 continue;
             }
@@ -230,18 +230,24 @@ fn rebinds_macro(masked: &str, name: &str) -> bool {
     }
     masked.split(';').any(|statement| {
         let Some(at) = statement
-            .match_indices("use ")
+            .match_indices("use")
             .map(|(at, _)| at)
             .find(|&at| {
+                // The keyword as a whole word. What follows it need not be a
+                // space: `use` then a newline, a tab, `::` or `{` imports too.
                 !statement[..at]
                     .bytes()
                     .next_back()
                     .is_some_and(is_ident_byte)
+                    && !statement[at + "use".len()..]
+                        .bytes()
+                        .next()
+                        .is_some_and(is_ident_byte)
             })
         else {
             return false;
         };
-        let path = &statement[at + "use ".len()..];
+        let path = &statement[at + "use".len()..];
         let names = imports_leaf(path, name);
         let root = path.trim_start().split("::").next().unwrap_or("").trim();
         names && !matches!(root, "std" | "core" | "alloc")
