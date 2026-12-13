@@ -207,3 +207,33 @@ fn a_renamed_function_keeps_its_signature_probe() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #17431: a brand-new generic function's `where` clause has no base bound
+/// to differ from, so once a test observes its body the loop is done.
+#[test]
+fn a_new_generic_function_with_an_observing_test_reaches_verify_complete() -> Result<(), String> {
+    let after = format!(
+        "{BASE}
+pub fn tripled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{{
+    value.into() * 3
+}}
+
+#[cfg(test)]
+mod tripled_tests {{
+    use super::*;
+    #[test]
+    fn triples() {{
+        assert_eq!(tripled(3u32), 9);
+    }}
+}}
+"
+    );
+    let (header, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert_eq!(unknown, Vec::new(), "{header}");
+    assert!(header.contains("findings=1 gaps=0 exposed=1"), "{header}");
+    assert!(verify.starts_with("verify=complete|"), "{verify}");
+    Ok(())
+}

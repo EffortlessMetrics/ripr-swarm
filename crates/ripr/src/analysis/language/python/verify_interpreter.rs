@@ -23,7 +23,8 @@
 //! - A test file under a nested Python project (a directory below the root
 //!   that owns the test file and statically declares a project: `setup.py`,
 //!   or a `pyproject.toml` / `setup.cfg` with a packaging section, #15302) is
-//!   verified from that directory (POSIX only; Windows keeps the root route):
+//!   verified from that directory (POSIX only; Windows keeps the root route
+//!   at most `medium`, #14230):
 //!   the command carries the test path and the venv interpreter
 //!   relative to it, and `suggested_verify_cwd: <dir>` names the directory
 //!   relative to the root. Run from the root, pytest cannot import the
@@ -105,12 +106,6 @@ fn owns_python_project(dir: &Path) -> bool {
 /// POSIX path. `None` when the owning project is the root (or no directory
 /// below it owns one), so the command stays root-relative exactly as before.
 fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
-    // The rooted `(cd -- <dir> && ...)` form is POSIX shell syntax and the
-    // human card's rooted route is POSIX-only, so Windows keeps the
-    // root-relative route.
-    if cfg!(windows) {
-        return None;
-    }
     let path = Path::new(test_file);
     let parts: Vec<&str> = path
         .components()
@@ -138,11 +133,21 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 /// When the nested project has no venv but the root has one, PATH `python`
 /// may not hold pytest, so the route drops to `medium` unless the project
 /// runs in the root venv as a uv workspace member.
+///
+/// Windows keeps the root-relative route, because the rooted
+/// `(cd -- <dir> && ...)` form every surface prints is POSIX shell syntax.
+/// Run from the root, pytest may not import the nested project's own package,
+/// so that route is not `high` there (#14230): the same checkout reads the
+/// same nested project on every platform, and only the route differs.
 pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest]) {
+    apply_at_on(root, findings, tests, cfg!(windows));
+}
+
+fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest], windows: bool) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
     let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
-    let mut related = (!cfg!(windows) && !tests.is_empty() && !findings.is_empty())
+    let mut related = (!windows && !tests.is_empty() && !findings.is_empty())
         .then(|| related_routes::Resolver::new(tests));
     for finding in findings
         .iter_mut()
@@ -163,9 +168,21 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::Py
                 })
             })
             .and_then(|dir| {
-                let foreign = relativize_to_project(&dir, &mut finding.evidence)?;
-                Some((dir, foreign))
+                let mut moved = finding.evidence.clone();
+                let foreign = relativize_to_project(&dir, &mut moved)?;
+                Some((dir, moved, foreign))
             });
+        // On Windows the route POSIX would move into the project stays at
+        // the root, below `high`, and gets the root route's other caps.
+        let kept_at_root = windows && nested.is_some();
+        let nested = if kept_at_root {
+            None
+        } else {
+            nested.map(|(dir, moved, foreign)| {
+                finding.evidence = moved;
+                (dir, foreign)
+            })
+        };
         related_routes::apply(
             &mut finding.evidence,
             plan,
@@ -173,6 +190,9 @@ pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::Py
         );
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
+            if kept_at_root {
+                cap_confidence(&mut finding.evidence, "medium");
+            }
             cap_unestablished_src_import(root, None, &mut finding.evidence);
             let test_file = project_test_file(&finding.evidence, None);
             django_settings::route_through_manage_py(
