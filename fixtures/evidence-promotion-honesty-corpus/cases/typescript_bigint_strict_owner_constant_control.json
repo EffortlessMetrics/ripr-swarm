@@ -1,0 +1,29 @@
+{
+  "id": "typescript_bigint_strict_owner_constant_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_bigint_strict_owner_constant_control",
+  "vector": "same_kind_constant_mediated_bigint_arguments_witness_a_bigint_owner_constant_strict_equality_boundary",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}

@@ -542,13 +542,16 @@ call passes two identical arguments or an object-literal argument binds both
 operands to the same value. Numeric literal matching preserves the JavaScript
 numeric kind only for strict equality: under `===` or `!==`, a numeric
 boundary literal and a standalone or object-pinned call argument must both be
-Numbers or both be BigInts as well as compare equal in numeric value. Ordering
-comparisons and loose equality continue to match mixed Number and BigInt
-literals by numeric value, so `pick(4n)` never witnesses `x === 4` but may
-witness `x >= 4` or `x == 4` (#19508). Predicates without a comparable
-boundary (such as `Number.isNaN(n)`) and boundaries reached only through
-locals or computed values stay `weakly_exposed`; the literal or operand-pair
-boundary becomes the missing discriminator when one is known.
+Numbers or both be BigInts as well as compare equal in numeric value. A
+numeric literal reached through the adapter's single-immutable-constant
+resolution carries the initializer's kind; arithmetic-folded constants are
+Numbers. Ordering comparisons and loose equality continue to match mixed
+Number and BigInt literals by numeric value, so `pick(4n)` never witnesses
+`x === 4` but may witness `x >= 4` or `x == 4` (#19508). Predicates without a
+comparable boundary (such as `Number.isNaN(n)`) and boundaries reached only
+through unresolved locals or computed values stay `weakly_exposed`; the
+literal or operand-pair boundary becomes the missing discriminator when one
+is known.
 
 A changed return names the missing check `return value == <expression>`. An
 expression whose top-level operator binds no tighter than `==` (comparison,
