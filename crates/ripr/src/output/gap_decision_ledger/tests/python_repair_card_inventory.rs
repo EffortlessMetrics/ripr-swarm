@@ -292,6 +292,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_unittest_basic", NoStrongOracle, 1),
+    ("python_unittest_mixin_file_off_boundary_weak", Direct, 1),
     ("python_unittest_oracle_shapes", NoStrongOracle, 1),
     (
         "python_unittest_patched_class_receivers_weak",
