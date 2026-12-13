@@ -7125,9 +7125,12 @@ fn proximity_test_constant_token_cannot_confirm_a_return_value_beside_a_reaching
     // #17712: the history-sync join keeps the #12010 identity gate, so a
     // same-file test alone reads `Weak` (identity_unresolved; main: `Yes`).
     assert_eq!(alone.state, StageState::Weak, "{}", alone.summary);
-    // The owner-calling test's own constant assertion keeps its credit.
+    // The owner-calling test's own constant assertion is not withheld by the
+    // constant-token rule. #17712: on the history-sync join the `&self`
+    // identity gate still reads it `Weak` (identity_unresolved; main: `Yes`).
     let (_, called, _) = reveal_evidence(&probe, &[(&constant, RelationReason::DirectOwnerCall)]);
-    assert_eq!(called.state, StageState::Yes, "{}", called.summary);
+    assert_ne!(called.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
+    assert_eq!(called.state, StageState::Weak, "{}", called.summary);
 }
 
 /// #18943: the withholding is narrow. A qualified spelling of the constant is
