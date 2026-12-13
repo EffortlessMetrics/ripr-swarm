@@ -47,7 +47,14 @@ fn observed_projection(
     if !syntax_admits {
         return None;
     }
-    let [subject, expected] = assertion_comparison_operands(&assertion.text)?;
+    let [left, right] = assertion_comparison_operands(&assertion.text)?;
+    // #18369: either operand may be the `vec![..]` literal; the other one is
+    // the observed projection. Two literals project nothing.
+    let (subject, expected) = match (literal_vec(left), literal_vec(right)) {
+        (false, true) => (left, right),
+        (true, false) => (right, left),
+        _ => return None,
+    };
     let subject = compact(subject);
     let (binding, _) = subject.split_once('.')?;
     if !super::is_bare_ident(binding)

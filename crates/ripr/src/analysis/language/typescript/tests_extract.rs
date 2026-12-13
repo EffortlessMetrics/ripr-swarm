@@ -2,8 +2,13 @@
 
 use super::*;
 
+#[path = "tests_extract_inline_loader.rs"]
+mod inline_loader;
+
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "local_registration.rs"]
+mod local_registration;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -336,6 +341,14 @@ fn extract_tests_expanding_suite_factories(
             &mut scope,
             &mut tests,
         );
+        local_registration::collect(
+            &ret.program,
+            file,
+            &SourceText::new(source),
+            &imports,
+            &scope,
+            &mut tests,
+        );
         // Comments, module specifiers and call-statement name literals are
         // the only text the rebinding check skips, each at its exact AST
         // span; every other string, template and regex stays visible, so no
@@ -412,7 +425,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
-        let loads = dynamic_load_specifiers(source);
+        let mut loads = dynamic_load_specifiers(source);
+        inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
             let loads: Shared<_> = loads.into();
             for test in &mut tests {
@@ -4365,7 +4379,7 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee))
+        .for_registration(callee_root_name(&call.callee), callback)
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)
@@ -7019,6 +7033,26 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
+    let mut names = member_replacement_names_scan(source);
+    let prototype = super::prototype_write_guard::prototype_writes(source);
+    // A literal key names the one member replaced (#18840 review).
+    names.extend(prototype.named);
+    if prototype.dynamic {
+        names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Marker in [`member_replacement_names`] (#18227): the file writes members
+/// through a prototype-shaped target in a form that names no member (see
+/// `prototype_write_guard`), so any class method may be replaced. A write
+/// with a string-literal key records that member's name instead.
+/// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
+pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
+
+fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const ANY_MENTION: [&str; 5] = [
         "defineProperty",
         "defineProperties",

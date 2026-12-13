@@ -4,16 +4,30 @@ use super::local_test_alias::{FileAliasCredit, LocalTestAliases};
 use super::{FunctionFact, FunctionSourceRole, RustIndex, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::extract::extract_assertions;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Identity of one function or test in the index. The maps keyed by it are
+/// only looked up, never iterated, so they are hash maps: ordering the key
+/// compared two paths component by component for every function (#19064).
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FunctionKey<'a> {
     file: &'a Path,
     start_line: usize,
     end_line: usize,
     name: &'a str,
     body: &'a str,
+}
+
+/// Hashes the file, start line and name only. Equal keys agree on those, so
+/// the hash is consistent with `Eq`, and the body (compared on a collision)
+/// is not read for every lookup.
+impl std::hash::Hash for FunctionKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.file.hash(state);
+        self.start_line.hash(state);
+        self.name.hash(state);
+    }
 }
 
 impl<'a> FunctionKey<'a> {
@@ -63,8 +77,8 @@ pub(super) fn normalize_index_test_styles(index: &mut RustIndex) -> Result<(), S
         )?;
     }
     index.test_order.clear();
-    let mut role_by_function = BTreeMap::new();
-    let mut test_by_function = BTreeMap::new();
+    let mut role_by_function = HashMap::new();
+    let mut test_by_function = HashMap::new();
     for facts in index.files.values() {
         cancellation::checkpoint()?;
         for &id in &facts.functions {

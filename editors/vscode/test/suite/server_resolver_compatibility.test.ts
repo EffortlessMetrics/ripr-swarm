@@ -6,7 +6,9 @@ import * as vscode from 'vscode';
 import { RiprConfig } from '../../src/config';
 import { currentRiprPlatform } from '../../src/platform';
 import {
+  configuredWindowsBareCommand,
   expandConfiguredServerPath,
+  isWindowsBatchShim,
   missingServerRemedy,
   probeServerVersion,
   relativeConfiguredPathFailure,
@@ -14,7 +16,8 @@ import {
   resolveWindowsPathExecutable,
   serverLaunchCommand,
   ServerResolverRuntime,
-  serverVersionOlderThan
+  serverVersionOlderThan,
+  windowsBatchShimCommandLine
 } from '../../src/serverResolver';
 import { compatibleLspEvidence } from './testCompatibility';
 
@@ -745,6 +748,29 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
     });
   }
 
+  test('a bare configured command resolves through PATH on Windows only', () => {
+    const shim = win('npm', 'ripr.cmd');
+    const asked: string[] = [];
+    const runtime: ServerResolverRuntime = {
+      resolvePathCommand: (command) => {
+        asked.push(command);
+        return command === 'ripr' || command === 'ripr.cmd' ? shim : undefined;
+      },
+      probeCandidate: async () => {
+        throw new Error('not probed');
+      }
+    };
+    assert.strictEqual(configuredWindowsBareCommand('ripr', runtime, 'win32'), shim);
+    assert.strictEqual(isWindowsBatchShim(configuredWindowsBareCommand('ripr', runtime, 'win32') ?? '', 'win32'), true);
+    assert.strictEqual(configuredWindowsBareCommand('ripr.cmd', runtime, 'win32'), shim);
+    assert.strictEqual(configuredWindowsBareCommand('other', runtime, 'win32'), undefined);
+    const explicit = win('tools', 'ripr.exe');
+    assert.strictEqual(configuredWindowsBareCommand(explicit, runtime, 'win32'), explicit);
+    assert.strictEqual(configuredWindowsBareCommand('ripr', runtime, 'linux'), 'ripr');
+    assert.strictEqual(configuredWindowsBareCommand('ripr', { probeCandidate: runtime.probeCandidate }, 'win32'), 'ripr');
+    assert.deepStrictEqual(asked, ['ripr', 'ripr', 'ripr.cmd', 'other']);
+  });
+
   test('resolveServer reports a missing PATH server without probing when nothing resolves', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-resolver-path-none-'));
     const probed: string[] = [];
@@ -765,6 +791,41 @@ suite('Server resolver Windows PATH resolution (#17823)', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+});
+
+suite('Server batch-file shim command line (#17823)', () => {
+  test('only a Windows .bat/.cmd command counts as a batch shim', () => {
+    assert.strictEqual(isWindowsBatchShim('ripr.cmd', 'win32'), true);
+    assert.strictEqual(isWindowsBatchShim('RIPR.BAT', 'win32'), true);
+    assert.strictEqual(isWindowsBatchShim('ripr.exe', 'win32'), false);
+    assert.strictEqual(isWindowsBatchShim('ripr', 'win32'), false);
+    assert.strictEqual(isWindowsBatchShim('ripr.cmd', 'linux'), false);
+  });
+
+  test('a shim command line quotes the spaced shim path and each spaced or backslashed argument', () => {
+    const shim = ['C:', 'Program Files', 'scoop', 'ripr.cmd'].join('\\');
+    const root = ['D:', 'work', 'my repo'].join('\\');
+    const result = windowsBatchShimCommandLine(shim, ['agent', 'status', '--root', root, '--json']);
+    assert.ok('commandLine' in result, JSON.stringify(result));
+    assert.strictEqual(result.commandLine, `"${shim}" agent status --root "${root}" --json`);
+  });
+
+  test('a shim whose own path cmd.exe would rewrite is refused', () => {
+    for (const shim of [['C:', 'Users', '100%', 'ripr.cmd'].join('\\'), ['C:', 'tools!', 'ripr.bat'].join('\\')]) {
+      const result = windowsBatchShimCommandLine(shim, ['agent', 'status']);
+      assert.ok('refusal' in result, JSON.stringify(result));
+      assert.ok(result.refusal.includes('ripr.server.path'), result.refusal);
+    }
+  });
+
+  for (const unsafe of ['100%', '%PATH%', 'wow!', 'say "hi"', 'a^b', 'line\nbreak']) {
+    test(`a shim refuses an argument cmd.exe would rewrite: ${JSON.stringify(unsafe)}`, () => {
+      const result = windowsBatchShimCommandLine('ripr.cmd', ['agent', 'status', '--root', unsafe]);
+      assert.ok('refusal' in result, JSON.stringify(result));
+      assert.ok(result.refusal.includes('ripr.server.path'), result.refusal);
+      assert.ok(result.refusal.includes(JSON.stringify(unsafe)), result.refusal);
+    });
+  }
 });
 
 function stubContext(root: string): vscode.ExtensionContext {

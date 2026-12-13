@@ -307,8 +307,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    a different raise of the owner (a sibling `raise` whose
    `assertRaisesRegex` shares the owner, #16972) and counts with the
    non-discriminating patterns; this reading applies only when the raised
-   class is a builtin exception other than `KeyError` that neither the owner
-   module nor the owner's own scope binds, so `str()` of the exception is its
+   class is `BaseException` itself or another builtin exception other than
+   `KeyError`, and neither the owner
+   module nor the owner's own scope binds the name, so `str()` of the exception is its
    one message argument, and only when the owner's own body holds another
    `raise` and no `try` or `with` block that could re-raise the changed
    message wrapped in text the pattern matches (the owner must be a
@@ -316,12 +317,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    when no related test may rebind the class, since a rebound class can give
    `str()` other text. Only syntactic writes count: the test's file assigns
    that attribute anywhere (top level, `setUp` or the test,
-   `subject.ValueError = Tagged`); the test carries a `patch` decorator; or
+   `subject.ValueError = Tagged`), including in a file with a dynamic namespace
+   writer; the test carries a `patch` decorator; or
    its body or a requested fixture assigns the attribute or calls a writer
    whose own arguments name the class (`setattr(subject, "ValueError", ...)`,
    `monkeypatch.setattr("mod.ValueError", ...)`, `patch("mod.ValueError")`,
    `patch.object(subject, "ValueError", ...)`, `patch.multiple(subject,
-   ValueError=...)`, `vars(subject)["ValueError"] = ...`). A regex literal
+   ValueError=...)`, `vars(subject)["ValueError"] = ...`). Adjacent ordinary
+   string literals in these writes form one class name (`"Value" "Error"`,
+   #17068). A regex literal
    `"ValueError"`, a read such as `alias = builtins.ValueError`, a callee such
    as `dispatch` and a writer's name used as a message string (`msg="patch"`)
    are not writes. A writer call outside the test body and its requested
@@ -336,6 +340,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `str(exc.value)`, an f-string message, an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
+   Argument evaluated first (#18850): when the changed line is a predicate
+   and EVERY strong `exact_error_variant` assertion of the strong related
+   tests carries such a literal pattern that matches none of the owner's
+   raise messages, while its body passes another call's result as an
+   argument of a call (`Config(retries=int("x"))`), the argument is
+   evaluated before the owner and can raise the expected error itself. The
+   assertion is then not established to observe the owner and the finding is
+   `weakly_exposed`. This reading applies only when every `raise` of the
+   owner is `raise Exc("literal")` of a builtin class under the `str()`
+   conditions above, with no cause, and the owner holds no `try` or `with`
+   block; an f-string or computed message, a pattern with regex syntax, the
+   callable form, a comparison joined after the body and a body with only
+   literal arguments keep the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -465,6 +482,23 @@ one changed raise only (#12952); the general class-only table row stays weak.
    also leaves discrimination unknown when the initializer assigns a list
    containing one integer. The analysis cannot establish that an appended
    value reaches the already occupied first position.
+   For a private list initialized from a list literal, a test that calls its
+   slice reader only on a separately constructed instance does not establish
+   an observation of the instance modified by the owner. The bounded
+   straight-line check returns `static_unknown` when no content read of an
+   instance follows that instance's own owner call: a read of another
+   instance, or a read placed before the call, does not observe the recorded
+   value. A direct assertion of
+   a slice's truthiness, identity against None, integer comparison on its
+   builtin length, or equality with the same slice reader on the same local
+   also leaves its changed contents unestablished. A compound or separate
+   content comparison can still establish a value read. For a fixed-width
+   list appended on both sides of an edit, a simple reader may select
+   one element of the latest row. Reading an element with the same expression
+   on both sides, or an index that cannot be resolved to a changed element,
+   also yields `static_unknown`. Negative indices and a local bound to a
+   literal index are resolved against the row width. An additional observed
+   reader of the changed value retains the existing verdict.
    The same exclusions apply when checking public or module container names
    in an oracle-eligible related test. Unrelated tests, foreign imports and
    fixture or hook checks retain their original visibility limits.
@@ -880,6 +914,16 @@ admits.
    workspace module that defines `name`, under the RIPR-SPEC-0028 module
    identity rules. That import is a local binding for the reference check
    of R6. A bare call with no import of the name keeps R1.
+   A bare call of a builtin name is the builtin (#17858): a bare `name(`
+   does not relate a free-function owner in another file, by R1 or by the
+   reference and proximity rules after it, when `name` is a Python builtin
+   (`sum`, `all`, `len`, ...) and the test module binds it nowhere: no
+   import under that name or alias, no star import, no module, global or
+   test-body rebinding, and no module the scan could not read. A dotted
+   call through an imported module (`pkg.sum(`) and a bound name keep
+   their relation. Pinned by
+   `python_builtin_call_not_module_function` and its control
+   `python_builtin_named_function_imported_control`.
 
 ### Static limits
 
@@ -1226,9 +1270,27 @@ the rule; ripr still reports only what the static shape shows.
     Decision 6 accepts for `pytest.approx`, whose default relative
     tolerance of `1e-6` is coarser. A literal `None` in either position
     counts as absent, since `unittest` then uses the default. The
-    receiver must be `self`: `checks.assertAlmostEqual(...)` may be a
-    project helper with its own tolerance, so it stays unrecorded, and
-    `assertNotAlmostEqual` stays unrecorded.
+    call must use a bound instance method of a directly imported stock
+    `unittest.TestCase`. An undecorated test's instance argument can be
+    called `self` or `cls`; zero-argument `super()` on that instance also
+    binds the method. A classmethod receives the class and leaves the
+    inherited assertion unbound. An undefined receiver, an arbitrary helper,
+    a replaced method, or a class or function whose binding cannot be
+    established receives no rule-12 credit (#7567). The class may define
+    setup and teardown hooks, helper methods and plain class attributes,
+    which leave the bound assertion unchanged. Credit is withheld when the
+    class is not a top-level class whose single base is that stock
+    `TestCase`, when another local class subclasses it, when the test
+    method carries a decorator other than `unittest.skip`, `skipIf` or
+    `skipUnless` (whether such a test runs is read separately), for a test
+    inherited from a mixin, and when any
+    class statement defines or assigns `assertAlmostEqual`, `fail`,
+    `failureException`, `run`, `debug`, `__call__`, `__class__`,
+    `__getattr__`, `__getattribute__`, `__init_subclass__`, `__new__` or
+    `_callTestMethod`, writes through `setattr` or `__dict__`, or is a
+    statement other than a method, a plain name assignment, a constant
+    expression or `pass`. These limits withhold credit; they never award
+    it. `assertNotAlmostEqual` stays unrecorded.
 13. **The callable of an exception assertion is called.** In a call
     statement whose last segment is `assertRaises` or `assertRaisesRegex`,
     or `raises` read as `pytest.raises`, the positional argument right
@@ -1520,7 +1582,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     run without the old line (repo mode). `py-bands-spread-band` pins the
     `**` spread abstention: a dict constant is mutable and its keys are
     not read.
-    A bare `approx(<expected>)` (one non-spread argument) is read the same
+    A bare `approx(<expected>)` (one non-spread argument, positional or
+    passed as `expected=`) is read the same
     way with pytest's default band, `rel=1e-6` and `abs=1e-12` (#17641):
     an edit it absorbs is `weakly_exposed` and an edit it rejects is
     `exposed`. Where the edit is outside the read shape, the bare form
