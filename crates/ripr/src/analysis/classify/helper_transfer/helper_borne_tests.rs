@@ -475,12 +475,12 @@ fn helper_parameter_of_a_qualified_foreign_type_never_relates() -> Result<(), St
             "fn check(p: &std::path::Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(std::path::Path::new(\"abc\")); }\n",
         ),
         (
-            "by-value qualified parameter",
-            "fn check(p: std::path::PathBuf) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(std::path::PathBuf::from(\"abc\")); }\n",
+            "mutably borrowed qualified parameter",
+            "fn check(p: &mut std::path::Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(&mut *std::path::PathBuf::from(\"abc\")); }\n",
         ),
         (
-            "boxed qualified parameter",
-            "fn check(p: Box<std::path::Path>) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(std::path::Path::new(\"abc\").into()); }\n",
+            "by-value parameter qualified by another crate",
+            "fn check(p: camino::Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(camino::Path::new(\"abc\")); }\n",
         ),
     ] {
         assert_unrelated(label, &flat(PATH_LIB, 6, &t(test))?);
