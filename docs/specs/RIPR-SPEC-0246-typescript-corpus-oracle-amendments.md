@@ -251,6 +251,15 @@ the receiver (`f().owner(x)`, `f().a.owner(x)`, `a[0].owner(x)`) is some other r
 does not tie (#9354).
 
 **Rule 5. An edit to a fallback `??` operand needs an input that reaches it.**
+For an option parameter defaulting to `{}`, a direct equality on a call that
+omits the parameter observes a promise or iterator when the function is
+asynchronous or a generator. If every related test compares only the direct
+call and the sole return changes the literal in `options.key ?? literal`,
+`exposed` becomes `weakly_exposed`. For a binary operation on the fallback,
+this applies only when the literal comparison misses both computed results.
+An awaited or resolved promise, an advanced iterator or another use of the
+call keeps the earlier reading (#19164).
+
 (Added 2026-10-22, #9437.) When the changed line's removed and added text are
 both `return a ?? b ?? ...;`, or both `const x = a ?? ...;` / `let x = a ?? ...;` with the same head (#15357) (operands are `param?.prop`, `param.prop` or a
 literal; no `||`, `&&`, ternary, call or bracket; at least two operands) and
@@ -275,8 +284,19 @@ unreadable parameter list fails open. An empty-object default
 `{}` (so an inherited member stays unreadable), and an omitted argument is
 unreadable (#15357). Only direct owner calls with a strong whole-result assertion count, so a
 test routed through a wrapper is ignored (a false gap, never a false
-credit). A `__proto__` entry in an argument literal is unreadable. If one observed input tells them apart, or any observed input cannot be read
-(a spread, a non-literal value, a non-literal argument, a non-optional read
+credit). A `__proto__` entry in an argument literal is unreadable.
+
+For a synchronous one-parameter function whose only statement returns
+`options.x ?? literal`,
+the exposure check also reads a sole spread `{ ...opts }` that copies a
+non-nullish literal `x` (#19250). The synchronous `test` or `it` callback
+must declare the one-property object as a local `const`, then use it once
+in the asserted call. This copy can withhold exposure. It cannot supply
+missing-input guidance. An accessor, another use, a write, or another
+entry in the copy withholds the inference.
+
+If one observed input tells them apart, or any observed input cannot be read
+(another spread, a non-literal value, a non-literal argument, a non-optional read
 of `undefined`), the ladder result stands. Otherwise, when at least one
 whole-result call is observed, an `exposed` ladder result reads
 `weakly_exposed` with the missing line that no related test passes an input
@@ -332,6 +352,24 @@ reference to `JSON` in the owner, or a call the enumeration cannot read keeps
 the ladder result. A `try` header is recognized when the last line of the
 text before its `{` is `try`, so code without semicolons is read, and a bare
 `catch {` binds no parameter name.
+
+**Constructor message fallback (#18992).** A changed assignment in an
+`Error` constructor can be observed through `.message`. Read a module with
+a single exported subclass and only a constructor. It assigns
+`JSON.stringify(input)` to a local inside `try`, changes the catch assignment
+from `String(input)` to a string literal, and interpolates only that local
+in the message passed to `super`.
+
+The conversion itself may sit in a nested `try` with a last-resort literal
+and no `finally`. A BigInt literal or a plain object made cyclic by one
+self-assignment forces the first catch. Conversion to a string succeeds for
+both inputs. The class import may come through a resolved barrel. The first
+assertion of a direct Jest or Vitest case can witness the fallback even
+inside nested suites. An exact string assertion
+on `new Class(input).message` must match one of the two different messages.
+That check witnesses the public return value and earns `exposed`. A
+serializable input, an overwritten or shadowed local, or an expected message
+matching neither version leaves the previous classification unchanged.
 
 **Rule 7. A mocha setup hook that calls the owner makes the gap unknown.**
 (Added 2026-10-22, #9496.) When all of these hold, a `weakly_exposed` result
@@ -455,10 +493,12 @@ the bounded witness below, neither a gap nor credit is established.
 **Bounded retry-count witness (#9874).** A single-line replacement may read
 `exposed` when the changed line is the new header in the current source file, which consists
 of one exact async retry function: a zero-based, increment-by-one `<` loop calls its callback once in a `try`,
-records the caught rejection, and throws it after the loop. Both bounds must
-be the literal test input parameter, optionally plus or minus a bounded
-nonnegative integer; the resulting counts must be positive, differ, and stay
-within the evaluator's bound. A direct, unconditional `node:test` test must
+records the caught rejection, and throws it after the loop. Bounds can contain
+the attempts parameter, unsigned decimal integers, grouping, addition,
+subtraction and multiplication. For example, `3 - attempts` gives one call
+when the test passes two attempts. Each expression path is limited to 16
+nodes. All intermediate magnitudes must be at most 10,000. The old and new
+counts must both be positive and differ. A direct, unconditional `node:test` test must
 pass a fresh `mock.fn` whose async callback always throws a literal error,
 await the matching `assert.rejects`, and compare that same mock's call count
 to the old count using an unsigned decimal integer literal. The witness
@@ -526,9 +566,10 @@ text differ only in one `param <op> <number>` comparison written as a whole
 operand, including a ternary condition on a field-construction line. Besides
 the starts above, the comparison may follow `&&`, `||` or `[`, but a bare
 operand may not open the line (the line above may continue into it with
-`base +`), and it ends at `)`, `}`, `]`, `,`, `;`, `:`, `?`, `&&`, `||` or
-the end of the line, so nothing that binds tighter than the
-comparison sits on either side of it (`return ok && a >= 1;`,
+`base +`), and it ends at `)`, `}`, `]`, `,`, `;`, `:`, `?`, `&&` or `||`
+written on the same line (the end of the line does not end it, since the
+next line may continue the number with `+ 2`), so nothing that binds tighter
+than the comparison sits on either side of it (`return ok && a >= 1;`,
 `Boolean(a >= 1)`, `[a >= 1]`, `adult: age >= 18,`). Whatever the comparison
 feeds, a call whose argument both comparisons treat alike returns the same
 value before and after. The observed-call reading, the fail-open cases and
@@ -816,3 +857,23 @@ and the rejected alternative.
 
 - `typescript_corpus_amendment_mismatch`: acceptance examples whose
   observed reading differs from this spec. Target: zero.
+
+### Query getter string inputs (#13726)
+
+A getter that builds native `URLSearchParams` from a receiver field may append
+array items individually and serialize other non-string values. Replacing only
+its `typeof value === "string"` selector with `true` reads `infection_unknown`
+when the related tests show literal construction and direct property assertions,
+and the simple string entries observed on the receiver account for the complete
+expected query string. The constructor's runtime values at the type check
+remain unresolved. RIPR does not infer a stable map or an untaken branch from
+field types, a partial matcher or the relative position of two assertions.
+
+The bounded reader examines the complete callback. It accepts an additional
+equality between a zero-argument instance call and a property of the same
+receiver only when the unique class method simply returns that property.
+An opaque, replaced or decorated method keeps the previous verdict.
+A computed access, a write,
+an accessor, an unrecognized observer or setup, and the opposite mutation keep
+their earlier verdicts. An additional test that assigns an object value and
+checks its serialized form also preserves the existing exposure.

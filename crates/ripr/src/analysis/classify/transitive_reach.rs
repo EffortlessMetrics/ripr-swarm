@@ -1768,6 +1768,24 @@ impl OwnerReach<'_, '_> {
         })
     }
 
+    /// Whether `test` names a call path to the owner (#18943): it calls the
+    /// owner or an indexed production function that reaches it. Positive
+    /// evidence only, unlike [`Self::test_may_reach`]: an unindexed
+    /// lower-case call (`units.len()`) is not such a path, and neither is a
+    /// blind name walk (implicit dispatch, an untraced path), which would
+    /// admit every test of a `Default::default` or `Clone::clone` owner.
+    pub(in crate::analysis) fn test_calls_owner_reaching(&self, test: &TestFact) -> bool {
+        test.calls.iter().any(|call| {
+            let name = call.name.as_str();
+            let own_declaration = name == test.name
+                && contains_identifier(&call.text, "fn")
+                && call.text.contains(&format!("fn {name}"));
+            !is_macro_call(name)
+                && !own_declaration
+                && (name == self.owner_name || self.reaching.contains(name))
+        })
+    }
+
     /// Supplemental negative evidence for a changed field assignment. Keep
     /// the established opaque/deep and implicit dispatch allowances (#9225).
     pub(in crate::analysis) fn only_other_tests_use_owner(&self, test: &TestFact) -> bool {

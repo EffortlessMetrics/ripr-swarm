@@ -72,10 +72,26 @@ held the failed entry behind a still-running front. From 2026-12-07 22:00Z to
 finding ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
 The H request therefore runs the same `cargo run -p xtask -- ci-policy` on the
 admitted preview (`github.sha`, whose second parent must be the admitted head)
-in the separate `Repository policy preflight for the admitted head` job. It
-costs one hosted job of about 11 minutes per request. The Result requires it to
-succeed on H and to be skipped on every qualification. G still runs the full
-gates, so this job proves nothing about G and authorizes nothing.
+in the separate `Repository policy preflight for the admitted head` job, with
+`RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`. Every path, declaration and
+architecture check runs; only `check-file-policy`'s test-valued `covered_by`
+build and listing is deferred to G, and the report discloses it as not
+enumerated. G keeps the existing rule (#13705): the Rust route's `ci-policy`
+enumerates in full, and the docs-only route's precommit skips the listing only
+when the change set touches no Rust source, manifest, workspace-wide Rust
+control file or `policy/` path and deletes or renames no path. Rust reads
+tracked documents at compile time (`include_str!`), so removing one can break a
+test binary without any Rust path changing; any deletion or rename therefore
+enumerates (#17698 review). `include_str!` also needs valid UTF-8, so a changed
+file that is not valid UTF-8 enumerates too. A change that only edits or adds
+valid UTF-8 text cannot alter any listing, so its listings are the already-landed base's, which an
+earlier G enumerated. This is a
+deliberate scope: a selector that is already broken on main is not re-detected
+by a docs-only entry. A cold H run without the deferral took
+about 20 minutes, about 12 of them those nested builds; the deferral removes
+them, and the remaining whole-job time is measured on #17438. The Result requires it to succeed on H and to be
+skipped on every qualification. G still runs the full gates, so this job proves
+nothing about G and authorizes nothing.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
@@ -374,6 +390,27 @@ exact reviewed head immediately before issuing it:
    `merge-ready` for a fresh run on the unchanged head. On November 27 and 28, 2026 the wording changes #16429 and #16460 left
    about 29 open PRs with out-of-date goldens; #15496 entered the queue on a run
    from before them, and six groups of one wave reported its drift.
+5. The bot reviewers have finished on that head. On December 10, 2026 two of
+   them each published a check run on the head: `CodeRabbit` and
+   `Graphite / AI Reviews`. Read them on every page (the filter also prints
+   Graphite's `mergeability_check` run, which is not a review):
+
+   ```bash
+   gh api --paginate -X GET "repos/EffortlessMetrics/ripr-swarm/commits/<full reviewed head sha>/check-runs" -f per_page=100 --jq '.check_runs[] | select(.app.slug == "coderabbitai" or .app.slug == "graphite-app") | [.name, .status, .conclusion, .output.title] | @tsv'
+   ```
+
+   Wait while either is `queued` or `in_progress`, then read the review
+   threads again and disposition and resolve any that are open. A `CodeRabbit`
+   run that completed `neutral` with the title `Review rate limited` (#18846)
+   did not review the head. That review can still arrive later, so it is not a
+   clean result: read the threads again before the entry reaches the front.
+
+Admission re-reads the live threads in every queue run, so a thread opened
+after the entry exists refuses that entry's composition until it is resolved
+(#17438). The repository's `.coderabbit.yaml` asks for that review earlier: it
+includes Drafts, and it excludes a PR that carries `merge-ready` from automatic
+review. Open the Draft early, let the review finish there, and apply the label
+only after its threads are settled.
 
 With every requirement already met, GitHub places the PR in the queue at once.
 Do not issue the call while a required result is pending so that the PR lands
@@ -469,6 +506,29 @@ GH_TOKEN=$(gh auth token) python3 -I "$base_copy" \
 Exit status 0 means a readiness carrier admits. It does not distinguish the
 source-only marker from the final one; read the review itself for that.
 
+A merge of the base branch into an attested head does not need a new marker
+when it leaves the PR's own change unchanged (#18997). When the ordinary read
+refuses head H2, the script walks back at most five merges and admits H2 on an
+earlier head H1's attestation only if every hop holds: H2 has exactly two
+parents, H1 first and an ancestor of the live base branch second; no trusted
+review says anything at H2; H1's attestation is effective under the rules
+above, supersession included; and the per-file diff from the second parent to
+H2 equals H1's diff from its merge base with that parent, context lines
+included and `@@` hunk headers compared separately. Because the compare diff
+shows neither file modes nor where a hunk sits, the tree is checked too: every
+PR file has the same mode at H1 and H2; a file the base did not touch must be
+the same blob at both heads; and in a file the base did touch, the base must
+not change its mode and each PR hunk must sit exactly where the base's own
+change moved those lines, clear of the base's hunks. A conflict resolution, an
+extra edit in the merge, a mode flip, a hunk moved elsewhere, or a base edit
+next to one of the PR's hunks therefore needs a fresh marker. A diff the compare API cannot give in full (300 or more files,
+a file without a patch, or a patch whose `+`/`-` lines disagree with its
+counts) refuses. The log names the carried head, or the hop that refused. The
+merge group still judges the composition with the base on its own `base_sha`.
+Offline checks pass the same facts with `--commit-facts FILE`; the shape is in
+`CommitFacts` and the cases are in
+`tools/repo-policy/tests/review_disposition_admission/main_merge_carry.rs`.
+
 A refused label-request admission is repaired by fixing the review, then
 removing and reapplying `merge-ready` for a fresh PR Result on the exact
 head. A refused queue constituent is different: the entry is ejected, relabelling
@@ -510,9 +570,11 @@ attempt binding alone does not make every rerun fail. The current review, head,
 thread and request-succession checks still apply. For normal recovery, use the
 fresh-request procedure above.
 
-To prevent it: after publishing or pushing, give the bot reviewers about five
-minutes, disposition and resolve their threads, and only then apply
-`merge-ready`. `Admit PR Candidate` reads the live threads when its step runs,
+To prevent it: after publishing or pushing, wait for the bot reviewers' check
+runs on the head to complete (about five minutes; see the
+[enqueue interface](#enqueue-interface) readbacks), disposition and resolve
+their threads, and only then apply `merge-ready`. `Admit PR Candidate` reads
+the live threads when its step runs,
 shortly after the request, and refuses the run there if any is unresolved,
 naming them; if that read fails it only warns and leaves the decision to the
 recheck. A thread opened after that read is not seen until Result, so resolve
