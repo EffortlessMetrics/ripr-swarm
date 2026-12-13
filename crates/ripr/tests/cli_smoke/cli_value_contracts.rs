@@ -151,11 +151,17 @@ fn pilot_format_help_agrees_with_accepted_values() -> Result<(), String> {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     let help = String::from_utf8_lossy(&output.stdout);
-    let usage = help.lines().find(|line| line.starts_with("Usage:"));
-    assert!(
-        usage.is_some_and(|line| line.contains("[--format FORMAT]")),
-        "{help}"
-    );
+    // A long usage form wraps at 80 columns onto indented continuation
+    // lines (#17342), so read the `Usage:` line together with them.
+    let usage = help
+        .lines()
+        .skip_while(|line| !line.starts_with("Usage:"))
+        .enumerate()
+        .take_while(|(index, line)| *index == 0 || line.starts_with(' '))
+        .map(|(_, line)| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(usage.contains("[--format FORMAT]"), "{help}");
     assert!(
         help.lines().any(|line| {
             line.starts_with("  --format FORMAT") && line.contains("human (default) or json")
