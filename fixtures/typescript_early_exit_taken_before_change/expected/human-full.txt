@@ -58,7 +58,7 @@ Evidence
   - related test test/tier.test.ts:4 names the tier uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `tier` runs only when `!(p < 10)` holds, and every related test call takes an early `return` or `throw` before it: observed `tier` calls: `(5)`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit
+  - The change to `tier` runs only when `!(p < 10)` holds, and every related test call takes an early `return` or `throw` before it: observed `tier` calls: `(5)`. No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
