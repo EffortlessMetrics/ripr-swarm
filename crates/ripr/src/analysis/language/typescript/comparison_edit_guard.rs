@@ -288,12 +288,15 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
         // binds tighter than it (`+`, `*`, a member read) may follow the
         // number.
         // The end of the line does not end it: the next line may continue
-        // the number with `+ 2`, which would move the boundary.
+        // the number with `+ 2`, which would move the boundary. The
+        // continued reading (#19444) is the exception, because its caller
+        // checks the line below.
         let ends_operand = match chars.get(after) {
             Some(')' | '}' | ']' | ',' | ';' | ':') => true,
             Some('&') => chars.get(after + 1) == Some(&'&'),
             Some('|') => chars.get(after + 1) == Some(&'|'),
-            Some(_) | None => false,
+            None => position == Position::ContinuedOperand,
+            Some(_) => false,
         };
         if !(ends_condition || position.reads_operands() && ends_operand) {
             continue;
