@@ -366,6 +366,21 @@ fn a_parametrized_list_is_not_counted() -> Result<(), String> {
             "{setup:?}"
         );
     }
+    // The same holds for the emptiness forms: `[]` may hold an element by
+    // the time the call runs.
+    for guard in ["len(x) > 0", "x", "len(x) > 0 or y"] {
+        let test = "import pytest\nfrom src.shop import size\n\n\n@pytest.mark.parametrize(\"items\", [[]])\ndef test_size(items):\n    items.extend([1])\n    assert size(items) == 10\n";
+        assert_eq!(
+            classify_with_test(&guarded(guard), 3, test)?,
+            ExposureClass::Exposed,
+            "{guard}"
+        );
+        assert_eq!(
+            classify_line(&guarded(guard), 3, "size([])", "0")?,
+            ExposureClass::WeaklyExposed,
+            "{guard}"
+        );
+    }
     // A display the call spells is still counted.
     assert_eq!(
         classify_line(&owner, 3, "size([1])", "1")?,

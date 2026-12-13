@@ -242,6 +242,11 @@ impl Reader<'_> {
         if self.row.bindings.contains_key(name) {
             return None;
         }
+        // A parametrized container is one object the test body may grow or
+        // shrink before the call, so only a display the call spells is read.
+        if self.row.text.contains(PARAMETRIZE_ROW_MARKER) {
+            return None;
+        }
         let elements = self.row.elements.get(name)?;
         (!self.container_may_change(name)).then_some(elements)
     }
@@ -380,10 +385,6 @@ impl Reader<'_> {
             return None;
         }
         let length = match self.elements(name) {
-            // A parametrized list is one object the test body may grow or
-            // shrink before the call, so only a display the call spells is
-            // counted.
-            Some(_) if self.row.text.contains(PARAMETRIZE_ROW_MARKER) => return None,
             // A set display drops equal elements, so the count stands only
             // when the elements are provably distinct.
             Some(elements) => {
