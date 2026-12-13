@@ -33,6 +33,10 @@
 //!   limitation, lexical fallback, unresolved `#[path]` or item-position
 //!   macro in the file's package.
 //!
+//! A file declared with plain `mod` in a package whose other `tests/` file
+//! uses `#[path]` passes the same proof, so it reads as it would in a package
+//! without any `#[path]`; the remap no longer costs it its helper reading.
+//!
 //! An `include!`d fragment is never granted this reading: its scopes are its
 //! includer's, which the same-file lexical identity does not model.
 //!
@@ -43,7 +47,8 @@ use crate::analysis::facts::{ModulePathTarget, SourceRoleProvenanceEdgeKind};
 use crate::analysis::syntax::{rust_module_tree_scan, rust_unconditional_top_level_loads};
 use std::path::{Path, PathBuf};
 
-/// Chain-length bound: a root, a loader or two, and the file.
+/// Chain-length bound: the root, up to three loader files, and the file
+/// (four module edges).
 const MAX_CHAIN_EDGES: usize = 4;
 
 /// Whether a built `tests/<name>.rs` target loads `file` through a chain of

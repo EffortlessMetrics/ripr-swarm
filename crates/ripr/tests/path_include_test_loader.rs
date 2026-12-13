@@ -164,6 +164,26 @@ fn a_path_loaded_file_declared_in_a_manifest_discovered_root_reads_as_mod() -> R
 }
 
 #[test]
+fn a_mod_declared_file_beside_an_unrelated_path_loader_reads_as_without_it() -> Result<(), String> {
+    // Another `tests/` target's `#[path]` used to cost every `tests/` helper
+    // its placed identity; the plain `mod` file now reads as it does in a
+    // package with no `#[path]` at all, and never above it.
+    let declared = mod_reading()?;
+    let beside = read(&[
+        ("tests/other.rs", "mod g;\n"),
+        ("tests/g/mod.rs", CHECK),
+        ("tests/third.rs", "#[path = \"far/x.rs\"]\nmod x;\n"),
+        ("tests/far/x.rs", "#[test]\nfn t() {}\n"),
+    ])?;
+    assert_eq!(
+        beside, declared,
+        "mod file beside a path loader vs no path loader"
+    );
+    assert_ne!(beside.0, ExposureClass::InfectionUnknown);
+    Ok(())
+}
+
+#[test]
 fn a_plain_root_and_a_direct_assertion_keep_their_credit() -> Result<(), String> {
     assert_eq!(
         read(&[("tests/gate.rs", CHECK)])?,

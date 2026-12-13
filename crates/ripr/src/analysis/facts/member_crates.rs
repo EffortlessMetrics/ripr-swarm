@@ -617,6 +617,9 @@ impl MemberCrates {
     /// root and it are real, not symbolic links (#19210). A link can land the
     /// file's bytes anywhere, so a reading that grants credit by where a file
     /// sits refuses one that cannot be confirmed (a missing file included).
+    /// It reads the live filesystem, not the indexed source epoch: for a
+    /// committed-epoch analysis of a dirty tree, the answer is about the
+    /// checkout as it is now.
     pub(crate) fn path_has_no_symlink(&self, file: &Path) -> bool {
         let Some(root) = &self.root else {
             return false;

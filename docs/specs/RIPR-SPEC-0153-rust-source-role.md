@@ -196,9 +196,12 @@ same-file call of a free helper needs no placement, so the helper takes the
 same-file lexical identity, but only when the file is proven loaded by a built
 target. That identity answers wherever the placed identity would (entry rows,
 chain edges and the unresolved-identity decline alike), so a loaded helper never
-reads above its `mod`-declared twin: every edge from the file up to its root is a resolved module edge that
+reads above its `mod`-declared twin. The same proof covers a plain
+`mod`-declared helper file in a package whose other `tests/` file uses
+`#[path]`, which reads as it would without that `#[path]`. The proof: every edge from the file up to its root is a resolved module edge that
 is the file's only parent and an item-level `mod name;` or one literal
-`#[path = ".."]` (no `..` segment, not absolute) with no `cfg` or `cfg_attr`
+`#[path = ".."]` (no `..` segment, not absolute; a `.` segment or doubled
+separator is refused too), at most four edges deep, with no `cfg` or `cfg_attr`
 on it, directly in the loader's file, outside any inline module, function body
 or macro; no file of the chain is a symbolic link or carries an inner
 `#![cfg(..)]`; and the root is a `tests/<name>.rs` target Cargo discovers
@@ -560,7 +563,10 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
 
 - Loaded test files (#19210): a check-helper test file a built
   `tests/<name>.rs` loads through a literal `#[path]` module, directly or
-  through a second `#[path]` file, reads as the `mod`-declared source; the
+  through up to three loader files (four module edges), reads as the
+  `mod`-declared source, and a plain `mod`-declared helper file in a package
+  whose other `tests/` file uses `#[path]` reads as it does without that
+  `#[path]`; the
   unloaded, `autotests = false`, explicit-list, shadowed `[[test]]`,
   `harness = false`, `cfg`-gated loader or file, `cfg_attr` path, computed
   path, inline-module, function-body, macro-written, doubled, `..`, bench-only,
