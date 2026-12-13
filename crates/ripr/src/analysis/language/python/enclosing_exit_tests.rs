@@ -138,3 +138,29 @@ fn an_exit_inside_the_handler_of_the_raising_try_keeps_credit() -> Result<(), St
     );
     Ok(())
 }
+
+#[test]
+fn a_trailing_comment_on_the_exit_header_is_not_part_of_the_condition() -> Result<(), String> {
+    let owner = "def grade(n):\n    if n >= 90:  # top grade\n        return \"A\"\n    if n >= 50:\n        return \"D\"\n    return \"F\"\n";
+    assert_eq!(
+        classify(owner, "assert grade(95) == \"A\"")?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify(owner, "assert grade(60) == \"C\"")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_match_capture_of_the_compared_parameter_keeps_credit() -> Result<(), String> {
+    // `case (True, n):` rebinds `n` to 60, so the call's 95 no longer
+    // predicts what the `n >= 90` exit reads.
+    let owner = "def grade(n, override, score):\n    match (override, score):\n        case (True, n):\n            pass\n    if n >= 90:\n        return \"A\"\n    if n >= 50:\n        return \"D\"\n    return \"F\"\n";
+    assert_eq!(
+        classify(owner, "assert grade(95, True, 60) == \"C\"")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

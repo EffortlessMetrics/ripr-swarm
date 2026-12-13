@@ -124,6 +124,13 @@ pub(super) fn python_unentered_try_clause_gap(
     let (clause, try_index, header) =
         enclosing_try_clause(owner, owner_source, &lines, changed_line)?;
     let steps = try_body_steps(owner, owner_source, &lines, try_index, related_candidates)?;
+    if matches!(clause, Clause::Else) && steps.iter().any(|step| step.returns) {
+        // A straight-line body that returns never completes, so no input
+        // reaches the `else` clause and "add an input where the body does
+        // not raise" would be advice nobody can follow. The existing reading
+        // stays until a dead clause has its own wording.
+        return None;
+    }
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);

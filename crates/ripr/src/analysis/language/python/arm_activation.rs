@@ -1045,7 +1045,9 @@ pub(super) fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String
     }
     let body: String = text[open + 1..close]
         .lines()
-        .map(|line| line.split('#').next().unwrap_or(""))
+        // A `#` inside a quoted value is not a comment: cutting there would
+        // drop every key after it on the line (#19204 review).
+        .map(strip_comment)
         .collect::<Vec<_>>()
         .join(" ");
     if body.contains(" for ") || body.trim_start().starts_with("**") {
