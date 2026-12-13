@@ -865,6 +865,17 @@ fn default_site(
             // or refill the table before the call runs (#19200). The setup
             // half only: a helper no test calls changes nothing (#19567).
             || test.constant_rebinding.setup_reach
+            // A fixture the test requests by parameter and a decorator on the
+            // test (a wrapper, `usefixtures`) also run before its lines, and
+            // either can reach the table through another module. Only
+            // `pytest.mark.parametrize`, whose rows are read, is let through.
+            || !test.fixtures.is_empty()
+            // A decorator with no dotted name is a module header effect.
+            || test.constant_rebinding.header_reach
+            || test
+                .decorators
+                .iter()
+                .any(|decorator| decorator != "pytest.mark.parametrize")
             // A fixture the test requests or a helper it calls, defined in its
             // own file, can do the same; an unread file counts as naming it.
             || test

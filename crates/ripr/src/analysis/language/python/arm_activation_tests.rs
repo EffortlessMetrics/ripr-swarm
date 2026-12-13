@@ -337,6 +337,24 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
                 "    def __getattribute__(self, name):\n        helpers.reset()\n        return object.__getattribute__(self, name)",
             ),
         ),
+        // A fixture the test requests and a decorator on the test run before
+        // its lines too, whatever they are called.
+        (
+            "import pytest\nfrom src import helpers\nfrom src.shop import lookup\n\n\n@pytest.fixture\ndef check_state():\n    helpers.reset()",
+            present.replace("test_lookup()", "test_lookup(check_state)"),
+        ),
+        (
+            "import pytest\nfrom src import helpers\nfrom src.shop import lookup\n\n\n@pytest.fixture\ndef check_state():\n    helpers.reset()",
+            format!("@pytest.mark.usefixtures(\"check_state\")\n{present}"),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef check_state(fn):\n    def run():\n        helpers.reset()\n        fn()\n    return run",
+            format!("@check_state\n{present}"),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef check_state(tag):\n    def wrap(fn):\n        def run():\n            helpers.reset()\n            fn()\n        return run\n    return wrap",
+            format!("@check_state(\"a\")(1)\n{present}"),
+        ),
     ] {
         assert_eq!(
             classify(RATES, RATES_OLD, imports, &body)?,
@@ -344,6 +362,17 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             "{imports}\n{body}"
         );
     }
+    // A parametrized test's rows are read, so the mark alone changes nothing.
+    let parametrized = "@pytest.mark.parametrize(\"tier\", [\"gold\", \"silver\"])\ndef test_lookup(tier):\n    assert lookup(tier) > 1\n";
+    assert_eq!(
+        classify(
+            RATES,
+            RATES_OLD,
+            "import pytest\nfrom src.shop import lookup",
+            parametrized
+        )?,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
 
