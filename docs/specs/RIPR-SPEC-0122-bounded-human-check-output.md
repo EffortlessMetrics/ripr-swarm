@@ -425,7 +425,11 @@ oracle the analyzer cannot tie to the changed line is also a possible gap
 boundary_unwitnessed`, only when the finding's missing line is still the generic
 "cannot tie an assertion" text: no named static limit, no named or comparable
 boundary input, no spread-argument limitation, and no change-specific reason
-such as literal inputs that give both versions the same value. On the retained Stryker corpus those readings
+such as literal inputs that give both versions the same value. A finding whose
+related assertion compares against a dynamic expected value
+(`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
+was 578 of the 870 marked corpus mutants and was missed 12.1% of the time, the
+same no-signal level as the rest. On the retained Stryker corpus those readings
 were missed 8.4% and 14.2% of the time, against 7.2% for `exposed`, 17.1% for
 the corpus and 24-25% for weak readings that name a missing input or have no
 strong assertion. The shared effective severity shows a configured `warning`
