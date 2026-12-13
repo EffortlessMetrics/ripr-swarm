@@ -293,6 +293,10 @@ rejected alternative. Any can be reversed later without touching the rest.
    a `const` or `static`, a `macro_rules!` body or a same-named variant of
    another enum built. A production match
    arm or `if let` spelling the head also counts and refuses (fail-closed);
+   so does each rename of the variant name in the indexed source
+   (`use E::Name as Other;`, #17873), because `Other { .. }` then builds
+   the variant with no `Name {` head and a test that never reaches the
+   owner's literal can still match the pattern;
    code the index never reads (`include!`, derive or build-script output)
    and a macro that takes the variant name as a fragment (`$v { .. }`) are
    outside this rule's evidence. A literal pattern compares by value
@@ -430,6 +434,139 @@ rejected alternative. Any can be reversed later without touching the rest.
    (RIPR-SPEC-0231 example 28's membership on a returned array) moves from
    gap to credited.
 
+10. **Associated constructors (2026-11-19, #15345).** Decision 4 kept the
+    whole-value field pin off associated functions (`T::new()`), leaving
+    `assert_eq!(Cfg::new(), Cfg { retries: 3, .. })` a gap while the same
+    line's return value read `exposed`. Adopted: an inherent associated
+    function's field pins through RIPR-SPEC-0172's `T::name(..)` call
+    identity, the one its return value already uses, so the test must name
+    the owner's own type through a direct import; a bare `name(..)`, another
+    type's `U::name(..)` and a glob import stay refused, and every
+    owner-side gate above is unchanged. The closed-owner check that refuses
+    a literal neither version computes reads the admitted `T::name(..)` call
+    as the `name(..)` it resolves to, so
+    `assert_eq!(Cfg::fresh(3), Cfg { retries: 7, .. })` against
+    `retries: n + 1` (was `n + 2`) stays `weakly_exposed`. Rejected: a
+    separate parser for associated-call literals beside the owner pin.
+
+11. **Field reads on a value the test built (2026-11-29, #16551).** A
+    `.field` read named like a changed field confirmed it from a value that
+    was not the owner's result where the assertion read it: a `for p in
+    [Point { .. }]` loop, `let (p, _) = (Point { .. }, 0)`, `p = Point { .. }`
+    or `mem::replace(&mut p, Point { .. })` after `let p = shift(3)` read
+    `field_construction` and `return_value` `exposed`, and `return_value`
+    did so for `q.lift` on a hand-built `q` too. Adopted: one reading of what
+    a local holds, followed from its nearest visible `let` through later
+    binders and whole-value writes (`activation::holding_after`). It is
+    `owner` (built from the owner's result or a name derived from it),
+    `foreign` (only literals, struct literals, `Some`/`Ok`/`Err`,
+    `default()`, macros and field reads on those) or `unknown` (a bare
+    local, an index, a helper's result, any other lowercase call such as an
+    associated function `Point::new(3)` or a method `p.shift()` that may
+    delegate to the owner, a closure or nested `fn` parameter, another
+    `&mut` loan, a write in a block that may not run). The owner-result field read credits only
+    `owner`; the return-value token for a changed literal field is dropped
+    only for a read on a local shown `foreign`
+    (`activation::field_read_known_foreign`), so a read through a helper, an
+    alias, a tuple pattern, a closure argument or an index keeps the credit
+    it had. A binder whose scope closed before the read (`for p in [..] {
+    .. }` then `p.lift`) leaves the owner's value. Rejected: requiring the
+    return-value read to be proven on the owner's result, which turned eight
+    reads that do catch the edit (`let p = make()`, `let q = p;`, `for p in
+    [shift(1), shift(2)]`, `let (p, n) = (shift(3), 1)`, `vec![shift(3)]`
+    then `v[0].lift`, ...) into gaps. Known limit: a struct pattern that
+    binds a name spelled like a later literal's field label
+    (`let Point { lift: _, .. } = p; let p = Point { lift: 1, .. }`) reads
+    the literal as owner-derived and keeps the credit, as before.
+
+    Inside a top-level assertion, an immediately applied single-parameter
+    closure or a match arm can project that same field from a fresh input.
+    When the other compared operands are literals or such projections,
+    the comparison supplies no evidence for the owner. The input must
+    be a record of literals or a locally established primitive-field
+    derived default. A captured receiver, owner argument, custom default,
+    guard or computed fallback can still carry the changed value.
+
+    A top-level `for` loop may introduce a differently named receiver. Its
+    first assertion can compare a field on that binder with a literal, even
+    when no earlier `let` names the binder. If every array entry constructs
+    that field independently under the same record/default rules, the
+    comparison supplies no changed-field evidence. An owner-fed array,
+    earlier statement in the loop, or comparison with the owner's field
+    keeps its existing credit.
+
+12. **Exact equality on a wrapped variant or struct literal (2026-12-08,
+    #17428).** Rules 1-6 read a struct literal the owner returns bare or in
+    `Ok`/`Some`; decision 8 reads a pattern assertion. Neither read
+    `assert_eq!(make('g', 2), Err(InvalidChar { c: 'g', index: 3 }))` against
+    an `Err(InvalidChar { .. })` tail, or
+    `assert_eq!(check_pair(b"ag", 2).unwrap_err(), DecodeError::InvalidChar
+    { c: 'g', index: 3 })` against an early `return Err(DecodeError::InvalidChar
+    { .. });` whose literal opens on the line before the changed initializer,
+    so both kept the `FieldValue` gap although the comparison fails for the
+    changed field. Adopted: an `assert_eq!` (either operand order, a message
+    allowed) in a test without `#[should_panic]` also clears `FieldValue`
+    for `f` when every one of these holds:
+    - one operand is a direct owner call on literal arguments (byte strings
+      and byte literals count) that settles on the owner exactly as in
+      decision 8, optionally followed by one `.unwrap_err()` or `.unwrap()`;
+    - the struct or struct-variant literal holding the changed initializer
+      (its head may sit on an earlier line) is a `return` value or the
+      owner's tail, bare or directly inside one `Err`/`Ok`/`Some`;
+      a literal bound to a local, passed to a call or followed by a method
+      chain is not read;
+    - after the call's adapter (`unwrap_err` removes `Err`, `unwrap` removes
+      `Ok`/`Some`; any other pairing refuses) the other operand is exactly
+      the same wrapper around one `Path { .. }` literal whose path agrees
+      with the constructed one as in decision 8 and which gives `f` a
+      literal value;
+    - the constructed and the written path both resolve to workspace types
+      whose equality, and that of every type they embed, is derived (the
+      shared RIPR-SPEC-0228 hand-written-`PartialEq` scan);
+    - the changed initializer's base and head values both evaluate, through
+      the shared bounded value-transfer evaluator, over the call's literal
+      arguments to two different values, and the expected literal is one
+      of them. Every parameter the initializer reads must be a plain,
+      non-`mut` name the owner body names on the changed line only, so no
+      rebinding or write can change it first. A literal both versions
+      compute (equivalent at the input), one neither computes, or an
+      initializer reading a local or an unevaluated operation gives no
+      credit;
+    - the test body spells no `Name {` head outside constructor-shaped
+      `assert_eq!`/`assert_ne!` operands and pattern assertions, and the
+      owner's literal is the only production `Name {` head (decision 8's
+      count, which now skips `struct Name {` declarations as it skips enum
+      bodies).
+    `assert_ne!`, `assert!(a == b)`, an expected value from the owner or a
+    helper, `..` without `f`, a different variant or a same-named variant of
+    another enum, a mismatched wrapper and a hand-written `PartialEq` give no
+    credit. Rejected: reading the wrapper loosely, which credits
+    `Ok(InvalidChar { .. })` against an `Err` construction; and crediting
+    without the both-versions evaluation, which credits a change equivalent
+    at the test's input. Known limit: an owner whose initializer reads a
+    local, or a test that reaches the owner through a helper, keeps the gap.
+
+13. **A positional read of an unchanged tuple-struct operand (2026-12-10,
+    #18866).** `impl Size { fn kb(n: u64) -> Size { Size(n * 1024, n + 1) } }`
+    (was `n`) read `return_value` `exposed` for
+    `assert_eq!(Size::kb(2).0, 2048)`: the type name `Size` in the
+    assertion's call path shared a token with the changed line. Operand `0`
+    holds the same value on both versions, so the test passes on both.
+    Adopted: for a `return_value` probe whose old and new lines are each one
+    call of the same constructor path, `Self` or the owner's impl type, with
+    the same two or more operands, the positions whose token text differs
+    are the changed operands
+    (`tuple_operand_read::changed_tuple_operands`). An assertion whose
+    compared operands call the owner at least once and read every such call
+    at once through `.K` for an unchanged `K`
+    (`tuple_operand_read::reads_only_unchanged_operands`) gives up its token
+    confirmation, and the finding keeps `weakly_exposed`. A read of a changed
+    operand, the result compared whole, a method or helper applied to it, a
+    bound result, a free-function owner and every other constructor shape
+    keep their earlier reading. Rejected: following a `let` binding of the
+    result here, which today reads `weakly_exposed` without this gate.
+    Known limit: a free function returning a tuple struct is not read.
+
 ## Required Evidence
 
 - The reproduction above reads `exposed`.
@@ -532,6 +669,31 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   open-world memberships and a decoy struct declaration keep the gap)
   and the unit tests in
   `crates/ripr/src/analysis/classify/element_field_pin.rs`.
+- Decision 10: `an_associated_constructor_pins_its_whole_value_field` in
+  `crates/ripr/src/analysis/classify/owner_pin/tests.rs`, the fixture
+  `fixtures/rust_whole_value_associated_constructor_field` and its control
+  `fixtures/rust_whole_value_associated_constructor_unpinned_field`.
+- Decision 11: `a_field_read_is_foreign_only_on_a_value_the_test_built` and
+  the #16551 rows of
+  `a_field_overwritten_before_the_assertion_is_not_the_owner_field` in
+  `crates/ripr/src/analysis/classify/activation.rs`; fixtures
+  `fixtures/rust_field_construction_long_field_name_loop_shadow`,
+  `fixtures/rust_return_value_field_read_on_other_value` and the credited
+  control `fixtures/rust_return_value_field_read_through_alias`, with their
+  honesty-corpus rows. The assertion-operand cases are
+  `fixtures/rust_field_construction_closure_operand_shadow` and
+  `fixtures/rust_field_construction_match_operand_shadow`. The two closure
+  controls pass an owner result directly or through a custom default.
+- Decision 12: the unit tests in
+  `crates/ripr/src/analysis/classify/variant_field_pattern/equality/tests.rs`;
+  fixtures `fixtures/rust_err_variant_field_whole_equality` (credited) and
+  `fixtures/rust_err_variant_field_whole_equality_other_variant` (control),
+  with their honesty-corpus rows.
+- Decision 13: the unit tests in
+  `crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs`; fixture
+  `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
+  control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
+  their honesty-corpus cases.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 
@@ -543,6 +705,9 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   named field in an admitted whole-value literal.
 - `crates/ripr/src/analysis/classify/variant_field_pattern.rs`: decision 8's
   literal variant-field pattern, consumed by `activation.rs`.
+- `crates/ripr/src/analysis/classify/variant_field_pattern/equality.rs`:
+  decision 12's exact equality on a wrapped literal, consumed by
+  `activation.rs`.
 - `crates/ripr/src/analysis/classify/owner_pin/expected_binding.rs`: bounded
   adjacent expected binding admission before the existing literal gates.
 - `crates/ripr/src/analysis/classify/owner_pin.rs`: reuse call identity and
@@ -557,6 +722,9 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   (`observes_returned_element_field`), consumed in
   `crates/ripr/src/analysis/classifier/evidence.rs` where it clears the
   `FieldValue` missing discriminator next to reveal's owner-pin credit.
+- `crates/ripr/src/analysis/classify/reveal/tuple_operand_read.rs`: decision 13,
+  consumed by the token-confirmation narrowing in
+  `crates/ripr/src/analysis/classify/reveal.rs`.
 
 ## Metrics
 

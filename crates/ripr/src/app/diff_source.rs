@@ -79,49 +79,141 @@ pub(crate) fn select_live_diff_source_with(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// The base a bare human `ripr check` rescopes to on a clean checkout of its
+/// comparison base (#13644): the commit just made.
+pub(crate) const LAST_COMMIT_BASE: &str = "HEAD~1";
 
-    #[test]
-    fn default_reads_the_working_tree_only_when_it_is_dirty() {
-        assert_eq!(
-            select_live_diff_source_with(DiffSourceRequest::Default, || true),
-            LiveDiffSource::WorkingTree
-        );
-        assert_eq!(
-            select_live_diff_source_with(DiffSourceRequest::Default, || false),
-            LiveDiffSource::CommittedHistory
-        );
+/// Whether a bare human `ripr check` that produced `output` from its default
+/// range rescopes to the last commit (#13644). The caller owns the flag
+/// guards (no `--base`, `--scope`, `--diff`, `--worktree`, candidate tree or
+/// artifact output, human format); this owns the output guards: nothing was
+/// found or changed, no working-tree source sits outside the range, and the
+/// default base names the checked-out branch, which has a parent.
+///
+/// `ripr check` and the default check that `ripr repair` and `ripr agent
+/// stub` reconcile against (#16082) both read this one decision.
+pub(crate) fn last_commit_fallback_applies(
+    output: &crate::CheckOutput,
+    root: &Path,
+    git_timeout: Option<std::time::Duration>,
+) -> bool {
+    if !output.findings.is_empty()
+        || output.unanalyzed_working_tree
+        || !output.untracked_working_tree_source_paths.is_empty()
+        || !output.ignored_working_tree_source_paths.is_empty()
+        || output
+            .analysis_outcome
+            .as_ref()
+            .is_none_or(|outcome| outcome.counts.changed_file_count != 0)
+    {
+        return false;
     }
+    let Some(base) = output.base.as_deref() else {
+        return false;
+    };
+    crate::analysis::base_is_checked_out_head_with_parent(root, base, git_timeout)
+}
 
-    #[test]
-    fn only_the_working_tree_source_reports_working_tree() {
-        assert!(LiveDiffSource::WorkingTree.is_working_tree());
-        assert!(!LiveDiffSource::CommittedHistory.is_working_tree());
-    }
+/// The default check that decided the range for this request. Only its consumers
+/// receive it. A later request (including an explicit base or worktree read)
+/// starts with its own inputs.
+pub(crate) struct DefaultBranchCheck {
+    root: std::path::PathBuf,
+    config: crate::config::RiprConfig,
+    default_base: String,
+    output: Box<crate::CheckOutput>,
+}
 
-    #[test]
-    fn forced_sources_win_without_running_the_probe() {
-        let ran = std::cell::Cell::new(false);
-        let probe = || {
-            ran.set(true);
-            true
-        };
-        assert_eq!(
-            select_live_diff_source_with(DiffSourceRequest::CommittedOnly, probe),
-            LiveDiffSource::CommittedHistory
-        );
-        assert_eq!(
-            select_live_diff_source_with(DiffSourceRequest::WorkingTree, || {
-                ran.set(true);
-                false
-            }),
-            LiveDiffSource::WorkingTree
-        );
-        assert!(
-            !ran.get(),
-            "a forced source must not spawn the dirtiness probe"
-        );
+impl DefaultBranchCheck {
+    /// A move of HEAD or the default base, an edit, or new excluded source
+    /// invalidates the earlier reading. Failed identity probes are misses.
+    fn into_current_output(
+        self,
+        root: &Path,
+        config: &crate::config::RiprConfig,
+    ) -> Option<crate::CheckOutput> {
+        if self.root != root || &self.config != config {
+            return None;
+        }
+        let timeout = Some(super::default_cli_git_timeout());
+        let revisions = self.output.analyzed_revisions.as_ref()?;
+        let (base, commit) = crate::analysis::resolve_default_base_commit(root, timeout).ok()?;
+        if self.output.unanalyzed_working_tree
+            || !self.output.untracked_working_tree_source_paths.is_empty()
+            || !self.output.ignored_working_tree_source_paths.is_empty()
+            || revisions.working_tree
+            || base != self.default_base
+            || Some(&commit) != revisions.head_commit.as_ref()
+            || !crate::analysis::base_is_checked_out_head_with_parent(root, &base, timeout)
+            || crate::analysis::probe_working_tree_tracked_changes_within(root, timeout).ok()?
+        {
+            return None;
+        }
+        let (untracked, ignored) =
+            crate::analysis::committed_source::untracked_and_ignored_routed_paths(root, timeout)
+                .ok()?;
+        (untracked.is_empty() && ignored.is_empty()).then_some(*self.output)
     }
 }
+
+/// Reconcile against the previous check result only for the original
+/// default request. Explicit ranges and invalidated reads run check normally.
+pub(crate) fn check_for_loaded_change(
+    root: &Path,
+    base: Option<&str>,
+    config: &crate::config::RiprConfig,
+    prior: Option<DefaultBranchCheck>,
+) -> Result<crate::CheckOutput, String> {
+    if base.is_none()
+        && let Some(output) = prior.and_then(|check| check.into_current_output(root, config))
+    {
+        return Ok(output);
+    }
+    super::gap_bound_repair::default_check_output(root, base, config)
+}
+
+/// Let check decide whether an empty default range on a clean comparison
+/// branch becomes HEAD~1. Keep its accepted or declined decision for another
+/// reader of this request. Missing identity still permits the original diff
+/// selection, but forces the next reader to compute its own check.
+pub(crate) fn apply_last_commit_fallback(
+    root: &Path,
+    loaded: &mut crate::analysis::LoadedDiff,
+    config: &crate::config::RiprConfig,
+    git_timeout: Option<std::time::Duration>,
+    prior: Option<DefaultBranchCheck>,
+) -> Option<DefaultBranchCheck> {
+    if !crate::analysis::parse_unified_diff(&loaded.text).is_empty() {
+        return None;
+    }
+    let base = loaded.effective_base.as_deref()?;
+    if !crate::analysis::base_is_checked_out_head_with_parent(root, base, git_timeout) {
+        return None;
+    }
+    let default_base = base.to_owned();
+    let output = check_for_loaded_change(root, None, config, prior).ok()?;
+    if output.base.as_deref() == Some(LAST_COMMIT_BASE) {
+        *loaded = crate::analysis::load_diff_with_effective_base_core(
+            root,
+            Some(LAST_COMMIT_BASE),
+            None,
+            git_timeout,
+        )
+        .ok()?;
+        let revisions = output.analyzed_revisions.as_ref()?;
+        if loaded.resolved_base_commit.is_none()
+            || loaded.resolved_base_commit != revisions.base_commit
+        {
+            return None;
+        }
+    }
+    Some(DefaultBranchCheck {
+        root: root.to_path_buf(),
+        config: config.clone(),
+        default_base,
+        output: Box::new(output),
+    })
+}
+
+#[cfg(test)]
+mod tests;

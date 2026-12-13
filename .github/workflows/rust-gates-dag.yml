@@ -23,6 +23,10 @@ on:
       subject-identity:
         type: string
         required: true
+      group-members:
+        description: Ordered native admission entries, including current queue entry IDs.
+        type: string
+        required: true
       workflow-generation:
         type: string
         required: true
@@ -48,8 +52,10 @@ jobs:
       controller-sha: ${{ steps.binary.outputs.digest }}
       plan-id: ${{ steps.plan-file.outputs.artifact-id }}
     env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
       RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
       PLANNED_GENERATION: ${{ inputs.workflow-generation }}
     steps:
       - &controller-authority
@@ -98,6 +104,21 @@ jobs:
           ref: ${{ inputs.subject-sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Bind native singleton admission to the planned head
+        shell: bash
+        env:
+          MEMBERS: ${{ inputs.group-members }}
+          HEAD: ${{ inputs.head-sha }}
+          NUMBER: ${{ inputs.constituent-pr-number }}
+          EVENT_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EVENT_BASE" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$EVENT_BASE" refs/remotes/origin/main
+          jq -es --arg head "$HEAD" --arg number "$NUMBER" '
+            length == 1 and (.[0] | type == "array" and length == 1 and
+            (.[0] | .head == $head and (.pr | type == "number") and
+            (.pr | tostring) == $number and (.queue_entry | type == "string" and length > 0)))' <<< "$MEMBERS" >/dev/null
       - name: Require empty controller checkout destination
         shell: bash
         run: test ! -e controller && test ! -L controller
@@ -144,7 +165,7 @@ jobs:
         run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview,rustfmt
       - name: Compile trusted base controller in private state
         working-directory: ${{ env.RIPR_DAG_STATE }}/controller
@@ -191,16 +212,43 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview,rustfmt
       # BEGIN canonical cheap preflight
       - name: Formatting preflight
         id: formatting
-        run: cargo fmt --check
+        env:
+          NATIVE_FORMATTING_RECEIPT: ''
+          USE_SCRATCH: 'false'
+          TEST_SHARDS: '1'
+        run: |
+          set -euo pipefail
+          if [ -n "$NATIVE_FORMATTING_RECEIPT" ]; then
+            [[ "$USE_SCRATCH:$TEST_SHARDS" == false:2 ]]
+            [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+            git diff --quiet HEAD --
+            expected="rustfmt-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:1.100.0"
+            [[ "$NATIVE_FORMATTING_RECEIPT" == "$expected" ]]
+            echo 'Formatting bound to the successful check before product allocation'
+          else
+            cargo fmt --check
+          fi
 
       - name: Agent skill contracts
         id: agent_skills
-        run: cargo policy preflight
+        # Expand the locked policy alias only to observe its native compilation.
+        # Bounded capture keeps draining after storage failure. Both pipeline
+        # exits are retained; only a complete current capture is observable.
+        run: |
+          set +e
+          {
+            cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-agent-skills.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
 
       # END canonical cheap preflight
       - name: Retain native policy preflight
@@ -220,8 +268,10 @@ jobs:
     outputs:
       matrix: ${{ steps.allocate.outputs.matrix }}
     env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
       RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
       PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
     steps:
       - name: Refuse partial retries across producing attempts
@@ -258,7 +308,7 @@ jobs:
         run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview,rustfmt
       - name: Restore the planner's immutable controller by artifact ID
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -331,6 +381,7 @@ jobs:
       runner-config: '"ubuntu-latest"'
       use-scratch: false
       test-shards: 1
+      group-members: ${{ inputs.group-members }}
       artifact-name: rust-dag-${{ matrix.branch }}-${{ github.run_id }}-${{ github.run_attempt }}
       proof-profile: qualification
       head-sha: ${{ inputs.head-sha }}
@@ -350,8 +401,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
       RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
       PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
     steps:
       - name: Refuse failed or incomplete native jobs
@@ -395,7 +448,7 @@ jobs:
         run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview,rustfmt
       - name: Restore the planner's immutable controller by artifact ID
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333

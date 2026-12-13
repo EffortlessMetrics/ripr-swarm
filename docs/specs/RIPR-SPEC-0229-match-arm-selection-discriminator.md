@@ -95,8 +95,10 @@ does.
 
 Provable matching is defined for this pattern grammar and no other:
 
-- integer, char, bool and string literals;
-- integer ranges with literal bounds (`a..=b`, `a..b`, `..=b`, `a..`);
+- integer, char, bool and string literals, and ASCII byte literals, which
+  are their `u8` value (`b'a'` is `97`; #18957);
+- integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
+  `..=b`, `a..`, `b'a'..=b'z'`);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
@@ -306,7 +308,11 @@ rejected alternative. Any can be reversed later without touching the rest.
    (decision 3). A lending test that also names the owner must pass the
    direct path's identity gates (every mention a readable call, no owner
    result bound with `let`, no local shadow of the owner), as in
-   decision 7. Rejected: keep helper arguments unresolved, which reads
+   decision 7. For a repo seam on a free function, full and compact grip
+   also accept an admitted helper loan as positive activation evidence.
+   The caller taking the owner as a function value withholds the loan. A
+   helper that checks a neighboring arm leaves this arm unnamed (#16469).
+   Rejected: keep helper arguments unresolved, which reads
    a helper-wrapped table of literal checks as unproven.
 6. **Integer scrutinee arithmetic and value-equal respelling (#7989).**
    Adopted: a scrutinee written `param / N` or `param % N`, with `param` a
@@ -522,6 +528,16 @@ implies but does not spell out:
   file declares no `const` or `static` of that name, imports no item by
   that name, and has no glob import of a module, since Rust compares a
   pattern that names a constant by value;
+- a bare CamelCase pattern with no path and no payload (`Zero =>`) is a
+  variant only when the owner's file declares no `const` or `static` of
+  that name, imports no item by that name except from a CamelCase type
+  (`use Kind::Zero`), renames no import to it, has no glob import of a
+  module (a glob of a CamelCase type's variants does not count) and no
+  item macro, since Rust resolves such a name to a constant first and
+  compares it by value: with `const Zero: Option<u32> = Some(0);` the
+  `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
+  `None` is demoted only by an explicit declaration or import of that
+  name. Otherwise the arm is not provable;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
@@ -536,6 +552,34 @@ implies but does not spell out:
   call on the closing brace, or `let x = match ..;` followed by anything but
   the bare `x`) can remap the arm's result, so no assertion confirms that
   arm (#12143). A bare `let`-then-return and a tail `match` do not remap.
+- A diff that changes only the arm's one-line body, in a part the arm does
+  not evaluate on every run (a branch of `A => if strict { 10 } else { 21 }`,
+  a closure, a short-circuit operand, a skipping combinator), is read the
+  same way (#17871): the input shows the arm ran, not that the changed part
+  did, so no assertion confirms that arm. A body edit the arm always
+  evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
+  is not evaluated, so a call that does take the changed branch is also left
+  unconfirmed.
+- the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
+  name, so the unselected arm is not named when the workspace defines,
+  imports or may glob in another macro under a name that the owner, a
+  function it reaches, a related test or a helper that test reaches
+  invokes (#15022): a test-local `macro_rules! assert_eq` can run the owner
+  with an input the call it wraps never shows. A name nothing on those
+  paths invokes is not asked about. A glob of a workspace package does not
+  count as foreign; a glob of any other crate does. In the repo seam view
+  this refusal, unlike the others, does not keep the activation stage as it
+  was (#15233): the inputs it read sit inside a macro whose expansion is not
+  read, so the stage reads `unknown` (`activation_unknown`), never the
+  generic `yes` that observed values alone would give. It is asked as soon
+  as every visible input selects another arm, before the re-entry,
+  unread-helper and outside-mention refusals, which keep the stage: a
+  rebinding inside an inline test module also reads as a mention of the
+  owner outside the related tests' calls, and would otherwise keep that
+  `yes`. The summary names only the invoked read macros that are rebound.
+  The scan ignores
+  definition order, so a `macro_rules! assert_eq` defined after every
+  assertion also refuses; that costs the arm its name, never credit.
 
 ## Required Evidence
 
@@ -619,6 +663,8 @@ the diff changes `None => 1` to `None => 0`.
 
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
+- `fixtures/match_arm_selected_untaken_inner_branch_control`,
+  `fixtures/match_arm_selected_whole_body_edit_credited` (#17871)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)
@@ -645,13 +691,37 @@ the diff changes `None => 1` to `None => 0`.
 - `crates/ripr/tests/match_arm_unselected_identity.rs`: owner identity
   (foreign imports, a foreign call path, a shadowing closure, a two-level
   helper).
+- `crates/ripr/src/analysis/test_grip_evidence/tests/unselected_arm.rs`:
+  `a_rebound_read_macro_keeps_the_arm_unnamed` (#15022): a test-local
+  `assert_eq!` that runs the owner with `Size::Medium` leaves that arm
+  unnamed, while the same test with the standard macro names it;
+  `a_rebound_read_macro_refusal_reads_activation_unknown_not_yes` (#15233):
+  a rebinding defined after or before the assertions reads activation
+  `unknown` and `activation_unknown`, never `yes` or `strongly_gripped`,
+  while the standard macro reads `weak` with the arm named;
+  `the_rebound_refusal_names_only_the_rebound_read_macro`: the refusal
+  summary names a rebound `assert_eq!` and not a standard `println!`
+  invoked beside it;
+  `an_inline_test_module_rebinding_reads_activation_unknown`: the same
+  rebinding inside the owner file's inline `mod tests` reads `unknown`.
+  Honesty corpus case
+  `rust_repo_exposure_rebound_read_macro_unselected_arm_not_promoted`,
+  and the `Size::Medium` rows of
+  `rust_repo_exposure_rebound_assert_eq_match_arms_not_promoted` and
+  `rust_repo_exposure_late_assert_eq_definition_match_arms_keeps_credit`
+  (a late definition never runs, yet the arm reads `activation_unknown`:
+  the scan ignores order, and costs the arm its name, never credit).
 - `crates/ripr/tests/match_arm_helper_selection.rs` (decision 5): a
   helper-lent char literal that selects the changed arm credits it; a
   literal for another arm and a variable argument do not. Verdict corpus
   case `grid-match-helper`.
   A same-file `macro_rules!` that may define an item of the owner's name
   (#7985) makes the owner call ambiguous, so it credits nothing; a macro
-  defining an unrelated name does not. Unit tests: `macro_item_names.rs`
+  defining an unrelated name does not. A statement-position invocation of
+  a macro defined outside the file that spells an item declaration of the
+  owner's name (`emit!(fn suit_color(..) { .. });`) is ambiguous the same
+  way; a call or bare mention there, and a std macro that expands to a
+  literal (`stringify!`), are not (#8467). Unit tests: `macro_item_names.rs`
   `tests` and the `helper_transfer.rs` unit test
   `test_call_is_shadowed_by_a_macro_defined_same_named_fn`, plus the shared-gate
   test `macro_defined_same_name_is_a_foreign_rebind_for_every_gate_caller` in

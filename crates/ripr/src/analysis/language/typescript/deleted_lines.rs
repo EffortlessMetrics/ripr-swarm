@@ -95,7 +95,29 @@ pub(super) fn deleted_line_findings(
         let Some(owner) = deleted_line_owner(removed, enclosing, &file_owners) else {
             continue;
         };
-        let Some(mut finding) = classify(removed.new_side_line, &removed.text, owner) else {
+        // #18982: a removed operand whose condition operator ends the line
+        // before it (`typeof value !== 'object' ||` / `Array.isArray(value)`)
+        // is classified with that operator in front, as the condition
+        // fragment it is, not as a statement of its own.
+        let previous_code = code_by_line
+            .get(&removed.line.saturating_sub(1))
+            .copied()
+            .map(str::to_string)
+            .or_else(|| {
+                let index = removed.new_side_line.checked_sub(2)?;
+                new_source?.lines().nth(index).map(code_only)
+            });
+        let continued = previous_code
+            .as_deref()
+            .and_then(trailing_logical_operator)
+            .filter(|_| leading_logical_operator(code).is_none())
+            .map(|operator| {
+                let body = removed.text.trim_start();
+                let indent = &removed.text[..removed.text.len() - body.len()];
+                format!("{indent}{operator} {body}")
+            });
+        let classified_text = continued.as_deref().unwrap_or(&removed.text);
+        let Some(mut finding) = classify(removed.new_side_line, classified_text, owner) else {
             continue;
         };
         // Same-text evidence is the only movement evidence; without it the
@@ -105,6 +127,8 @@ pub(super) fn deleted_line_findings(
         } else {
             SourceCurrentness::BaseDeleted
         };
+        // #15335: the old-file line; the location keeps the current-file position.
+        finding.base_line = Some(removed.line);
         finding.probe.before = Some(removed.text.clone());
         finding.probe.after = None;
         let count = ids.entry(finding.probe.id.0.clone()).or_default();
@@ -116,6 +140,24 @@ pub(super) fn deleted_line_findings(
         out.push(finding);
     }
     out
+}
+
+/// The logical operator (`||`, `&&`, `??`) a code line ends with, if any.
+fn trailing_logical_operator(code: &str) -> Option<&'static str> {
+    let code = code.trim_end();
+    ["||", "&&", "??"].into_iter().find(|operator| {
+        code.strip_suffix(operator)
+            .is_some_and(|rest| !rest.ends_with(['|', '&', '?', '=']))
+    })
+}
+
+/// The logical operator (`||`, `&&`, `??`) a code line starts with, if any.
+fn leading_logical_operator(code: &str) -> Option<&'static str> {
+    let code = code.trim_start();
+    ["||", "&&", "??"].into_iter().find(|operator| {
+        code.strip_prefix(operator)
+            .is_some_and(|rest| !rest.starts_with('='))
+    })
 }
 
 /// A removed line's code: the line with comments and string contents
@@ -159,6 +201,41 @@ fn removed_runs<'a>(
         }
     }
     runs
+}
+
+/// New-side added lines that hold no code: blank, a lone bracket, or comment
+/// text, read with the block comment state the candidate file has where each
+/// added run starts, so the body rows of a block comment count whatever they
+/// start with. A statement after a closed comment (`/* note */ return
+/// value;`) is code, and so is every line of an unreadable candidate file
+/// (#15913).
+pub(super) fn added_lines_without_code(
+    changed: &ChangedFile,
+    new_source: Option<&str>,
+) -> BTreeSet<usize> {
+    let Some(comment_open) = new_source.map(comment_open_at_line_start) else {
+        return BTreeSet::new();
+    };
+    let mut by_line: Vec<&ChangedLine> = changed.added_lines.iter().collect();
+    by_line.sort_by_key(|line| line.line);
+    let mut without_code: BTreeSet<usize> = BTreeSet::new();
+    let mut previous: Option<usize> = None;
+    let mut in_comment = false;
+    for line in by_line {
+        if previous.and_then(|last| last.checked_add(1)) != Some(line.line) {
+            in_comment = line
+                .line
+                .checked_sub(1)
+                .and_then(|index| comment_open.get(index))
+                .copied()
+                .unwrap_or(false);
+        }
+        previous = Some(line.line);
+        if should_ignore_typescript_changed_line(&code_only_from(&line.text, &mut in_comment)) {
+            without_code.insert(line.line);
+        }
+    }
+    without_code
 }
 
 /// For each candidate line, whether a block comment is open where it starts.
@@ -421,9 +498,10 @@ fn deleted_line_owner<'a>(
 
 /// The line with comments, string-literal contents, and regex-literal
 /// contents removed, so brackets and arrows inside them are not read as
-/// code. Quotes stay. `/` is a regex opener after an expression-position
-/// token; otherwise it is division (`a / b`, `x) / 2`). Multi-line regex
-/// and template-literal interpolations stay on later slices (#7705 #6/#7).
+/// code. Quotes and a token for each closed regex stay. `/` is a regex
+/// opener after an expression-position token and division after a value
+/// (`a / b`, `x) / 2`). Multi-line regex and template-literal interpolations
+/// stay on later slices (#7705 #6/#7).
 fn code_only(text: &str) -> String {
     code_only_from(text, &mut false)
 }
@@ -463,7 +541,13 @@ fn code_only_from(text: &str, in_comment: &mut bool) -> String {
                     chars.next();
                     *in_comment = true;
                 }
-                '/' if slash_starts_regex_literal(&code) => skip_regex_contents(&mut chars),
+                '/' if slash_starts_regex_literal(&code) => {
+                    if skip_regex_contents(&mut chars) {
+                        // Keep the literal visible to the changed-line filter, including
+                        // when a multiline initializer puts only the regex on this line.
+                        code.push_str("/_/");
+                    }
+                }
                 _ => code.push(ch),
             },
         }
@@ -504,8 +588,8 @@ fn trailing_word(text: &str) -> &str {
 
 /// Skip from inside a regex literal to its unescaped closing `/` that is
 /// outside a `[...]` class. An unclosed pattern consumes the rest of the
-/// line: this reader is not a lexer.
-fn skip_regex_contents(chars: impl Iterator<Item = char>) {
+/// line and returns false.
+fn skip_regex_contents(chars: impl Iterator<Item = char>) -> bool {
     let mut in_class = false;
     let mut escaped = false;
     for ch in chars {
@@ -517,10 +601,11 @@ fn skip_regex_contents(chars: impl Iterator<Item = char>) {
             '\\' => escaped = true,
             '[' if !in_class => in_class = true,
             ']' if in_class => in_class = false,
-            '/' if !in_class => break,
+            '/' if !in_class => return true,
             _ => {}
         }
     }
+    false
 }
 
 /// Opened minus closed parentheses in code.
@@ -832,48 +917,7 @@ fn strip_leading_modifiers(text: &str) -> &str {
 }
 
 #[cfg(test)]
-mod code_only_regex_tests {
-    use super::{code_only, paren_delta};
+mod code_only_regex_tests;
 
-    #[test]
-    fn regex_literal_parens_do_not_count() {
-        assert_eq!(paren_delta(&code_only(r"const re = /\(/;")), 0);
-        assert_eq!(paren_delta(&code_only("const re = /[(]/;")), 0);
-        assert!(
-            !code_only(r"const re = /\(/;").contains('('),
-            "escaped paren inside /\\\\(/ must not remain in code: {:?}",
-            code_only(r"const re = /\(/;")
-        );
-        assert!(
-            !code_only("const re = /[(]/;").contains('('),
-            "class paren inside /[(]/ must not remain in code: {:?}",
-            code_only("const re = /[(]/;")
-        );
-    }
-
-    #[test]
-    fn division_parens_stay_in_code() {
-        let code = code_only("total = (a + b) / (c);");
-        assert_eq!(code, "total = (a + b) / (c);");
-        assert_eq!(paren_delta(&code), 0);
-        let after_paren = code_only("total = (a + b) / 2;");
-        assert_eq!(after_paren, "total = (a + b) / 2;");
-    }
-
-    #[test]
-    fn regex_inside_a_string_is_not_stripped_as_a_literal() {
-        let code = code_only(r#"const msg = "/(/";"#);
-        assert_eq!(code, r#"const msg = "";"#);
-        assert_eq!(paren_delta(&code), 0);
-        assert!(
-            code.ends_with(r#"";"#),
-            "string close and semicolon must survive: {code:?}"
-        );
-    }
-
-    #[test]
-    fn keyword_before_slash_opens_a_regex() {
-        assert_eq!(paren_delta(&code_only("return /(/;")), 0);
-        assert_eq!(paren_delta(&code_only("typeof /(/;")), 0);
-    }
-}
+#[cfg(test)]
+mod operand_continuation_tests;

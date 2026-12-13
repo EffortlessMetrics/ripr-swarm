@@ -165,7 +165,7 @@ fn literal_arguments(
         .collect()
 }
 
-fn integer_max(ty: &str) -> Option<u128> {
+pub(in crate::analysis::classify) fn integer_max(ty: &str) -> Option<u128> {
     Some(match ty {
         "u8" => u128::from(u8::MAX),
         "u16" => u128::from(u16::MAX),
@@ -260,6 +260,15 @@ fn tuple_struct(index: &RustIndex, name: &str) -> Option<TupleStruct> {
         arity: (arity > 0).then_some(arity)?,
         field_type: field_type?,
     })
+}
+
+/// The declared primitive type of the only field of an unambiguous newtype.
+pub(in crate::analysis) fn single_tuple_field_type(
+    index: &RustIndex,
+    name: &str,
+) -> Option<String> {
+    let tuple = tuple_struct(index, name)?;
+    (tuple.arity == 1).then_some(tuple.field_type)
 }
 
 fn strip_visibility(field: &str) -> &str {

@@ -1,3 +1,5 @@
+//! Project gap records and selected seams into review-comment JSON.
+
 use crate::agent::command_specs::command_displays_are_complete;
 use crate::agent::loop_commands::{
     WORKFLOW_AFTER_SNAPSHOT_ARTIFACT, WORKFLOW_AGENT_BRIEF_ARTIFACT,
@@ -16,112 +18,20 @@ use crate::output::agent_seam_packets;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;
 use crate::output::evidence_record::{
     CROSS_LANGUAGE_TARGET_UNRESOLVED_CATEGORY, CROSS_LANGUAGE_TARGET_UNRESOLVED_REPAIR_ROUTE,
-    EvidenceRecordStaticLimitation, NO_TEST_REACHES_OWNER_CATEGORY, canonical_receipt_command_for,
-    canonical_repair_command_for, cross_language_test_target_unresolved, static_limitations_for,
+    NO_TEST_REACHES_OWNER_CATEGORY, canonical_receipt_command_for, canonical_repair_command_for,
+    cross_language_test_target_unresolved, static_limitations_for,
 };
 use crate::output::gap_decision_ledger::{GapRecord, GapRepairRoute};
-use crate::output::markdown::{code_span, inline_prose};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::ReviewCommentsAnalysisScope;
+use super::guidance::{
+    limitation_prompt, limitation_prompt_for, llm_prompt, no_test_reaches_owner_prompt,
+    repair_intent, repair_prompt, repair_text, repair_why,
+};
 use super::publish_plan::{card_gap_state, reason_for, suggested_test_intent};
-use super::{LLM_PROMPT_VERIFY_SENTENCE, ReviewCommentsAnalysisScope};
-
-pub(super) fn render_review_comments_markdown_value(
-    root: &Path,
-    base: &str,
-    head: &str,
-    mode: &Mode,
-    value: &Value,
-) -> String {
-    let summary = value.get("summary").and_then(Value::as_object);
-    let comments = summary
-        .and_then(|summary| summary.get("comments"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let summary_only = summary
-        .and_then(|summary| summary.get("summary_only"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let suppressed = summary
-        .and_then(|summary| summary.get("suppressed"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let mut lines = vec![
-        "# RIPR PR Guidance".to_string(),
-        String::new(),
-        format!("- root: {}", display_path(root)),
-        format!("- base: {base}"),
-        format!("- head: {head}"),
-        format!("- mode: {}", mode.as_str()),
-        format!("- line annotations: {comments}"),
-        format!("- summary-only recommendations: {summary_only}"),
-        format!("- suppressed recommendations: {suppressed}"),
-    ];
-    push_analysis_scope_summary(&mut lines, value.get("analysis_scope"));
-    push_analysis_outcome_summary(&mut lines, value.get("analysis_outcome"));
-    lines.push(String::new());
-    lines.push(
-        "Advisory static evidence only. RIPR does not edit source, generate tests, run mutation testing, or make CI blocking by default."
-            .to_string(),
-    );
-    if value.get("status").and_then(Value::as_str) == Some("incomplete") {
-        lines.push(
-            "Incomplete producer input is not a clean or zero-finding result; follow the recovery route before relying on this guidance."
-                .to_string(),
-        );
-    }
-    lines.push(String::new());
-
-    push_markdown_items(&mut lines, "Line Annotations", value.get("comments"));
-    push_markdown_items(
-        &mut lines,
-        "Summary-Only Recommendations",
-        value.get("summary_only"),
-    );
-    push_suppressed_items(&mut lines, value.get("suppressed"));
-    lines.push(String::new());
-    lines.join("\n")
-}
-
-pub(super) fn push_analysis_outcome_summary(lines: &mut Vec<String>, outcome: Option<&Value>) {
-    let Some(outcome) = outcome else {
-        return;
-    };
-    let analysis_complete = outcome
-        .get("analysis_complete")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let kind = outcome
-        .get("outcome")
-        .and_then(|value| value.get("kind"))
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    lines.push(format!("- producer analysis outcome: {kind}"));
-    lines.push(format!("- producer analysis complete: {analysis_complete}"));
-    if let Some(limitations) = outcome
-        .get("outcome")
-        .and_then(|value| value.get("limitations"))
-        .and_then(Value::as_array)
-    {
-        for limitation in limitations {
-            let limitation_kind = limitation
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            let recovery = limitation
-                .get("recovery")
-                .and_then(|value| value.get("kind"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            lines.push(format!(
-                "- producer limitation: {limitation_kind}; recovery: {recovery}"
-            ));
-        }
-    }
-}
 
 pub(super) fn gap_record_comment_json(
     root: &Path,
@@ -233,6 +143,24 @@ pub(super) fn gap_record_comment_json(
             "PR comments require only nonblank verification commands.",
         ));
     }
+    let package = record.typescript_package_root.as_deref().filter(|dir| {
+        matches!(record.language.as_str(), "typescript" | "javascript")
+            && !dir.is_empty()
+            && *dir != "."
+    });
+    if let Some(dir) = package
+        && crate::output::markdown::confined_nested_directory(root, dir).is_none()
+    {
+        let mut withheld = gap_record_suppressed_json(
+            record,
+            super::UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT,
+            super::PACKAGE_ROOT_RECOVERY,
+        );
+        if let Some(id) = non_empty(&record.canonical_gap_id) {
+            withheld["canonical_gap_id"] = json!(id);
+        }
+        return Err(withheld);
+    }
     if !seen_dedupe.insert(dedupe.to_string()) {
         return Err(gap_record_suppressed_json(
             record,
@@ -244,7 +172,19 @@ pub(super) fn gap_record_comment_json(
     let gap_id = gap_record_id(record);
     let repair_text = repair_text(repair_route);
     let why = repair_why(record, repair_route);
-    let verify_command = record.verification_commands[0].clone();
+    let verify_command = &record.verification_commands[0];
+    // A relative ./ operand keeps cd inside this checkout even when CDPATH is set.
+    let package_cwd = package.map(|dir| format!("./{dir}"));
+    let verify_display = crate::output::python_repair_card::rooted_verify_display(
+        package_cwd.as_deref().or(record.verify_cwd.as_deref()),
+        verify_command,
+    );
+    // The inline comment prints this singular field. The array retains ledger commands.
+    let card_verify = if package.is_some() {
+        &verify_display
+    } else {
+        verify_command
+    };
     let source_location = source_location_json(file, Some(line as usize));
 
     let mut value = json!({
@@ -290,18 +230,18 @@ pub(super) fn gap_record_comment_json(
             "repair_route": repair_route,
             "evidence_ids": &record.evidence_ids,
             "verification_commands": &record.verification_commands,
-            "verify_command": verify_command,
+            "verify_command": card_verify,
             "source_artifact": gap_ledger_path,
             "authority_boundary": record.authority_boundary.as_str(),
         },
         "llm_guidance": {
-            "prompt": repair_prompt(repair_route, &verify_command),
+            "prompt": repair_prompt(repair_route, &verify_display),
             "command": format!(
                 "ripr first-action --root {} --gap-ledger {}",
                 shell_arg(&display_path(root)),
                 shell_arg(gap_ledger_path)
             ),
-            "verify_command": verify_command,
+            "verify_command": verify_display,
         },
     });
     if let Some(seam_id) = seam_id
@@ -450,53 +390,6 @@ fn proposed_target_object(proposal_kind: &str, file: &str, owner: &str, provenan
     })
 }
 
-pub(super) fn repair_text(route: &GapRepairRoute) -> String {
-    route
-        .assertion_shape
-        .clone()
-        .or_else(|| route.changed_behavior.clone())
-        .unwrap_or_else(|| format!("Follow repair route `{}`.", route.route_kind))
-}
-
-pub(super) fn repair_why(record: &GapRecord, route: &GapRepairRoute) -> String {
-    if let Some(changed) = route.changed_behavior.as_deref() {
-        return format!(
-            "Changed behavior {} has a repairable {} gap.",
-            code_span(changed),
-            record.kind
-        );
-    }
-    if let Some(assertion) = route.assertion_shape.as_deref() {
-        return format!(
-            "This PR-local {} gap needs a focused repair: {assertion}.",
-            record.kind
-        );
-    }
-    format!(
-        "This PR-local {} gap has a bounded repair route.",
-        record.kind
-    )
-}
-
-pub(super) fn repair_intent(route_kind: &str) -> &'static str {
-    match route_kind {
-        "AddBoundaryAssertion" => "Add a boundary assertion.",
-        "AddErrorAssertion" => "Add an error-path assertion.",
-        "AddValueAssertion" => "Add an exact value assertion.",
-        "AddSideEffectObserver" => "Add a side-effect observer.",
-        "AddOutputGolden" => "Add or update output-contract golden evidence.",
-        _ => "Add the focused proof named by the repair route.",
-    }
-}
-
-pub(super) fn repair_prompt(route: &GapRepairRoute, verify_command: &str) -> String {
-    let repair = repair_text(route);
-    format!(
-        "{repair} Do not change production behavior unless the existing tests prove it is necessary. Verify with {}.",
-        code_span(verify_command)
-    )
-}
-
 /// The card's `gap_state`, decided once: the review card projects it and the
 /// slot ordering reads it, so the two cannot disagree.
 pub(super) fn review_recommendation_json(
@@ -511,7 +404,25 @@ pub(super) fn review_recommendation_json(
     let seam = &entry.seam;
     let missing = missing_records_for(entry);
     let recommended = agent_seam_packets::recommended_test_for(entry);
-    let nearest = agent_seam_packets::nearest_strong_test_to_imitate(seam.kind(), &entry.evidence);
+    // A strong assertion in another function can be ranked as navigation
+    // context. The producer's reach rule also has to admit this row (#15805).
+    let mut oracle_candidates = entry
+        .evidence
+        .related_tests
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|test| {
+            entry.evidence.reach.state == crate::domain::StageState::Yes
+                && matches!(
+                    entry.evidence.observe.state,
+                    crate::domain::StageState::Yes | crate::domain::StageState::Weak
+                )
+                && test
+                    .relation_reason
+                    .establishes_reach(test.assertion_targets_non_function != Some(true))
+        });
+    let nearest =
+        agent_seam_packets::first_strong_test_to_imitate(seam.kind(), oracle_candidates.clone());
     let candidate_values = agent_seam_packets::candidate_values_for(entry, &missing);
     let assertion_shape = agent_seam_packets::assertion_shape_for_entry(entry);
     let seam_id = seam.id().as_str();
@@ -555,14 +466,8 @@ pub(super) fn review_recommendation_json(
         .filter(|limitation| limitation.category == NO_TEST_REACHES_OWNER_CATEGORY)
         .map(|limitation| limitation.reason.clone());
     let non_claims = if gap_state == "static_limitation" {
-        let lang_status = entry
-            .evidence
-            .related_tests
-            .first()
-            .map(|_| "preview_advisory")
-            .unwrap_or("advisory");
         json!({
-            "language_status": lang_status,
+            "language_status": "advisory",
             "authority_boundary": "advisory_static_evidence_only",
         })
     } else {
@@ -654,8 +559,7 @@ pub(super) fn review_recommendation_json(
     // top-ranked related test, else no oracle observed (`unknown` / `none`).
     // This projects the same oracle facts agent briefs and seam packets carry;
     // the review card does not compute an oracle of its own.
-    let representative_oracle =
-        nearest.or_else(|| entry.evidence.related_tests.first().map(AsRef::as_ref));
+    let representative_oracle = nearest.or_else(|| oracle_candidates.next());
     let oracle_kind = representative_oracle
         .map(|test| test.oracle_kind.as_str())
         .unwrap_or_else(|| crate::domain::OracleKind::Unknown.as_str());
@@ -808,6 +712,20 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
     if scope.unevaluated_seams > 0 {
         value["unevaluated_seams"] = json!(scope.unevaluated_seams);
     }
+    // Present only when the review budget stopped the second stage (#12940):
+    // the guidance is then the changed-line and changed-owner head only.
+    if scope.budget_stopped_seams > 0 {
+        value["budget_stopped_seams"] = json!(scope.budget_stopped_seams);
+    }
+    if !scope.excluded_languages.is_empty() {
+        value["excluded_languages"] = json!(
+            scope
+                .excluded_languages
+                .iter()
+                .map(|row| row.to_json_value())
+                .collect::<Vec<_>>()
+        );
+    }
     if !scope.parser_declined_files.is_empty() {
         value["parser_declined_files"] = json!(scope.parser_declined_files);
     }
@@ -819,335 +737,4 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
 
 pub(crate) fn display_paths(paths: &[std::path::PathBuf]) -> Vec<String> {
     paths.iter().map(|path| display_path(path)).collect()
-}
-
-pub(super) fn llm_prompt(
-    recommended_file: &str,
-    near_test: Option<&str>,
-    missing: Option<&str>,
-) -> String {
-    let target = missing.unwrap_or("the missing discriminator named by the seam packet");
-    let near = near_test
-        .map(|test| format!(" near {test}"))
-        .unwrap_or_default();
-    format!(
-        "Write one focused Rust test for {target}. Place it in {recommended_file}{near}. Do not change production code. Preserve existing fixture style. {LLM_PROMPT_VERIFY_SENTENCE}"
-    )
-}
-
-pub(super) fn limitation_prompt(
-    navigation_target: Option<&agent_seam_packets::NavigationOnlyExternalTarget>,
-) -> String {
-    let target = navigation_target
-        .map(|target| {
-            format!(
-                " Navigation-only external observer target: {}:{}.",
-                target.file, target.line
-            )
-        })
-        .unwrap_or_default();
-    format!(
-        "Inspect the cross-language target limitation before repair. Do not write a Rust test, do not infer an edit surface, and route through `{CROSS_LANGUAGE_TARGET_UNRESOLVED_REPAIR_ROUTE}`.{target}"
-    )
-}
-
-pub(super) fn limitation_prompt_for(limitation: Option<&EvidenceRecordStaticLimitation>) -> String {
-    match limitation {
-        Some(limitation) => format!(
-            "Do not write a repair test or infer an edit surface from this finding. Inspect static limitation {}: {}. Route investigation through {}.",
-            code_span(&limitation.category),
-            limitation.reason,
-            code_span(&limitation.repair_route)
-        ),
-        None => "Do not write a repair test or infer an edit surface from this finding. The producer-owned repair route is incomplete; inspect the evidence before taking action.".to_string(),
-    }
-}
-
-/// Plain wording for a changed owner no existing test reaches (#4216 row 2):
-/// a test gap in the change, not an analyzer limitation. It names no repair
-/// target; the producer-owned route stays incomplete and fail-closed.
-pub(super) fn no_test_reaches_owner_prompt(root: &Path, entry: &ClassifiedSeam) -> String {
-    let seam = &entry.seam;
-    let placement = match integration_test_files_for(root, seam.file()).as_slice() {
-        [only] => format!(
-            " A new test for it would usually go in {}, the crate's integration test file.",
-            code_span(only)
-        ),
-        [] => String::new(),
-        _ => " A new test for it would usually go in one of the crate's integration test files under `tests/`.".to_string(),
-    };
-    format!(
-        "No existing test reaches {owner}: static evidence finds no test path to this changed owner (`no_static_path`), so static evidence shows no current test checking the changed behavior {expression}. This is a test gap in the change, not a RIPR analysis limitation. RIPR does not propose a target for a first test, so no repair route, verify command, or receipt is offered.{placement}",
-        owner = code_span(seam.owner()),
-        expression = code_span(seam.expression()),
-    )
-}
-
-/// Top-level `tests/*.rs` files of the Cargo package owning `source_file`
-/// (workspace-relative, sorted). Navigation text only, never a repair target.
-pub(super) fn integration_test_files_for(root: &Path, source_file: &Path) -> Vec<String> {
-    let mut package_dir = source_file.parent();
-    while let Some(dir) = package_dir {
-        if root.join(dir).join("Cargo.toml").is_file() {
-            break;
-        }
-        package_dir = dir.parent();
-    }
-    let Some(package_dir) = package_dir else {
-        return Vec::new();
-    };
-    let tests_dir = package_dir.join("tests");
-    let Ok(read_dir) = std::fs::read_dir(root.join(&tests_dir)) else {
-        return Vec::new();
-    };
-    let mut files = read_dir
-        .filter_map(Result::ok)
-        .filter(|item| item.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|item| item.file_name().to_string_lossy().to_string())
-        .filter(|name| name.ends_with(".rs"))
-        .map(|name| display_path(&tests_dir.join(name)))
-        .collect::<Vec<_>>();
-    files.sort();
-    files
-}
-
-pub(super) fn push_markdown_items(lines: &mut Vec<String>, heading: &str, value: Option<&Value>) {
-    lines.push(format!("## {heading}"));
-    lines.push(String::new());
-    let items = value.and_then(Value::as_array);
-    let Some(items) = items.filter(|items| !items.is_empty()) else {
-        lines.push("- None.".to_string());
-        lines.push(String::new());
-        return;
-    };
-
-    for item in items {
-        let seam_id = string_field(item, "seam_id")
-            .or_else(|| string_field(item, "gap_id"))
-            .unwrap_or("unknown");
-        let reason = string_field(item, "reason").unwrap_or("No reason available.");
-        let source_location = markdown_source_location(item);
-        let state = string_field(item, "gap_state")
-            .or_else(|| string_field(item, "grip_class"))
-            .unwrap_or("unknown");
-        let command = item
-            .get("llm_guidance")
-            .and_then(|guidance| string_field(guidance, "command"))
-            .unwrap_or("ripr agent brief --root . --seam-id <id> --json");
-        lines.push(format!(
-            "- {} @ {}: {}",
-            code_span(seam_id),
-            code_span(&source_location),
-            inline_prose(reason)
-        ));
-        let canonical_gap_id = string_field(item, "canonical_gap_id")
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("null");
-        lines.push(format!(
-            "  - canonical_gap_id: {}",
-            code_span(canonical_gap_id)
-        ));
-        if let Some(attribution) = string_field(item, "delta_attribution") {
-            lines.push(format!("  - delta_attribution: {}", code_span(attribution)));
-        }
-        lines.push(format!("  - state: {}", code_span(state)));
-        if let Some(route) = repair_route_kind(item) {
-            lines.push(format!("  - repair_route: {}", code_span(route)));
-        }
-        if let Some(route) = string_field(item, "limitation_route") {
-            lines.push(format!("  - limitation_route: {}", code_span(route)));
-        }
-        if let Some(target) = item.get("navigation_only_target") {
-            push_navigation_only_target_markdown(lines, target);
-        }
-        if source_location == "unknown:unknown" {
-            lines.push(
-                "  - limitation: `source_location_unresolved`; repair_route: `analysis/source-location-resolution`"
-                    .to_string(),
-            );
-        }
-        lines.push(format!("  - command: {}", code_span(command)));
-        if let Some(guidance) = item.get("llm_guidance")
-            && let Some(outcome) = string_field(guidance, "analysis_outcome_command")
-        {
-            lines.push(format!(
-                "  - analysis_outcome_command: {}",
-                code_span(outcome)
-            ));
-            if let Some(verify) = string_field(guidance, "verify_command") {
-                lines.push(format!("  - verify_command: {}", code_span(verify)));
-            }
-            if let Some(receipt) = string_field(item, "receipt_command") {
-                lines.push(format!("  - receipt_command: {}", code_span(receipt)));
-            }
-        }
-    }
-    lines.push(String::new());
-}
-
-pub(super) fn push_navigation_only_target_markdown(lines: &mut Vec<String>, target: &Value) {
-    let location = markdown_location_from_fields(
-        target.get("file").and_then(Value::as_str),
-        target.get("line").and_then(Value::as_u64),
-    );
-    let language = string_field(target, "language").unwrap_or("external");
-    let ready = target
-        .get("repair_packet_ready")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    lines.push(format!(
-        "  - navigation_only_target: {} ({language}; repair_packet_ready={ready})",
-        code_span(&location)
-    ));
-    if let Some(test_name) = string_field(target, "test_name") {
-        lines.push(format!("  - external_observer: {}", code_span(test_name)));
-    }
-}
-
-pub(super) fn push_analysis_scope_summary(lines: &mut Vec<String>, value: Option<&Value>) {
-    let Some(scope) = value.and_then(Value::as_object) else {
-        return;
-    };
-    let scope_name = scope
-        .get("scope")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let run_status = scope
-        .get("run_status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let considered = scope
-        .get("production_files_considered")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let classified = scope
-        .get("classified_seams_considered")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total_production = scope
-        .get("total_production_files")
-        .and_then(Value::as_u64)
-        .map(|value| value.to_string())
-        .unwrap_or_else(|| "unknown".to_string());
-    lines.push(format!("- analysis scope: `{scope_name}`"));
-    lines.push(format!("- run status: `{run_status}`"));
-    lines.push(format!(
-        "- scoped production files: {considered}/{total_production}"
-    ));
-    lines.push(format!("- classified seams considered: {classified}"));
-    if let Some(unevaluated) = scope.get("unevaluated_seams").and_then(Value::as_u64) {
-        lines.push(format!(
-            "- scoped seams not evaluated: {unevaluated} (changed-line seams filled every review slot)"
-        ));
-    }
-    if let Some(absent) = scope
-        .get("absent_changed_files")
-        .and_then(Value::as_array)
-        .filter(|files| !files.is_empty())
-    {
-        let listed = absent
-            .iter()
-            .filter_map(Value::as_str)
-            .map(code_span)
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!(
-            "- limitation: `changed_file_absent_from_worktree`; dropped file(s): {listed}"
-        ));
-        lines.push(
-            "- repair: check out the missing file, or disable sparse checkout for it, then re-run"
-                .to_string(),
-        );
-    }
-    if let Some(declined) = scope
-        .get("parser_declined_files")
-        .and_then(Value::as_array)
-        .filter(|files| !files.is_empty())
-    {
-        let listed = declined
-            .iter()
-            .filter_map(Value::as_str)
-            .map(code_span)
-            .collect::<Vec<_>>()
-            .join(", ");
-        lines.push(format!(
-            "- limitation: `parser_declined_files`; no seams were extracted from: {listed}, so a baselined gap in them is not evaluated, not resolved"
-        ));
-        lines.push(
-            "- repair: split the file below the Rust parse budget, fix the parse error or save it as UTF-8, then re-run"
-                .to_string(),
-        );
-    }
-    if let (Some(limitation), Some(route)) = (
-        scope.get("limitation").and_then(Value::as_str),
-        scope.get("repair_route").and_then(Value::as_str),
-    ) {
-        lines.push(format!(
-            "- limitation: `{limitation}`; repair_route: `{route}`"
-        ));
-    }
-}
-
-pub(super) fn markdown_source_location(item: &Value) -> String {
-    if let Some(source) = item.get("source_location").and_then(Value::as_object) {
-        return markdown_location_from_fields(
-            source.get("file").and_then(Value::as_str),
-            source.get("line").and_then(Value::as_u64),
-        );
-    }
-    if let Some(seam) = item.get("seam").and_then(Value::as_object) {
-        return markdown_location_from_fields(
-            seam.get("file").and_then(Value::as_str),
-            seam.get("line").and_then(Value::as_u64),
-        );
-    }
-    if let Some(placement) = item.get("placement").and_then(Value::as_object) {
-        return markdown_location_from_fields(
-            placement.get("path").and_then(Value::as_str),
-            placement.get("line").and_then(Value::as_u64),
-        );
-    }
-    "unknown:unknown".to_string()
-}
-
-pub(super) fn markdown_location_from_fields(file: Option<&str>, line: Option<u64>) -> String {
-    let file = file
-        .map(str::trim)
-        .filter(|file| !file.is_empty())
-        .unwrap_or("unknown");
-    let line = line
-        .map(|line| line.to_string())
-        .unwrap_or_else(|| "unknown".to_string());
-    format!("{file}:{line}")
-}
-
-pub(super) fn repair_route_kind(item: &Value) -> Option<&str> {
-    item.get("repair_card")
-        .and_then(|card| card.get("repair_route"))
-        .and_then(|route| string_field(route, "route_kind"))
-}
-
-pub(super) fn push_suppressed_items(lines: &mut Vec<String>, value: Option<&Value>) {
-    lines.push("## Suppressed".to_string());
-    lines.push(String::new());
-    let items = value.and_then(Value::as_array);
-    let Some(items) = items.filter(|items| !items.is_empty()) else {
-        lines.push("- None.".to_string());
-        return;
-    };
-    for item in items {
-        let seam_id = string_field(item, "seam_id")
-            .or_else(|| string_field(item, "gap_id"))
-            .unwrap_or("unknown");
-        let reason = string_field(item, "reason").unwrap_or("unknown");
-        lines.push(format!(
-            "- {}: {}",
-            code_span(seam_id),
-            inline_prose(reason)
-        ));
-    }
-}
-
-pub(super) fn string_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
-    value.get(field).and_then(Value::as_str)
 }

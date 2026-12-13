@@ -100,10 +100,11 @@ pub(super) fn render(source: &str) -> Result<String, String> {
             }
             continue;
         }
-        if let Some(gate) = definitions()
-            .iter()
-            .find(|gate| gate.id.step_name() == label)
-        {
+        let gates: Vec<_> = definitions()
+            .into_iter()
+            .filter(|row| row.id.step_name() == label)
+            .collect();
+        if let Some(gate) = gates.first() {
             // Preparation and its consumers share this job's checkout, environment
             // and Cargo target directory. Cargo still validates every native
             // selector; no persisted listing or cache is accepted as a result.
@@ -143,10 +144,15 @@ pub(super) fn render(source: &str) -> Result<String, String> {
                     "missing or reordered producer dependency for {label}"
                 ));
             }
-            if !represented.insert(gate.id) {
-                return Err(format!("duplicate producer step {label}"));
+            for row in &gates {
+                if row.id.branch() != gate.id.branch() || row.id.step_id() != gate.id.step_id() {
+                    return Err(format!("incompatible shared producer for {label}"));
+                }
+                if !represented.insert(row.id) {
+                    return Err(format!("duplicate producer step {label}"));
+                }
+                verify_commands(row, &block)?;
             }
-            verify_commands(gate, &block)?;
             if let Some(actual) = block
                 .lines()
                 .find_map(|line| line.strip_prefix("        id: "))
@@ -155,6 +161,17 @@ pub(super) fn render(source: &str) -> Result<String, String> {
                 return Err(format!("producer step id mismatch for {label}: {actual}"));
             }
             if gate.id.branch() != Branch::Preflight {
+                // On this merge-group-only route, evidence compares the checked-out
+                // integrated tree to its native base, including any base-side change.
+                let block = if gate.id == ProductGateId::PrEvidence {
+                    let source = "HEAD_SHA: ${{ steps.admitted.outputs.head || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}";
+                    if block.matches(source).count() != 1 {
+                        return Err("unknown PR evidence head resolution".into());
+                    }
+                    block.replace(source, "HEAD_SHA: ${{ steps.admitted.outputs.merge }}")
+                } else {
+                    block
+                };
                 result.push_str(&conditional(
                     &block,
                     gate.id.branch(),
@@ -163,6 +180,18 @@ pub(super) fn render(source: &str) -> Result<String, String> {
             }
         } else if label == "Upload required Rust test results" {
             result.push_str(&conditional(&block, Branch::Tests, None));
+        } else if let Some(branches) = supporting_branches(label) {
+            let branch = *branches.first().ok_or("empty support placement")?;
+            let predicate = branches
+                .iter()
+                .map(|b| format!("inputs.branch == '{}'", b.name()))
+                .collect::<Vec<_>>()
+                .join(" || ");
+            result.push_str(&conditional(&block, branch, None).replacen(
+                &format!("inputs.branch == '{}'", branch.name()),
+                &format!("({predicate})"),
+                1,
+            ));
         } else if !omitted(&block) {
             return Err(format!("unclassified producer step: {identity}"));
         }
@@ -176,6 +205,20 @@ pub(super) fn render(source: &str) -> Result<String, String> {
 
 fn verify_commands(gate: &ProductGateDefinition, block: &str) -> Result<(), String> {
     let required: Vec<&str> = match gate.id {
+        ProductGateId::Goldens | ProductGateId::Fixtures => {
+            vec!["cargo xtask goldens check-with-fixtures"]
+        }
+        ProductGateId::AgentSkills => vec![
+            "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight",
+            "exit \"$native_exit\"",
+        ],
+        ProductGateId::Precommit
+        | ProductGateId::Dependencies
+        | ProductGateId::ProcessPolicy
+        | ProductGateId::NetworkPolicy => vec![
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            "exit \"$native_exit\"",
+        ],
         ProductGateId::BaseCompilerRecovery => vec![
             "python3 \"$GITHUB_WORKSPACE/.github/scripts/check-base-recovery-state.py\" \"$base_tree\"",
             "if test \"$old_stub_blob\" = \"41ce81981802365b31e5182b7a7a51540ff8d7be\"; then",
@@ -189,6 +232,7 @@ fn verify_commands(gate: &ProductGateDefinition, block: &str) -> Result<(), Stri
             "git -C \"$base_tree\" diff --name-only | grep -vxF -e crates/ripr/src/output/format.rs -e crates/ripr/src/app/test_stub.rs && exit 1",
         ],
         ProductGateId::BaseUserText => vec![
+            "cargo policy check-user-text --tree \"$GITHUB_WORKSPACE\"",
             "cd \"$base_tree\"",
             "cargo xtask check-user-text --tree \"$GITHUB_WORKSPACE\"",
         ],
@@ -233,6 +277,39 @@ fn verify_commands(gate: &ProductGateDefinition, block: &str) -> Result<(), Stri
     Ok(())
 }
 
+// Keep native cancellation/currentness checks with each affected producer.
+fn supporting_branches(label: &str) -> Option<&'static [Branch]> {
+    use Branch::*;
+    Some(match label {
+        "Check native queue group before gate setup"
+        | "Isolate hosted Rust toolchain"
+        | "Verify hosted Rust toolchain"
+        | "Restore gate dependency seed"
+        | "Retain gate dependency seed observations" => &[
+            BaseMatcher,
+            Tests,
+            Corpus,
+            Clippy,
+            AllFeatures,
+            Doctests,
+            PrSchema,
+            RustOnly,
+        ],
+        "Check native queue group before repository policy" => &[Tests],
+        "Check native queue group before goldens"
+        | "Prepare fresh base merge for goldens"
+        | "Remove fresh goldens worktree"
+        | "Check native queue group before verdict corpora" => &[Corpus],
+        "Check native queue group before Clippy"
+        | "Add swap headroom for the lint builds"
+        | "Record lint memory baseline"
+        | "Report lint memory pressure" => &[Clippy, AllFeatures, RustOnly],
+        "Check native queue group before PR evidence" => &[PrSchema],
+        "Record hosted group checkout" => &[Tests],
+        _ => return None,
+    })
+}
+
 // Closed projection accounting, not applicability: these steps are either
 // replaced by native admission/typed receipts or belong to unsupported scratch,
 // optional diagnostics and the legacy PR-only best-effort conflict recheck.
@@ -244,6 +321,7 @@ fn omitted(block: &str) -> bool {
                 | "Acquire scratch lease"
                 | "Reclaim terminal scratch"
                 | "Prepare toolchain temp"
+                | "Align hosted dev and test debug settings"
                 | "Configure scratch environment"
                 | "Prepare scratch"
                 | "Start sccache server"
@@ -278,7 +356,13 @@ pub(super) fn project(check: bool) -> Result<(), String> {
             && gate.id.branch() == Branch::Preflight
         {
             verify_commands(gate, &block)?;
-            cheap.push_str(&block);
+            // This job performs the formatting check itself on the setup tree.
+            cheap.push_str(
+                &block
+                    .replace("${{ inputs.native-formatting-receipt }}", "''")
+                    .replace("${{ inputs.use-scratch }}", "'false'")
+                    .replace("${{ inputs.test-shards }}", "'1'"),
+            );
         }
     }
     let projected_caller = format!(
@@ -320,9 +404,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '4'
       CARGO_TERM_COLOR: always
       RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
+      RIPR_DAG_MEMBERS: ${{ inputs.group-members }}
     steps:
       - name: Start branch clock
         id: clock
@@ -435,7 +521,7 @@ mod tests {
         }
         assert!(rendered.find("name: PR evidence") < rendered.find("name: Schema producer sweep"));
         assert!(
-            rendered.find("name: Golden output contracts")
+            rendered.find("name: Golden and fixture contracts")
                 < rendered.find("name: Retain wildcard calibration producer outputs")
         );
         let preparation =
@@ -453,7 +539,7 @@ mod tests {
         // a replacement for the unchanged nextest test execution below.
         assert!(
             include_str!("../../../../../.github/workflows/rust-test-shards.yml")
-                .contains("cargo test --no-run --locked --workspace\n")
+                .contains("build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics\n")
         );
         assert!(rendered.contains("cargo nextest run --workspace --profile ci\n"));
         assert!(rendered.contains("cargo test --workspace --doc\n"));
@@ -585,6 +671,43 @@ mod tests {
         );
         Ok(())
     }
+    #[test]
+    fn shared_producers_preserve_all_obligations() -> Result<(), String> {
+        use ProductGateId::*;
+        let plan = super::super::tests::plan();
+        for (step, ids, command) in [
+            (
+                "precommit",
+                &[Precommit, Dependencies, ProcessPolicy, NetworkPolicy][..],
+                "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            ),
+            (
+                "goldens_fixtures",
+                &[Goldens, Fixtures][..],
+                "cargo xtask goldens check-with-fixtures",
+            ),
+            (
+                "rust_only_clippy",
+                &[RustOnlyClippy][..],
+                "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings",
+            ),
+        ] {
+            let rows: BTreeSet<_> = plan
+                .rows
+                .iter()
+                .filter(|row| row.step == step)
+                .map(|row| row.id.as_str())
+                .collect();
+            assert_eq!(rows, ids.iter().map(|id| id.as_str()).collect(), "{step}");
+            assert_eq!(render(SOURCE_BYTES)?.matches(command).count(), 1);
+            assert!(
+                render(&SOURCE_BYTES.replace(command, "echo omitted")).is_err(),
+                "removed {step} producer must refuse its rows"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn omitted_or_duplicated_required_producer_is_not_projectable() {
         let renamed_base_id = SOURCE_BYTES.replace("id: user_text_base", "id: unexpected_base");

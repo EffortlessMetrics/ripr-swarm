@@ -492,7 +492,7 @@ fn observes_with(
 /// The answer is a lookup in the run-scoped [`DropImplIndex`] (#9209): the
 /// corpus is parsed once per index instead of once per probe and returned
 /// record type.
-pub(super) fn drop_is_plain(index: &RustIndex, type_name: &str) -> bool {
+pub(in crate::analysis) fn drop_is_plain(index: &RustIndex, type_name: &str) -> bool {
     index
         .call_identity_memos
         .workspace_drop_impls(|| DropImplIndex::build(index))
@@ -512,6 +512,19 @@ pub(in crate::analysis) fn drop_is_plain_in_closed_sources(
         .is_plain_in_closed_sources(type_name)
 }
 
+/// #14407: whether any indexed source holds a `Drop` impl with a non-empty
+/// `drop` body, or does not parse cleanly so its impls are unread. Unlike
+/// [`drop_is_plain_in_closed_sources`] this does not also ask that no
+/// dependency `use` or macro appears anywhere, so it can withhold a credit
+/// in an ordinary workspace without withholding every credit there; a
+/// macro-generated `Drop` impl stays unread.
+pub(in crate::analysis) fn workspace_has_visible_non_plain_drop(index: &RustIndex) -> bool {
+    let drops = index
+        .call_identity_memos
+        .workspace_drop_impls(|| DropImplIndex::build(index));
+    drops.any_unparseable || !drops.non_plain.is_empty()
+}
+
 /// The workspace's non-plain `Drop` impls, read once per index (#9209).
 #[derive(Debug, Default)]
 pub(in crate::analysis) struct DropImplIndex {
@@ -519,7 +532,10 @@ pub(in crate::analysis) struct DropImplIndex {
     /// invisible and no type can be called plain.
     any_unparseable: bool,
     /// Self-type names (last path segment, generics dropped) of a `Drop`
-    /// impl whose `drop` body is not empty.
+    /// impl whose `drop` body is not empty, or that a macro writes
+    /// (#15107; [`MACRO_DROP_TARGET`] when the macro names no fixed type).
+    /// Every name a rename or type alias in any source binds to such a type
+    /// is included too (#15107).
     non_plain: BTreeSet<String>,
     /// The sources hold no macro, `extern crate` or outside-crate item that
     /// could generate a `Drop` impl this scan cannot read.
@@ -539,18 +555,54 @@ impl DropImplIndex {
         // Scanned in line, once per index. A nested `par_iter` inside this
         // `OnceLock` init can deadlock against probes that re-enter it
         // (#8756), and the scan is a one-time cost.
-        let scans: Vec<Option<BTreeSet<String>>> = sources
+        let scans: Vec<Option<DropSourceScan>> = sources
             .iter()
-            .map(|source| non_plain_drop_types(source))
+            .map(|source| scan_drop_source(source))
             .collect();
         let mut built = Self {
             sources_closed: closed_field_workspace(index, &[], false),
             ..Self::default()
         };
+        // Names bound to the same type: original -> alias, and back.
+        let mut aliases_of: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        let mut originals_of: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
         for scan in scans {
             match scan {
-                Some(types) => built.non_plain.extend(types),
+                Some(scan) => {
+                    built.non_plain.extend(scan.non_plain);
+                    for (original, alias) in scan.same_type_names {
+                        aliases_of
+                            .entry(original.clone())
+                            .or_default()
+                            .push(alias.clone());
+                        originals_of.entry(alias).or_default().push(original);
+                    }
+                }
                 None => built.any_unparseable = true,
+            }
+        }
+        // #15107: an impl reaches the type it names (an impl against an
+        // alias reaches the aliased type) and then every alias of that type,
+        // transitively. Aliases are keyed by name only, so a name two scopes
+        // bind to different types (`use a::Loud as Local;`, `use b::Cfg as
+        // Local;`) is never walked back to the other scope's type.
+        let mut seeds: Vec<String> = built.non_plain.iter().cloned().collect();
+        let mut back = seeds.clone();
+        while let Some(name) = back.pop() {
+            for original in originals_of.get(&name).into_iter().flatten() {
+                if built.non_plain.insert(original.clone()) {
+                    back.push(original.clone());
+                    seeds.push(original.clone());
+                }
+            }
+        }
+        while let Some(name) = seeds.pop() {
+            for alias in aliases_of.get(&name).into_iter().flatten() {
+                if built.non_plain.insert(alias.clone()) {
+                    seeds.push(alias.clone());
+                }
             }
         }
         built
@@ -563,7 +615,9 @@ impl DropImplIndex {
     }
 
     fn is_plain(&self, type_name: &str) -> bool {
-        !self.any_unparseable && !self.non_plain.contains(type_name)
+        !self.any_unparseable
+            && !self.non_plain.contains(MACRO_DROP_TARGET)
+            && !self.non_plain.contains(type_name)
     }
 }
 
@@ -598,17 +652,198 @@ fn drop_alias_names(tree: &ast::SourceFile) -> Vec<String> {
     names
 }
 
+/// A [`DropImplIndex::non_plain`] entry for a `Drop` impl a macro writes for
+/// a type it receives (`impl Drop for $name`): no type is then called plain.
+const MACRO_DROP_TARGET: &str = "$";
+
+/// #15107: `(original, alias)` pairs of names `tree` binds to the same type.
+/// A rename `use guard::Cfg as Config;` and an alias `type Config = Cfg;`
+/// (generics dropped) each yield `(Cfg, Config)`.
+fn same_type_name_pairs(tree: &ast::SourceFile) -> Vec<(String, String)> {
+    // A plain path's last segment, read from the tree so comments and
+    // generics do not matter (`guard::/* c */Cfg<T>` reads `Cfg`). A
+    // qualified path (`<Cfg as T>::Out`) or a keyword segment (`self`) names
+    // no type. An alias's tuple or reference type (`(Cfg, u8)`, `&Cfg`) is
+    // not a path and is not read.
+    let last_segment = |path: &ast::Path| -> Option<String> {
+        if path
+            .segments()
+            .any(|segment| segment.type_anchor().is_some())
+        {
+            return None;
+        }
+        let name = path.segment()?.name_ref()?;
+        let text = name.text();
+        let last = text.strip_prefix("r#").unwrap_or(text);
+        (!last.is_empty()
+            && !matches!(last, "self" | "Self" | "super" | "crate")
+            && last.chars().all(|ch| ch.is_alphanumeric() || ch == '_'))
+        .then(|| last.to_string())
+    };
+    let ident = |text: &str| text.strip_prefix("r#").unwrap_or(text).to_string();
+    let mut pairs = Vec::new();
+    for node in tree.syntax().descendants() {
+        if let Some(rename) = ast::Rename::cast(node.clone())
+            && let Some(name) = rename.name()
+            && let Some(use_tree) = rename.syntax().parent().and_then(ast::UseTree::cast)
+            && let Some(path) = renamed_use_path(&use_tree)
+            && let Some(original) = last_segment(&path)
+        {
+            pairs.push((original, ident(name.text())));
+        } else if let Some(alias) = ast::TypeAlias::cast(node)
+            // An associated type (`type Output = Guard;`) binds a name per
+            // impl, not one workspace type.
+            && alias
+                .syntax()
+                .parent()
+                .and_then(ast::AssocItemList::cast)
+                .is_none()
+            && let Some(name) = alias.name()
+            && let Some(ast::Type::PathType(ty)) = alias.ty().map(unparenthesized)
+            && let Some(path) = ty.path()
+            && let Some(original) = last_segment(&path)
+        {
+            pairs.push((original, ident(name.text())));
+        }
+    }
+    pairs
+}
+
+/// The path a renaming use tree binds: its own path, or for `self`
+/// (`use guard::Cfg::{self as Config};`) the enclosing tree's path.
+fn renamed_use_path(use_tree: &ast::UseTree) -> Option<ast::Path> {
+    let path = use_tree.path()?;
+    let is_self = path.qualifier().is_none()
+        && path
+            .segment()
+            .is_some_and(|segment| segment.self_token().is_some());
+    if !is_self {
+        return Some(path);
+    }
+    use_tree
+        .syntax()
+        .parent()
+        .and_then(ast::UseTreeList::cast)
+        .and_then(|list| list.syntax().parent())
+        .and_then(ast::UseTree::cast)
+        .and_then(|outer| outer.path())
+}
+
+/// `ty` with any grouping parentheses removed (`(Cfg)` reads `Cfg`); a
+/// tuple (`(Cfg, u8)`) is not a parenthesized type and is kept.
+fn unparenthesized(mut ty: ast::Type) -> ast::Type {
+    while let ast::Type::ParenType(paren) = &ty {
+        let Some(inner) = paren.ty() else {
+            break;
+        };
+        ty = inner;
+    }
+    ty
+}
+
+/// #15107: the types a `Drop` impl written inside a macro definition or
+/// invocation is for. A macro body is a token tree, not parsed items, so the
+/// impl's `drop` body is unread and the type is called non-plain; a target
+/// the macro receives (`impl Drop for $name`) yields [`MACRO_DROP_TARGET`].
+/// Derive and attribute macros from other crates stay unread.
+fn macro_drop_targets(tree: &ast::SourceFile, drop_names: &[String]) -> BTreeSet<String> {
+    let mut targets = BTreeSet::new();
+    for token_tree in tree.syntax().descendants().filter_map(ast::TokenTree::cast) {
+        if token_tree
+            .syntax()
+            .parent()
+            .and_then(ast::TokenTree::cast)
+            .is_some()
+        {
+            // Nested trees are read through their outermost tree.
+            continue;
+        }
+        let tokens: Vec<_> = token_tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        for (at, token) in tokens.iter().enumerate() {
+            if token.kind() != SyntaxKind::IDENT
+                || !drop_names.iter().any(|name| name == token.text())
+            {
+                continue;
+            }
+            // `Drop for Target`, the target maybe `$name` or a path. `for`
+            // must follow `Drop` at once: in `impl<T: Drop> Describe for X`
+            // the `Drop` is a bound, not the implemented trait.
+            let mut rest = tokens.iter().skip(at + 1);
+            if rest
+                .next()
+                .is_none_or(|token| token.kind() != SyntaxKind::FOR_KW)
+            {
+                continue;
+            }
+            let mut target = None;
+            // A path's tokens are read to its end however long it is, so a
+            // truncated prefix is never recorded as the target.
+            for token in rest {
+                match token.kind() {
+                    SyntaxKind::DOLLAR => {
+                        target = Some(MACRO_DROP_TARGET.to_string());
+                        break;
+                    }
+                    SyntaxKind::IDENT => {
+                        let text = token.text();
+                        target = Some(text.strip_prefix("r#").unwrap_or(text).to_string());
+                    }
+                    // A type-position macro (`for my_ty!()`) names no
+                    // readable type.
+                    SyntaxKind::BANG => {
+                        target = Some(MACRO_DROP_TARGET.to_string());
+                        break;
+                    }
+                    SyntaxKind::COLON2
+                    | SyntaxKind::COLON
+                    | SyntaxKind::CRATE_KW
+                    | SyntaxKind::SELF_KW
+                    | SyntaxKind::SUPER_KW => {}
+                    _ => break,
+                }
+            }
+            targets.insert(target.unwrap_or_else(|| MACRO_DROP_TARGET.to_string()));
+        }
+    }
+    targets
+}
+
 /// The self-type names of every non-plain `Drop` impl in `source`, or `None`
 /// when the source does not parse cleanly. A source that never spells `Drop`
 /// cannot hold a `Drop` impl or a `Drop` alias, so it is parsed only to
 /// confirm it is readable and its tree is not walked.
+#[cfg(test)]
 fn non_plain_drop_types(source: &str) -> Option<BTreeSet<String>> {
+    scan_drop_source(source).map(|scan| scan.non_plain)
+}
+
+/// One source's contribution to the [`DropImplIndex`].
+struct DropSourceScan {
+    non_plain: BTreeSet<String>,
+    same_type_names: Vec<(String, String)>,
+}
+
+/// [`non_plain_drop_types`] and [`same_type_name_pairs`] from one parse.
+fn scan_drop_source(source: &str) -> Option<DropSourceScan> {
     let parse = parse_clean_source_file(source)?;
+    let same_type_names = same_type_name_pairs(&parse.tree());
     let mut types = BTreeSet::new();
     if !source.contains("Drop") {
-        return Some(types);
+        return Some(DropSourceScan {
+            non_plain: types,
+            same_type_names,
+        });
     }
     let aliases = drop_alias_names(&parse.tree());
+    let drop_names: Vec<String> = std::iter::once("Drop".to_string())
+        .chain(aliases.iter().cloned())
+        .collect();
+    types.extend(macro_drop_targets(&parse.tree(), &drop_names));
     for node in parse.tree().syntax().descendants() {
         let Some(imp) = ast::Impl::cast(node) else {
             continue;
@@ -651,7 +886,10 @@ fn non_plain_drop_types(source: &str) -> Option<BTreeSet<String>> {
         let last = text.rsplit("::").next().unwrap_or(&text);
         types.insert(last.split('<').next().unwrap_or(last).to_string());
     }
-    Some(types)
+    Some(DropSourceScan {
+        non_plain: types,
+        same_type_names,
+    })
 }
 
 #[cfg(test)]
@@ -1287,802 +1525,4 @@ fn squeeze(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::facts::FunctionSummary;
-    use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};
-    use std::path::PathBuf;
-
-    const PROBE: &str = "total: a + b + 0";
-
-    /// A file whose owner `rows` returns `array` on line 6 and whose one
-    /// test runs `test`, under `attrs`.
-    fn source(array: &str, attrs: &str, test: &str) -> String {
-        format!(
-            "pub struct Row {{\n    pub total: u32,\n}}\n\n\
-             pub fn rows(a: u32, b: u32) -> [Row; 2] {{\n    {array}\n}}\n\n\
-             #[cfg(test)]\nmod tests {{\n    use super::*;\n\n    {attrs}\n    fn pins() {{\n{test}\n    }}\n}}\n"
-        )
-    }
-
-    fn probe() -> Probe {
-        Probe {
-            id: ProbeId("probe:src/lib.rs:6:rows".to_string()),
-            location: SourceLocation::new("src/lib.rs", 6, 24),
-            owner: None,
-            family: ProbeFamily::FieldConstruction,
-            delta: DeltaKind::Value,
-            before: Some("total: a + b".to_string()),
-            after: Some(PROBE.to_string()),
-            expression: PROBE.to_string(),
-            expected_sinks: Vec::new(),
-            required_oracles: Vec::new(),
-        }
-    }
-
-    /// Answers the shared-authority questions as configured and records the
-    /// owner-call prefixes and field it was asked about, so the unit tests
-    /// read the syntax gates alone.
-    struct Stub<'a> {
-        admits: &'a dyn Fn(usize) -> bool,
-        reaches: bool,
-        integer: bool,
-        redefines: bool,
-        drop_plain: bool,
-        prefixes: std::cell::RefCell<Vec<Option<String>>>,
-        fields: std::cell::RefCell<Vec<(String, String)>>,
-    }
-
-    impl<'a> Stub<'a> {
-        fn admitting(admits: &'a dyn Fn(usize) -> bool) -> Self {
-            Self {
-                admits,
-                reaches: true,
-                integer: true,
-                redefines: false,
-                drop_plain: true,
-                prefixes: std::cell::RefCell::default(),
-                fields: std::cell::RefCell::default(),
-            }
-        }
-    }
-
-    impl PinAuthority for Stub<'_> {
-        fn admits_line(&self, line: usize) -> bool {
-            (self.admits)(line)
-        }
-        fn call_reaches_owner(&self, prefix: Option<&str>, _: Option<&Receiver>) -> bool {
-            self.prefixes.borrow_mut().push(prefix.map(str::to_string));
-            self.reaches
-        }
-        fn field_integer(&self, type_name: &str, field: &str) -> Option<&'static str> {
-            self.fields
-                .borrow_mut()
-                .push((type_name.to_string(), field.to_string()));
-            self.integer.then_some("i32")
-        }
-        fn may_redefine_iteration(&self) -> bool {
-            self.redefines
-        }
-        fn drop_is_plain(&self, _: &str) -> bool {
-            self.drop_plain
-        }
-    }
-
-    const ARRAY: &str = "[Row { total: 0 }, Row { total: a + b + 0 }]";
-    const ANY: &str =
-        "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r| r.total == 33));";
-
-    /// `Ok(None)` when the owner's array cannot be read, else whether the
-    /// test pins the probed element.
-    fn pinned(array: &str, attrs: &str, test: &str) -> Result<Option<bool>, String> {
-        let facts = crate::analysis::rust_index::summarize_file(
-            PathBuf::from("src/lib.rs"),
-            source(array, attrs, test),
-        );
-        let owner = facts
-            .functions
-            .iter()
-            .find(|function| function.name == "rows")
-            .ok_or("owner indexed")?;
-        let Some(read) = ReturnedArray::read(&probe(), owner) else {
-            return Ok(None);
-        };
-        if read.field != "total" || read.index != 1 {
-            return Err(format!("unexpected read {read:?}"));
-        }
-        let test = facts
-            .tests
-            .iter()
-            .find(|test| test.name == "pins")
-            .ok_or("test indexed")?;
-        Ok(Some(observes_with(
-            &probe(),
-            owner,
-            test,
-            &Stub::admitting(&|_| true),
-        )))
-    }
-
-    #[test]
-    fn a_test_pinning_the_probed_element_observes_its_field() -> Result<(), String> {
-        for test in [
-            ANY,
-            "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r| 33 == r.total));",
-            "        let rows = rows(30, 3);\n        assert!(rows.into_iter().any(|r| r.total == 33u32));",
-            "        let rows = rows(30, 3);\n        assert_eq!(rows[1].total, 33);",
-            "        let rows = rows(30, 3);\n        assert_eq!(33, rows[1].total);",
-            "        assert_eq!(rows(30, 3)[1].total, 33);",
-            "        assert!(super::rows(30, 3).iter().any(|r| r.total == 33));",
-            "        let rows = crate::rows(30, 3);\n        assert_eq!(rows[1].total, 33)",
-            "        let rows = rows(30, 3);\n        let r = &rows[1];\n        assert_eq!(r.total, 33);",
-            "        let rows = rows(30, 3);\n        let r = &rows[1];\n        assert_eq!(33, r.total);",
-            "        let r = &rows(30, 3)[1];\n        assert_eq!(r.total, 33);",
-        ] {
-            if pinned(ARRAY, "#[test]", test)? != Some(true) {
-                return Err(format!("expected a pin: {test}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_membership_another_element_may_satisfy_observes_nothing() -> Result<(), String> {
-        for array in [
-            "[Row { total: 33 }, Row { total: a + b + 0 }]",
-            "[Row { total: a }, Row { total: a + b + 0 }]",
-            "[Row { total: 33_u32 }, Row { total: a + b + 0 }]",
-        ] {
-            if pinned(array, "#[test]", ANY)? != Some(false) {
-                return Err(format!("expected no pin: {array}"));
-            }
-        }
-        // A negative sibling literal is compared by value: `-33` equal to
-        // the expected `-33` refuses, `-33` beside an expected 33 does not.
-        let negative = "[Row { total: -33 }, Row { total: a + b + 0 }]";
-        let membership = |literal: &str| {
-            format!(
-                "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r| r.total == {literal}));"
-            )
-        };
-        if pinned(negative, "#[test]", &membership("-33"))? != Some(false) {
-            return Err("a sibling equal to the negative literal still pins".to_string());
-        }
-        if pinned(negative, "#[test]", &membership("33"))? != Some(true) {
-            return Err("a sibling of the opposite sign refused the pin".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn returned_array_construction_plain_reads_every_field_initializer() -> Result<(), String> {
-        let plain = |array: &str| -> Result<bool, String> {
-            let owner = summarize_owner(&format!(
-                "pub fn rows(a: u32, b: u32) -> [Row; 2] {{\n    {array}\n}}"
-            ))?;
-            Ok(returned_array_construction_plain(&owner))
-        };
-        assert!(plain("[Row { total: 0 }, Row { total: a + b }]")?);
-        assert!(!plain(
-            "[Row { total: { std::process::exit(0) } }, Row { total: a + b }]"
-        )?);
-        assert!(!plain("[{ std::process::exit(0) }, Row { total: 0 }]")?);
-        assert!(plain(
-            "std::process::exit(0);\n    [Row { total: 0 }, Row { total: a + b }]"
-        )?);
-        Ok(())
-    }
-
-    fn summarize_owner(body: &str) -> Result<FunctionSummary, String> {
-        let source = format!("pub struct Row {{ pub total: u32, }}\n\n{body}\n");
-        crate::analysis::rust_index::summarize_file(PathBuf::from("src/lib.rs"), source)
-            .functions
-            .into_iter()
-            .find(|function| function.name == "rows")
-            .ok_or_else(|| "owner indexed".to_string())
-    }
-
-    #[test]
-    fn a_sibling_field_that_may_exit_before_the_assertion_observes_nothing() -> Result<(), String> {
-        // #8084: constructing an earlier element whose pinned field is a
-        // block (or any non-literal, non-path expression) may exit the
-        // process before the test reaches its assertion, so an indexed
-        // pin of the probed element observes nothing.
-        for array in [
-            "[Row { total: { std::process::exit(0) } }, Row { total: a + b + 0 }]",
-            "[Row { total: compute() }, Row { total: a + b + 0 }]",
-            "[Row { total: a * b }, Row { total: a + b + 0 }]",
-        ] {
-            let indexed = "        let rows = rows(30, 3);\n        assert_eq!(rows[1].total, 33);";
-            if pinned(array, "#[test]", indexed)? != Some(false) {
-                return Err(format!("expected no pin: {array}"));
-            }
-        }
-        // A sibling built from a plain path or literal cannot leave during
-        // construction, so the indexed pin still observes the probed field.
-        for array in [
-            "[Row { total: a }, Row { total: a + b + 0 }]",
-            "[Row { total: 7 }, Row { total: a + b + 0 }]",
-            "[Row { total }, Row { total: a + b + 0 }]",
-            "[Row { total: (-33) }, Row { total: a + b + 0 }]",
-        ] {
-            let indexed = "        let rows = rows(30, 3);\n        assert_eq!(rows[1].total, 33);";
-            if pinned(array, "#[test]", indexed)? != Some(true) {
-                return Err(format!("expected a pin: {array}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_test_that_does_not_pin_the_element_alone_observes_nothing() -> Result<(), String> {
-        let refused = [
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert!(rows.iter().all(|r| r.total == 33));",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r| r.total != 33));",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r| r.total >= 33));",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert!(!rows.iter().any(|r| r.total == 33));",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r| r.total == 33), \"{}\", 1);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert!(rows.iter().any(|r: &Row| r.total == 33));",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert_eq!(rows[0].total, 0);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert_ne!(rows[1].total, 34);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let expected = 33;\n        assert_eq!(rows[1].total, expected);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let rows = [Row { total: 33 }];\n        assert!(rows.iter().any(|r| r.total == 33));",
-            ),
-            (
-                "#[test]",
-                "        let mut rows = rows(30, 3);\n        rows[1].total = 33;\n        assert_eq!(rows[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        if rows.len() == 2 { return; }\n        assert_eq!(rows[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        fn rows(_: u32, _: u32) -> [Row; 2] { [Row { total: 33 }, Row { total: 33 }] }\n        assert_eq!(rows(30, 3)[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let other = other(30, 3);\n        assert_eq!(other[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert_eq!(rows[1].total, 33, \"sum\");",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        fake!(rows);\n        assert_eq!(rows[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        std::process::exit(0);\n        assert_eq!(rows[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        assert_eq!(rows[1].total, 33);\n        settle!(return);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        lenient::assert_eq!(rows[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows({ std::process::exit(0) }, 3);\n        assert_eq!(rows[1].total, 33);",
-            ),
-            (
-                "#[test]",
-                "        assert_eq!(rows(30, { std::process::exit(0) })[1].total, 33);",
-            ),
-            // The alias must borrow the probed element, immutably, once.
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[0];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &mut rows[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let mut r = &rows[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = rows[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[1];\n        let r = Row { total: 33 };\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[1];\n        assert_eq!(r.total, 33);\n        let r = 1;",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let rows = &rows[1];\n        assert_eq!(rows.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[1];\n        assert_eq!(q.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let other = [Row { total: 33 }, Row { total: 33 }];\n        let r = &other[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[1 + 0];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let got = rows(30, 3);\n        let rows = &got[1];\n        assert_eq!(rows.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r: &Row = &rows[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let ref r = &rows[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &&rows[1];\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[1];\n        settle!();\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let r = &rows[1];\n        let rows = rows(30, 3);\n        assert_eq!(r.total, 33);",
-            ),
-            (
-                "#[test]",
-                "        let rows = rows(30, 3);\n        let r = &rows[1];\n        assert!(r.total == 33);",
-            ),
-            ("#[test]\n    #[should_panic]", ANY),
-            ("#[test]\n    #[ignore]", ANY),
-        ];
-        for (attrs, test) in refused {
-            if pinned(ARRAY, attrs, test)? != Some(false) {
-                return Err(format!("expected no pin: {attrs} {test}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// The lexical fallback and harness-registered tests carry no
-    /// attributes, and the shared validator decides for the assertion line.
-    #[test]
-    fn an_unattributed_test_or_a_refused_assertion_context_observes_nothing() -> Result<(), String>
-    {
-        let facts = crate::analysis::rust_index::summarize_file(
-            PathBuf::from("src/lib.rs"),
-            source(ARRAY, "#[test]", ANY),
-        );
-        let owner = facts
-            .functions
-            .iter()
-            .find(|function| function.name == "rows")
-            .ok_or("owner indexed")?;
-        let test = facts
-            .tests
-            .iter()
-            .find(|test| test.name == "pins")
-            .ok_or("test indexed")?;
-        let asked = std::cell::Cell::new(None);
-        let admitted = |line: usize| {
-            asked.set(Some(line));
-            true
-        };
-        if !observes_with(&probe(), owner, test, &Stub::admitting(&admitted)) {
-            return Err("premise: the attributed test pins the element".to_string());
-        }
-        // `assert!` sits on file line 16, after `let rows = rows(30, 3);`.
-        if asked.get() != Some(16) {
-            return Err(format!(
-                "validator asked for {:?}, not line 16",
-                asked.get()
-            ));
-        }
-        if observes_with(&probe(), owner, test, &Stub::admitting(&|_| false)) {
-            return Err("a refused assertion context still pins".to_string());
-        }
-        let mut bare = test.clone();
-        bare.attrs.clear();
-        if observes_with(&probe(), owner, &bare, &Stub::admitting(&|_| true)) {
-            return Err("a test without attributes still pins".to_string());
-        }
-        Ok(())
-    }
-
-    /// A method owner: the test's bare `rows(..)` calls the free function
-    /// of the same name, which is not the owner (#8059 review).
-    #[test]
-    fn a_bare_call_never_reaches_a_method_owner() -> Result<(), String> {
-        let source = "pub struct Row {\n    pub total: u32,\n}\npub struct Table;\n\
-             impl Table {\n    pub fn rows(a: u32, b: u32) -> [Row; 2] {\n        \
-             [Row { total: 0 }, Row { total: a + b + 0 }]\n    }\n}\n\
-             pub fn rows(_: u32, _: u32) -> [Row; 2] { [Row { total: 33 }, Row { total: 33 }] }\n\n\
-             #[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n\
-             ANY\n    }\n}\n"
-            .replace("ANY", ANY);
-        let facts =
-            crate::analysis::rust_index::summarize_file(PathBuf::from("src/lib.rs"), source);
-        let mut probe = probe();
-        probe.location.line = 7;
-        let owner = facts
-            .functions
-            .iter()
-            .find(|function| {
-                function.name == "rows"
-                    && matches!(function.item.container, FunctionContainer::Inherent { .. })
-            })
-            .ok_or("method owner indexed")?;
-        if ReturnedArray::read(&probe, owner).is_none() {
-            return Err("premise: the method's array reads".to_string());
-        }
-        let test = facts
-            .tests
-            .iter()
-            .find(|test| test.name == "pins")
-            .ok_or("test indexed")?;
-        if observes_with(&probe, owner, test, &Stub::admitting(&|_| true)) {
-            return Err("a bare call credited a method owner".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn an_owner_that_is_not_one_array_of_one_struct_is_not_read() -> Result<(), String> {
-        for array in [
-            "let rows = [Row { total: 0 }, Row { total: a + b + 0 }]; rows",
-            "[Row { total: a + b + 0 }; 2]",
-            "[Row { total: 0 }, Other { total: a + b + 0 }]",
-            "[Row { total: 0, ..base() }, Row { total: a + b + 0 }]",
-            "[Row { ..base() }, Row { total: a + b + 0 }]",
-            "[make(), Row { total: a + b + 0 }]",
-            "[Row { total: a + b + 0 }, Row { total: a + b + 0 }]",
-        ] {
-            if pinned(array, "#[test]", ANY)?.is_some() {
-                return Err(format!("expected no read: {array}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// The owner call, the field's equality and the iteration methods are
-    /// the shared authorities' to decide; a refusal from any of them keeps
-    /// the gap (#8059 review).
-    #[test]
-    fn each_shared_authority_can_refuse_the_pin() -> Result<(), String> {
-        let facts = crate::analysis::rust_index::summarize_file(
-            PathBuf::from("src/lib.rs"),
-            source(ARRAY, "#[test]", ANY),
-        );
-        let owner = facts
-            .functions
-            .iter()
-            .find(|function| function.name == "rows")
-            .ok_or("owner indexed")?;
-        let test = facts
-            .tests
-            .iter()
-            .find(|test| test.name == "pins")
-            .ok_or("test indexed")?;
-        let granted = Stub::admitting(&|_| true);
-        if !observes_with(&probe(), owner, test, &granted) {
-            return Err("premise: the granted membership pins".to_string());
-        }
-        if *granted.prefixes.borrow() != [None]
-            || *granted.fields.borrow() != [("Row".to_string(), "total".to_string())]
-        {
-            return Err(format!(
-                "asked {:?} and {:?}",
-                granted.prefixes.borrow(),
-                granted.fields.borrow()
-            ));
-        }
-        for (label, stub) in [
-            (
-                "the owner call",
-                Stub {
-                    reaches: false,
-                    ..Stub::admitting(&|_| true)
-                },
-            ),
-            (
-                "the field's equality",
-                Stub {
-                    integer: false,
-                    ..Stub::admitting(&|_| true)
-                },
-            ),
-            (
-                "the iteration methods",
-                Stub {
-                    redefines: true,
-                    ..Stub::admitting(&|_| true)
-                },
-            ),
-            (
-                "the element's Drop",
-                Stub {
-                    drop_plain: false,
-                    ..Stub::admitting(&|_| true)
-                },
-            ),
-        ] {
-            if observes_with(&probe(), owner, test, &stub) {
-                return Err(format!("{label} refused, still pinned"));
-            }
-        }
-        // A redefined `iter` leaves the index form alone: it never iterates.
-        let indexed = crate::analysis::rust_index::summarize_file(
-            PathBuf::from("src/lib.rs"),
-            source(
-                ARRAY,
-                "#[test]",
-                "        assert_eq!(super::rows(30, 3)[1].total, 33);",
-            ),
-        );
-        let owner = indexed
-            .functions
-            .iter()
-            .find(|function| function.name == "rows")
-            .ok_or("owner indexed")?;
-        let test = indexed
-            .tests
-            .iter()
-            .find(|test| test.name == "pins")
-            .ok_or("test indexed")?;
-        let redefined = Stub {
-            redefines: true,
-            ..Stub::admitting(&|_| true)
-        };
-        if !observes_with(&probe(), owner, test, &redefined) {
-            return Err("a redefined iter refused the index form".to_string());
-        }
-        if *redefined.prefixes.borrow() != [Some("super".to_string())] {
-            return Err(format!("asked {:?}", redefined.prefixes.borrow()));
-        }
-        Ok(())
-    }
-
-    /// Plainness now comes from `non_plain_drop_types`, the per-source scan the
-    /// run-scoped index is built from (#9209); the table is unchanged.
-    #[test]
-    fn a_drop_impl_with_a_body_is_not_plain() {
-        let plain =
-            |source: &str| non_plain_drop_types(source).is_some_and(|types| !types.contains("Row"));
-        for (source, expected) in [
-            ("pub struct Row { pub total: u32 }", true),
-            ("impl Drop for Row { fn drop(&mut self) {} }", true),
-            (
-                "impl Drop for Row { fn drop(&mut self) { std::process::exit(0); } }",
-                false,
-            ),
-            (
-                "impl Drop for Row { fn drop(&mut self) { let _ = self.total; } }",
-                false,
-            ),
-            (
-                "impl Drop for Other { fn drop(&mut self) { std::process::exit(0); } }",
-                true,
-            ),
-            (
-                "impl std::ops::Drop for Row { fn drop(&mut self) { panic!() } }",
-                false,
-            ),
-            (
-                "pub struct Row {\n    pub total: u32,\n}\n\nimpl Drop for Row {\n    fn drop(&mut self) {\n    }\n}\n\npub fn rows(a: u32, b: u32) -> [Row; 2] {\n    [Row { total: 0 }, Row { total: a + b }]\n}",
-                true,
-            ),
-            (
-                "use std::ops::Drop as Cleanup;\nimpl Cleanup for Row { fn drop(&mut self) { std::process::exit(0); } }",
-                false,
-            ),
-            (
-                "use std::ops::Drop as Cleanup;\nimpl Cleanup for Row { fn drop(&mut self) {} }",
-                true,
-            ),
-        ] {
-            assert_eq!(plain(source), expected, "{source}");
-        }
-    }
-
-    fn drop_index(sources: &[(&str, &str)]) -> Result<RustIndex, String> {
-        use crate::analysis::facts::OwnedRustIndex;
-        let mut files = std::collections::BTreeMap::new();
-        for (path, text) in sources {
-            let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
-                std::path::Path::new(path),
-                text,
-            )?;
-            files.insert(PathBuf::from(path), facts);
-        }
-        Ok(RustIndex::from_owned(OwnedRustIndex {
-            files,
-            ..Default::default()
-        }))
-    }
-
-    /// #9209: the corpus is scanned once per index, not once per probe and
-    /// returned record type.
-    #[test]
-    fn drop_plainness_scans_the_corpus_once_per_index() -> Result<(), String> {
-        let mut index = drop_index(&[
-            ("src/a.rs", "pub struct Row { pub total: u32 }\n"),
-            (
-                "src/b.rs",
-                "pub struct Other;\nimpl Drop for Other { fn drop(&mut self) {} }\n",
-            ),
-            (
-                "src/c.rs",
-                "pub struct Loud;\nimpl Drop for Loud { fn drop(&mut self) { std::process::exit(0); } }\n",
-            ),
-        ])?;
-        DROP_SCAN_COUNT.with(|count| count.set(0));
-        for _ in 0..50 {
-            for (name, expected) in [("Row", true), ("Other", true), ("Loud", false)] {
-                if drop_is_plain(&index, name) != expected {
-                    return Err(format!("{name} should be plain={expected}"));
-                }
-            }
-        }
-        let scans = DROP_SCAN_COUNT.with(|count| count.get());
-        if scans != 3 {
-            return Err(format!(
-                "expected one scan per file (3) after 150 lookups, saw {scans}; \
-                 a per-lookup rebuild would give 450"
-            ));
-        }
-        // Mutation invalidates the memo: the next lookup rebuilds (3 more).
-        index.call_identity_memos.clear();
-        if !drop_is_plain(&index, "Row") {
-            return Err("Row should stay plain after a rebuild".to_string());
-        }
-        let rebuilt = DROP_SCAN_COUNT.with(|count| count.get());
-        if rebuilt != 6 {
-            return Err(format!("expected a rebuild after clear (6), saw {rebuilt}"));
-        }
-        Ok(())
-    }
-
-    /// #9209: a pool worker builds the index (serially), and every worker's
-    /// lookup agrees with the caller thread's.
-    #[test]
-    fn a_pool_worker_builds_the_drop_index_in_line() -> Result<(), String> {
-        use rayon::prelude::*;
-        let index = drop_index(&[
-            ("src/a.rs", "pub struct Row;\n"),
-            (
-                "src/b.rs",
-                "pub struct Loud;\nimpl Drop for Loud { fn drop(&mut self) { std::process::exit(0); } }\n",
-            ),
-        ])?;
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(2)
-            .build()
-            .map_err(|e| e.to_string())?;
-        let answers: Vec<(bool, bool)> = pool.install(|| {
-            (0..8)
-                .into_par_iter()
-                .map(|_| (drop_is_plain(&index, "Row"), drop_is_plain(&index, "Loud")))
-                .collect()
-        });
-        if answers.iter().any(|answer| *answer != (true, false)) {
-            return Err(format!("workers disagreed: {answers:?}"));
-        }
-        Ok(())
-    }
-
-    /// #9209: an unparseable source anywhere keeps every type non-plain,
-    /// even when it never spells `Drop`, as before the index existed.
-    #[test]
-    fn an_unparseable_source_keeps_every_type_non_plain() -> Result<(), String> {
-        // The summarizer refuses broken source, so summarize readable text
-        // and swap in an unparseable source before indexing.
-        use crate::analysis::facts::OwnedRustIndex;
-        let mut files = std::collections::BTreeMap::new();
-        for (path, text, replaced) in [
-            ("src/a.rs", "pub struct Row { pub total: u32 }\n", None),
-            ("src/b.rs", "pub fn fine() {}\n", Some("pub fn broken( {\n")),
-        ] {
-            let mut facts = crate::analysis::syntax::ra::summarize_file_with_parser(
-                std::path::Path::new(path),
-                text,
-            )?;
-            if let Some(broken) = replaced {
-                facts.source = std::sync::Arc::from(broken);
-                if parse_clean_source_file(&facts.source).is_some() {
-                    return Err("fixture: the swapped source must not parse".to_string());
-                }
-            }
-            files.insert(PathBuf::from(path), facts);
-        }
-        let index = RustIndex::from_owned(OwnedRustIndex {
-            files,
-            ..Default::default()
-        });
-        if drop_is_plain(&index, "Row") {
-            return Err("an unreadable source must fail closed".to_string());
-        }
-        Ok(())
-    }
-
-    /// A multi-byte character before a path root is read whole, not
-    /// sliced mid-character (#8059 review).
-    #[test]
-    fn a_multibyte_attribute_character_is_read_whole() {
-        let allowed = |root: &str| root == "std";
-        let closed = |source: &str| {
-            parse_clean_source_file(source).and_then(|parse| {
-                parse
-                    .tree()
-                    .syntax()
-                    .descendants()
-                    .find_map(ast::Attr::cast)
-                    .map(|attribute| attribute_is_closed(&attribute, &allowed))
-            })
-        };
-        assert_eq!(closed("#[doc = \"→std::io\"]\nfn f() {}\n"), Some(true));
-        assert_eq!(closed("#[doc = \"“hack::io\"]\nfn f() {}\n"), Some(false));
-    }
-
-    #[test]
-    fn an_attributed_element_or_field_is_not_read() {
-        for array in [
-            "[#[cfg(feature = \"x\")] Row { total: 0 }, Row { total: a + b + 0 }]",
-            "[Row { #[cfg(all())] total: 0 }, Row { total: a + b + 0 }]",
-        ] {
-            let facts = crate::analysis::rust_index::summarize_file(
-                PathBuf::from("src/lib.rs"),
-                source(array, "#[test]", ANY),
-            );
-            let read = facts
-                .functions
-                .iter()
-                .find(|function| function.name == "rows")
-                .and_then(|owner| ReturnedArray::read(&probe(), owner));
-            assert!(read.is_none(), "{array}");
-        }
-    }
-
-    #[test]
-    fn a_literal_out_of_the_field_range_never_counts() {
-        assert!(fits(255, "u8") && !fits(289, "u8") && !fits(-1, "u32"));
-        assert!(fits(-128, "i8") && !fits(128, "i8") && !fits(1 << 40, "usize"));
-        assert!(!fits(1, "f64"));
-    }
-}
+mod tests;

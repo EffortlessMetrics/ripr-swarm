@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) fn plan() -> Plan {
     Plan {
-        version: 1,
+        version: 2,
+        members: serde_json::json!([{"pr":7,"head":"H","queue_entry":"entry-1"}]),
         subject: serde_json::json!({"request_id":"123-1","merge":"exact-G","parents":["B","H"]}),
         inventory: "full-inventory".into(),
         configuration: "toolchain-features-config".into(),
@@ -35,14 +36,14 @@ fn results(plan: &Plan) -> Vec<BranchResult> {
 #[test]
 fn full_rust_portfolio_is_exact_once_with_real_producer_dependencies() {
     let plan = plan();
-    assert_eq!(plan.rows.len(), 24);
+    assert_eq!(plan.rows.len(), 25);
     assert_eq!(
         plan.rows
             .iter()
             .map(|r| &r.id)
             .collect::<BTreeSet<_>>()
             .len(),
-        24
+        25
     );
     assert_eq!(
         plan.rows.iter().map(|r| r.branch).collect::<BTreeSet<_>>(),

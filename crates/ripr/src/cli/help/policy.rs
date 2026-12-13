@@ -1,6 +1,7 @@
 pub(super) const EVIDENCE_HEALTH_HELP: &str = r#"Summarize how strong the current static evidence looks across the workspace.
 
-Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH] [--quiet]
+Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH]
+                            [--mutation-calibration PATH] [--quiet]
 
 Options:
   --root PATH                    Workspace root to summarize. Defaults to current directory.
@@ -8,6 +9,10 @@ Options:
   --out-md PATH                  Markdown output path. Defaults to target/ripr/reports/evidence-health.md.
   --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts.
   --quiet                        Silence the stderr progress lines (also RIPR_QUIET).
+
+The command analyzes the workspace under --root afresh (reusing the seam cache
+under target/ripr/cache); it does not read earlier reports. Relative --out and
+--out-md paths, and their defaults, are under the current directory.
 
 The evidence-health report is an advisory Lane 1 analyzer-health view. It
 summarizes seam grip classes, missing discriminators, observed values, related
@@ -17,7 +22,10 @@ testing, edit source files, configure CI policy, or make gate decisions.
 "#;
 pub(super) const REVIEW_COMMENTS_HELP: &str = r#"Write advisory PR test guidance on changed lines (does not post to GitHub).
 
-Usage: ripr review-comments [--root PATH] --base SHA --head SHA [--gap-ledger PATH | --check-output PATH] [--out PATH] [--timeout-ms MS]
+Usage: ripr review-comments [--root PATH] --base SHA --head SHA
+                            [--gap-ledger PATH | --check-output PATH]
+                            [--suppression-policy PATH] [--out PATH]
+                            [--timeout-ms MS]
 
 Options:
   --root PATH    Workspace root. Defaults to current directory.
@@ -30,10 +38,20 @@ Options:
   --check-output PATH
                  Optional producer-generated `ripr check --json` artifact.
                  Its typed analysis outcome is projected without rerunning the
-                 producer; incomplete input remains incomplete guidance.
-  --out PATH     JSON output path. Defaults to target/ripr/review/comments.json.
+                 producer; incomplete input remains incomplete guidance. Findings
+                 that artifact marks `suppressed` stay in the `suppressed` array
+                 (not `comments`), so `gate evaluate` does not block on them.
+  --suppression-policy PATH
+                 Explicit opt-in suppression policy (same file and semantics as
+                 `ripr check --suppression-policy`, root-relative when not
+                 absolute; a missing or malformed file is an error). Matching
+                 seams move to the `suppressed` array with reason
+                 `suppressed_by_policy`, which `gate evaluate` treats as
+                 non-blocking. Not combinable with `--gap-ledger`. The default
+                 `.ripr/suppressions.toml` is never applied implicitly.
+  --out PATH     JSON output path. Defaults to target/ripr/review/comments.json under --root.
   --timeout-ms MS
-                 Cooperative analysis budget (default 120000ms), checked at
+                 Cooperative analysis budget (default 600000ms), checked at
                  safe boundaries. Non-preemptible operations can overrun it.
                  Use an outer orchestration wrapper for a hard process bound.
 
@@ -45,7 +63,7 @@ Environment variables:
                                  owner indexing or loading the workspace corpus.
                                  Receipt status is failed with the named
                                  limitation; no guidance artifacts are published.
-                                 Default: 1200. Must be a positive integer.
+                                 Default: 5000. Must be a positive integer.
   RIPR_REVIEW_GUIDANCE_MAX_PAYLOAD_BYTES
                                  Byte budget for those inputs plus changed diff
                                  text. Same named refusal; default: 268435456
@@ -66,9 +84,38 @@ CI blocking by default.
 "#;
 pub(super) const GATE_HELP: &str = r#"Evaluate the optional pass/fail gate against existing PR guidance (advisory unless explicitly enabled).
 
-Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE] [--out PATH] [--out-md PATH] [further inputs: see Options below]
+Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE]
+                          [--out PATH] [--out-md PATH]
+                          [further inputs: see Options below]
+       ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]...
+                       [--labels-json PATH] [check options: see below]
 
-Options:
+`gate check` is the one-command CI gate: it runs `ripr review-comments` for
+--base..--head, then `gate evaluate` over the guidance it wrote, and exits like
+`gate evaluate`: 0 pass/advisory/acknowledged, 3 blocked, 2 config_error. It
+defaults to --mode acknowledgeable, so an eligible new gap blocks unless the PR
+carries the waiver label. If review-comments cannot complete, the previous
+guidance document is not reused: the decision is config_error (exit 2).
+
+Check options:
+  --base REV                          Required. Base revision of the change, for example origin/main.
+  --head REV                          Head revision. Defaults to HEAD.
+  --timeout-ms N                      Passed to review-comments.
+  --suppression-policy PATH           Passed to review-comments; suppressed seams are non-blocking.
+  --guidance-out PATH                 Guidance JSON path. Defaults to target/ripr/review/comments.json under --root.
+                                      Any existing file there (and its .md) is removed before the
+                                      run, and again if review-comments fails.
+  --mode MODE                         Same modes as gate evaluate, but defaults to acknowledgeable.
+  --root, --label, --labels-json, --acknowledgement-label, --exception-policy,
+  --acknowledgements, --baseline, --out, --out-md
+                                      As for gate evaluate.
+
+gate check produces its own guidance, so it does not accept --pr-guidance,
+--gap-ledger or the other evaluate-only inputs (--repo-exposure, --sarif-policy,
+--agent-verify, --agent-receipt, --recommendation-calibration, --mutation-calibration);
+run review-comments and gate evaluate yourself to supply them.
+
+Evaluate options:
   --root PATH                         Workspace root. Must be an existing directory. Defaults to current directory.
   --repo-exposure PATH                Optional repo-exposure JSON input.
   --pr-guidance PATH                  Optional PR guidance JSON from `ripr review-comments`.
@@ -94,7 +141,7 @@ Options:
                                       legacy labels retain global compatibility disclosure.
   --mode MODE                         visible-only, acknowledgeable, baseline-check, or calibrated-gate. Defaults to visible-only.
   --acknowledgement-label LABEL       Repeatable acknowledgement label. Defaults to ripr-waive.
-  --out PATH                          JSON output path. Defaults to target/ripr/reports/gate-decision.json.
+  --out PATH                          JSON output path. Defaults to target/ripr/reports/gate-decision.json under --root.
   --out-md PATH                       Markdown output path. Defaults to --out with .md extension.
 
 The gate evaluator is read-only policy over existing RIPR evidence. It writes
@@ -113,17 +160,40 @@ not the JSON report. Capture the report files for machine consumers. When
 the visible-only default records evidence without blocking, after a completed
 evaluation. Missing-input usage errors and `config_error` reports stay quiet.
 An explicit `--mode visible-only` is quiet; blocking modes remain opt-in.
+
+Reading the status: visible-only never blocks on findings, so a completed
+visible-only run reads `advisory` (or `blocked` on an exception-policy
+violation), including a run that recorded nothing; the Markdown report says so
+when that is the case. `pass` is reachable only in an enforcing mode
+(acknowledgeable, baseline-check, calibrated-gate). In visible-only, read the
+`summary` counts and `warnings`, not `status`, to tell whether anything was
+found.
+
+Examples:
+  # reproduce the CI gate locally; commit first, it reads committed history only
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # same run once the PR carries the waiver label (default ripr-waive; acknowledgeable mode)
+  ripr gate check --base origin/main --label ripr-waive
+  # record a decision without blocking, as the input for `ripr baseline create`
+  ripr gate check --base origin/main --mode visible-only
+  # evaluate guidance you already have
+  ripr gate evaluate --pr-guidance target/ripr/review/comments.json --mode visible-only
 "#;
 pub(super) const BASELINE_HELP: &str = r#"Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
+  ripr baseline create (--from PATH | --from-check PATH) [--out PATH]
+                       [--dry-run] [--force]
   ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved
+                       [--migrate-legacy-identities] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH
+                       --migrate-legacy-identities [--out PATH]
 
 Create options:
-  --from PATH    Gate-decision JSON from `ripr gate evaluate`.
+  --from PATH    Gate-decision JSON from `ripr gate evaluate` or `ripr gate
+                 check`. A decision with status config_error is refused: that
+                 run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
                  `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
@@ -143,6 +213,7 @@ Diff options:
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of
@@ -181,10 +252,31 @@ Output discipline: report-producing subcommands write their JSON or Markdown
 files and print human `Wrote ...` status lines to stdout. `baseline create
 --dry-run` is the exception: it prints the candidate JSON to stdout without
 writing a file.
+
+Examples:
+  # 1. record a decision, then checkpoint it (review the file before committing)
+  ripr gate check --base origin/main --mode visible-only
+  ripr baseline create --from target/ripr/reports/gate-decision.json --out .ripr/gate-baseline.json
+  # 2. enforce it: only new policy-eligible gaps block
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # 3. track debt movement, then summarize progress toward RIPR Zero
+  ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
+  ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
+  # 4. drop resolved entries after a burn-down PR
+  ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+`create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
+entry, and `ripr zero status` then warns about missing review metadata. No
+command sets them: edit .ripr/gate-baseline.json and set `owner` and
+`review_after` (YYYY-MM-DD) under each entry's `review` object
+(docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata).
 "#;
 pub(super) const ZERO_HELP: &str = r#"Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
-Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH]
+                        [--gate PATH] [--pr-guidance PATH]
+                        [--recommendation-calibration PATH] [--out PATH]
+                        [--out-md PATH]
 
 Status options:
   --baseline PATH                       Optional reviewed gate baseline ledger.
@@ -209,13 +301,32 @@ status lines rather than the JSON report.
 "#;
 pub(super) const POLICY_HELP: &str = r#"Summarize which RIPR policy posture is safe for the current repo.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
+Usage: ripr policy readiness [--root PATH] [--gate-decision PATH]
+                             [--baseline-delta PATH]
+                             [--recommendation-calibration PATH]
+                             [--mutation-calibration PATH] [--waiver-aging PATH]
+                             [--suppression-health PATH] [--repo-config PATH]
+                             [--previous-readiness PATH] [--out PATH]
+                             [--out-md PATH]
+       ripr policy operations [--root PATH] --policy-readiness PATH
+                              [--waiver-aging PATH] [--suppression-health PATH]
+                              [--baseline-delta PATH] [--gate-decision PATH]
+                              [--recommendation-calibration PATH]
+                              [--mutation-calibration PATH]
+                              [--preview-boundary PATH] [--out PATH]
+                              [--out-md PATH]
+       ripr policy history [--root PATH] --current PATH [--history PATH]
+                           [--commit REV] [--pr-number NUMBER] [--out PATH]
+                           [--out-md PATH] [--out-jsonl PATH]
+       ripr policy promote [--root PATH] --to MODE --operations PATH
+                           [--history PATH] [--out PATH] [--out-md PATH]
+       ripr policy preview-promote [--root PATH] --language LANGUAGE
+                                   --class CLASS [--evidence PATH] [--out PATH]
+                                   [--out-md PATH]
+       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH]
+                                [--out PATH] [--out-md PATH]
+       ripr policy suppression-health [--root PATH] [--manifest PATH]
+                                      [--out PATH] [--out-md PATH]
 
 Readiness options:
   --root PATH                           Display root for the report. Defaults to current directory.
@@ -264,7 +375,7 @@ Promotion options:
 Preview promotion options:
   --root PATH                           Display root for the report. Defaults to current directory.
   --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review, for example boundary_gap.
+  --class CLASS                         Preview evidence class under review (letters, digits, _ or -), for example boundary_gap.
   --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
   --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
   --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
@@ -285,22 +396,31 @@ Suppression health options:
 The policy readiness report is read-only advisory governance over explicit
 existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,
 baseline-check, or calibrated-gate posture without executing a gate. Preview
-language evidence stays visible and advisory by default. The policy operations
-report composes existing policy artifacts into current ceiling, next safe
-action, safe/not-safe promotion modes, blockers, and input health without
-promoting anything. The policy history report shows whether readiness, waivers,
-suppressions, baseline debt, calibration, and preview boundaries are improving
-or decaying without appending history unless `--out-jsonl` is supplied. The
-policy promotion packet reads policy operations plus optional policy history
-and writes manual-review promotion evidence without changing config. The preview
-promotion packet writes default blocked evidence accounting for TypeScript and
-Python preview classes while
-keeping preview evidence visible, advisory, non-gating, outside RIPR Zero, and
-outside calibrated confidence until a later explicit policy is reviewed. The
-waiver-aging report keeps repeated waivers visible as repair or policy-review
-signals. The suppression-health report flags durable exception metadata gaps
-while keeping suppressed findings visible. These commands do not run analysis,
-mutate baselines or suppressions, post comments, edit source, generate tests,
-run mutation testing, change gate policy, promote preview evidence, or make CI
-blocking.
+language evidence stays visible and advisory by default.
+
+The policy operations report composes existing policy artifacts into current
+ceiling, next safe action, safe/not-safe promotion modes, blockers, and input
+health without promoting anything.
+
+The policy history report shows whether readiness, waivers, suppressions,
+baseline debt, calibration, and preview boundaries are improving or decaying
+without appending history unless `--out-jsonl` is supplied.
+
+The policy promotion packet reads policy operations plus optional policy
+history and writes manual-review promotion evidence without changing config.
+
+The preview promotion packet writes default blocked evidence accounting for
+TypeScript and Python preview classes while keeping preview evidence visible,
+advisory, non-gating, outside RIPR Zero, and outside calibrated confidence
+until a later explicit policy is reviewed.
+
+The waiver-aging report keeps repeated waivers visible as repair or
+policy-review signals.
+
+The suppression-health report flags durable exception metadata gaps while
+keeping suppressed findings visible.
+
+These policy commands do not run analysis, mutate baselines or suppressions,
+post comments, edit source, generate tests, run mutation testing, change gate
+policy, promote preview evidence, or make CI blocking.
 "#;

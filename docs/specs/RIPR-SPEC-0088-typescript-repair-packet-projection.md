@@ -342,17 +342,21 @@ typescript_repair_packet field absent (invariant: no partial packet surfaced)
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/tests.rs::repo_scoped_typescript_closed_packet_names_scope`
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs::check_output_typescript_repair_packet_becomes_agent_packet_gap_record`
+- `crates/ripr/src/output/agent_seam_packets_tests.rs::typescript_gap_repair_packet_stays_fail_closed`
+- `crates/ripr/src/lsp/tests.rs::typescript_preview_finding_hover_shows_actionability_before_evidence`
+
+Two Python controls exercise the shared first-PR route at the Git root and
+below it. The member-root case checks JSON, terminal output and `start-here.md`.
+
+- `crates/ripr/tests/first_pr_nested_preview_project.rs::the_supplied_check_output_selects_the_nested_python_gap`
+- `crates/ripr/tests/first_pr_nested_preview_project.rs::an_inherited_ancestor_config_admits_a_member_root_as_check_does`
+
+The following fixtures cover the CLI projections. A live editor exercise
+is still needed to confirm the copy action end to end.
+
 ```text
-crates/ripr/src/output/human/sections.rs::tests::
-  ts_actionable_packet_renders_field_note_section
-  ts_blocked_packet_renders_named_limitation
-crates/ripr/src/output/json/report.rs::tests::
-  ts_actionable_packet_emits_typescript_repair_packet_json_field
-  ts_blocked_packet_omits_typescript_repair_packet_json_field
-crates/ripr/src/lsp/hover.rs::tests::
-  ts_actionable_packet_hover_includes_repair_packet_section
-crates/ripr/src/lsp/actions.rs::tests::
-  ts_actionable_packet_action_includes_copy_repair_packet
 fixtures/ts_repair_packet_complete   — complete contract (additive golden)
 fixtures/ts_static_limit             — named limitation (additive golden)
 fixtures/ts_no_verify_command        — named limitation (additive golden)
@@ -376,9 +380,13 @@ accepts, three surfaces agree on one recommended follow-through:
   has a canonical gap id no other record shares, and the ledger's recorded
   analysis outcome is complete (the predicate `check` uses); otherwise the
   field is absent. first-pr judges the ledger record and its recorded
-  outcome. It cannot see the working tree, and `check` may print the resolved
-  dirty origin as `--base` where first-pr prints its own, so the two can
-  differ in that one argument; the start itself still refuses a dirty tree.
+  outcome. It does not establish that the working tree is clean. `check`
+  may print the resolved dirty origin as `--base` where first-pr prints
+  its own. The start itself still refuses a dirty tree.
+  If a start would otherwise be offered and Git places `--root` below
+  the repository top level, first-pr omits the command and sets
+  `selected.repair_start_withheld` to the same refusal as `ripr check`,
+  naming the top level (#15488). An ineligible record gets neither field.
 - A TypeScript preview card whose `repair_packet_ready` is `true` no longer
   states "This card is advisory and is not a repair packet."; it says the card
   is an advisory summary and the complete packet is projected separately. A
@@ -391,22 +399,16 @@ its input is missing.
 
 ## Implementation Mapping
 
-```text
-MOD  crates/ripr/src/output/human/sections.rs
-     (push_typescript_preview_card: add repair-packet field-note subsection
-      for actionable; named-limitation subsection for blocked)
-
-MOD  crates/ripr/src/output/json/report.rs
-     (finding_json_with_config_and_counts: add typescript_repair_packet field
-      when repair_packet_ready: true)
-
-MOD  crates/ripr/src/lsp/hover.rs
-     (push_preview_actionability: add ## Repair packet section when actionable)
-
-MOD  crates/ripr/src/lsp/actions.rs
-     (push_gap_actions / preview_actionability path: add Copy TypeScript repair
-      packet action when repair_packet_ready: true in diagnostic data)
-```
+- `crates/ripr/src/output/first_pr.rs` checks the recommended command in
+  `top_gap_from_record` before applying `subdirectory_root_refusal`.
+- `crates/ripr/src/output/human/sections.rs` renders the field note with
+  `push_typescript_repair_packet_field_note`.
+- `crates/ripr/src/output/json/report.rs` builds the packet object with
+  `typescript_repair_packet_json`.
+- `crates/ripr/src/lsp/hover.rs` renders the hover section with
+  `push_ts_repair_packet_section`.
+- `crates/ripr/src/lsp/actions.rs` selects the copy target with
+  `typescript_repair_packet_target`.
 
 ## Metrics
 
@@ -433,8 +435,30 @@ this limitation route.
 This prevents a valid unknown finding from disappearing into an empty ledger
 and an ineffective regeneration instruction. It does not establish whole-corpus
 currentness: first-pr retains `source_currentness_unavailable` where required,
-now with the actual limitation attached. JavaScript repair starts and no-action
-projection are outside this change.
+now with the actual limitation attached.
+
+## JavaScript producer identity (#16581)
+
+The TypeScript-family adapter analyzes TypeScript and JavaScript through one
+producer. Repair-packet projection (`GapRecord.language`), the rendered
+`typescript_repair_packet.language`, check-output ledger reconstruction
+(repair-packet and no-action), preview receipt routing, and gap-bound packet
+rendering, first-pr gap selection (including its language label and the evidence/why wording) and the PR-comment package-root confinement preserve the producer language (`typescript` or `javascript`) instead
+of collapsing JavaScript to TypeScript. A repair packet whose language disagrees
+with its finding's language is refused (fail closed) rather than normalized. The
+canonical gap namespace stays `gap:typescript:` for the whole family, including
+identities the ledger reader synthesizes when the input omits
+`canonical_gap_id`; readiness, authority boundary, support tier and schema
+versions are unchanged, and TypeScript output is byte-identical.
+
+Regression mapping:
+
+- `typescript_packet_projection::tests::gap_record_preserves_typescript_family_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_no_action_preserves_language`
+- `gap_decision_ledger::tests::check_output_typescript_family_repair_packet_preserves_language`
+- `agent_seam_packets_tests::javascript_gap_repair_packet_renders_through_shared_builder`
+- `first_pr::tests::javascript_gap_record_is_selected_with_javascript_wording`
+- `review_comments::tests::typescript_review_verify_uses_the_confined_package_root` (runs for TypeScript and JavaScript records)
 
 Check JSON source-subject stamps also include the source anchors of these
 retained records. Their file digests bind the observed source bytes even when

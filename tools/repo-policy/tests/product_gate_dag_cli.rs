@@ -33,7 +33,15 @@ impl Fixture {
         // Keep this Git fixture outside the source checkout's Cargo-config
         // ancestry, as the real Actions workspace is. Cargo forces TMPDIR to
         // the source target directory, so std::env::temp_dir is not isolated.
-        let temp = if cfg!(windows) {
+        let temp = if let Some(location) = std::env::var_os("RUNNER_TEMP") {
+            let dir = PathBuf::from(location)
+                .canonicalize()
+                .map_err(|e| e.to_string())?;
+            if !dir.is_dir() || dir.starts_with(&source) {
+                return Err("DAG fixture needs runner storage outside the checkout".into());
+            }
+            dir
+        } else if cfg!(windows) {
             PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("missing native temporary root")?)
                 .join("Temp")
         } else {
@@ -99,7 +107,7 @@ impl Fixture {
             "-m",
             "actual integration",
         ])?;
-        fixture.subject = serde_json::json!({"version":3,"kind":"merge-group","repository":"EffortlessMetrics/ripr-swarm","request_id":"42-1","run_id":"42","run_attempt":"1","base":base,"head":head,"merge":fixture.git(&["rev-parse","HEAD"])?,"tree":fixture.git(&["rev-parse","HEAD^{tree}"])?,"parents":fixture.git(&["show","-s","--format=%P","HEAD"])?.split_whitespace().collect::<Vec<_>>(),"workflow_generation":base});
+        fixture.subject = serde_json::json!({"version":3,"pr_number":7,"kind":"merge-group","repository":"EffortlessMetrics/ripr-swarm","request_id":"42-1","run_id":"42","run_attempt":"1","base":base,"head":head,"merge":fixture.git(&["rev-parse","HEAD"])?,"tree":fixture.git(&["rev-parse","HEAD^{tree}"])?,"parents":fixture.git(&["show","-s","--format=%P","HEAD"])?.split_whitespace().collect::<Vec<_>>(),"workflow_generation":base});
         Ok(fixture)
     }
     fn call(&self, args: &[&str], overrides: &[(&str, &str)]) -> Result<Output, String> {
@@ -149,6 +157,11 @@ impl Fixture {
             .env("CARGO_INCREMENTAL", "0")
             .env("RUSTUP_HOME", rustup);
         cmd.env("RIPR_DAG_SUBJECT", self.subject.to_string())
+            .env(
+                "RIPR_DAG_MEMBERS",
+                serde_json::json!([{"pr":7,"head":self.subject["head"],"queue_entry":"entry-1"}])
+                    .to_string(),
+            )
             .env("GITHUB_REPOSITORY", "EffortlessMetrics/ripr-swarm")
             .env("GITHUB_RUN_ID", "42")
             .env("GITHUB_RUN_ATTEMPT", "1")
@@ -225,6 +238,7 @@ fn native_controller_refuses_configuration_stale_subject_and_incomplete_results(
     }
     for (key, value) in [
         ("CARGO_HOME", "/other/cargo"),
+        ("CARGO_PROFILE_DEV_DEBUG", "2"),
         ("CARGO_INCREMENTAL", "1"),
         ("rustdocflags", "--cfg=unreviewed"),
     ] {
@@ -240,8 +254,17 @@ fn native_controller_refuses_configuration_stale_subject_and_incomplete_results(
         &fs::read(fixture.root.join("plan.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    let moved =
+        serde_json::json!([{"pr":7,"head":fixture.subject["head"],"queue_entry":"replacement"}])
+            .to_string();
+    assert!(
+        !fixture
+            .call(&["verify", "plan.json"], &[("RIPR_DAG_MEMBERS", &moved)])?
+            .status
+            .success()
+    );
     let rows = plan["rows"].as_array().ok_or("missing rows")?;
-    assert_eq!(rows.len(), 24);
+    assert_eq!(rows.len(), 25);
     for key in [
         "RUSTFLAGS",
         "RUSTDOCFLAGS",
@@ -275,7 +298,7 @@ fn native_controller_refuses_configuration_stale_subject_and_incomplete_results(
     );
     let branches = [
         "preflight",
-        "policy",
+        "rust_only",
         "base_matcher",
         "all_features",
         "clippy",
@@ -392,7 +415,7 @@ fn cheap_failure_refuses_allocation_before_any_product_producer() -> Result<(), 
             assert_eq!(
                 actual,
                 [
-                    "policy",
+                    "rust_only",
                     "base_matcher",
                     "all_features",
                     "clippy",
@@ -658,7 +681,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
     let results = private_consumer.join("results");
     for branch_id in [
         "preflight",
-        "policy",
+        "rust_only",
         "base_matcher",
         "all_features",
         "clippy",
@@ -692,7 +715,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
     let final_json: serde_json::Value =
         serde_json::from_slice(&finalized.stdout).map_err(|e| e.to_string())?;
     success(finalized)?;
-    assert_eq!(final_json["obligations"], 24);
+    assert_eq!(final_json["obligations"], 25);
     assert_eq!(final_json["branches"], 9);
     assert_eq!(governed_fixture_files(&fixture.root)?, before);
     fs::remove_dir_all(owner).map_err(|e| e.to_string())?;
@@ -920,7 +943,10 @@ fn only_isolated_candidate_job_runs_canonical_preflight() -> Result<(), String> 
     let (_, result) = others
         .split_once("\n  result:\n")
         .ok_or("missing finalizer")?;
-    for check in ["cargo fmt --check", "cargo policy preflight"] {
+    for check in [
+        "cargo fmt --check",
+        "cargo run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight",
+    ] {
         assert_eq!(preflight.matches(check).count(), 1);
         for trusted in [plan, allocate, result] {
             assert!(!trusted.contains(check));
@@ -947,6 +973,69 @@ fn only_isolated_candidate_job_runs_canonical_preflight() -> Result<(), String> 
         assert!(trusted.contains("PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}"));
         assert!(trusted.contains("PRODUCER_ATTEMPT: ${{ needs.plan.outputs.attempt }}"));
         assert!(!trusted.contains("cargo build"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn admission_requires_one_exact_native_member() -> Result<(), String> {
+    let workflow = include_str!("../../../.github/workflows/rust-gates-dag.yml");
+    let check = required_step_run(
+        workflow,
+        "Bind native singleton admission to the planned head",
+    )?;
+    let fixture = Fixture::new()?;
+    let head = fixture.subject["head"].as_str().ok_or("missing head")?;
+    let good = serde_json::json!({"pr":7,"head":head,"queue_entry":"entry-1"});
+    let base = fixture.subject["base"].as_str().ok_or("base")?;
+    fixture.git(&["update-ref", "refs/remotes/origin/main", base])?;
+    let variants = [
+        (serde_json::json!([good]), true),
+        (serde_json::json!([]), false),
+        (serde_json::json!([good, good]), false),
+        (
+            serde_json::json!([{"pr":7,"head":"foreign","queue_entry":"entry-1"}]),
+            false,
+        ),
+        (
+            serde_json::json!([{"pr":8,"head":head,"queue_entry":"entry-1"}]),
+            false,
+        ),
+        (serde_json::json!([{"pr":7,"head":head}]), false),
+        (
+            serde_json::json!([{"pr":7,"head":head,"queue_entry":""}]),
+            false,
+        ),
+    ];
+    let rejected_prefix = fixture.shell(
+        &check,
+        &[
+            ("HEAD", head),
+            ("EVENT_BASE", head),
+            ("NUMBER", "7"),
+            ("MEMBERS", &serde_json::json!([good]).to_string()),
+        ],
+    )?;
+    assert!(!rejected_prefix.status.success());
+    for (members, expected) in variants {
+        let text = members.to_string();
+        assert_eq!(
+            fixture
+                .shell(
+                    &check,
+                    &[
+                        ("HEAD", head),
+                        ("NUMBER", "7"),
+                        ("EVENT_BASE", base),
+                        ("MEMBERS", &text)
+                    ]
+                )?
+                .status
+                .success(),
+            expected,
+            "{text}"
+        );
     }
     Ok(())
 }

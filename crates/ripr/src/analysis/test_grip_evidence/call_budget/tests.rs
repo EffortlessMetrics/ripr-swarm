@@ -44,6 +44,7 @@ fn evidence(states: [StageState; 5], missing: usize) -> TestGripEvidence {
         seam_id: seam.id().clone(),
         related_tests: Vec::new(),
         reach: stage(states[0].clone()),
+        unresolved_reach_limit: None,
         activate: stage(states[1].clone()),
         propagate: stage(states[2].clone()),
         observe: stage(states[3].clone()),
@@ -64,7 +65,9 @@ fn evidence(states: [StageState; 5], missing: usize) -> TestGripEvidence {
 }
 
 fn names_limit(stage: &StageEvidence) -> bool {
-    stage.state == StageState::Unknown && stage.summary.contains(LIMIT.as_str())
+    stage.state == StageState::Unknown
+        && stage.static_limit_kind == Some(LIMIT)
+        && stage.summary.contains(LIMIT.as_str())
 }
 
 #[test]

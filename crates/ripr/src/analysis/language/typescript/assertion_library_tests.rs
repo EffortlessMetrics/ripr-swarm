@@ -323,6 +323,60 @@ it('totals', () => {
     assert_eq!(assertions[0].oracle_strength, OracleStrength::Strong);
 }
 
+/// Collection shape and equality observe different facts about the same receiver.
+#[test]
+fn chai_collection_observers_preserve_receiver_and_cardinality() {
+    let assertions = only_assertions(
+        "test/emitter.spec.ts",
+        r#"
+import { expect } from 'chai'
+it('reads the receivers', () => {
+  expect(inst.values()).to.be.empty
+  expect(other.values()).to.have.lengthOf(2)
+  expect(inst.values()).to.deep.equal(['a', 'b'])
+  expect(inst.values()).to.be.empty()
+})
+"#,
+    );
+    assert_eq!(assertions.len(), 3, "{assertions:?}");
+    assert_oracle(
+        &assertions[0],
+        OracleKind::RelationalCheck,
+        OracleStrength::Weak,
+        "expect(...).to.be.empty",
+    );
+    assert_eq!(
+        assertions[0].observed_expression.as_deref(),
+        Some("inst.values()")
+    );
+    assert_eq!(assertions[0].expected_value_or_variant, None);
+    assert_oracle(
+        &assertions[1],
+        OracleKind::RelationalCheck,
+        OracleStrength::Weak,
+        "expect(...).to.have.lengthOf(...)",
+    );
+    assert_eq!(
+        assertions[1].observed_expression.as_deref(),
+        Some("other.values()")
+    );
+    assert_eq!(
+        assertions[1].expected_value_or_variant.as_deref(),
+        Some("2")
+    );
+    assert_oracle(
+        &assertions[2],
+        OracleKind::ExactValue,
+        OracleStrength::Strong,
+        "expect(...).to.deep.equal(...)",
+    );
+    let other_library = only_assertions(
+        "test/helper.spec.ts",
+        "import { expect } from './helper';\nit('checks', () => { expect(items()).to.be.empty; });",
+    );
+    assert!(other_library.is_empty(), "{other_library:?}");
+}
+
 /// `var expect = require('chai').expect` — the member-of-require form the
 /// import extractor does not record.
 #[test]
@@ -1421,6 +1475,175 @@ fn exported_bindings_preserve_genuine_imported_runner_expect() {
             assertions[0].oracle_strength,
             OracleStrength::Strong,
             "{source}"
+        );
+    }
+}
+
+/// #17780: an all-literal array or nested literal object is a fixed expected
+/// value for a deep comparison; anything that names a value, and any
+/// reference comparison, stays dynamic.
+#[test]
+fn deep_equality_reads_a_literal_array_or_nested_object_as_expected() {
+    let assertions = only_assertions(
+        "test/range.test.js",
+        r#"
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { range } from '../range.js'
+
+test('range counts up', () => {
+  assert.deepEqual(range(0, 3), [0, 1, 2])
+  assert.deepStrictEqual(range(0, 1), { rows: [[0, 'a'], [-1, null]], ok: true })
+  assert.deepEqual(range(0, 2), [0, last])
+  assert.deepEqual(range(0, 2), [...head, 1])
+  assert.deepStrictEqual(range(0, 1), { rows })
+  assert.strictEqual(range(0, 1), [0])
+  assert.notDeepStrictEqual(range(0, 1), [1])
+})
+"#,
+    );
+    let summary: Vec<(OracleKind, Option<&str>, bool)> = assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.expected_value_or_variant.as_deref(),
+                assertion.has_dynamic_matcher_arg,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (OracleKind::ExactValue, Some("[0, 1, 2]"), false),
+            (
+                OracleKind::ExactValue,
+                Some("{ rows: [[0, 'a'], [-1, null]], ok: true }"),
+                false
+            ),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::RelationalCheck, None, true),
+        ]
+    );
+    // chai's `assert.deepEqual` is a strict deep comparison too.
+    let chai = only_assertions(
+        "test/range.test.js",
+        "const { assert } = require('chai')\nconst { range } = require('../range')\n\nit('range', () => {\n  assert.deepEqual(range(0, 3), [0, 1, 2])\n})\n",
+    );
+    assert_eq!(chai[0].oracle_kind, OracleKind::ExactValue);
+    assert_eq!(
+        chai[0].expected_value_or_variant.as_deref(),
+        Some("[0, 1, 2]")
+    );
+    assert!(!chai[0].has_dynamic_matcher_arg);
+}
+
+#[test]
+fn direct_uvu_tests_distinguish_identity_deep_equality_and_truthiness() {
+    let assertions = only_assertions(
+        "test/index.js",
+        r#"
+import { test } from 'uvu';
+import * as assert from 'uvu/assert';
+import { is as same } from 'uvu/assert';
+import clsx from '../src';
+test('strings', () => {
+  assert.is(clsx('a', 'b'), 'a b', 'separator');
+  same(clsx(''), '');
+  assert.equal([clsx('a')], ['a']);
+  assert.ok(clsx('a'));
+  assert.not(clsx(''));
+});
+test.run();
+"#,
+    );
+    assert_eq!(assertions.len(), 5, "{assertions:?}");
+    for (assertion, rendered) in
+        assertions
+            .iter()
+            .zip(["assert.is(...)", "same(...)", "assert.equal(...)"])
+    {
+        assert_oracle(
+            assertion,
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+            rendered,
+        );
+    }
+    assert_eq!(
+        assertions[0].observed_expression.as_deref(),
+        Some("clsx('a', 'b')")
+    );
+    assert_eq!(
+        assertions[0].expected_value_or_variant.as_deref(),
+        Some("'a b'")
+    );
+    assert!(assertions[0].compares_reference_identity);
+    assert!(assertions[1].compares_reference_identity);
+    assert!(!assertions[2].compares_reference_identity);
+    assert!(!assertions[2].has_dynamic_matcher_arg);
+    for assertion in &assertions[3..] {
+        assert_eq!(assertion.oracle_kind, OracleKind::SmokeOnly);
+        assert_eq!(assertion.oracle_strength, OracleStrength::Smoke);
+    }
+}
+
+#[test]
+fn uvu_only_awaits_the_handler_result() {
+    for (head, expected) in [
+        ("function* ()", 0),
+        ("async function* ()", 0),
+        ("function ()", 1),
+        ("async function ()", 1),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'uvu';\nimport * as a from 'uvu/assert';\ntest('x', {head} {{ a.is(f(1), 2); }});\ntest.run();"
+        );
+        let tests = extract_tests(Path::new("test/index.js"), &source);
+        let count: usize = tests.iter().map(|test| test.assertions.len()).sum();
+        assert_eq!(count, expected, "{head}");
+    }
+}
+
+#[test]
+fn uvu_assertions_need_real_bindings_and_a_run_after_the_test() {
+    let namespace = "import * as a from 'uvu/assert';";
+    let check = "a.is(f(1), 2)";
+    for (binding, assertion, finish) in [
+        (namespace, check, ""),
+        (namespace, check, "if (flag) test.run();"),
+        (
+            namespace,
+            check,
+            "test.only('other', () => {}); test.run();",
+        ),
+        (namespace, "const a = fake; a.is(f(1), 2)", "test.run();"),
+        (namespace, "a.is.not(f(1), 2)", "test.run();"),
+        (namespace, "a.is(f(1))", "test.run();"),
+        (namespace, "a.is(f(1), ...expected)", "test.run();"),
+        (namespace, "a.strictEqual(f(1), 2)", "test.run();"),
+        ("import * as a from './uvu/assert';", check, "test.run();"),
+        (
+            "import {is as same} from 'uvu/assert';",
+            "const same = fake; same(f(1), 2)",
+            "test.run();",
+        ),
+        (
+            "export {is as same} from 'uvu/assert';",
+            "same(f(1), 2)",
+            "test.run();",
+        ),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'uvu';\n{binding}\ntest('x', () => {{ {assertion}; }});\n{finish}\n"
+        );
+        let tests = extract_tests(Path::new("test/index.js"), &source);
+        assert!(
+            tests.iter().all(|test| test.assertions.is_empty()),
+            "{source} {tests:?}"
         );
     }
 }

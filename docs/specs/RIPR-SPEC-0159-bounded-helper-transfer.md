@@ -54,6 +54,19 @@ can only hint that a caller "may lead here" without changing anything.
   argument is a literal or the caller's own parameter (resolved
   through that caller's rows), at most **3 hops**, **acyclic**, with a
   single caller and a single call site per hop.
+- Multi-site reach (#14918): a caller that calls the helper at more than one
+  direct site (separate lines, or two calls on one line such as
+  `Ok((number(a)?, number(b)?))`) still resolves the hop, marked
+  `multi_site`. Reach transfers, since a test that runs the caller runs the
+  helper, but the hop is reach-only like a local-macro argument hop: no
+  site's arguments stand for the others, so it binds no input rows, forwards
+  no result, and admits no wrapper or entry pin. The finding's class then
+  comes from the ordinary stages (a computed-argument chain reads
+  `infection_unknown`), never from a single site's values. Only the hop
+  directly above the owner, with a production caller, may be multi-site: a
+  multi-site caller higher up keeps the chain stopped below it, so the
+  single-site wrapper hops there still bind, and a test caller keeps relating
+  directly.
 - On resolution, a test that calls any resolved hop's caller relates
   to the helper-owned probe (`RelationReason::HelperOwnerCall`): the
   reach, observation, and oracle stages see the same related tests a
@@ -247,6 +260,20 @@ can only hint that a caller "may lead here" without changing anything.
   enter that hop; bind the hop like extras already bind wrappers
   (`tests_call_function`). Bare unresolved `parse(...)` still enters
   (#7268 / #7080).
+  When the uniqueness-stop name is the changed owner's own name, so no
+  hop is resolved (a free `fn kb` beside `ByteSize::kb`), a call spelled
+  through another same-named function's own self type does not enter the
+  owner: `ByteSize::kb(..)` never targets the free function and
+  `Other::kb(..)` never targets `ByteSize::kb`, so a suite that calls
+  only the sibling leaves the owner `no_static_path`. Only that positive
+  identification removes an entry. A qualifier that is no same-named
+  impl's self type (a module path such as `units::kb(..)`, a type alias,
+  a renamed import) is not resolved and enters exactly as the name-only
+  rule above decides, a bare `kb(...)` still enters, and an owner whose
+  impl context is unknown (a trait default method, a blanket impl)
+  competes for every type path (#18921). Known limit: the qualifier is
+  matched by name, so a module or renamed import spelled exactly like a
+  sibling's self type (`mod Foo` beside `impl Foo`) is read as that type.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
@@ -441,6 +468,24 @@ can only hint that a caller "may lead here" without changing anything.
   `pub mod foreign { pub use std::cmp::max; }`), an aliased tail, or an entry
   whose definition path is unknown refuses.
 
+  A lone root glob delivers a crate-root entry the same way (#15073). An
+  integration test under `tests/` whose file holds exactly one glob import,
+  spelled `<lib>::*` with no alias, as a top-level item of the file, and
+  whose test is a top-level function of that file, reaches a bare-called entry that is
+  defined in `src/lib.rs` or re-exported there by the single plain root
+  `pub use` described above. The library must bind the entry's module path as
+  below. A second glob anywhere in the test file or body (`use std::cmp::*;`
+  could bring another binding of the name), a glob out of scope at the test
+  (in a sibling module, a nested block or the test's own body), a test inside
+  a module, a second `fn` of the test's name anywhere in the file (it
+  could be the matched test), a glob of a library module
+  (`use <lib>::m::*;`), a glob in a unit test under `src/`, an entry the root
+  does not re-export, and every other refusal in this section keep the bare
+  call unrelated. Any item the test file declares under the entry's name, at
+  any depth (a `fn`, a tuple `struct`, a `const`, a module, a macro), beats the
+  glob and keeps the call unrelated, as does a test file that does not parse
+  cleanly.
+
   The library must also bind that module path to the entry's file: every
   file-module segment is declared once by an unconditional, un-remapped
   out-of-line `mod <segment>;` at the top level of the previous file, with no
@@ -617,6 +662,24 @@ close that gap, both reach-only and both fail-closed:
   must not rebind the type (a same-named type in its module scope or an
   out-of-line parent module, or a `use .. as Type` rename).
 
+- **Own-library hop from an integration-test helper (#8387).** A same-file
+  helper of an integration test (`fn t(p: &str) -> Hir {
+  pkg::hir::translate(p).unwrap() }`) binds as a hop when its call is spelled
+  exactly `<crate>::<module path of the callee>::<callee>(..)` with `<crate>`
+  the root manifest's library identifier. The callee is the one function of
+  its name, a body-carrying free function of the root package's library; the
+  caller is a free function, not a registered test, in a test-crate root of
+  the root package (`tests/<name>.rs` or `tests/<name>/main.rs`); the caller
+  mentions the callee name exactly once and invokes no unestablished macro;
+  and nothing in the caller's file or body can rebind the crate name (the
+  same authority that reads a test's own crate-qualified entry call). Another
+  crate name, a shorter, longer or `::`-led path, a second mention, a
+  workspace member, and a package name that `[lib] name` replaces keep the
+  "not statically splittable" stop. The hop is reach only: it carries the
+  module-qualified provenance, so it forwards no result and a finding cannot
+  become `exposed` through it. A callee that a second reached caller also
+  enters keeps the multi-caller stop.
+
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
 root-package library declaration path and the test's import must be established;
@@ -644,16 +707,29 @@ A chain prefix containing a module-qualified hop uses only these stricter
 method-entry rules. Ordinary direct/self-method forwarders retain the separate
 rule in examples 10 and 11; that route cannot restore a refused qualified
 entry. A qualified hop above a tested lower entry does not change that lower
-entry's authority. The qualified-hop provenance also refuses result forwarding and effect-target
-propagation; the existing bare-call effect rule cannot restore either.
+entry's authority. The qualified-hop provenance refuses effect-target
+propagation; the existing bare-call effect rule cannot restore it.
 
-This is reach only. The helper's result is not shown to be forwarded to the
-test's assertion, so findings remain below `exposed`; the version-requirement
-example reads `infection_unknown` with `helper_result_not_forwarded`. Named limit: the route does not
-look at how a hop uses the callee; a call inside a loop, a branch or a `match`
-arm still reads as reached because the chain records one call site and no
-control-flow condition. That is acceptable only because the route credits
-reach and nothing else.
+**Result forwarding through a qualified tail (#5330).** A module-qualified hop
+forwards its callee's result only when the caller's whole tail is exactly the
+qualified call as spelled (`pub fn is_big(v: u32) -> bool { eval::big(v) }`,
+`crate::eval::big(v)`, `self::eval::big(v)`), under the same tail rule and
+rebinding, `return`, `?` and opaque-macro refusals as a bare-name direct hop.
+Identity is the qualified route's resolution above, so the qualified tail
+proves no less than the bare `big(v)` tail that already forwards. A tail that
+contains the call but is not exactly it (`!eval::big(v)`,
+`eval::big(v) || v > 5`, a wrapping call) forwards nothing. The #8387
+integration-test helper hop records no qualifier and stays reach only.
+
+Otherwise this is reach only: where a qualified hop does not forward, the
+helper's result is not shown to reach the test's assertion, so findings remain
+below `exposed`; the version-requirement example reads `infection_unknown`
+with `helper_result_not_forwarded`.
+Named limit: the reach route does not look at how a hop uses the callee; a
+call inside a loop, a branch or a `match` arm still reads as reached because
+the chain records one call site and no control-flow condition. That is
+acceptable because only a hop whose tail is exactly the call forwards a
+result, and such a tail has no loop, branch or arm around the call.
 
 ## Relation to RIPR-SPEC-0114
 
@@ -805,7 +881,7 @@ branch); `analysis/classify/activation.rs` (transferred rows and the
 call operand); fixtures `helper_chain_{one_hop,multi_hop,controls}`;
 `crates/ripr/tests/helper_wrapper_reach.rs` (relation precedence, hop
 propagation stop, rebinding stop);
-`crates/ripr/tests/method_helper_reach.rs` (#5352 method hops: public
+`crates/ripr/tests/receiver_reach/method_helper_reach.rs` (#5352 method hops: public
 entry credit, smoke/wrong-owner/variable-receiver controls, the
 wrong-receiver tail-forwarding control, the #8633 review controls
 (transformed tail, self-computed expectation, projected entry value,
@@ -831,14 +907,32 @@ method entry through a module-qualified hop: typed-receiver positives, and the
 untyped/constructor-factory, `str::matches`, second-method, foreign/renamed
 imports, foreign UFCS, sibling namesakes, crate/type aliases and Unicode
 qualifier refusals; the class stays below `exposed`);
+`crates/ripr/tests/own_crate_test_helper_hop.rs` (#8387 own-library hop from an
+integration-test helper: the imported baseline, the qualified,
+public-wrapper and unrelated-import positives, the below-`exposed` bound, and
+the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
+`[lib] name` refusals);
 `analysis/classify/helper_transfer/qualified_hop.rs` `tests` (the qualifier
-resolution and each decline); corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
+resolution and each decline);
+`crates/ripr/tests/module_qualified_hop_forwarding.rs` (#5330 qualified tail
+forwarding: the bare baseline, the `eval::`, `crate::eval::` and
+`self::eval::` positives, the reshaped and wrapped tail refusals and the
+non-unique callee refusal); fixtures
+`rust_module_qualified_hop_forwards_result` and
+`rust_module_qualified_hop_reshaped_result_not_credited` with their
+honesty-corpus rows; corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
 example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).
 `crates/ripr/tests/computed_edge_argument_fold.rs` (computed chain-edge argument:
 single- and two-hop positives, and the unfoldable-expression, rebound,
 narrow/generic type, non-literal input, two-call and macro refusals) and
 `argument_fold.rs` `tests` (`folded_hop_argument`); corpus case
 `tokens-add-fee-integration-api`.
+`crates/ripr/tests/helper_wrapper_reach.rs`
+(`free_owner_sharing_its_name_with_an_associated_fn_is_not_entered_by_a_type_qualified_call`,
+`shared_name_owner_keeps_its_reach_when_the_test_call_targets_it`) and
+`helper_transfer.rs::tests::uniqueness_stop_on_the_owner_does_not_credit_a_qualified_sibling`
+(#18921: the uniqueness stop on the changed owner's own name, with its bare-call,
+targeting-call, sibling-type, unknown-context, receiver, module-path and type-alias controls).
 
 ## Non-Goals
 
@@ -854,25 +948,27 @@ narrow/generic type, non-literal input, two-call and macro refusals) and
 
 ## Implementation Mapping
 
-- `analysis/classify/propagation_witness.rs` — bounded literal `concat!`
+- `crates/ripr/src/analysis/classify/propagation_witness.rs` — bounded literal `concat!`
   return evaluation and direct witness; `analysis/classifier/finding.rs`
   removes the macro opacity reason only for the admitted return.
 
-- `analysis/classify/helper_transfer.rs` — the authority.
-- `analysis/classify/related_tests.rs` — the relation branch.
-- `analysis/classify/helper_transfer/qualified_hop.rs` — the module-qualified
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the authority.
+- `crates/ripr/src/analysis/classify/related_tests.rs` — the relation branch.
+- `crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs` — the module-qualified
   hop (#8999); `analysis/classify/related_tests.rs` `method_entry_hops` and
   `calls_helper_method_entry` — the inherent method entry (#8999).
-- `analysis/classify/activation.rs` — transferred rows, call operands.
-- `analysis/classify/context.rs` — the chain on `ProbeContext`.
-- `analysis/classifier/evidence.rs` — the hop-propagation stop
+- `crates/ripr/src/analysis/classify/helper_transfer/own_crate_test_hop.rs` — the own-library
+  hop from an integration-test helper (#8387).
+- `crates/ripr/src/analysis/classify/activation.rs` — transferred rows, call operands.
+- `crates/ripr/src/analysis/classify/context.rs` — the chain on `ProbeContext`.
+- `crates/ripr/src/analysis/classifier/evidence.rs` — the hop-propagation stop
   (`helper_result_not_forwarded`) and the chain-edge infection abstention,
   with `analysis/classify/activation.rs` (`chain_row_transfer_stop`).
-- `analysis/classifier.rs` (`withhold_helper_uniqueness_as_unknown`) —
+- `crates/ripr/src/analysis/classifier.rs` (`withhold_helper_uniqueness_as_unknown`) —
   uniqueness-only class rewrite, reach identity stage, and
   `helper_identity_unresolved` (#7080 / #7272).
-- `domain/probe.rs` — `StopReason::HelperIdentityUnresolved`.
-- `output/human/explain.rs` — ADR 0019 gloss via `describe()`.
+- `crates/ripr-contract/src/domain/probe.rs` — `StopReason::HelperIdentityUnresolved`.
+- `crates/ripr/src/output/human/explain.rs` — ADR 0019 gloss via `describe()`.
 
 ## Metrics
 

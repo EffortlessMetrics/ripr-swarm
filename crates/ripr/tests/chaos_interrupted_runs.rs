@@ -9,6 +9,15 @@
 //! The fixture's `ripr check` writes only the file-facts cache layer; the
 //! seam, compact-classified, fingerprint and sharded layers are not
 //! exercised here (#6663 tracks widening this).
+//!
+//! The delay-based termination sweeps cannot say where in a write the kill
+//! landed (a 0 microsecond kill precedes any temporary file). The
+//! publish-window sweeps below use the debug-build hook in `atomic_file`
+//! (`RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP`, #17994): the child creates a marker
+//! after its temporary file is complete and before the rename, the test kills
+//! it on that marker, and a stranded `.ripr-atomic-*.tmp` proves the kill
+//! landed in the publish window. Builds without debug assertions compile the
+//! hook out, so those sweeps are debug-only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -261,6 +270,135 @@ fn unusable_cache_location_never_changes_the_result() -> Result<(), String> {
     Ok(())
 }
 
+/// Start `command` in its own owned process group, let it run for
+/// `delay_micros`, then terminate the whole group and reap it (#6663). A
+/// bare `Child::kill` signals only `ripr`; a `cargo metadata` it spawned
+/// could outlive the kill and keep fixture handles open. On Linux the group
+/// is then listed and must be empty, so a surviving descendant fails the
+/// sweep instead of leaking into the next iteration.
+fn terminate_tree_after(
+    command: Command,
+    delay_micros: u64,
+) -> Result<std::process::ExitStatus, String> {
+    let mut child = ripr::process_owner::OwnedProcess::spawn_isolated(command)
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    let group = child.id();
+    std::thread::sleep(Duration::from_micros(delay_micros));
+    // The child may already have exited; the owner treats that as settled.
+    child.terminate_tree()?;
+    let status = child.wait().map_err(|error| error.to_string())?;
+    let survivors = settled_group_survivors(group)?;
+    assert!(
+        survivors.is_empty(),
+        "descendants {survivors:?} of ripr remained after the group kill after {delay_micros}us"
+    );
+    Ok(status)
+}
+
+/// Members of `group` still listed once the exits triggered by a group kill
+/// have had a chance to land. The signal is delivered at once but each member
+/// exits on its own schedule, so one can stay listed briefly after the leader
+/// is reaped; a real survivor stays listed for the whole budget.
+fn settled_group_survivors(group: u32) -> Result<Vec<u32>, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut survivors = group_survivors(group)?;
+    while !survivors.is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        survivors = group_survivors(group)?;
+    }
+    Ok(survivors)
+}
+
+/// Pids still in process group `group`, read from `/proc`. Only Linux has
+/// that interface here; elsewhere the check reports none.
+#[cfg(target_os = "linux")]
+fn group_survivors(group: u32) -> Result<Vec<u32>, String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/proc").map_err(|error| format!("read /proc: {error}"))? {
+        let Ok(entry) = entry else { continue };
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // A process can exit between listing and reading; skip it.
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid pgrp ...`; comm may hold spaces and parens,
+        // so split after the last ')'.
+        let Some(tail) = stat.rsplit_once(')').map(|(_, tail)| tail) else {
+            continue;
+        };
+        let mut fields = tail.split_whitespace();
+        let state = fields.next();
+        let pgrp = fields.nth(1).and_then(|field| field.parse::<u32>().ok());
+        // A zombie is already dead and only awaits its reaper (the container
+        // init can lag); it holds no handles and runs no code.
+        if pgrp == Some(group) && !matches!(state, Some("Z" | "X")) {
+            found.push(pid);
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn group_survivors(_group: u32) -> Result<Vec<u32>, String> {
+    Ok(Vec::new())
+}
+
+/// Control for the descendant check above: a group that really holds a live
+/// descendant is listed before termination and empty after it, so the check
+/// can fail and the group kill is what clears it.
+#[cfg(target_os = "linux")]
+#[test]
+fn group_survivor_check_sees_a_live_descendant_until_the_group_is_terminated() -> Result<(), String>
+{
+    let mut command = owned_test_command(Path::new("/bin/sh"));
+    command
+        .args(["-c", "sleep 30 & wait"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut child = ripr::process_owner::OwnedProcess::spawn_isolated(command)
+        .map_err(|error| format!("spawn sh: {error}"))?;
+    let group = child.id();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut members = group_survivors(group)?;
+    while members.len() < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        members = group_survivors(group)?;
+    }
+    assert!(
+        members.len() >= 2,
+        "the shell and its sleeping descendant should both be in group {group}: {members:?}"
+    );
+
+    child.terminate_tree()?;
+    child.wait().map_err(|error| error.to_string())?;
+    assert_eq!(settled_group_survivors(group)?, Vec::<u32>::new());
+    Ok(())
+}
+
+/// Control for the sweep helper itself: a run that has a live descendant when
+/// `terminate_tree_after` fires must come back with the group empty. A helper
+/// that signalled only the direct child would leave the sleeper behind and
+/// trip the helper's own survivor assertion.
+#[cfg(target_os = "linux")]
+#[test]
+fn sweep_helper_clears_a_descendant_that_is_alive_at_the_kill() -> Result<(), String> {
+    let mut command = owned_test_command(Path::new("/bin/sh"));
+    command
+        .args(["-c", "sleep 30 & wait"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let status = terminate_tree_after(command, 500_000)?;
+    assert!(!status.success(), "the shell should have been terminated");
+    Ok(())
+}
+
 #[test]
 fn terminated_runs_leave_a_cache_every_later_run_agrees_with() -> Result<(), String> {
     let fixture = Fixture::new("terminated")?;
@@ -270,17 +408,12 @@ fn terminated_runs_leave_a_cache_every_later_run_agrees_with() -> Result<(), Str
     let mut interrupted = 0usize;
     for delay_micros in [0u64, 300, 1_000, 3_000, 6_000, 10_000, 20_000, 40_000] {
         let _ = fs::remove_dir_all(&fixture.cache);
-        let mut child = fixture
-            .command("ge12.diff", &[])
+        let mut command = fixture.command("ge12.diff", &[]);
+        command
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE)
-            .spawn()
-            .map_err(|error| format!("spawn ripr check: {error}"))?;
-        std::thread::sleep(Duration::from_micros(delay_micros));
-        // The child may already have exited; a failed kill is not an error.
-        let _ = child.kill();
-        let status = child.wait().map_err(|error| error.to_string())?;
+            .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE);
+        let status = terminate_tree_after(command, delay_micros)?;
         if !status.success() {
             interrupted += 1;
         }
@@ -301,6 +434,189 @@ fn terminated_runs_leave_a_cache_every_later_run_agrees_with() -> Result<(), Str
     assert!(
         interrupted > 0,
         "no run was interrupted before it exited; the sweep proved nothing"
+    );
+    Ok(())
+}
+
+/// The torn-write oracle shared by the artifact sweeps and the non-atomic
+/// control: a published artifact is the previous one or a complete new one.
+fn artifact_is_previous_or_complete_new(
+    observed: &[u8],
+    old: &[u8],
+    new: &[u8],
+) -> Result<(), String> {
+    if observed == old || observed == new {
+        return Ok(());
+    }
+    Err(format!(
+        "artifact is neither the previous nor a complete new artifact ({} bytes)",
+        observed.len()
+    ))
+}
+
+/// Run `command` in its own process group with the publish-window hook armed,
+/// wait for the child to signal that its temporary file is complete and not yet
+/// renamed, then terminate the whole group and reap it. Fails when no signal
+/// arrives or the child exits first, so a kill that missed the window cannot
+/// pass as one that landed in it.
+#[cfg(debug_assertions)]
+fn terminate_tree_in_publish_window(mut command: Command, marker: &Path) -> Result<(), String> {
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env("RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP", marker)
+        .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE);
+    let mut child = ripr::process_owner::OwnedProcess::spawn_isolated(command)
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    let group = child.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !marker.exists() {
+        if std::time::Instant::now() >= deadline {
+            child.terminate_tree()?;
+            let _ = child.wait();
+            return Err("the child never reached the publish window".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    child.terminate_tree()?;
+    let status = child.wait().map_err(|error| error.to_string())?;
+    if status.success() {
+        return Err("the child exited successfully despite the publish-window kill".to_string());
+    }
+    let survivors = settled_group_survivors(group)?;
+    assert!(
+        survivors.is_empty(),
+        "descendants {survivors:?} of ripr remained after the publish-window kill"
+    );
+    Ok(())
+}
+
+/// `.ripr-atomic-*.tmp` files directly in `dir`.
+#[cfg(debug_assertions)]
+fn stranded_atomic_temps_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".ripr-atomic-") && name.ends_with(".tmp"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn cache_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold() -> Result<(), String>
+{
+    let fixture = Fixture::new("window-cache")?;
+    let reference = Fixture::new("window-cache-ref")?;
+    let cold = reference.result("ge12.diff")?;
+
+    let marker = fixture.base.join("window.marker");
+    terminate_tree_in_publish_window(fixture.command("ge12.diff", &[]), &marker)?;
+    // Only the atomic writer's own temporaries count as proof the kill landed
+    // between temp creation and rename.
+    let stranded: Vec<PathBuf> = fixture
+        .stranded_temp_files()
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".ripr-atomic-") && name.ends_with(".tmp"))
+        })
+        .collect();
+    assert!(
+        !stranded.is_empty(),
+        "the kill signalled in the publish window but no stranded `.ripr-atomic-*.tmp` exists"
+    );
+    same_result(
+        "after a publish-window kill",
+        &cold,
+        &fixture.result("ge12.diff")?,
+    )?;
+    same_result(
+        "after a publish-window kill, second rerun",
+        &cold,
+        &fixture.result("ge12.diff")?,
+    )?;
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn artifact_publish_window_kill_keeps_the_previous_artifact_and_strands_a_temp()
+-> Result<(), String> {
+    let fixture = Fixture::new("window-artifact")?;
+    let artifact = fixture.base.join("check-artifact.json");
+    let artifact_arg = artifact.display().to_string();
+    let old = fixture.run("ge12.diff", &["--write-artifact", &artifact_arg])?;
+    assert!(old.status.success(), "seed artifact write failed");
+    let old_bytes = fs::read(&artifact).map_err(|error| error.to_string())?;
+    let new_run = fixture.run("ge11.diff", &["--write-artifact", &artifact_arg])?;
+    assert!(new_run.status.success(), "reference artifact write failed");
+    let new_bytes = fs::read(&artifact).map_err(|error| error.to_string())?;
+    assert_ne!(
+        old_bytes, new_bytes,
+        "fixture must produce distinguishable artifacts"
+    );
+    fs::write(&artifact, &old_bytes).map_err(|error| error.to_string())?;
+
+    // A cache base that is a file makes cache writes fail quietly, so the
+    // first atomic publish in the child is the artifact write.
+    let blocker = fixture.base.join("cache-blocker");
+    write(&blocker, "not a directory")?;
+    let marker = fixture.base.join("window.marker");
+    let mut command = fixture.command("ge11.diff", &["--write-artifact", &artifact_arg]);
+    command.env(CACHE_DIR_ENV, &blocker);
+    terminate_tree_in_publish_window(command, &marker)?;
+
+    let stranded = stranded_atomic_temps_in(&fixture.base);
+    assert!(
+        !stranded.is_empty(),
+        "the kill signalled in the publish window but no stranded temporary file exists next to the artifact"
+    );
+    let observed = fs::read(&artifact).map_err(|error| error.to_string())?;
+    artifact_is_previous_or_complete_new(&observed, &old_bytes, &new_bytes)?;
+    assert_eq!(
+        observed, old_bytes,
+        "the unpublished temporary file must not replace the artifact"
+    );
+    Ok(())
+}
+
+/// Control for the torn-write oracle (#17994): a deliberately non-atomic
+/// writer that truncates the destination and writes only part of the new bytes
+/// before being terminated leaves a file the oracle the artifact sweeps rely on
+/// rejects. The atomic path never produces such bytes, so this proves the
+/// oracle can fail and that a pass in the sweeps carries information. Test-only;
+/// no production code writes this way.
+#[test]
+fn non_atomic_in_place_writer_fails_the_torn_write_oracle() -> Result<(), String> {
+    let fixture = Fixture::new("non-atomic-control")?;
+    let artifact = fixture.base.join("check-artifact.json");
+    let old_bytes = b"{\"artifact\":\"previous complete content\"}".to_vec();
+    let new_bytes = b"{\"artifact\":\"new complete content that is longer\"}".to_vec();
+    artifact_is_previous_or_complete_new(&old_bytes, &old_bytes, &new_bytes)?;
+    artifact_is_previous_or_complete_new(&new_bytes, &old_bytes, &new_bytes)?;
+
+    fs::write(&artifact, &old_bytes).map_err(|error| error.to_string())?;
+    {
+        use std::io::Write;
+        // Truncate in place, write half, stop: the state a kill leaves.
+        let mut file = fs::File::create(&artifact).map_err(|error| error.to_string())?;
+        file.write_all(&new_bytes[..new_bytes.len() / 2])
+            .map_err(|error| error.to_string())?;
+    }
+    let observed = fs::read(&artifact).map_err(|error| error.to_string())?;
+    let verdict = artifact_is_previous_or_complete_new(&observed, &old_bytes, &new_bytes);
+    assert!(
+        verdict.is_err(),
+        "the oracle accepted a torn in-place write; it cannot detect a non-atomic writer"
     );
     Ok(())
 }
@@ -331,26 +647,19 @@ fn interrupted_artifact_write_keeps_the_previous_artifact_or_a_complete_new_one(
 
     let mut interrupted = 0usize;
     for delay_micros in [0u64, 500, 2_000, 5_000, 10_000, 20_000, 40_000] {
-        let mut child = fixture
-            .command("ge11.diff", &["--write-artifact", &artifact_arg])
+        let mut command = fixture.command("ge11.diff", &["--write-artifact", &artifact_arg]);
+        command
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE)
-            .spawn()
-            .map_err(|error| format!("spawn ripr check: {error}"))?;
-        std::thread::sleep(Duration::from_micros(delay_micros));
-        let _ = child.kill();
-        let status = child.wait().map_err(|error| error.to_string())?;
+            .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE);
+        let status = terminate_tree_after(command, delay_micros)?;
         if !status.success() {
             interrupted += 1;
         }
 
         let observed = fs::read(&artifact).map_err(|error| error.to_string())?;
-        assert!(
-            observed == old_bytes || observed == new_bytes,
-            "terminated after {delay_micros}us: artifact is neither the previous nor a complete new artifact ({} bytes)",
-            observed.len()
-        );
+        artifact_is_previous_or_complete_new(&observed, &old_bytes, &new_bytes)
+            .map_err(|error| format!("terminated after {delay_micros}us: {error}"))?;
         // Restore the previous artifact so each delay races the same swap.
         fs::write(&artifact, &old_bytes).map_err(|error| error.to_string())?;
     }
@@ -551,7 +860,7 @@ case $RIPR_LIFECYCLE_MODE in
         printf '%s\n' "$RIPR_LIFECYCLE_PACKET" > "$out"
         printf '%s' "$RIPR_LIFECYCLE_SIDECAR" > "${out%/*}/exporter-sidecar"
         ;;
-    partial|nonzero|ignore)
+    partial|nonzero|exit130|selfsigint|ignore)
         printf '%s' '{"interrupted_export":' > "$out"
         printf '%s' '{"interrupted_export":' > "${RIPR_LIFECYCLE_MARKER}.partial"
         ;;
@@ -564,6 +873,8 @@ printf 'ready\n' > "${RIPR_LIFECYCLE_MARKER}.ready"
 case $RIPR_LIFECYCLE_MODE in
     healthy|sidecar) exit 0 ;;
     nonzero) exit 17 ;;
+    exit130) exit 130 ;;
+    selfsigint) kill -s INT "$BASHPID"; exit 99 ;;
 esac
 # Builtins only: there is no descendant process to outlive this producer.
 # The independent safety exit bounds a broken termination control.
@@ -735,7 +1046,7 @@ exit 66
             child,
             marker,
             mode: mode.to_string(),
-            started: Instant::now(),
+            started: std::time::Instant::now(),
             observed_live: false,
             planted_directory: false,
             settled: false,
@@ -872,7 +1183,7 @@ exit 66
                     }
                 }
             }
-            let settlement_started = Instant::now();
+            let settlement_started = std::time::Instant::now();
             loop {
                 match marker_pid(&self.marker).and_then(|pid| pid.map(primary_exists).transpose()) {
                     Ok(Some(false)) => break,
@@ -1065,6 +1376,39 @@ exit 66
         }
         staging_removed(&fixture, &failed.tmp)?;
         fixture.preserve_on_drop = false;
+        Ok(())
+    }
+
+    #[test]
+    fn managed_exporter_independent_interrupt_statuses_remain_failures() -> Result<(), String> {
+        for (mode, cause) in [("exit130", "exit status: 130"), ("selfsigint", "signal: 2")] {
+            let mut fixture = setup(&format!("managed-{mode}"))?;
+            let cold = attempt(&fixture, "cold", "healthy")?;
+            healthy(&cold)?;
+            let packet = published_path(&fixture, &cold.tmp)?;
+            let published = fs::read(&packet).map_err(|error| error.to_string())?;
+            let failed = attempt(&fixture, mode, mode)?;
+            degraded(&failed, cause)?;
+            let stderr = String::from_utf8_lossy(&failed.output.stderr);
+            if stderr.contains("check interrupted") || stderr.contains("analysis cancelled") {
+                return Err(format!(
+                    "{mode} was misreported as CLI interruption: {stderr}"
+                ));
+            }
+            if published_path(&fixture, &failed.tmp)? != packet
+                || fs::read(failed.marker.with_extension("partial"))
+                    .map_err(|error| error.to_string())?
+                    != PARTIAL.as_bytes()
+                || failed.tmp.exists()
+                || fs::read(&packet).map_err(|error| error.to_string())? != published
+            {
+                return Err(format!(
+                    "{mode} changed the published packet or retained its partial"
+                ));
+            }
+            staging_removed(&fixture, &failed.tmp)?;
+            fixture.preserve_on_drop = false;
+        }
         Ok(())
     }
 
@@ -1400,7 +1744,7 @@ exit 66
             {
                 return Err("exporter escaped the owned CLI process group".to_string());
             }
-            let signalled = Instant::now();
+            let signalled = std::time::Instant::now();
             if cli_only {
                 // Leave the exporter live so only the CLI's cancellation
                 // owner can stop and reap it. The existing group-signal
@@ -1569,7 +1913,7 @@ exit 66
             child: &mut ripr::process_owner::OwnedProcess,
             operation: &str,
         ) -> Result<(), String> {
-            let started = Instant::now();
+            let started = std::time::Instant::now();
             loop {
                 if child.try_wait().map_err(|e| e.to_string())?.is_some() {
                     return Err("CLI exited before blocked-I/O observation".to_string());
@@ -1592,7 +1936,7 @@ exit 66
 
         fn native_interrupt(child: &mut ripr::process_owner::OwnedProcess) -> Result<(), String> {
             kill(pid(child.id())?, Signal::SIGINT).map_err(|e| e.to_string())?;
-            let started = Instant::now();
+            let started = std::time::Instant::now();
             loop {
                 if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                     if status.signal() != Some(2) {
@@ -1811,7 +2155,7 @@ exit 66
                     .stderr(fs::File::create(&capture).map_err(|e| e.to_string())?);
                 let mut child =
                     ripr::process_owner::OwnedProcess::spawn(command).map_err(|e| e.to_string())?;
-                let started = Instant::now();
+                let started = std::time::Instant::now();
                 let status = loop {
                     if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
                         break status;

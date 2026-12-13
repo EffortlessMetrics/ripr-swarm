@@ -534,14 +534,122 @@ fn test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> 
 fn nested_package_test_that_composes_the_shadowing_binary_loses_credit() -> Result<(), String> {
     let nested_manifest = "[package]\nname = 'nested'\nversion = '0.0.0'\nedition = '2024'\n[dependencies]\ndemo = { path = '..' }\n[workspace]\n";
     let composing = "#[macro_use]\n#[path = \"../../fuzz/parse_version.rs\"]\nmod shadow;\nuse demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 7); }\n";
-    let finding = Subject::new(&[
-        ("nested/Cargo.toml", nested_manifest),
-        ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
-        ("nested/tests/pin.rs", composing),
-        ("fuzz/Cargo.toml", BIN),
-        ("fuzz/parse_version.rs", SHADOW_FUZZ),
-    ])?
-    .finding()?;
+    let nested = |root_test: &'static str| {
+        Subject::new(&[
+            ("tests/pin.rs", root_test),
+            ("nested/Cargo.toml", nested_manifest),
+            ("nested/src/lib.rs", "pub fn unrelated() {}\n"),
+            ("nested/tests/pin.rs", composing),
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", SHADOW_FUZZ),
+        ])?
+        .finding()
+    };
+    // The nested test that mounts the shadowing source is the only witness:
+    // its own assertion loses credit.
+    let finding = nested("")?;
     assert_ne!(finding["classification"], "exposed", "{finding}");
+    // #17106: the mount stays in the nested test crate, which nothing can
+    // depend on, so `demo`'s own integration test keeps its credit.
+    let finding = nested(TEST)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+/// #17451: ripgrep's `HomebrewFormula -> pkg/brew` link holds no manifest
+/// and no Rust file, so the manifest inventory stays closed and the fuzz
+/// binary's macro sites stay confined to the binary. A link that reaches a
+/// Rust file, leaves the root, or is a file link keeps the inventory open,
+/// and the conservative workspace-wide refusal with it.
+#[cfg(unix)]
+#[test]
+fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), String> {
+    let outside = std::env::temp_dir().join(format!(
+        "ripr-macro-crate-scope-outside-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+    for (link, target, exposed) in [
+        ("HomebrewFormula", PathBuf::from("pkg/brew"), true),
+        ("fuzz-alias", PathBuf::from("fuzz"), false),
+        ("outside", outside.clone(), false),
+        // A file link is never inert: its own name decides what Cargo reads.
+        ("fuzz/extra.rs", PathBuf::from("../pkg/brew/rg.rb"), false),
+    ] {
+        let subject = Subject::new(&[
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", FUZZ),
+            ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
+        ])?;
+        std::os::unix::fs::symlink(&target, subject.0.join(link)).map_err(|e| e.to_string())?;
+        let finding = subject.finding()?;
+        if exposed {
+            assert_eq!(finding["classification"], "exposed", "{link}: {finding}");
+            assert_eq!(finding["ripr"]["discriminate"]["state"], "yes", "{link}");
+        } else {
+            assert_ne!(finding["classification"], "exposed", "{link}: {finding}");
+            let test = finding["related_tests"]
+                .as_array()
+                .and_then(|tests| tests.iter().find(|test| test["name"] == "pins"))
+                .ok_or("missing related test pins")?;
+            assert_assertion_refusal_miss(test)?;
+        }
+    }
+    let _ = std::fs::remove_dir_all(outside);
+    Ok(())
+}
+
+/// #5940, ripgrep's shape: `autotests = false`, one `[[test]] path =
+/// "tests/tests.rs"` crate, and an `rgtest!` wrapper in a module of it whose
+/// closure argument calls `assert_eq!`. That crate cannot be a dependency, so
+/// the wrapper cannot rebind the library's own unit-test assertion.
+#[test]
+fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<(), String> {
+    const RGTEST: &str = "macro_rules! rgtest {\n    ($name:ident, $fun:expr) => {\n        #[test]\n        fn $name() { $fun(1u8); }\n    };\n}\n";
+    const FEATURE: &str = "rgtest!(r1, |x: u8| { assert_eq!(x, x); });\n";
+    let unit = format!(
+        "{LIB}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn pins() {{ assert_eq!(super::answer(), 7); }}\n}}\n"
+    );
+    let package = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n";
+    let declared = format!(
+        "{package}autotests = false\n[[test]]\nname = 'integration'\npath = 'tests/tests.rs'\n"
+    );
+    let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
+    for (label, manifest, bridge, exposed) in [
+        ("declared [[test]] path", declared.as_str(), false, true),
+        ("autodiscovered test", package, false, true),
+        // Control: a sibling package mounts the test crate as its library,
+        // which can export what the wrapper expands to.
+        ("sibling library mounts it", bridged.as_str(), true, false),
+    ] {
+        let mut files = vec![
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", unit.as_str()),
+            ("tests/pin.rs", ""),
+            (
+                "tests/tests.rs",
+                "#[macro_use]\nmod macros;\nmod feature;\n",
+            ),
+            ("tests/macros.rs", RGTEST),
+            ("tests/feature.rs", FEATURE),
+        ];
+        if bridge {
+            files.push((
+                "bridge/Cargo.toml",
+                "[package]\nname = 'bridge'\nversion = '0.0.0'\n[lib]\npath = '../tests/tests.rs'\n",
+            ));
+        }
+        let finding = Subject::new(&files)?.finding()?;
+        let refused = finding
+            .to_string()
+            .contains("`rgtest!` at tests/feature.rs:1");
+        if exposed {
+            assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
+            assert!(!refused, "{label}: {finding}");
+        } else {
+            assert_ne!(finding["classification"], "exposed", "{label}: {finding}");
+            assert!(refused, "{label}: {finding}");
+        }
+    }
     Ok(())
 }

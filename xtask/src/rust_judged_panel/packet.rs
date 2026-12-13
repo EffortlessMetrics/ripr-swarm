@@ -5,10 +5,10 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::corpus_identity::sha256_bytes;
 use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize, ast, ast::HasName};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::host_run::{self, ValidatedHostCase, ValidatedHostRun};
 use super::subject::{self, PacketSubject, ReplaySubjectFile};
@@ -20,6 +20,14 @@ const CURRENT_PATH: &str = "metrics/rust-judged-behavior-panel/portable/current.
 pub(super) const DEFAULT_HOST_CURRENT: &str = "target/ripr/rust-judged-panel/current.json";
 const STAGING_ROOT: &str = "target/ripr/rust-judged-panel-packet";
 static PACKET_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+/// Hex digits of the content digest that name a generation directory (#17379).
+/// The full 64-digit name pushed retained files to 185 characters, past
+/// Windows' 260-character path limit inside Cargo's git checkout, so
+/// `cargo install --git` failed there. 64 bits still names a handful of
+/// retained generations without practical collision, publication refuses a
+/// differing generation under the same name, and the index keeps every full
+/// file digest, so integrity does not rest on the name.
+const GENERATION_ID_HEX_LEN: usize = 16;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1614,6 +1622,7 @@ fn generation_id(
     let digest = sha256_serialized(&(manifest_sha256, subjects_sha256, identity))?;
     digest
         .strip_prefix("sha256:")
+        .and_then(|hex| hex.get(..GENERATION_ID_HEX_LEN))
         .map(ToString::to_string)
         .ok_or_else(|| "portable generation digest lacks sha256 prefix".to_string())
 }
@@ -1811,8 +1820,7 @@ fn pretty_json<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 }
 
 fn sha256_serialized<T: Serialize>(value: &T) -> Result<String, String> {
-    serde_json::to_vec(value)
-        .map(|bytes| sha256_bytes(&bytes))
+    crate::corpus_identity::semantic_sha256(value)
         .map_err(|error| format!("serialize portable identity: {error}"))
 }
 
@@ -1820,10 +1828,6 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     fs::read(path)
         .map(|bytes| sha256_bytes(&bytes))
         .map_err(|error| format!("hash `{}`: {error}", path.display()))
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]

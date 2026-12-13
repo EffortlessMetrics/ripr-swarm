@@ -31,6 +31,7 @@ use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
+use std::collections::HashMap;
 
 /// Why a guarded changed line never executes under any observed input.
 pub(super) struct GuardedArmGap {
@@ -58,6 +59,87 @@ pub(super) fn python_guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<GuardedArmGap> {
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        changed_line,
+        related_candidates,
+        focus,
+        None,
+    )
+}
+
+/// [`python_guarded_arm_gap`] for a removed line read in the old file
+/// (#11889). Module constants and locals resolve on the new side, which an
+/// old-side guard cannot trust, so only what names nothing but the owner's
+/// `parameters` is evaluated:
+///
+/// - an enclosing guard is read through its parameter-only `and` conjuncts.
+///   One provably false conjunct makes the conjunction false whatever the
+///   dropped ones say (`seq_index is None and start < 0` under `start = 0`).
+///   A guard holding `or` or a conditional expression is read whole or not at
+///   all, since dropping an operand there can turn a true guard false;
+/// - an early exit or an `if`/`elif` chain condition excludes a row by
+///   HOLDING, which a partial conjunction cannot show, so it is read only when
+///   the whole condition names parameters alone.
+pub(super) fn python_old_side_guarded_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    parameters: &[String],
+) -> Option<GuardedArmGap> {
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        changed_line,
+        related_candidates,
+        focus,
+        Some(parameters),
+    )
+}
+
+/// The part of an enclosing guard an old-side read may evaluate: the whole
+/// condition when it names only `parameters`, else its parameter-only `and`
+/// conjuncts, else nothing.
+pub(super) fn parameter_only_guard(condition: &str, parameters: &[String]) -> Option<String> {
+    use super::deleted_lines::guard_names_only_parameters;
+    let conjuncts = super::guard_atoms::split_top_level(condition, " and ");
+    // A dropped call or walrus can rebind a parameter used by a kept
+    // conjunct. Evaluating only the kept text would then use the call-time
+    // value for a different runtime value (#14273).
+    if conjuncts
+        .iter()
+        .any(|conjunct| conjunct_can_rebind(conjunct))
+    {
+        return None;
+    }
+    if guard_names_only_parameters(condition, parameters) {
+        return Some(condition.to_string());
+    }
+    if ["or", "if", "else", "lambda", "for"]
+        .iter()
+        .any(|keyword| keyword_outside_quotes(condition, keyword))
+    {
+        return None;
+    }
+    let kept: Vec<&str> = conjuncts
+        .into_iter()
+        .map(str::trim)
+        .filter(|conjunct| guard_names_only_parameters(conjunct, parameters))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(" and "))
+}
+
+fn guarded_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    old_side_parameters: Option<&[String]>,
+) -> Option<GuardedArmGap> {
     let GuardWalk {
         conditions,
         else_chains,
@@ -66,6 +148,29 @@ pub(super) fn python_guarded_arm_gap(
     if conditions.is_empty() && early_exits.is_empty() && else_chains.is_empty() {
         return None;
     }
+    // What each kind of condition may be evaluated as. The reported
+    // conditions stay whole; an unreadable one simply never excludes a row.
+    let readable_guards: Vec<(usize, String)> = conditions
+        .iter()
+        .filter_map(|(line, condition)| match old_side_parameters {
+            None => Some((*line, condition.clone())),
+            Some(parameters) => {
+                parameter_only_guard(condition, parameters).map(|kept| (*line, kept))
+            }
+        })
+        .collect();
+    let readable_whole = |list: &[(usize, String)]| -> Vec<(usize, String)> {
+        list.iter()
+            .filter(|(_, condition)| {
+                old_side_parameters.is_none_or(|parameters| {
+                    super::deleted_lines::guard_names_only_parameters(condition, parameters)
+                })
+            })
+            .cloned()
+            .collect()
+    };
+    let readable_exits = readable_whole(&early_exits);
+    let readable_chains = readable_whole(&else_chains);
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
@@ -89,7 +194,7 @@ pub(super) fn python_guarded_arm_gap(
     // unevaluable guard is never excluded, so one unreadable input keeps
     // the verdict.
     let every_row_excluded = rows.iter().all(|row| {
-        conditions.iter().any(|(condition_line, condition)| {
+        readable_guards.iter().any(|(condition_line, condition)| {
             super::guard_atoms::guard_condition_holds(
                 owner,
                 condition,
@@ -98,7 +203,7 @@ pub(super) fn python_guarded_arm_gap(
                 &constants,
                 owner_source,
             ) == Some(false)
-        }) || early_exits.iter().any(|(condition_line, condition)| {
+        }) || readable_exits.iter().any(|(condition_line, condition)| {
             // A row that satisfies an earlier `if X: return ...` leaves the
             // owner before the changed line, so the line never runs for it.
             super::guard_atoms::guard_condition_holds(
@@ -109,7 +214,7 @@ pub(super) fn python_guarded_arm_gap(
                 &constants,
                 owner_source,
             ) == Some(true)
-        }) || else_chains.iter().any(|(condition_line, condition)| {
+        }) || readable_chains.iter().any(|(condition_line, condition)| {
             // A row that satisfies any condition of the `if`/`elif` chain
             // owning an `else` arm takes an earlier arm, so the `else` arm
             // holding the changed line never runs for it (#9184).
@@ -357,13 +462,17 @@ fn entered_if_conditions(
         return None;
     }
     let changed = lines.get(changed_index)?;
-    if changed.trim().is_empty() {
+    // An unindented line has no enclosing `if`: every condition below must be
+    // indented less than it. Answer before lexing the whole prefix, which per
+    // changed top-level statement cost O(changed lines x file) (#16426).
+    if changed.trim().is_empty() || leading_whitespace(changed) == 0 {
         return None;
     }
     let ends = super::guard_credit::safe_prefix_line_ends(owner, owner_source, changed_index)?;
     // Python expands tabs and resets indentation on form-feed. Only code
     // indentation matters; comments and string interiors cannot add ancestors.
-    if (owner.start_line..=changed_index).any(|index| {
+    let body_start = owner_body_start(owner_source, owner);
+    if (body_start..=changed_index).any(|index| {
         (index == changed_index || ends[index].is_some())
             && lines[index]
                 .chars()
@@ -381,7 +490,7 @@ fn entered_if_conditions(
         .collect();
     let mut threshold = leading_whitespace(changed);
     let mut conditions = Vec::new();
-    for index in (owner.start_line..changed_index).rev() {
+    for index in (body_start..changed_index).rev() {
         let Some(end) = ends[index] else { continue };
         let raw = owner_source.get(starts[index]..end)?;
         let trimmed = raw.trim();
@@ -458,29 +567,27 @@ pub(super) fn guarding_conditions(
 /// `if`/`elif` chain such as `for`/`while`/`try` `else`, or an unrecognized
 /// dedented line).
 fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Option<GuardWalk> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
     let changed_index = changed_line.checked_sub(1)?;
     if owner.start_line == 0 || changed_index >= lines.len() {
         return None;
     }
-    let changed = lines.get(changed_index)?;
+    let changed = lines.line(changed_index)?;
     if changed.trim().is_empty() {
         return None;
     }
-    let mut threshold = leading_whitespace(changed);
+    let mut threshold = lines.indent(changed_index)?;
     let mut conditions = Vec::new();
     let mut else_chains = Vec::new();
     // Docstring text that reads like `else:` / `if X:` is not a branch.
-    let scan = scan_triple_quotes(&lines);
-    for index in (owner.start_line..changed_index).rev() {
-        let (masked, starts_in_code) = scan[index];
-        let raw = lines[index];
-        let trimmed = raw.trim();
+    let body_start = owner_body_start(owner_source, owner);
+    for index in (body_start..changed_index).rev() {
+        let (masked, starts_in_code) = lines.triple(index)?;
+        let trimmed = lines.line(index)?.trim();
+        let indent = lines.indent(index)?;
         // A header that opens a multi-line string cannot be read or skipped:
         // stepping over it would attach an earlier sibling's guard.
-        if masked_header_opens_string(trimmed, masked, starts_in_code)
-            && leading_whitespace(raw) < threshold
-        {
+        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent < threshold {
             return None;
         }
         if masked {
@@ -489,7 +596,6 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent >= threshold {
             // A body line (or this guard's own continuation): the nesting
             // question lives further up.
@@ -514,7 +620,7 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
             if trimmed != "else:" {
                 return None;
             }
-            else_chains.extend(else_chain_conditions(&lines, index, owner)?);
+            else_chains.extend(else_chain_conditions(&lines, index, body_start)?);
             threshold = indent;
             continue;
         }
@@ -557,31 +663,27 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
 /// else (`for`/`while`/`try` `else`, or a source shape this reader does not
 /// expect), which fails open.
 fn else_chain_conditions(
-    lines: &[&str],
+    lines: &super::line_index::LineIndex,
     else_index: usize,
-    owner: &PythonOwner,
+    body_start: usize,
 ) -> Option<Vec<(usize, String)>> {
-    let scan = scan_triple_quotes(lines);
-    let in_string: Vec<bool> = scan.iter().map(|(inside, _)| *inside).collect();
-    let else_indent = leading_whitespace(lines.get(else_index)?);
+    let else_indent = lines.indent(else_index)?;
     let mut chain = Vec::new();
-    for index in (owner.start_line..else_index).rev() {
-        let raw = lines[index];
-        let trimmed = raw.trim();
+    for index in (body_start..else_index).rev() {
+        let trimmed = lines.line(index)?.trim();
+        let (masked, starts_in_code) = lines.triple(index)?;
+        let indent = lines.indent(index)?;
         // A sibling header that opens a multi-line string (a `for`/`while`
         // whose `else` this is) is unreadable and must not be stepped over.
-        if masked_header_opens_string(trimmed, scan[index].0, scan[index].1)
-            && leading_whitespace(raw) <= else_indent
-        {
+        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent <= else_indent {
             return None;
         }
-        if in_string[index] {
+        if masked {
             continue;
         }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent > else_indent {
             continue;
         }
@@ -598,7 +700,7 @@ fn else_chain_conditions(
         // A real arm header opens an indented block. A same-indent line that
         // merely looks like a header (a bracket continuation, a header whose
         // body is missing) cannot join the chain, so it is never bridged.
-        if !header_opens_deeper_block(lines, &in_string, index, else_indent, else_index) {
+        if !header_opens_deeper_block(lines, index, else_indent, else_index) {
             return None;
         }
         chain.push((index, condition.to_string()));
@@ -612,28 +714,20 @@ fn else_chain_conditions(
 /// Whether the first code line after the header at `header_index` (skipping
 /// blank lines, comments and string text) is indented deeper than the chain.
 fn header_opens_deeper_block(
-    lines: &[&str],
-    in_string: &[bool],
+    lines: &super::line_index::LineIndex,
     header_index: usize,
     chain_indent: usize,
     limit: usize,
 ) -> bool {
     (header_index + 1..=limit)
-        .filter(|index| !in_string[*index])
-        .map(|index| (index, lines[index].trim()))
+        .filter(|index| lines.triple(*index).is_some_and(|(masked, _)| !masked))
+        .filter_map(|index| Some((index, lines.line(index)?.trim())))
         .find(|(_, trimmed)| !trimmed.is_empty() && !trimmed.starts_with('#'))
-        .is_some_and(|(index, _)| leading_whitespace(lines[index]) > chain_indent)
-}
-
-/// Per line, whether it starts inside (or is wholly part of) a triple-quoted
-/// string, so docstring text that looks like `if X:` / `return` is not read as
-/// code. A line that closes a string and then holds code counts as inside;
-/// the callers only skip such lines, which fails open.
-fn lines_inside_triple_quotes(lines: &[&str]) -> Vec<bool> {
-    scan_triple_quotes(lines)
-        .into_iter()
-        .map(|(inside, _)| inside)
-        .collect()
+        .is_some_and(|(index, _)| {
+            lines
+                .indent(index)
+                .is_some_and(|indent| indent > chain_indent)
+        })
 }
 
 /// A masked line that begins in code (not inside a string a prior line opened)
@@ -667,7 +761,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
 }
 
 /// Per line: whether it is masked, and whether it begins in code.
-fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
+pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     let mut open: Option<&str> = None;
     let mut mask = Vec::with_capacity(lines.len());
     for line in lines {
@@ -722,33 +816,37 @@ fn early_exit_conditions(
     owner_source: &str,
     changed_line: usize,
 ) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
+    let in_string = |index: usize| lines.triple(index).map(|(masked, _)| masked);
     let Some(changed_index) = changed_line.checked_sub(1) else {
         return Vec::new();
     };
-    let Some(changed) = lines.get(changed_index) else {
+    let (Some(changed), Some(block_indent)) =
+        (lines.line(changed_index), lines.indent(changed_index))
+    else {
         return Vec::new();
     };
     if owner.start_line == 0 || changed.trim().is_empty() {
         return Vec::new();
     }
-    let block_indent = leading_whitespace(changed);
-    let in_string = lines_inside_triple_quotes(&lines);
-    if in_string.get(changed_index).copied().unwrap_or(true) {
+    if in_string(changed_index).unwrap_or(true) {
         return Vec::new();
     }
     let mut found = Vec::new();
-    for index in (owner.start_line..changed_index).rev() {
-        if in_string[index] {
+    for index in (owner_body_start(owner_source, owner)..changed_index).rev() {
+        let (Some(masked), Some(raw), Some(indent)) =
+            (in_string(index), lines.line(index), lines.indent(index))
+        else {
+            continue;
+        };
+        if masked {
             // Docstring or multi-line string text is not code.
             continue;
         }
-        let raw = lines[index];
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent < block_indent {
             // Left the changed line's block; enclosing levels are not read.
             break;
@@ -762,15 +860,23 @@ fn early_exit_conditions(
         else {
             continue;
         };
-        let mut body: Vec<&str> = Vec::new();
+        let mut body: Vec<(&str, usize)> = Vec::new();
         let mut chain_continues = false;
-        for line in &lines[index + 1..] {
+        for next in index + 1..lines.len() {
+            let (Some(line), Some(line_indent)) = (lines.line(next), lines.indent(next)) else {
+                break;
+            };
+            if in_string(next).unwrap_or(false) {
+                // String text is not a statement: a closing line that reads
+                // `return ..."""` neither ends the body nor exits it.
+                continue;
+            }
             let t = line.trim();
             if t.is_empty() || t.starts_with('#') {
                 continue;
             }
-            if leading_whitespace(line) > block_indent {
-                body.push(line);
+            if line_indent > block_indent {
+                body.push((line, line_indent));
                 continue;
             }
             chain_continues = t.starts_with("elif ") || t.starts_with("else");
@@ -779,9 +885,9 @@ fn early_exit_conditions(
         // The last body statement must sit at the body's own top level; a
         // nested `return` under an inner `if` does not always exit.
         let terminates = match (body.first(), body.last()) {
-            (Some(first), Some(last)) => {
+            (Some((_, first_indent)), Some((last, last_indent))) => {
                 let t = last.trim();
-                leading_whitespace(first) == leading_whitespace(last)
+                first_indent == last_indent
                     && (t == "return"
                         || t.starts_with("return ")
                         || t == "raise"
@@ -872,6 +978,57 @@ pub(super) fn condition_holds(
         }
     }
     (!unreadable).then_some(true)
+}
+
+/// Whether a conjunct has call or walrus syntax that can change a parameter
+/// another conjunct reads. A call is a `(` outside string literals that
+/// follows `)`, `]` or a name; a grouping parenthesis follows an operator or
+/// a keyword (`(x is None)`, `kind in ('a', 'b')`, `not (x)`) and is not one
+/// (#14273).
+pub(super) fn conjunct_has_call_or_walrus(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut quote = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(_) if byte == b'\\' => index += 1,
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'\'' || byte == b'"' => quote = Some(byte),
+            None if byte == b':' && bytes.get(index + 1) == Some(&b'=') => return true,
+            None if byte == b'(' && callee_precedes(&text[..index]) => return true,
+            None => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Whether the text before a `(` ends in something that can be called.
+fn callee_precedes(before: &str) -> bool {
+    let before = before.trim_end();
+    if before.ends_with(')') || before.ends_with(']') {
+        return true;
+    }
+    let name_start = before
+        .bytes()
+        .rposition(|byte| !is_identifier_byte(byte))
+        .map_or(0, |position| position + 1);
+    let name = &before[name_start..];
+    !name.is_empty() && !["in", "is", "not", "and", "or", "if", "else"].contains(&name)
+}
+
+/// Whether a conjunct can rebind or mutate a parameter another conjunct
+/// reads. The `isinstance(` and `len(` atoms the guard reader evaluates
+/// itself are not such a call; anything called inside or after them is.
+pub(super) fn conjunct_can_rebind(conjunct: &str) -> bool {
+    let conjunct = conjunct.trim();
+    let rest = conjunct
+        .strip_prefix("isinstance(")
+        .or_else(|| conjunct.strip_prefix("len("))
+        .unwrap_or(conjunct);
+    conjunct_has_call_or_walrus(rest)
 }
 
 /// True when `text` applies `or`, `not` or a conditional expression
@@ -998,8 +1155,69 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         if rest.starts_with(',') && line_is_assignment(line) {
             return true;
         }
+        // The last target of a bracketed list is followed by its closer
+        // before the operator or the next target: `(other, total) = ..`,
+        // `[other, total] = ..`, `(a, (b, total)), c = ..`. A subscript
+        // store (`seen[total] = ..`) and a call argument on an assignment
+        // line (`x = f(g(total), 1)`) over-refuse, which is the safe
+        // fail-open direction.
+        let closed =
+            rest.trim_start_matches(|ch: char| matches!(ch, ')' | ']') || ch.is_whitespace());
+        if closed.len() != rest.len()
+            && (closed
+                .strip_prefix('=')
+                .is_some_and(|after| !after.starts_with('='))
+                || (closed.starts_with(',') && line_is_assignment(line)))
+        {
+            return true;
+        }
     }
     false
+}
+
+/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
+/// character in code (outside comments and strings; a fullwidth low line
+/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// identifiers by NFKC, so such a spelling may bind a parameter without
+/// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
+/// binds `kind`). A reader that only refuses on a rebinding takes such a
+/// line as one (#13769); a reader that reports a gap on a rebinding must
+/// not, so this stays out of [`owner_binding_lines`]. A non-ASCII docstring,
+/// string or comment is not code and binds nothing. When the string reader
+/// cannot follow the text to its end (an f-string whose quote pairing it
+/// cannot prove), a non-ASCII character it took for string text counts as
+/// code: a missed rebinding here is a wrong gap.
+fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+    if source.is_ascii() || lines.is_empty() {
+        return false;
+    }
+    // Most non-ASCII text is a docstring or comment elsewhere in the module;
+    // only a range that holds some pays for the string reader.
+    if source
+        .lines()
+        .skip(lines.start)
+        .take(lines.len())
+        .all(str::is_ascii)
+    {
+        return false;
+    }
+    let mut hidden = super::related_tests::PythonHiddenCode::new(source);
+    let mut hidden_in_range = false;
+    let mut line = 0usize;
+    for (idx, ch) in source.char_indices() {
+        if ch == '\n' {
+            line += 1;
+            if line >= lines.end {
+                break;
+            }
+        } else if !ch.is_ascii() && line >= lines.start {
+            if !hidden.hides(idx) {
+                return true;
+            }
+            hidden_in_range = true;
+        }
+    }
+    hidden_in_range && hidden.hides_unproven_rest()
 }
 
 /// Leading-whitespace width of `raw`, so a guard nested inside a loop can be
@@ -1026,6 +1244,12 @@ pub(super) fn parameter_rebound_before(
         return false;
     };
     let guard_indent = indent_width(guard_raw);
+    // A multi-line signature's continuation lines (`    total: int | None =
+    // None,`) read like annotated assignments, so the scan starts after the
+    // owner's own header when the guard sits below it (#15292). A one-line or
+    // unrecognized header keeps the scan from the line after `owner_start`.
+    let owner_start = def_header_end(owner_source, owner_start, guard_line.saturating_add(1))
+        .unwrap_or(owner_start);
     let loop_enclosed = lines
         .get(owner_start..guard_line)
         .unwrap_or(&[])
@@ -1042,6 +1266,9 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
+    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
+        return true;
+    }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
         let trimmed = raw.trim();
         if line_rebinds_parameter(trimmed, name) {
@@ -1082,6 +1309,62 @@ pub(super) fn name_rebound_in_owner(owner_source: &str, owner: &PythonOwner, nam
     !owner_binding_lines(owner_source, owner, name).is_empty()
 }
 
+/// The 1-based last line of the owner's own multi-line `def` header (#15292).
+fn owner_header_end(owner_source: &str, owner: &PythonOwner) -> Option<usize> {
+    def_header_end(owner_source, owner.start_line, owner.end_line)
+}
+
+/// The zero-based index of the first line below the owner's `def` header: the
+/// line after `owner.start_line`, or after the whole header when it spans
+/// several lines. The upward walks from a changed line stop here, so a
+/// header's closing `) -> T:` is not read as an unreadable dedent (#15292).
+pub(super) fn owner_body_start(owner_source: &str, owner: &PythonOwner) -> usize {
+    owner_header_end(owner_source, owner).unwrap_or(owner.start_line)
+}
+
+/// The 1-based last line of the multi-line `def` header of the owner that
+/// starts on 1-based `start_line`, when that header ends before 1-based
+/// `end_line` (#15292). The shared span search looks ahead for the first
+/// `def`, so a header it does not recognize (`def\tquote(`) could hand back a
+/// later nested or sibling definition's span. A span counts only when no line
+/// before its `def` (from the owner's first line: decorators) starts a
+/// definition of its own.
+fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Option<usize> {
+    let (def_line, header_end) =
+        super::no_behavior::multi_line_def_header_span(owner_source, start_line)?;
+    let starts_definition = |text: &str| {
+        let trimmed = text.trim_start();
+        let trimmed = trimmed
+            .strip_prefix("async")
+            .unwrap_or(trimmed)
+            .trim_start();
+        trimmed
+            .strip_prefix("def")
+            .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+    };
+    let earlier_definition = owner_source
+        .lines()
+        .skip(start_line.checked_sub(1)?)
+        .take(def_line.checked_sub(start_line)?)
+        .any(starts_definition);
+    (!earlier_definition && header_end > start_line && header_end < end_line).then_some(header_end)
+}
+
+/// True when the owner body may bind `name`: [`name_rebound_in_owner`], or
+/// a non-ASCII character in the body's code, which may spell `name` by NFKC
+/// (#13769). Only for a reader whose every use of a rebinding is a refusal.
+pub(super) fn name_may_be_rebound_in_owner(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> bool {
+    name_rebound_in_owner(owner_source, owner, name)
+        || non_ascii_code_in_lines(
+            owner_source,
+            owner_body_start(owner_source, owner)..owner.end_line,
+        )
+}
+
 /// Every owner-body line (zero-based index into `owner_source`, trimmed text)
 /// that binds `name`, by the same over-refusing reading as
 /// [`name_rebound_in_owner`].
@@ -1090,25 +1373,195 @@ pub(super) fn owner_binding_lines<'a>(
     owner: &PythonOwner,
     name: &str,
 ) -> Vec<(usize, &'a str)> {
+    // Each changed line of one large function asks about the same operands.
+    // Rescanning the whole owner per line made such diffs quadratic (#16443),
+    // so the last owner's answers are kept by name as byte ranges of its own
+    // source text, and rebuilt as slices of the caller's identical text.
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is its whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
+    LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry)
+                if entry.start_line == owner.start_line
+                    && entry.end_line == owner.end_line
+                    && entry.source == prefix =>
+            {
+                entry
+            }
+            _ => last.insert(OwnerBindings {
+                source: prefix.to_owned(),
+                start_line: owner.start_line,
+                end_line: owner.end_line,
+                by_name: HashMap::new(),
+            }),
+        };
+        let ranges = entry
+            .by_name
+            .entry(name.to_owned())
+            .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
+        ranges
+            .iter()
+            .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
+            .collect()
+    })
+}
+
+struct OwnerBindings {
+    source: String,
+    start_line: usize,
+    end_line: usize,
+    by_name: HashMap<String, Vec<(usize, std::ops::Range<usize>)>>,
+}
+
+thread_local! {
+    static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
+}
+
+fn scan_owner_binding_lines(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> Vec<(usize, std::ops::Range<usize>)> {
+    #[cfg(test)]
+    OWNER_BINDING_SCANS.with(|count| count.set(count.get() + 1));
+    // A multi-line signature's continuation lines (`    max_age: int | None =
+    // None,`) read like annotated assignments, so the scan starts after the
+    // whole header (#15292). The shared header owner gives no span for a
+    // one-line or unrecognized header, which keeps the over-refusing reading
+    // from the line after `owner.start_line`.
+    let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    let mut offset = 0;
     owner_source
-        .lines()
+        .split_inclusive('\n')
+        .map(|raw| {
+            // Same lines as `str::lines`; the offset keeps each trimmed
+            // text's byte range for the cache.
+            let start = offset + (raw.len() - raw.trim_start().len());
+            offset += raw.len();
+            (start, raw.trim())
+        })
         .enumerate()
-        .skip(owner.start_line)
-        .take(owner.end_line.saturating_sub(owner.start_line))
-        .map(|(index, line)| (index, line.trim()))
-        .filter(|(_, line)| {
+        .skip(body_start)
+        .take(owner.end_line.saturating_sub(body_start))
+        .filter(|(_, (_, line))| {
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
-            // can bind inside one.
+            // can bind inside one. A one-line suite after the header
+            // (`if gnu: n = 0`) is a statement and binds as usual
+            // (review on #18214).
             let condition = ["if ", "elif ", "while "]
                 .iter()
                 .any(|keyword| line.starts_with(keyword));
             if condition && !line.contains(":=") {
-                return false;
+                // A header whose `:` is not on this line (`if (` continued
+                // below) binds nothing here; its closing line is read as a
+                // statement of its own, and a rule that needs the complete
+                // answer confirms it against the syntax tree.
+                return inline_suite(line).is_some_and(|suite| {
+                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                });
             }
-            line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
+            line_rebinds_parameter(line, name)
+                || for_target_rebinds(line, name)
+                || import_binds(line, name)
+                || inline_suite(line).is_some_and(|suite| import_binds(suite, name))
         })
+        .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()
+}
+
+/// Whether an `import` statement in `text` binds `name`: `import a.b` binds
+/// `a`, `import a as n` and `from m import x as n` bind `n`, and
+/// `from m import n` binds `n` (review on #18214). A star import, or a
+/// parenthesized name list that continues on later lines, may bind any name
+/// and counts as a binding (fail closed). `;`-separated statements are read
+/// one by one.
+fn import_binds(text: &str, name: &str) -> bool {
+    text.split(';').any(|statement| {
+        let statement = statement.trim();
+        if let Some(names) = statement.strip_prefix("import ") {
+            return names.split(',').any(|item| {
+                let item = item.trim();
+                let bound = match item.split_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.split('.').next().unwrap_or(item).trim(),
+                };
+                bound == name
+            });
+        }
+        let Some(names) = statement
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import "))
+            .map(|(_, names)| names.trim())
+        else {
+            return false;
+        };
+        if names == "*" || (names.contains('(') && !names.contains(')')) {
+            return true;
+        }
+        names
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .any(|item| {
+                let item = item.trim();
+                let bound = item
+                    .split_once(" as ")
+                    .map_or(item, |(_, alias)| alias.trim());
+                bound == name
+            })
+    })
+}
+
+/// The text after a compound header's `:` on the same line, trimmed:
+/// `Some("")` for a header that ends the line (a comment counts as empty),
+/// None when the header's `:` cannot be found outside brackets and strings,
+/// which is a header continued on a later line.
+fn inline_suite(line: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            // `lambda x: ..` in the condition has its own colon.
+            ':' if depth == 0 && !line[..at].contains("lambda") => {
+                let suite = line[at + 1..].trim();
+                return Some(if suite.starts_with('#') { "" } else { suite });
+            }
+            '#' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One `left <op> right` comparison under a row's literal bindings, or None
@@ -1217,6 +1670,14 @@ fn is_integer_literal(text: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// Whether the integer literal's magnitude is at most 2**53, the range in
+/// which every integer is an exact f64. An unparsed literal is not.
+fn integer_literal_is_exact_f64(text: &str) -> bool {
+    const EXACT_F64_INTEGER_LIMIT: i128 = 1 << 53;
+    text.parse::<i128>()
+        .is_ok_and(|value| (-EXACT_F64_INTEGER_LIMIT..=EXACT_F64_INTEGER_LIMIT).contains(&value))
+}
+
 /// Compare two resolved literal values with `op`. Equality uses Python
 /// scalar semantics via [`guard_literals_equal`] (`True == 1`, `None != 0`);
 /// ordering parses the canonical decimals and never orders across kinds (a
@@ -1258,6 +1719,18 @@ pub(super) fn compare_literal_values(left: &str, op: &str, right: &str) -> Optio
                     _ => left >= right,
                 });
             }
+            // An int against a float: Python orders them exactly, and an
+            // integer beyond 2**53 has no exact f64, so the rounded
+            // comparison can read the wrong side (`9007199254740993 >
+            // 9007199254740992.0` holds, but both round to the same f64).
+            // Refuse (fail open) there; a smaller integer is exact in f64,
+            // so the parsed comparison matches the runtime (#13769).
+            if [left_text, right_text]
+                .iter()
+                .any(|text| is_integer_literal(text) && !integer_literal_is_exact_f64(text))
+            {
+                return None;
+            }
             let left: f64 = left.parse().ok()?;
             let right: f64 = right.parse().ok()?;
             Some(match op {
@@ -1293,530 +1766,4 @@ fn guard_literal_is_readable(text: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::owners_tests::extract_owners;
-    use super::*;
-
-    fn quote_owner(source: &str) -> Result<PythonOwner, String> {
-        extract_owners(std::path::Path::new("src/subject.py"), source)
-            .into_iter()
-            .find(|owner| owner.name == "quote")
-            .ok_or_else(|| "quote owner must parse".to_string())
-    }
-
-    fn test_row(bindings: &[(&str, &str)]) -> CallRow {
-        use super::super::boundary::Binding;
-        CallRow {
-            file: std::path::PathBuf::from("tests/test_subject.py"),
-            line: 1,
-            text: "quote(..)".to_string(),
-            elements: std::collections::BTreeMap::new(),
-            bindings: bindings
-                .iter()
-                .map(|(parameter, value)| {
-                    (
-                        (*parameter).to_string(),
-                        Binding {
-                            value: (*value).to_string(),
-                            from_default: false,
-                        },
-                    )
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn guarding_conditions_reads_enclosing_if_arm() -> Result<(), String> {
-        let source = "def quote(total):\n    if total > 1000:\n        return round(total * 1.02, 2)\n    return round(total * 1.05, 2)\n";
-        let owner = quote_owner(source)?;
-        let conditions = guarding_conditions(&owner, source, 3)
-            .ok_or_else(|| "guarded line must yield conditions".to_string())?;
-        assert_eq!(conditions, vec![(1, "total > 1000".to_string())]);
-        Ok(())
-    }
-
-    #[test]
-    fn guarding_conditions_walks_nested_arms_outermost_first() -> Result<(), String> {
-        let source = "def quote(total):\n    if total > 0:\n        if total > 1000:\n            return round(total * 1.02, 2)\n    return round(total * 1.05, 2)\n";
-        let owner = quote_owner(source)?;
-        let conditions = guarding_conditions(&owner, source, 4)
-            .ok_or_else(|| "nested guarded line must yield conditions".to_string())?;
-        assert_eq!(
-            conditions,
-            vec![
-                (1, "total > 0".to_string()),
-                (2, "total > 1000".to_string())
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn guarding_conditions_reads_elif_arm_without_its_chain_head() -> Result<(), String> {
-        // The chain head at the same indent is a sibling line for the walk:
-        // the elif arm's reach is approximated by its own condition only,
-        // which never excludes a row the arm would genuinely take.
-        let source = "def quote(total):\n    if total > 1000:\n        return round(total * 1.02, 2)\n    elif total > 0:\n        return round(total * 1.05, 2)\n    return total\n";
-        let owner = quote_owner(source)?;
-        let conditions = guarding_conditions(&owner, source, 5)
-            .ok_or_else(|| "elif arm line must yield conditions".to_string())?;
-        assert_eq!(conditions, vec![(3, "total > 0".to_string())]);
-        Ok(())
-    }
-
-    #[test]
-    fn guarding_conditions_fails_open_on_else_and_unguarded_lines() -> Result<(), String> {
-        let source = "def quote(total):\n    if total > 1000:\n        return round(total * 1.02, 2)\n    else:\n        return round(total * 1.05, 2)\n";
-        let owner = quote_owner(source)?;
-        assert!(guarding_conditions(&owner, source, 3).is_some());
-        // An `else` arm is taken whenever the chain is reached, so no row can
-        // ever be provably excluded.
-        assert!(guarding_conditions(&owner, source, 5).is_none());
-        let unguarded = "def quote(total):\n    return round(total * 1.05, 2)\n";
-        let owner = quote_owner(unguarded)?;
-        assert!(guarding_conditions(&owner, unguarded, 2).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn walk_guards_reads_the_if_elif_chain_of_an_else_arm() -> Result<(), String> {
-        let source = "def quote(total):\n    if total > 1000:\n        return 1\n    elif total > 10:\n        return 2\n    else:\n        return 3\n";
-        let owner = quote_owner(source)?;
-        let walk =
-            walk_guards(&owner, source, 7).ok_or_else(|| "else arm must be read".to_string())?;
-        assert!(walk.conditions.is_empty());
-        assert_eq!(
-            walk.else_chains,
-            vec![
-                (1, "total > 1000".to_string()),
-                (3, "total > 10".to_string())
-            ]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn walk_guards_never_bridges_unrelated_headers_into_a_chain() -> Result<(), String> {
-        // The shapes below are not valid Python, so the chain reader is driven
-        // directly with a parsed dummy owner instead of through the AST.
-        let owner = quote_owner("def quote(total):\n    return total\n")?;
-        let chain = |source: &str, else_index: usize| {
-            let lines: Vec<&str> = source.lines().collect();
-            else_chain_conditions(&lines, else_index, &owner)
-        };
-        // Blank lines and comments between arms belong to the chain.
-        let chained = "def quote(total):\n    if total > 1:\n        return 1\n\n    # note\n    elif total > 0:\n        return 2\n    else:\n        return 3\n";
-        assert_eq!(
-            chain(chained, 7).map(|c| c.into_iter().map(|(_, t)| t).collect::<Vec<_>>()),
-            Some(vec!["total > 0".to_string(), "total > 1".to_string()])
-        );
-        // An unrelated same-indent statement between the head and the `else`.
-        let statement = "def quote(total):\n    if total > 1:\n        return 1\n    total = 2\n    else:\n        return 3\n";
-        assert_eq!(chain(statement, 4), None);
-        // Header text that only appears in a comment is not a header.
-        let comment = "def quote(total):\n    # if total > 1:\n    else:\n        return 3\n";
-        assert_eq!(chain(comment, 2), None);
-        // A header with no indented body is not a block opener.
-        let no_body = "def quote(total):\n    if total > 1:\n    elif total > 0:\n        return 2\n    else:\n        return 3\n";
-        assert_eq!(chain(no_body, 4), None);
-        Ok(())
-    }
-
-    #[test]
-    fn conditional_expressions_are_not_a_single_comparison() {
-        assert!(has_boolean_operator("x > 1 if flag else 0"));
-        assert!(has_boolean_operator("(x > 1) if flag else (x > 2)"));
-        assert!(has_boolean_operator("x > 1 or flag"));
-        assert!(!has_boolean_operator("total > 1000 and kind == 'else if'"));
-        assert!(!has_boolean_operator("elsewhere > 1 and iffy < 2"));
-    }
-
-    #[test]
-    fn walk_guards_fails_open_on_loop_else() -> Result<(), String> {
-        let source = "def quote(xs):\n    for x in xs:\n        if x > 1000:\n            return 1\n    else:\n        return 3\n";
-        let owner = quote_owner(source)?;
-        assert!(walk_guards(&owner, source, 6).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn compare_literal_values_uses_python_scalar_semantics() {
-        assert_eq!(compare_literal_values("100", "==", "100.0"), Some(true));
-        assert_eq!(compare_literal_values("100", ">", "1000"), Some(false));
-        assert_eq!(compare_literal_values("2000", ">", "1000"), Some(true));
-        assert_eq!(compare_literal_values("1", "<=", "1.0"), Some(true));
-        assert_eq!(compare_literal_values("\"a\"", "==", "\"a\""), Some(true));
-        assert_eq!(compare_literal_values("1", "!=", "2"), Some(true));
-        // A number against a string is unreadable, which fails open.
-        assert_eq!(compare_literal_values("100", ">", "\"a\""), None);
-        assert_eq!(compare_literal_values("\"a\"", "<", "\"b\""), None);
-    }
-
-    #[test]
-    fn compare_literal_values_fails_open_on_undecoded_literals() {
-        // Hex / escaped text compares on its source, not its value (#9919).
-        assert_eq!(compare_literal_values("0x10", "==", "16"), None);
-        assert_eq!(compare_literal_values("16", "!=", "0x10"), None);
-        assert_eq!(compare_literal_values("0x10", "==", "0x10"), None);
-        assert_eq!(compare_literal_values("1e3", "==", "1000"), None);
-        assert_eq!(compare_literal_values("\"\\x41\"", "==", "\"A\""), None);
-        assert_eq!(compare_literal_values("\"A\"", "!=", "'\\x41'"), None);
-        // Prefixed strings are not plain strings.
-        for prefixed in ["r\"A\"", "b\"A\"", "f\"A\""] {
-            assert_eq!(compare_literal_values(prefixed, "==", "\"A\""), None);
-        }
-        assert_eq!(compare_literal_values("1000", "==", "1000.0"), Some(true));
-        // Plain decimals and plain strings still evaluate.
-        assert_eq!(compare_literal_values("16", "==", "16.0"), Some(true));
-        assert_eq!(compare_literal_values("\"A\"", "==", "'A'"), Some(true));
-        assert_eq!(compare_literal_values("\"A\"", "==", "\"B\""), Some(false));
-        assert_eq!(compare_literal_values("None", "!=", "0"), Some(true));
-        assert_eq!(compare_literal_values("0", "!=", "None"), Some(true));
-        assert_eq!(compare_literal_values("None", "==", "0"), Some(false));
-        assert_eq!(compare_literal_values("None", "==", "None"), Some(true));
-        // Ordering still refuses to compare across kinds.
-        assert_eq!(compare_literal_values("None", "<", "0"), None);
-        // The shared boundary equality keeps the pair unknown.
-        assert_eq!(literals_equal("None", "0"), None);
-    }
-
-    #[test]
-    fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), String> {
-        let owner = quote_owner("def quote(total):\n    return total\n")?;
-        // for/else after an `if`: the `for` header line is masked string text.
-        let source = "def quote(total):\n    if total > 1:\n        y = 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        pass\n    else:\n        return 3\n";
-        let lines: Vec<&str> = source.lines().collect();
-        assert_eq!(else_chain_conditions(&lines, 6, &owner), None);
-        // Line 8 is the `return 3` inside the loop's `else`; line 7 is the
-        // `else:` itself.
-        assert!(walk_guards(&owner, source, 8).is_none());
-        // Control: a plain `if`/`else` chain is still read.
-        let plain =
-            "def quote(total):\n    if total > 1:\n        return 1\n    else:\n        return 3\n";
-        let lines: Vec<&str> = plain.lines().collect();
-        assert!(else_chain_conditions(&lines, 3, &owner).is_some());
-        // A loop body under a string-opening header is not under the `if`.
-        let body = "def quote(total):\n    if total > 1:\n        return 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        return 2\n";
-        assert!(walk_guards(&owner, body, 6).is_none());
-        // Every block keyword that can open a string on its header fails open.
-        for header in [
-            "while x and ",
-            "if x == ",
-            "elif x == ",
-            "async for s in ",
-            "async with ",
-            "match ",
-            "case ",
-        ] {
-            let source = format!(
-                "def quote(total):\n    if total > 1:\n        return 1\n    {header}(\"\"\"\na\"\"\"):\n        return 2\n"
-            );
-            assert!(walk_guards(&owner, &source, 6).is_none(), "{header}");
-        }
-        // Control: a docstring continuation line that merely starts with a
-        // block keyword begins inside the string and does not fail open.
-        let docstring = "def quote(total):\n    if total > 1:\n        \"\"\"\n    for each item\n        \"\"\"\n        return 1\n";
-        let walk = walk_guards(&owner, docstring, 6)
-            .ok_or_else(|| "docstring text must not fail the walk open".to_string())?;
-        assert_eq!(walk.conditions, vec![(1, "total > 1".to_string())]);
-        Ok(())
-    }
-
-    #[test]
-    fn compare_literal_values_equates_bool_like_python() {
-        // Python compares `True == 1` and `False == 0`; boundary and guard
-        // paths share [`literals_equal`] for that semantics.
-        assert_eq!(compare_literal_values("True", "==", "1"), Some(true));
-        assert_eq!(compare_literal_values("1", "==", "True"), Some(true));
-        assert_eq!(compare_literal_values("False", "==", "0"), Some(true));
-        assert_eq!(compare_literal_values("2", "==", "True"), Some(false));
-        assert_eq!(compare_literal_values("True", "!=", "1"), Some(false));
-        assert_eq!(compare_literal_values("True", "==", "False"), Some(false));
-    }
-
-    #[test]
-    fn keyword_outside_quotes_respects_word_boundaries() {
-        assert!(keyword_outside_quotes("total > 1000 or force", "or"));
-        assert!(keyword_outside_quotes("not total > 1000", "not"));
-        assert!(!keyword_outside_quotes("notary > 100", "not"));
-        assert!(!keyword_outside_quotes("total > \"or\"", "or"));
-        assert!(!keyword_outside_quotes("force_flag > 0", "or"));
-    }
-
-    #[test]
-    fn condition_holds_fails_open_on_or_guard() {
-        // `total > 1000 or force` is entered through `force` alone; reading
-        // only the comparison would exclude a row that entered the arm.
-        let source = "def quote(total, force):\n    if total > 1000 or force:\n        return 42\n";
-        let row = test_row(&[("total", "100.0"), ("force", "True")]);
-        assert_eq!(
-            condition_holds("total > 1000 or force", 1, &row, &[], source, 0),
-            None
-        );
-    }
-
-    #[test]
-    fn condition_holds_fails_open_on_not_guard() {
-        // `not total > 1000` reverses the comparison; a row the comparison
-        // fails enters the arm, so the raw comparison must not exclude it.
-        let source = "def quote(total):\n    if not total > 1000:\n        return 42\n";
-        let row = test_row(&[("total", "2000.0")]);
-        assert_ne!(
-            condition_holds("not total > 1000", 1, &row, &[], source, 0),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn condition_holds_still_excludes_simple_false_comparison() {
-        let source = "def quote(total):\n    if total > 1000:\n        return 42\n";
-        let row = test_row(&[("total", "100.0")]);
-        assert_eq!(
-            condition_holds("total > 1000", 1, &row, &[], source, 0),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn eval_comparison_fails_open_on_rebound_parameter() {
-        // `total = 2000` between the header and the guard means the guard
-        // reads 2000 regardless of the call binding, so the binding cannot
-        // exclude the row.
-        let source =
-            "def quote(total):\n    total = 2000\n    if total > 1000:\n        return 42\n";
-        let row = test_row(&[("total", "100.0")]);
-        assert_eq!(
-            eval_comparison("total > 1000", 2, &row, &[], source, 0),
-            None
-        );
-        // Without the rebinding the same binding honestly excludes the row.
-        let plain = "def quote(total):\n    if total > 1000:\n        return 42\n";
-        assert_eq!(
-            eval_comparison("total > 1000", 1, &row, &[], plain, 0),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn condition_holds_fails_open_on_or_after_a_false_conjunct() {
-        // #7874: `total > 1000 and ready or force` parses as
-        // `(total > 1000 and ready) or force`. The whole-condition boolean
-        // check must run before any conjunct is evaluated, so the first
-        // conjunct returning false cannot exclude a row that enters through
-        // `force`.
-        let source = "def quote(total, force, ready):\n    if total > 1000 and ready or force:\n        return 42\n";
-        let row = test_row(&[("total", "100.0"), ("force", "True"), ("ready", "False")]);
-        assert_eq!(
-            condition_holds("total > 1000 and ready or force", 1, &row, &[], source, 0),
-            None
-        );
-    }
-
-    #[test]
-    fn condition_holds_fails_open_on_leading_or_operand_order() {
-        // The reversed operand order names `force` first; it is the same
-        // whole-condition `or` and must fail open the same way (#7874).
-        let source = "def quote(total, force, ready):\n    if force or total > 1000 and ready:\n        return 42\n";
-        let row = test_row(&[("total", "100.0"), ("force", "True"), ("ready", "False")]);
-        assert_eq!(
-            condition_holds("force or total > 1000 and ready", 1, &row, &[], source, 0),
-            None
-        );
-    }
-
-    #[test]
-    fn condition_holds_reads_a_false_conjunct_past_an_unreadable_one() {
-        // #11889: `A and B` is false whenever either side is, so an unreadable
-        // conjunct hides neither a false one before it nor after it; a true
-        // comparison beside an unreadable one stays undecided.
-        let source =
-            "def quote(total, force):\n    if force and total > 1000:\n        return 42\n";
-        let small = test_row(&[("total", "5")]);
-        let large = test_row(&[("total", "2000")]);
-        for condition in ["force and total > 1000", "total > 1000 and force"] {
-            assert_eq!(
-                condition_holds(condition, 1, &small, &[], source, 0),
-                Some(false),
-                "{condition}"
-            );
-            assert_eq!(
-                condition_holds(condition, 1, &large, &[], source, 0),
-                None,
-                "{condition}"
-            );
-        }
-    }
-
-    #[test]
-    fn condition_holds_confirms_simple_true_comparison() {
-        // The passing sibling of the #7874 controls: a plain true guard
-        // still holds, so a discriminating row keeps its credit.
-        let source = "def quote(total):\n    if total > 1000:\n        return 42\n";
-        let row = test_row(&[("total", "2000.0")]);
-        assert_eq!(
-            condition_holds("total > 1000", 1, &row, &[], source, 0),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn eval_comparison_fails_open_on_multi_character_augmented_rebinding() {
-        // #7874: `**=`, `//=`, shifts and bitwise augmented assignments
-        // rebind the parameter exactly like `+=`, so the call binding cannot
-        // exclude the row.
-        for assignment in [
-            "total **= 2",
-            "total //= 2",
-            "total >>= 1",
-            "total <<= 1",
-            "total |= 1",
-            "total &= 1",
-            "total ^= 1",
-        ] {
-            let source = format!(
-                "def quote(total):\n    {assignment}\n    if total > 1000:\n        return 42\n"
-            );
-            let row = test_row(&[("total", "100.0")]);
-            assert_eq!(
-                eval_comparison("total > 1000", 2, &row, &[], &source, 0),
-                None,
-                "{assignment} must fail open"
-            );
-        }
-    }
-
-    #[test]
-    fn eval_comparison_fails_open_on_tuple_rebinding() {
-        // #7874: `total, other = 2000, 0` rebinds `total` through a
-        // destructuring target.
-        let source = "def quote(total):\n    total, other = 2000, 0\n    if total > 1000:\n        return 42\n";
-        let row = test_row(&[("total", "100.0")]);
-        assert_eq!(
-            eval_comparison("total > 1000", 2, &row, &[], source, 0),
-            None
-        );
-    }
-
-    #[test]
-    fn rebound_scan_keeps_comparison_lines_readable() {
-        // Negative controls for the conservative scan: comparisons and
-        // unrelated assignments never rebind the parameter.
-        let source = "def quote(total):\n    seen = total != 2000\n    if total > 1000:\n        return 42\n";
-        let row = test_row(&[("total", "100.0")]);
-        assert_eq!(
-            eval_comparison("total > 1000", 2, &row, &[], source, 0),
-            Some(false)
-        );
-        // A destructuring comparison (`==`) is not an assignment either.
-        let tuple_compare = "def quote(total, other):\n    if total > 1000:\n        return 42\n";
-        assert_eq!(
-            eval_comparison("total > 1000", 1, &row, &[], tuple_compare, 0),
-            Some(false)
-        );
-    }
-
-    #[test]
-    fn compare_literal_values_orders_large_integers_exactly() {
-        // #7874: integers beyond 2^53 keep exact Python ordering instead of
-        // collapsing to the same f64.
-        assert_eq!(
-            compare_literal_values("9007199254740993", ">", "9007199254740992"),
-            Some(true)
-        );
-        assert_eq!(
-            compare_literal_values("9007199254740992", "<", "9007199254740993"),
-            Some(true)
-        );
-        assert_eq!(
-            compare_literal_values("9007199254740992", ">=", "9007199254740992"),
-            Some(true)
-        );
-        // Float literals round at parse time in Python too: both become
-        // 9007199254740992.0, so the f64 path keeps them unordered.
-        assert_eq!(
-            compare_literal_values("9007199254740993.0", ">", "9007199254740992.0"),
-            Some(false)
-        );
-        // Mixed integer/float forms still order by value.
-        assert_eq!(compare_literal_values("100", ">", "99.5"), Some(true));
-    }
-
-    #[test]
-    fn rebinding_scan_finds_parameter_later_on_the_line() {
-        // The parameter is an assignment target even when it is not the
-        // first token: reversed destructuring, parenthesized/bracketed
-        // targets, chained assignments, and the walrus operator all rebind
-        // it before the guard reads it.
-        let row = test_row(&[("total", "100.0")]);
-        for assignment in [
-            "other, total = 2000, 0",
-            "(total, other) = (2000, 0)",
-            "[total, other] = [2000, 0]",
-            "other = total = 2000",
-            "x = (total := 2000)",
-        ] {
-            let source = format!(
-                "def quote(total):\n    {assignment}\n    if total > 1000:\n        return 42\n"
-            );
-            assert_eq!(
-                eval_comparison("total > 1000", 2, &row, &[], &source, 0),
-                None,
-                "{assignment} must fail open"
-            );
-        }
-    }
-
-    #[test]
-    fn rebinding_after_guard_inside_loop_fails_open() {
-        // A rebinding later in the loop body changes what the guard reads
-        // on the next iteration; linear scanning cannot prove execution
-        // order there, so the whole owner is scanned and the row stays.
-        let source = "def quote(total):\n    for _ in range(3):\n        if total > 1000:\n            return 42\n        total *= 20\n";
-        let row = test_row(&[("total", "100.0")]);
-        assert_eq!(
-            eval_comparison("total > 1000", 2, &row, &[], source, 0),
-            None
-        );
-    }
-
-    #[test]
-    fn eval_comparison_fails_open_on_parenthesized_loop_target() {
-        // A parenthesized tuple loop target (`for (other, total) in ..`)
-        // binds `total` before the guard runs; the closing parenthesis and
-        // a star-prefixed target must not hide the rebinding from the scan.
-        let row = test_row(&[("total", "100.0")]);
-        for header in [
-            "    for (other, total) in [(0, 2000)]:",
-            "    for other, *total in [(0, 2000)]:",
-        ] {
-            let source = format!(
-                "def quote(total):\n{header}\n        if total > 1000:\n            return 42\n"
-            );
-            assert_eq!(
-                eval_comparison("total > 1000", 2, &row, &[], &source, 0),
-                None,
-                "{header} must fail open"
-            );
-        }
-    }
-
-    #[test]
-    fn rebinding_scan_keeps_reads_and_attributes_readable() {
-        // Reading the parameter, comparisons, and attribute access on a
-        // same-named field never rebind the parameter.
-        let row = test_row(&[("total", "100.0")]);
-        let read =
-            "def quote(total):\n    other = total + 1\n    if total > 1000:\n        return 42\n";
-        assert_eq!(
-            eval_comparison("total > 1000", 2, &row, &[], read, 0),
-            Some(false)
-        );
-        let compare =
-            "def quote(total):\n    total == 2000\n    if total > 1000:\n        return 42\n";
-        assert_eq!(
-            eval_comparison("total > 1000", 2, &row, &[], compare, 0),
-            Some(false)
-        );
-    }
-}
+mod tests;

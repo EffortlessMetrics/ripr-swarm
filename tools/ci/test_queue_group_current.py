@@ -1,0 +1,751 @@
+"""Execute the composite's real Bash guard and retained phase boundaries offline."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+ACTION = ROOT / ".github/actions/queue-group-current/action.yml"
+REPOSITORY = "EffortlessMetrics/ripr-swarm"
+API = "https://api.github.com/repos/" + REPOSITORY
+SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
+BOUNDARIES = {
+    ".github/workflows/routed-rust.yml": (
+        "Doc/spec gates (full precommit table)",
+    ),
+    ".github/workflows/rust-gates.yml": (
+        "Verify admitted integration before proof",
+        "Repository policy preflight",
+        "Strict all-features ripr Clippy",
+        "Verdict corpora",
+        "PR evidence",
+    ),
+    ".github/workflows/rust-test-shards.yml": (
+        "Build the test binaries one memory-heavy crate at a time",
+        "Required Rust tests (shard ${{ matrix.shard }} of 2)",
+    ),
+}
+SHARDS = ".github/workflows/rust-test-shards.yml"
+CLIPPY = "Strict Rust-only ripr library Clippy"
+
+
+def workflow_steps(workflow):
+    return re.split(r"(?m)^      - ", (ROOT / workflow).read_text())[1:]
+
+
+def named_step(workflow, name):
+    steps = [step for step in workflow_steps(workflow) if step.startswith("name: " + name + "\n")]
+    if len(steps) != 1:
+        raise AssertionError("missing or ambiguous retained step: " + name)
+    return steps[0]
+
+
+def condition_allows(step, outcomes, shard=2, cancelled=False, prior_failure=False):
+    """Evaluate the small retained step condition; reject unhandled syntax."""
+    matches = re.findall(r"(?m)^        if: \$\{\{ (.*?) \}\}$", step)
+    if not matches:
+        return not prior_failure and not cancelled
+    if len(matches) != 1:
+        raise AssertionError("ambiguous production step condition")
+    terms = matches[0].split(" && ")
+    values = []
+    for term in terms:
+        if term == "matrix.shard == 2":
+            values.append(shard == 2)
+        elif term == "!cancelled()":
+            values.append(not cancelled)
+        else:
+            match = re.fullmatch(r"steps\.([a-z-]+)\.outcome (!=|==) '([a-z]+)'", term)
+            if not match:
+                raise AssertionError("unhandled production condition term: " + term)
+            name, operator, value = match.groups()
+            equal = outcomes.get(name, "skipped") == value
+            values.append(equal if operator == "==" else not equal)
+    # GitHub's status function disables the implicit success() restriction.
+    return all(values) and ("!cancelled()" in terms or not prior_failure)
+
+
+def run_blocks():
+    text = ACTION.read_text()
+    marker = "      run: |\n"
+    if text.count(marker) != 2:
+        raise AssertionError("expected the ref guard and the predecessor guard run blocks")
+    blocks = []
+    for part in text.split(marker)[1:]:
+        lines = []
+        for line in part.splitlines():
+            if line and not line.startswith("        "):
+                break
+            lines.append(line[8:] if line else "")
+        if not lines:
+            raise AssertionError("unexpected composite run block boundary")
+        blocks.append("\n".join(lines))
+    return blocks
+
+
+def actual_guard():
+    return run_blocks()[0]
+
+
+def predecessor_guard():
+    return run_blocks()[1]
+
+
+def phase_guard(workflow, phase):
+    """Replay only the actual immediately preceding composite invocation."""
+    steps = workflow_steps(workflow)
+    selected = [i for i, step in enumerate(steps) if step.startswith("name: " + phase + "\n")]
+    if len(selected) != 1:
+        raise AssertionError("missing or ambiguous retained proof phase: " + phase)
+    index = selected[0]
+    if index and "\n        uses: ./.github/actions/queue-group-current\n" in steps[index - 1]:
+        previous = steps[index - 1]
+        if re.search(r"(?m)^        (?:if|continue-on-error):", previous):
+            raise AssertionError("phase guard cannot be conditionally skipped or ignored")
+        return actual_guard()
+    return ": # No guard is installed at this production boundary."
+
+
+class Fixture:
+    def __init__(self, number=16694):
+        self.root = Path(tempfile.mkdtemp(prefix="case-", dir=SUITE))
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.frame = self.root / "frame"
+        self.calls = self.root / "calls"
+        self.marker = self.root / "producer-started"
+        self.summary = self.root / "summary"
+        self.env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+            and key not in ("GH_TOKEN", "GITHUB_TOKEN", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
+            and not key.startswith("BASH_FUNC_")
+        }
+        self.env.update({
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_AUTHOR_NAME": "queue fixture",
+            "GIT_AUTHOR_EMAIL": "queue@example.invalid",
+            "GIT_COMMITTER_NAME": "queue fixture",
+            "GIT_COMMITTER_EMAIL": "queue@example.invalid",
+        })
+        self.git("-c", "init.templateDir=", "init", "-q")
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", str(self.root))
+        self.sha = self.git("rev-parse", "HEAD").strip()
+        self.ref = f"refs/heads/gh-readonly-queue/main/pr-{number}-" + "a" * 40
+        stub = self.bin / "gh"
+        stub.write_text(
+            "#!/usr/bin/env bash\nset -u\n"
+            "printf '%s\\0' \"$@\" >> \"$FIXTURE_CALLS\"\n"
+            "if [ \"${FIXTURE_SLEEP:-0}\" != 0 ]; then sleep \"$FIXTURE_SLEEP\"; fi\n"
+            "cat \"$FIXTURE_FRAME\"\nexit \"${FIXTURE_EXIT:-0}\"\n"
+        )
+        stub.chmod(0o700)
+        self.env.update({
+            "PATH": str(self.bin) + os.pathsep + self.env["PATH"],
+            "GH_TOKEN": "fixture-only-no-credential",
+            "QUEUE_EVENT": "merge_group",
+            "QUEUE_ACTION": "checks_requested",
+            "QUEUE_SERVER": "https://github.com",
+            "QUEUE_REPOSITORY": REPOSITORY,
+            "QUEUE_BASE_REF": "refs/heads/main",
+            "QUEUE_HEAD_REF": self.ref,
+            "QUEUE_HEAD_SHA": self.sha,
+            "QUEUE_NATIVE_REF": self.ref,
+            "QUEUE_NATIVE_SHA": self.sha,
+            "RUNNER_TEMP": str(self.root),
+            "GITHUB_STEP_SUMMARY": str(self.summary),
+            "FIXTURE_CALLS": str(self.calls),
+            "FIXTURE_FRAME": str(self.frame),
+            "FIXTURE_PRODUCER": str(self.marker),
+        })
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.repo, env=self.env,
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout
+
+    def row(self, ref=None, sha=None):
+        ref = self.ref if ref is None else ref
+        sha = self.sha if sha is None else sha
+        return {
+            "ref": ref,
+            "url": API + "/git/refs/" + ref.removeprefix("refs/"),
+            "object": {"type": "commit", "sha": sha, "url": API + "/git/commits/" + sha},
+        }
+
+    def respond(self, rows, status="200 OK", headers="Content-Type: application/json\r\n"):
+        body = rows if isinstance(rows, bytes) else json.dumps(rows).encode()
+        self.frame.write_bytes(("HTTP/2.0 " + status + "\r\n" + headers + "\r\n").encode() + body)
+
+    def run(self, code=None, updates=None, prefix=""):
+        self.marker.unlink(missing_ok=True)
+        self.summary.unlink(missing_ok=True)
+        self.calls.unlink(missing_ok=True)
+        env = self.env | (updates or {})
+        source = actual_guard() if code is None else code
+        script = "set -e\n" + prefix + "\n(\n" + source + "\n)\nprintf 'started\\n' > \"$FIXTURE_PRODUCER\"\n"
+        (self.root / "executed.sh").write_text(script)
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", script], cwd=self.repo,
+            env=env, capture_output=True, text=True, timeout=12,
+        )
+        (self.root / "stdout").write_text(result.stdout)
+        (self.root / "stderr").write_text(result.stderr)
+        return result
+
+
+class QueueGroupCurrent(unittest.TestCase):
+    def assert_continues(self, fixture, result, status="unknown"):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(fixture.marker.exists(), "the retained next phase did not execute")
+        self.assertIn("queue_group_currentness=" + status, result.stdout)
+
+    def assert_withheld(self, fixture, result, reason):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(fixture.marker.exists(), "obsolete composition reached the next producer")
+        self.assertIn("queue_group_currentness=superseded reason=" + reason, result.stdout)
+
+    def test_exact_current_ref_runs_the_next_phase(self):
+        f = Fixture()
+        f.respond([f.row()])
+        self.assert_continues(f, f.run(), "current")
+        self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
+            b"api", b"--hostname", b"github.com", b"--method", b"GET", b"--include",
+            ("repos/" + REPOSITORY + "/git/matching-refs/" + f.ref.removeprefix("refs/")).encode(),
+        ])
+
+    def test_absent_exact_ref_withholds_the_next_phase(self):
+        f = Fixture()
+        f.respond([])
+        self.assert_withheld(f, f.run(), "exact_ref_absent")
+
+    def test_replaced_exact_ref_withholds_the_next_phase(self):
+        f = Fixture()
+        f.respond([f.row(sha="b" * 40)])
+        self.assert_withheld(f, f.run(), "exact_ref_changed")
+
+    def test_prefix_collision_is_not_the_exact_ref(self):
+        f = Fixture()
+        f.respond([f.row(ref=f.ref + "-other")])
+        self.assert_withheld(f, f.run(), "exact_ref_absent")
+
+    def test_malformed_ref_or_sha_cannot_withhold_proof(self):
+        f = Fixture()
+        for row in (f.row(sha="d" * 40 + "\n"), f.row(ref=f.ref + "..foo"),
+                    f.row(ref=f.ref + "\nrefs/heads/other"), f.row(ref=f.ref + "\0other")):
+            with self.subTest(row=row):
+                f.respond([row])
+                result = f.run()
+                self.assert_continues(f, result)
+                self.assertIn("reason=invalid_ref_collection", result.stdout)
+
+    def test_two_independent_native_groups_both_continue(self):
+        for number in (16694, 16719):
+            with self.subTest(number=number):
+                f = Fixture(number)
+                f.respond([f.row()])
+                self.assert_continues(f, f.run(), "current")
+
+    def test_wrong_native_subject_does_not_read_or_withhold(self):
+        changes = (
+            {"QUEUE_ACTION": "destroyed"},
+            {"QUEUE_ACTION": ""},
+            {"GH_TOKEN": ""},
+            {"QUEUE_REPOSITORY": "another/repository"},
+            {"QUEUE_SERVER": "https://example.invalid"},
+            {"QUEUE_BASE_REF": "refs/heads/release"},
+            {"QUEUE_HEAD_REF": "refs/heads/main"},
+            {"QUEUE_HEAD_REF": "refs/heads/gh-readonly-queue/main/pr-0-" + "a" * 40},
+            {"QUEUE_HEAD_SHA": "invalid"},
+            {"QUEUE_NATIVE_SHA": "b" * 40},
+            {"QUEUE_NATIVE_REF": "refs/heads/main"},
+            {"QUEUE_HEAD_SHA": "b" * 40, "QUEUE_NATIVE_SHA": "b" * 40},
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                f = Fixture()
+                f.respond([])
+                self.assert_continues(f, f.run(updates=change))
+                self.assertFalse(f.calls.exists(), "unbound subject reached the API")
+
+    def test_non_queue_routes_do_not_read_or_withhold(self):
+        for event in ("pull_request", "workflow_dispatch", "push"):
+            with self.subTest(event=event):
+                f = Fixture()
+                f.respond([])
+                self.assert_continues(f, f.run(updates={"QUEUE_EVENT": event}), "not_applicable")
+                self.assertFalse(f.calls.exists())
+
+    def test_http_errors_are_unknown_even_with_an_empty_array(self):
+        for status in ("403 Forbidden", "404 Not Found", "409 Conflict", "429 Too Many Requests", "500 Error", "502 Error", "503 Error", "504 Error"):
+            with self.subTest(status=status):
+                f = Fixture()
+                f.respond([], status=status)
+                self.assert_continues(f, f.run())
+
+    def test_native_transport_failure_cannot_supply_absence(self):
+        for native in ("1", "37", "124"):
+            with self.subTest(native=native):
+                f = Fixture()
+                f.respond([])
+                self.assert_continues(f, f.run(updates={"FIXTURE_EXIT": native}))
+
+    def test_real_api_deadline_retains_the_next_phase(self):
+        f = Fixture()
+        f.respond([])
+        self.assert_continues(f, f.run(updates={"FIXTURE_SLEEP": "10"}))
+
+    def test_link_headers_are_unknown(self):
+        for value in ('Link: <https://api.github.com/next>; rel="next"\r\n', 'lInK: <https://api.github.com/previous>; rel="prev"\r\n'):
+            with self.subTest(value=value):
+                f = Fixture()
+                f.respond([], headers=value)
+                self.assert_continues(f, f.run())
+
+    def test_partial_malformed_and_multiple_frames_are_unknown(self):
+        frames = (
+            b"[]", b"HTTP/2.0 200 OK\r\n[]", b"HTTP/2.0 200 OK\r\nBad header\r\n\r\n[]",
+            b"HTTP/2.0 200 OK\r\n\r\n[", b"HTTP/2.0 200 OK\r\n\r\n[] []",
+            b"HTTP/2.0 200 OK\r\n\r\n{}", b"HTTP/2.0 200 OK\r\n\r\nnull",
+            b"HTTP/2.0 200 OK\r\n\r\n[]\nHTTP/2.0 200 OK\r\n\r\n[]",
+            b"HTTP/2.0 200 OK\r\n\r\n[\0]", b"HTTP/2.0 200 OK\r\n\r\n" + b" " * 65536 + b"[]",
+        )
+        for frame in frames:
+            with self.subTest(frame=frame[:90]):
+                f = Fixture()
+                f.frame.write_bytes(frame)
+                self.assert_continues(f, f.run())
+
+    def test_malformed_or_wrong_repository_rows_are_unknown(self):
+        for kind in ("duplicate", "missing_sha", "bad_sha", "wrong_type", "wrong_repository", "unrelated_ref", "null", "string"):
+            with self.subTest(kind=kind):
+                f = Fixture()
+                row = f.row()
+                rows = [row]
+                if kind == "duplicate": rows.append(row.copy())
+                elif kind == "missing_sha": del row["object"]["sha"]
+                elif kind == "bad_sha": row["object"]["sha"] = "bad"
+                elif kind == "wrong_type": row["object"]["type"] = "tag"
+                elif kind == "wrong_repository": row["url"] = row["url"].replace(REPOSITORY, "another/repo")
+                elif kind == "unrelated_ref": rows = [f.row(ref="refs/heads/main")]
+                elif kind == "null": rows = [None]
+                elif kind == "string": rows = ["absent"]
+                f.respond(rows)
+                self.assert_continues(f, f.run())
+
+    def test_duplicate_json_keys_are_unknown_before_semantic_parsing(self):
+        f = Fixture()
+        row = json.dumps(f.row())
+        variants = (
+            row.replace('"ref":', '"ref": ' + json.dumps(f.ref + "-first") + ', "ref":', 1),
+            row.replace('"ref":', '"ref": ' + json.dumps(f.ref) + ', "ref":', 1).replace(
+                json.dumps(f.ref) + ', "url"', json.dumps(f.ref + "-other") + ', "url"'
+            ).replace('/git/refs/' + f.ref.removeprefix("refs/") + '"', '/git/refs/' + f.ref.removeprefix("refs/") + '-other"'),
+            row.replace('"sha":', '"sha": "' + "b" * 40 + '", "sha":', 1),
+            row.replace('"object":', '"object": {"discarded": true}, "object":', 1),
+            row.replace('"object":', '"object": {}, "object":', 1),
+        )
+        for value in variants:
+            with self.subTest(value=value):
+                # Confirm each control is valid JSON with a duplicate key,
+                # rather than failing the ordinary JSON syntax parser first.
+                self.assertIsInstance(json.loads(value), dict)
+                f.respond(("[" + value + "]").encode())
+                result = f.run()
+                self.assert_continues(f, result)
+                self.assertIn("reason=ambiguous_ref_json", result.stdout)
+
+    def test_invalid_utf8_cannot_supply_a_complete_ref_collection(self):
+        f = Fixture()
+        row = json.dumps(f.row(ref=f.ref + "-other")).encode()
+        f.respond(b"[{\"discarded\":\"\xff\"," + row[1:] + b"]")
+        result = f.run()
+        self.assert_continues(f, result)
+        self.assertIn("reason=response_encoding", result.stdout)
+
+    def test_shard_outcomes_bind_the_executed_composite_steps(self):
+        for name, identifier in (
+            ("Check native queue group before test build", "queue-build-current"),
+            ("Check native queue group before required tests", "queue-test-current"),
+            ("Check native queue group before Rust-only Clippy", "queue-clippy-current"),
+        ):
+            step = named_step(SHARDS, name)
+            self.assertIn("\n        id: " + identifier + "\n", step)
+            self.assertIn("\n        uses: ./.github/actions/queue-group-current\n", step)
+
+    def test_lf_and_headerless_complete_frames_are_supported(self):
+        for ending in ("\n", "\r\n"):
+            with self.subTest(ending=ending):
+                f = Fixture()
+                f.frame.write_bytes(("HTTP/2.0 200 OK" + ending * 2 + json.dumps([f.row()])).encode())
+                self.assert_continues(f, f.run(), "current")
+
+    def test_capture_or_checkout_failure_is_unknown(self):
+        for prefix, changes in (("git() { return 37; }", {}), ("", {"RUNNER_TEMP": "/dev/null"})):
+            with self.subTest(prefix=prefix):
+                f = Fixture()
+                f.respond([])
+                self.assert_continues(f, f.run(prefix=prefix, updates=changes))
+                self.assertFalse(f.calls.exists())
+
+    def test_diagnostic_and_cleanup_failures_do_not_stop_unknown(self):
+        f = Fixture()
+        f.respond([], status="503 Error")
+        result = f.run(updates={"GITHUB_STEP_SUMMARY": str(f.root)}, prefix="rm() { return 37; }")
+        self.assert_continues(f, result)
+        result = f.run(prefix="exec 1>&-")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(f.marker.exists())
+
+    def test_diagnostic_failure_does_not_clear_proven_supersession(self):
+        f = Fixture()
+        f.respond([])
+        self.assert_withheld(f, f.run(updates={"GITHUB_STEP_SUMMARY": str(f.root)}), "exact_ref_absent")
+
+    def test_every_retained_phase_runs_for_current_and_unknown(self):
+        for workflow, phases in BOUNDARIES.items():
+            for phase in phases:
+                for status in ("current", "unknown"):
+                    with self.subTest(workflow=workflow, phase=phase, status=status):
+                        f = Fixture()
+                        f.respond([f.row()] if status == "current" else [], status="200 OK" if status == "current" else "503 Error")
+                        self.assert_continues(f, f.run(phase_guard(workflow, phase)), status)
+
+    def test_every_retained_boundary_withholds_an_obsolete_producer(self):
+        for workflow, phases in BOUNDARIES.items():
+            for phase in phases:
+                with self.subTest(workflow=workflow, phase=phase):
+                    f = Fixture()
+                    f.respond([])
+                    self.assert_withheld(f, f.run(phase_guard(workflow, phase)), "exact_ref_absent")
+
+    def test_group_can_change_between_shard_build_and_execution(self):
+        workflow = ".github/workflows/rust-test-shards.yml"
+        build, execute = BOUNDARIES[workflow]
+        f = Fixture()
+        f.respond([f.row()])
+        self.assert_continues(f, f.run(phase_guard(workflow, build)), "current")
+        f.respond([])
+        self.assert_withheld(f, f.run(phase_guard(workflow, execute)), "exact_ref_absent")
+
+    def run_post_test_clippy(self, fixture, outcomes, shard=2, cancelled=False, prior_failure=True):
+        guard = named_step(SHARDS, "Check native queue group before Rust-only Clippy")
+        lint = named_step(SHARDS, CLIPPY)
+        states = dict(outcomes)
+        fixture.marker.unlink(missing_ok=True)
+        fixture.calls.unlink(missing_ok=True)
+        if condition_allows(guard, states, shard, cancelled, prior_failure):
+            self.assertIn("\n        uses: ./.github/actions/queue-group-current\n", guard)
+            self.assertNotIn("continue-on-error", guard)
+            result = fixture.run()
+            states["queue-clippy-current"] = "success" if result.returncode == 0 else "failure"
+            prior_failure = prior_failure or result.returncode != 0
+            fixture.marker.unlink(missing_ok=True)
+        else:
+            states["queue-clippy-current"] = "skipped"
+        if condition_allows(lint, states, shard, cancelled, prior_failure):
+            self.assertNotIn("continue-on-error", lint)
+            result = fixture.run(code=": # Retained post-test Clippy producer")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return states
+
+    def test_post_test_clippy_preserves_ordinary_failures_current_and_unknown(self):
+        for status in ("current", "unknown"):
+            for prior_test_guard in ("success", "skipped"):
+                with self.subTest(status=status, prior_test_guard=prior_test_guard):
+                    f = Fixture()
+                    f.respond([f.row()] if status == "current" else [], status="200 OK" if status == "current" else "503 Error")
+                    states = self.run_post_test_clippy(f, {
+                        "queue-build-current": "success", "queue-test-current": prior_test_guard,
+                    })
+                    self.assertEqual(states["queue-clippy-current"], "success")
+                    self.assertTrue(f.marker.exists(), "ordinary failed proof must still reach retained lint")
+
+    def test_post_test_clippy_withholds_fresh_or_previously_proven_obsolete_work(self):
+        for failed_guard in (None, "queue-build-current", "queue-test-current"):
+            with self.subTest(failed_guard=failed_guard):
+                f = Fixture()
+                f.respond([], status="503 Error" if failed_guard else "200 OK")
+                outcomes = {"queue-build-current": "success", "queue-test-current": "success"}
+                if failed_guard:
+                    outcomes[failed_guard] = "failure"
+                states = self.run_post_test_clippy(f, outcomes)
+                self.assertEqual(states["queue-clippy-current"], "skipped" if failed_guard else "failure")
+                self.assertFalse(f.marker.exists(), "obsolete job must not fall through !cancelled() into Clippy")
+                if failed_guard:
+                    self.assertFalse(f.calls.exists(), "later unknown must not re-enable previously obsolete work")
+
+    def test_post_test_clippy_remains_shard_two_only_and_respects_cancellation(self):
+        for shard, cancelled in ((1, False), (2, True)):
+            with self.subTest(shard=shard, cancelled=cancelled):
+                f = Fixture()
+                f.respond([f.row()])
+                self.run_post_test_clippy(f, {"queue-build-current": "success", "queue-test-current": "success"}, shard, cancelled)
+                self.assertFalse(f.marker.exists())
+                self.assertFalse(f.calls.exists())
+
+    def test_native_context_is_bound_inside_the_composite(self):
+        text = ACTION.read_text()
+        bindings = {
+            "QUEUE_EVENT": "github.event_name", "QUEUE_ACTION": "github.event.action", "QUEUE_SERVER": "github.server_url",
+            "QUEUE_REPOSITORY": "github.repository", "QUEUE_BASE_REF": "github.event.merge_group.base_ref",
+            "QUEUE_HEAD_REF": "github.event.merge_group.head_ref", "QUEUE_HEAD_SHA": "github.event.merge_group.head_sha",
+            "QUEUE_NATIVE_REF": "github.ref", "QUEUE_NATIVE_SHA": "github.sha", "GH_TOKEN": "github.token",
+        }
+        for name, value in bindings.items():
+            self.assertIn("        " + name + ": ${{ " + value + " }}\n", text)
+        self.assertNotIn("continue-on-error:", text)
+        self.assertNotIn("actions: write", text)
+
+
+RESULT = "Ripr Rust Small Result"
+
+
+class AheadFixture(Fixture):
+    """A base commit plus three queue groups; HEAD is the third group."""
+
+    def __init__(self):
+        super().__init__()
+        self.base = self.sha
+        self.groups = []
+        for _ in range(3):
+            self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
+            self.groups.append(self.git("rev-parse", "HEAD").strip())
+        self.sha = self.groups[-1]
+        self.runs = self.root / "runs"
+        self.checks = self.root / "checks"
+        stub = self.bin / "gh"
+        stub.write_text(
+            "#!/usr/bin/env bash\nset -u\n"
+            "printf '%s\\0' \"$@\" >> \"$FIXTURE_CALLS\"\n"
+            "case \"$*\" in\n"
+            "  *actions/workflows/routed-rust.yml/runs*) cat \"$FIXTURE_RUNS\"; exit \"${FIXTURE_RUNS_EXIT:-0}\" ;;\n"
+            "  *check-runs*) cat \"$FIXTURE_CHECKS\"; exit \"${FIXTURE_CHECKS_EXIT:-0}\" ;;\n"
+            "esac\nexit 9\n"
+        )
+        stub.chmod(0o700)
+        self.env.update({
+            "QUEUE_PREDECESSORS": "true",
+            "QUEUE_BASE_SHA": self.base,
+            "QUEUE_HEAD_SHA": self.sha,
+            "QUEUE_RESULT_NAME": RESULT,
+            "FIXTURE_RUNS": str(self.runs),
+            "FIXTURE_CHECKS": str(self.checks),
+        })
+        self.set_runs([])
+        self.set_checks([])
+
+    def run_row(self, sha, conclusion="failure", run=7001, **changes):
+        row = {
+            "id": run, "event": "merge_group", "status": "completed", "conclusion": conclusion,
+            "head_sha": sha, "head_branch": "gh-readonly-queue/main/pr-17-" + "b" * 40,
+        }
+        return row | changes
+
+    def check_row(self, sha, conclusion="failure", run=7001, **changes):
+        row = {
+            "name": RESULT, "head_sha": sha, "status": "completed", "conclusion": conclusion,
+            "app": {"slug": "github-actions"},
+            "details_url": "https://github.com/" + REPOSITORY + "/actions/runs/" + str(run) + "/job/1",
+        }
+        return row | changes
+
+    def set_runs(self, rows):
+        self.runs.write_text(json.dumps({"total_count": len(rows), "workflow_runs": rows}))
+
+    def set_checks(self, rows, total=None):
+        self.checks.write_text(json.dumps({"total_count": len(rows) if total is None else total, "check_runs": rows}))
+
+    def run_ahead(self, updates=None):
+        return self.run(code=predecessor_guard(), updates=updates)
+
+    def call_count(self):
+        return self.calls.read_bytes().count(b"api\0") if self.calls.exists() else 0
+
+
+class QueuePredecessorResult(unittest.TestCase):
+    def assert_continues(self, fixture, result, status, reason=None):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(fixture.marker.exists(), "the retained next phase did not execute")
+        self.assertIn("queue_predecessor_result=" + status + (" reason=" + reason if reason else ""), result.stdout)
+
+    def assert_withheld(self, fixture, result, sha):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(fixture.marker.exists(), "a composition behind a failed entry reached the next producer")
+        self.assertIn("queue_predecessor_result=failed reason=required_result_failed_ahead:" + sha + ":run_7001", result.stdout)
+
+    def test_failed_required_result_ahead_withholds_the_next_phase(self):
+        for index in (0, 1):
+            with self.subTest(index=index):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[index])])
+                f.set_checks([f.check_row(f.groups[index]), f.check_row(f.groups[index], name="vscode")])
+                self.assert_withheld(f, f.run_ahead(), f.groups[index])
+                self.assertEqual(f.call_count(), 2)
+
+    def test_cancelled_run_with_failed_required_result_withholds(self):
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], conclusion="cancelled")])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_not_requested_and_non_queue_events_read_nothing(self):
+        for updates, status in (({"QUEUE_PREDECESSORS": "false"}, "not_requested"), ({"QUEUE_EVENT": "pull_request"}, "not_applicable")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(updates), status)
+                self.assertEqual(f.call_count(), 0)
+
+    def test_first_group_has_nothing_ahead(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.groups[0])
+        self.assert_continues(f, f.run_ahead({"QUEUE_HEAD_SHA": f.groups[0]}), "clear", "no_group_ahead")
+        self.assertEqual(f.call_count(), 0)
+
+    def test_failures_that_are_not_ahead_do_not_withhold(self):
+        f = AheadFixture()
+        rows = [
+            f.run_row(f.sha),                                    # this composition's own run
+            f.run_row(f.base),                                   # the base is not a group ahead
+            f.run_row("c" * 40),                                 # another composition
+            f.run_row(f.groups[0], conclusion="success"),
+            f.run_row(f.groups[0], status="in_progress", conclusion=None),
+            f.run_row(f.groups[0], event="pull_request"),
+            f.run_row(f.groups[0], head_branch="main"),
+        ]
+        f.set_runs(rows)
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+        self.assertEqual(f.call_count(), 1)
+
+    def test_newer_run_on_the_same_group_supersedes_an_older_failure(self):
+        for status, conclusion in (("in_progress", None), ("queued", None), ("completed", "success")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([
+                    f.run_row(f.groups[0]),
+                    f.run_row(f.groups[0], run=7002, status=status, conclusion=conclusion),
+                ])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+                self.assertEqual(f.call_count(), 1)
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], run=6999, conclusion="success"), f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_predecessor_read_follows_a_passing_ref_check_only(self):
+        text = ACTION.read_text()
+        self.assertEqual(text.count("    - name: "), 2)
+        self.assertLess(text.index("Read exact native queue ref"), text.index("Read required results of the groups ahead"))
+        # No step condition: the second step runs only after the first succeeds.
+        self.assertNotRegex(text, r"(?m)^\s+if:")
+
+    def test_failed_run_without_a_failed_required_result_does_not_withhold(self):
+        f = AheadFixture()
+        other_run = "https://github.com/" + REPOSITORY + "/actions/runs/7002/job/1"
+        cases = {
+            "green": [f.check_row(f.groups[0], conclusion="success")],
+            "cancelled": [f.check_row(f.groups[0], conclusion="cancelled")],
+            "running": [f.check_row(f.groups[0], status="in_progress", conclusion=None)],
+            "absent": [f.check_row(f.groups[0], name="vscode")],
+            "other_subject": [f.check_row("d" * 40)],
+            "other_run": [f.check_row(f.groups[0], details_url=other_run)],
+            "other_app": [f.check_row(f.groups[0], app={"slug": "third-party"})],
+            "duplicated": [f.check_row(f.groups[0]), f.check_row(f.groups[0], conclusion="success")],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name=name):
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks(rows)
+                self.assert_continues(f, f.run_ahead(), "clear", "no_failed_required_result_ahead")
+
+    def test_unreadable_metadata_retains_the_existing_proof(self):
+        def broken_runs(f):
+            f.runs.write_text("[]")
+
+        def partial_checks(f):
+            f.set_checks([f.check_row(f.groups[0])], total=2)
+
+        cases = (
+            ("runs_read_failed", {"FIXTURE_RUNS_EXIT": "1"}, None),
+            ("runs_read_failed", {}, broken_runs),
+            ("invalid_run_collection", {}, lambda f: f.runs.write_text('{"workflow_runs": 3}')),
+            ("result_read_failed", {"FIXTURE_CHECKS_EXIT": "1"}, None),
+            ("invalid_result_collection", {}, partial_checks),
+            ("missing_native_token", {"GH_TOKEN": ""}, None),
+            ("native_repository", {"QUEUE_REPOSITORY": "other/repo"}, None),
+            ("native_subject", {"QUEUE_BASE_SHA": "main"}, None),
+            ("checkout_subject", {"QUEUE_HEAD_SHA": "e" * 40}, None),
+            ("history_unavailable", {"QUEUE_BASE_SHA": "f" * 40}, None),
+        )
+        for reason, updates, mutate in cases:
+            with self.subTest(reason=reason):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks([f.check_row(f.groups[0])])
+                if mutate:
+                    mutate(f)
+                self.assert_continues(f, f.run_ahead(updates), "unknown", reason)
+
+    def test_a_merge_in_the_chain_is_not_read_as_a_group(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.base)
+        f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "side")
+        side = f.git("rev-parse", "HEAD").strip()
+        f.git("checkout", "-q", "--detach", f.sha)
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead({"QUEUE_BASE_SHA": side}), "unknown", "history_not_linear")
+
+    def test_only_requested_phases_read_the_groups_ahead(self):
+        requested = {
+            ".github/workflows/rust-gates.yml": (
+                "Check native queue group before repository policy",
+                "Check native queue group before goldens",
+                "Check native queue group before Clippy",
+            ),
+            SHARDS: (
+                "Check native queue group before test build",
+                "Check native queue group before required tests",
+            ),
+        }
+        for workflow, names in requested.items():
+            steps = [step for step in workflow_steps(workflow) if "uses: ./.github/actions/queue-group-current\n" in step]
+            opted = tuple(step.split("\n", 1)[0].removeprefix("name: ") for step in steps if "          predecessors: 'true'\n" in step)
+            self.assertEqual(sorted(opted), sorted(names))
+            for step in steps:
+                if "          predecessors: 'true'\n" in step:
+                    self.assertNotRegex(step, r"(?m)^        (?:if|continue-on-error):")
+
+    def test_predecessor_guard_has_no_write_or_cancel_authority(self):
+        source = predecessor_guard()
+        self.assertEqual(source.count("--method GET"), 1)
+        self.assertNotRegex(source, r"gh (?!api --hostname github\.com --method GET)")
+        self.assertNotIn("run cancel", source)
+        self.assertIn("        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n", ACTION.read_text())
+
+
+if __name__ == "__main__":
+    print("queue currentness fixtures:", SUITE, flush=True)
+    program = unittest.main(exit=False)
+    if program.result.wasSuccessful():
+        shutil.rmtree(SUITE)
+    else:
+        print("retained failed fixtures:", SUITE, file=sys.stderr)
+    raise SystemExit(not program.result.wasSuccessful())

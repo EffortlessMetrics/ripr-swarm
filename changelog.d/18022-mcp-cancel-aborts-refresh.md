@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- MCP: `notifications/cancelled` for a running `ripr_refresh`, or stdin EOF during one, now aborts the analysis through the same bounded cancellation a termination signal uses instead of only stopping the wait. The attempt settles as failed (analysis cancelled), commits nothing, keeps the last-known-good snapshot and is reported by the next `ripr_workspace_status`; the process no longer keeps analyzing after the client closes stdin (#18022).

@@ -5,6 +5,9 @@ use super::*;
 pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) {
     match matcher {
         "toBe" | "toEqual" | "toStrictEqual" => (OracleKind::ExactValue, OracleStrength::Strong),
+        // Jasmine `toBeTrue()` / `toBeFalse()` pass only for the exact boolean
+        // (`=== true` / `=== false`): the same strength as `toBe(true)`.
+        "toBeTrue" | "toBeFalse" => (OracleKind::ExactValue, OracleStrength::Strong),
         "toThrow" | "toThrowError" => (OracleKind::BroadError, OracleStrength::Weak),
         "toMatchSnapshot" | "toMatchInlineSnapshot" => {
             (OracleKind::Snapshot, OracleStrength::Medium)
@@ -24,6 +27,8 @@ pub(crate) fn oracle_for_matcher(matcher: &str) -> (OracleKind, OracleStrength) 
         | "toBeLessThan"
         | "toBeLessThanOrEqual"
         | "toHaveLength"
+        // Jasmine `toHaveSize(n)` is the `toHaveLength` analogue.
+        | "toHaveSize"
         | "toHaveProperty"
         // RIPR-SPEC-0249: passes for any instance of the class or a subclass;
         // a predicate change can read it strong (`ts_instance_class_facts`).
@@ -69,6 +74,12 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
         "regex" | "notRegex" | "like" | "notLike" => {
             (OracleKind::RelationalCheck, OracleStrength::Weak)
         }
+        // AVA `t.snapshot(value)` compares with a stored snapshot (#17566).
+        // The stored entry is not read, so like an unresolved
+        // `toMatchSnapshot()` it is `snapshot` / medium and never strong.
+        // Only a test registered through AVA's own `test` import reads it
+        // (see `ava_assertion_from_expression`).
+        "snapshot" => (OracleKind::Snapshot, OracleStrength::Medium),
         _ => (OracleKind::Unknown, OracleStrength::Unknown),
     }
 }
@@ -505,6 +516,7 @@ fn assertion_from_expression_any(
                     source,
                     r,
                     context.bindings.ava_runner && context.receiver_only_called,
+                    context.bindings.ava_like_receiver.as_deref() == Some(r),
                     context.returned_to_runner,
                 )
             })
@@ -828,6 +840,12 @@ fn statement_can_replace_completion<'s>(
         }
         _ => false,
     }
+}
+
+/// A loop-local break or continue still reaches the code after the loop.
+/// A return, throw or jump to an enclosing label can bypass that code.
+pub(super) fn loop_body_can_skip_following_code(body: &Statement<'_>) -> bool {
+    in_loop(&mut FinalizerJumpScope::default(), body)
 }
 
 fn in_loop<'s>(scope: &mut FinalizerJumpScope<'s>, body: &'s Statement<'_>) -> bool {
@@ -1363,6 +1381,90 @@ fn callback_parameter_count(callback: &oxc_ast::ast::Argument<'_>) -> Option<usi
     }
 }
 
+/// AVA `ExecutionContext` methods that return an assertion result, a promise
+/// of one, or nothing: none hands back the context.
+const AVA_EXECUTION_CONTEXT_METHODS: [&str; 23] = [
+    "assert",
+    "deepEqual",
+    "fail",
+    "false",
+    "falsy",
+    "is",
+    "like",
+    "log",
+    "not",
+    "notDeepEqual",
+    "notRegex",
+    "notThrows",
+    "notThrowsAsync",
+    "pass",
+    "plan",
+    "regex",
+    "snapshot",
+    "teardown",
+    "throws",
+    "throwsAsync",
+    "timeout",
+    "true",
+    "truthy",
+];
+
+/// A strong `t.like` pin requires AVA's own execution context. The implicit
+/// `arguments[0]` of a regular callback also exposes it, and a parameter
+/// initializer can replace the method before the callback body starts.
+fn plain_ava_like_receiver(callback: &oxc_ast::ast::Argument<'_>) -> Option<String> {
+    use oxc_ast_visit::{Visit, walk};
+
+    struct ReceiverUses<'a> {
+        name: &'a str,
+        reads: usize,
+        method_calls: usize,
+        opaque: bool,
+    }
+    impl<'a> Visit<'a> for ReceiverUses<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            self.reads += usize::from(id.name == self.name);
+            self.opaque |= matches!(id.name.as_str(), "arguments" | "eval");
+        }
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.opaque |= id.name == self.name;
+        }
+        fn visit_with_statement(&mut self, _: &oxc_ast::ast::WithStatement<'a>) {
+            self.opaque = true;
+        }
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
+                && matches!(member.object.get_inner_expression(), Expression::Identifier(id) if id.name == self.name)
+            {
+                self.method_calls += 1;
+                // `t.valueOf()` (inherited from `Object.prototype`) or any
+                // method this list does not know may return the context
+                // itself, whose `like` the test can then replace (#18626
+                // review). Only AVA's own assertions and test utilities keep
+                // `t` a plain receiver.
+                self.opaque |=
+                    !AVA_EXECUTION_CONTEXT_METHODS.contains(&member.property.name.as_str());
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+    if callback_parameter_count(callback) != Some(1) {
+        return None;
+    }
+    let name = first_plain_parameter(callback)?;
+    let body = super::tests_extract::function_body_statements_from_argument(callback)?;
+    let mut uses = ReceiverUses {
+        name,
+        reads: 0,
+        method_calls: 0,
+        opaque: false,
+    };
+    for statement in body {
+        uses.visit_statement(statement);
+    }
+    (!uses.opaque && uses.reads == uses.method_calls).then(|| name.to_owned())
+}
+
 /// The callback's first parameter when it is a plain identifier.
 fn first_plain_parameter<'a>(callback: &'a oxc_ast::ast::Argument<'a>) -> Option<&'a str> {
     let params = match callback {
@@ -1446,7 +1548,22 @@ pub(crate) fn expect_assertion_from_expression(
             .arguments
             .first()
             .is_some_and(|argument| argument.as_expression().is_some());
-    let (mut oracle_kind, mut oracle_strength) = if error_payload.is_some() {
+    // Both throw-snapshot matchers fail before comparing or recording a
+    // snapshot if the callback returns normally. Only read that throw
+    // requirement, never the snapshot contents or an exact error payload.
+    let throw_snapshot = !negated
+        && !bindings.registers_matchers
+        && async_modifier.is_none()
+        && expect_call.arguments.len() == 1
+        && bindings.runner_expects.iter().any(|name| name == "expect")
+        && match matcher {
+            "toThrowErrorMatchingSnapshot" => outer_call.arguments.is_empty(),
+            "toThrowErrorMatchingInlineSnapshot" => has_literal_snapshot_text(outer_call),
+            _ => false,
+        };
+    let (mut oracle_kind, mut oracle_strength) = if throw_snapshot {
+        (OracleKind::BroadError, OracleStrength::Weak)
+    } else if error_payload.is_some() {
         (OracleKind::ExactErrorVariant, OracleStrength::Strong)
     } else if matcher == "toMatchObject" && async_modifier == Some("rejects") {
         // An error object this extraction could not read stays unresolved
@@ -1490,6 +1607,13 @@ pub(crate) fn expect_assertion_from_expression(
     // assertion carries no expected value and no expected-value evidence line.
     let (expected_value_or_variant, has_dynamic_matcher_arg) = if negated {
         (None, false)
+    } else if throw_snapshot {
+        // Only the verified inline form carries literal snapshot text.
+        let text = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| source_text_for_argument(arg, source));
+        (text, false)
     } else {
         match instance_class_argument(matcher, async_modifier, outer_call) {
             Some(class) => (Some(class), false),
@@ -1579,6 +1703,40 @@ pub(crate) fn expect_assertion_from_expression(
         None
     };
 
+    // Jasmine-only built-in names (`toBeTrue`, `toBeFalse`, `toHaveSize`) are
+    // also common names for home-grown matchers. Credit them only in their
+    // documented built-in shape: no matcher registration in the file, no
+    // `.rejects` (Jasmine has none; the reason is not the returned value),
+    // and no argument to the boolean pair. Anything else stays `unknown`.
+    let refused_builtin_name = matches!(matcher, "toBeTrue" | "toBeFalse" | "toHaveSize")
+        && (bindings.registers_matchers
+            || async_modifier == Some("rejects")
+            || (matcher != "toHaveSize" && !outer_call.arguments.is_empty()));
+    if refused_builtin_name {
+        oracle_kind = OracleKind::Unknown;
+        oracle_strength = OracleStrength::Unknown;
+    }
+    // The rejection-literal rendering above describes a credit this refusal
+    // withdrew; drop it so the evidence text does not name it.
+    let rendered_call = rendered_call.filter(|_| !refused_builtin_name);
+
+    // Jasmine `toBeTrue()` / `toBeFalse()` carry their expected boolean in the
+    // matcher name, so they read the same expected value as `toBe(true)` /
+    // `toBe(false)`. A negated assertion carries no expected value (#8712).
+    let expected_value_or_variant =
+        match (negated, matcher, outer_call.arguments.len(), &oracle_kind) {
+            (false, "toBeTrue", 0, OracleKind::ExactValue) => Some("true".to_string()),
+            (false, "toBeFalse", 0, OracleKind::ExactValue) => Some("false".to_string()),
+            _ => expected_value_or_variant,
+        };
+
+    // RIPR-SPEC-0243 rule 9b (#18871): a boolean projection compared with
+    // `true` / `false` is not an exact check on the changed value.
+    (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, matcher);
 
@@ -1590,6 +1748,7 @@ pub(crate) fn expect_assertion_from_expression(
         oracle_strength,
         mock_payload,
         error_payload,
+        observed_start: expect_call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -1621,39 +1780,6 @@ fn ava_thrower_matches(thrower: &Argument<'_>, asynchronous: bool) -> bool {
     }
 }
 
-/// AVA's expectation object holds exactly one property, a plain `message`
-/// (`instanceOf`, `is`, `name`, `code` and `any` are other contracts).
-fn ava_message_only(expectation: &Argument<'_>) -> bool {
-    let Argument::ObjectExpression(object) = expectation else {
-        return false;
-    };
-    matches!(
-        object.properties.as_slice(),
-        [ObjectPropertyKind::ObjectProperty(property)]
-            if !property.computed
-                && !property.shorthand
-                && !property.method
-                && property.key.static_name().as_deref() == Some("message")
-    )
-}
-
-/// `{ message: <literal> }` rebuilt from the one admitted property's own
-/// string-literal span, so no comment or whitespace in the written object
-/// reaches the text-based message guard.
-fn ava_message_object_text(expectation: &Argument<'_>, source: &str) -> Option<String> {
-    let Argument::ObjectExpression(object) = expectation else {
-        return None;
-    };
-    let [ObjectPropertyKind::ObjectProperty(property)] = object.properties.as_slice() else {
-        return None;
-    };
-    let Expression::StringLiteral(literal) = &property.value else {
-        return None;
-    };
-    let text = source.get(literal.span.start as usize..literal.span.end as usize)?;
-    Some(format!("{{ message: {text} }}"))
-}
-
 /// Match an AVA / `node:test`-style assertion `<receiver>.method(actual, expected?)`
 /// where `receiver` is the test callback's first parameter (the `t` in
 /// `test('name', t => { t.is(...) })`). Requiring the exact receiver identifier
@@ -1664,6 +1790,7 @@ pub(crate) fn ava_assertion_from_expression(
     source: &SourceText<'_>,
     receiver: &str,
     ava_runner: bool,
+    ava_like_receiver: bool,
     returned_to_runner: bool,
 ) -> Option<TypeScriptAssertion> {
     let awaited = matches!(expr, Expression::AwaitExpression(_));
@@ -1689,6 +1816,12 @@ pub(crate) fn ava_assertion_from_expression(
         // Fail closed: only an explicitly recognized AVA assertion counts.
         return None;
     }
+    // `t.snapshot` is AVA's own: tape and uvu contexts have no such method,
+    // and `node:test` spells it `t.assert.snapshot`.
+    let is_snapshot = method == "snapshot";
+    if is_snapshot && (!ava_runner || call.arguments.is_empty()) {
+        return None;
+    }
 
     // AVA arg order is (actual, expected[, message]). Observed = actual (arg 0);
     // expected value = arg 1 when it is a concrete literal.
@@ -1696,14 +1829,23 @@ pub(crate) fn ava_assertion_from_expression(
         .arguments
         .first()
         .and_then(|arg| source_text_for_argument(arg, source));
-    let expected_arg = call.arguments.get(1);
+    // `t.snapshot(value, message)`: the second argument is a label, not an
+    // expected value.
+    let expected_arg = call.arguments.get(1).filter(|_| !is_snapshot);
     // An all-literal array is a literal expectation only for `deepEqual`:
     // `is` / `strictEqual` / `equal` compare by reference or loosely, so a
     // fresh array literal is never the value a call returns and stays a
     // dynamic argument there.
-    let expected_is_literal = expected_arg.is_some_and(|arg| {
-        is_literal_argument(arg) || (method == "deepEqual" && is_literal_array_argument(arg))
-    });
+    // `t.like` reads its selector as a literal expectation only for a test
+    // registered through AVA's own `test` whose `t` is used solely as
+    // `t.method(...)` (`ava_runner` carries both facts at the call site). A
+    // `t.like` from tap, or on a `t` that is rebound or passed on, may be a
+    // loose `match` or another assertion, so it keeps no pin (#17692).
+    let like_unverified = method == "like" && !(ava_runner && ava_like_receiver);
+    let expected_is_literal = !like_unverified
+        && expected_arg.is_some_and(|arg| {
+            is_literal_argument(arg) || (method == "deepEqual" && is_literal_array_argument(arg))
+        });
     let expected_value_or_variant = if expected_is_literal {
         expected_arg.and_then(|arg| source_text_for_argument(arg, source))
     } else {
@@ -1712,11 +1854,10 @@ pub(crate) fn ava_assertion_from_expression(
     let has_dynamic_matcher_arg = expected_arg.is_some() && !expected_is_literal;
 
     // RIPR-SPEC-0243 rule 10 (AVA): `t.throws` / `t.throwsAsync` whose
-    // expectation is an all-literal object with a string `message` compares
-    // the message by equality, as `node:assert` does. Only that object form
-    // credits: AVA's other expectation fields (`instanceOf`, `is`) are
-    // non-literal and fail the all-literal gate, and `notThrows*` keep their
-    // broad reading.
+    // expectation object holds a string-literal `message` (optionally with an
+    // `instanceOf` class, #17576) compares the message by equality, as
+    // `node:assert` does. Other expectation fields (`is`, `name`, `code`,
+    // `any`) keep the broad reading, and so do `notThrows*`.
     // Only a test registered through AVA's own `test` import: tape and uvu
     // give `t.throws` a different expectation contract.
     let error_payload = match method {
@@ -1730,19 +1871,11 @@ pub(crate) fn ava_assertion_from_expression(
                 .zip(call.arguments.first())
                 .filter(|(_, thrower)| ava_thrower_matches(thrower, method == "throwsAsync"))
                 .and_then(|(arg, _)| {
-                    node_assert_error_payload(method == "throwsAsync", arg, source)
-                })
-                .filter(|_| {
-                    call.arguments
-                        .get(1)
-                        .is_some_and(|arg| ava_message_only(arg))
-                })
-                .and_then(|_validated| {
                     // The guard reads the payload as text, so hand it the
-                    // admitted `message` literal alone: a comment inside the
+                    // admitted literal spans alone: a comment inside the
                     // object (`{ /* message: "blank" */ message: "x" }`)
                     // must not supply the value.
-                    let expected = ava_message_object_text(call.arguments.get(1)?, source)?;
+                    let expected = throws_payload::ava_message_expectation_text(arg, source)?;
                     Some(TypeScriptErrorPayload {
                         expected,
                         kind: if method == "throwsAsync" {
@@ -1761,6 +1894,12 @@ pub(crate) fn ava_assertion_from_expression(
         (oracle_kind, oracle_strength)
     };
 
+    // RIPR-SPEC-0243 rule 9b (#18871).
+    let (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
 
@@ -1772,6 +1911,7 @@ pub(crate) fn ava_assertion_from_expression(
         oracle_strength,
         mock_payload: None,
         error_payload,
+        observed_start: call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -1795,6 +1935,118 @@ const NODE_ASSERT_MODULES: [&str; 4] = [
     "node:assert/strict",
 ];
 
+/// Whether `module` is Deno's standard assertion module: `@std/assert` (an
+/// import-map name), `jsr:@std/assert[@range][/subpath]`, or a
+/// `https://deno.land/std[@version]/assert/...` or `/testing/asserts.ts` URL.
+fn is_deno_std_assert_module(module: &str) -> bool {
+    let name = module.strip_prefix("jsr:").unwrap_or(module);
+    if let Some(rest) = name.strip_prefix("@std/assert") {
+        return rest.is_empty() || rest.starts_with(['@', '/']);
+    }
+    module
+        .strip_prefix("https://deno.land/std")
+        .is_some_and(|rest| {
+            rest.starts_with(['@', '/'])
+                && (rest.contains("/assert/") || rest.ends_with("/testing/asserts.ts"))
+        })
+}
+
+/// The `node:assert/strict` method a Deno std assertion reads as. Only the
+/// truthy, equality and error assertions with an exact node counterpart are
+/// mapped; every other export stays unbound (fail-closed). Deno's `assert` is
+/// a plain function with no `.equal`-style members, so it binds as the `ok`
+/// method rather than as a node assert object.
+fn deno_assert_method(export: &str) -> Option<&'static str> {
+    match export {
+        "assert" => Some("ok"),
+        "assertEquals" => Some("deepStrictEqual"),
+        "assertStrictEquals" => Some("strictEqual"),
+        "assertThrows" => Some("throws"),
+        "assertRejects" => Some("rejects"),
+        _ => None,
+    }
+}
+
+/// Direct uvu tests are collected until `test.run()` snapshots the list.
+/// Only accept the flat file form with a final run and no other registration
+/// path. In particular, `test.only` can prevent ordinary tests from running.
+fn runs_uvu_tests(statements: &[Statement<'_>]) -> bool {
+    let [before @ .., Statement::ExpressionStatement(last)] = statements else {
+        return false;
+    };
+    let Expression::CallExpression(run) = &last.expression else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = &run.callee else {
+        return false;
+    };
+    if run.optional
+        || !run.arguments.is_empty()
+        || member.optional
+        || member.property.name != "run"
+        || !matches!(&member.object, Expression::Identifier(id) if id.name == "test")
+    {
+        return false;
+    }
+
+    let mut imported = false;
+    for statement in before {
+        match statement {
+            Statement::ImportDeclaration(import) => {
+                if import.source.value == "uvu"
+                    && import.import_kind != ImportOrExportKind::Type
+                    && let Some(specifiers) = &import.specifiers
+                {
+                    imported |= specifiers.iter().any(|specifier| {
+                        matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named)
+                            if named.import_kind != ImportOrExportKind::Type
+                                && named.local.name == "test"
+                                && super::owners::module_export_name_text(&named.imported).as_deref() == Some("test"))
+                    });
+                }
+            }
+            Statement::EmptyStatement(_) => {}
+            // clsx binds the implementation with `const fn = mod.default`.
+            Statement::VariableDeclaration(decl) => {
+                if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+                    return false;
+                }
+                for binding in &decl.declarations {
+                    let Some(Expression::StaticMemberExpression(access)) = &binding.init else {
+                        return false;
+                    };
+                    if !matches!(binding.id, BindingPattern::BindingIdentifier(_))
+                        || !matches!(&access.object, Expression::Identifier(_))
+                    {
+                        return false;
+                    }
+                }
+            }
+            Statement::ExpressionStatement(expression) => {
+                let Expression::CallExpression(call) = &expression.expression else {
+                    return false;
+                };
+                let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+                    return false;
+                };
+                if call.optional
+                    || !matches!(&call.callee, Expression::Identifier(id) if id.name == "test")
+                    || !matches!(
+                        callback,
+                        Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+                    )
+                    // uvu awaits the handler result, but never iterates it.
+                    || callback_is_generator(callback)
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    imported
+}
+
 /// The chai module specifier.
 const CHAI_MODULE: &str = "chai";
 
@@ -1810,6 +2062,8 @@ pub(crate) enum AssertFlavor {
     /// chai's TDD `assert`: `equal` is loose `==`, `deepEqual` is strict deep
     /// equality.
     Chai,
+    /// `uvu/assert`: `is` uses strict equality, `equal` compares deeply.
+    Uvu,
 }
 
 /// Module-level bindings through which a test file reaches an assertion
@@ -1855,9 +2109,14 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// Whether the test being read was registered through one of
     /// `ava_tests`; set only by `for_registration`.
     ava_runner: bool,
+    /// AVA callback parameter whose value only occurs as a method receiver.
+    ava_like_receiver: Option<String>,
     /// Custom matchers the file registers with `expect.extend` that pass
     /// only on strict equality (RIPR-SPEC-0262).
     strict_matchers: Vec<String>,
+    /// Whether the file may register its own matchers (`expect.extend`,
+    /// `addMatchers`), which can redefine a Jasmine-only built-in name.
+    registers_matchers: bool,
     /// Namespace binding for audited `fast-check` (`import * as fc` / default).
     pub(crate) fast_check_namespace: Option<String>,
     /// Named `assert` imports from `fast-check`.
@@ -1925,6 +2184,38 @@ impl TypeScriptAssertionBindings {
             // The relation inventory also records re-exports. Only actual
             // local value imports can establish the new runner credit.
             if let Statement::ImportDeclaration(import) = stmt {
+                // Bind an actual ESM value import only. Re-exports and
+                // similarly named local helpers supply no uvu assertions.
+                if import.source.value == "uvu/assert"
+                    && import.import_kind != ImportOrExportKind::Type
+                    && let Some(specifiers) = &import.specifiers
+                    && runs_uvu_tests(statements)
+                {
+                    for specifier in specifiers {
+                        match specifier {
+                            ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => {
+                                bindings.assert_objects.push((
+                                    ns.local.name.to_string(),
+                                    false,
+                                    AssertFlavor::Uvu,
+                                ));
+                            }
+                            ImportDeclarationSpecifier::ImportSpecifier(named)
+                                if named.import_kind != ImportOrExportKind::Type
+                                    && let Some(method) =
+                                        super::owners::module_export_name_text(&named.imported)
+                                    && assert_method_is_recognized(&method, AssertFlavor::Uvu) =>
+                            {
+                                bindings.assert_methods.push((
+                                    named.local.name.to_string(),
+                                    method,
+                                    AssertFlavor::Uvu,
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if import.import_kind != ImportOrExportKind::Type
                     && matches!(import.source.value.as_str(), "vitest" | "@jest/globals")
                     && let Some(specifiers) = &import.specifiers
@@ -2011,6 +2302,24 @@ impl TypeScriptAssertionBindings {
                 }
                 Some(_) => {}
             }
+        } else if is_deno_std_assert_module(module) {
+            // Deno's std assertions read like their `node:assert/strict`
+            // counterparts: `assertEquals` is a deep strict equality,
+            // `assertStrictEquals` an identity-strict one, `assert` a truthy
+            // check and `assertThrows` / `assertRejects` a broad error check.
+            // A namespace import and any other export stay unbound.
+            match imported {
+                Some(name) if !namespace => {
+                    if let Some(method) = deno_assert_method(name) {
+                        self.assert_methods.push((
+                            local,
+                            method.to_string(),
+                            AssertFlavor::NodeStrict,
+                        ));
+                    }
+                }
+                _ => {}
+            }
         } else if module == CHAI_MODULE {
             match imported {
                 None | Some("default") => self.chai_modules.push(local),
@@ -2030,6 +2339,15 @@ impl TypeScriptAssertionBindings {
                 _ => {}
             }
         }
+    }
+
+    /// Runners such as tap do not supply Jest's ambient `expect`. Explicit
+    /// assertion imports retain their own independently established bindings.
+    pub(crate) fn without_ambient_expect(mut self) -> Self {
+        if self.expect_binding == ExpectBinding::Global {
+            self.expect_binding = ExpectBinding::Other;
+        }
+        self
     }
 
     /// These bindings minus every local name `is_shadowed` reports as
@@ -2094,7 +2412,9 @@ impl TypeScriptAssertionBindings {
                 .cloned()
                 .collect(),
             ava_runner: self.ava_runner,
+            ava_like_receiver: self.ava_like_receiver.clone(),
             strict_matchers: self.strict_matchers.clone(),
+            registers_matchers: self.registers_matchers,
             fast_check_namespace: self
                 .fast_check_namespace
                 .as_ref()
@@ -2139,12 +2459,19 @@ impl TypeScriptAssertionBindings {
         callee_root.is_some_and(|root| self.ava_tests.iter().any(|local| local == root))
     }
 
-    pub(crate) fn for_registration(&self, callee_root: Option<&str>) -> Self {
+    pub(crate) fn for_registration(
+        &self,
+        callee_root: Option<&str>,
+        callback: &oxc_ast::ast::Argument<'_>,
+    ) -> Self {
         let mut bindings = self.clone();
         bindings.node_test_runner =
             callee_root.is_some_and(|root| self.node_test_locals.iter().any(|local| local == root));
         bindings.ava_runner =
             callee_root.is_some_and(|root| self.ava_tests.iter().any(|local| local == root));
+        if bindings.ava_runner {
+            bindings.ava_like_receiver = plain_ava_like_receiver(callback);
+        }
         bindings
     }
 
@@ -2152,6 +2479,13 @@ impl TypeScriptAssertionBindings {
     /// (RIPR-SPEC-0262).
     pub(crate) fn with_strict_matchers(mut self, names: Vec<String>) -> Self {
         self.strict_matchers = names;
+        self
+    }
+
+    /// These bindings with whether the file may register its own matchers
+    /// ([`file_may_register_matchers`]).
+    pub(crate) fn with_registers_matchers(mut self, registers: bool) -> Self {
+        self.registers_matchers = registers;
         self
     }
 
@@ -2268,6 +2602,13 @@ pub(crate) fn oracle_for_assert_method(
     let relational = (OracleKind::RelationalCheck, OracleStrength::Weak);
     let smoke = (OracleKind::SmokeOnly, OracleStrength::Smoke);
     let broad_error = (OracleKind::BroadError, OracleStrength::Weak);
+    if flavor == AssertFlavor::Uvu {
+        return match method {
+            "is" | "equal" => exact,
+            "ok" | "not" => smoke,
+            _ => (OracleKind::Unknown, OracleStrength::Unknown),
+        };
+    }
     let chai = flavor == AssertFlavor::Chai;
     match method {
         "strictEqual" | "deepStrictEqual" => exact,
@@ -2434,9 +2775,32 @@ fn assert_call_assertion(
     callee_text: String,
     literal_consts: &[LooseLiteralConst],
 ) -> Option<TypeScriptAssertion> {
+    if flavor == AssertFlavor::Uvu {
+        let required = if matches!(method, "is" | "equal") {
+            2
+        } else {
+            1
+        };
+        if call.optional
+            || !(required..=required + 1).contains(&call.arguments.len())
+            || call
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, Argument::SpreadElement(_)))
+        {
+            return None;
+        }
+    }
     let (mut oracle_kind, mut oracle_strength) = oracle_for_assert_method(method, flavor);
     if matches!(oracle_kind, OracleKind::Unknown) {
         return None;
+    }
+    // #17786: `assert(actual === literal)` pins the value as `strictEqual` does.
+    if matches!(oracle_kind, OracleKind::SmokeOnly)
+        && let Some(assertion) =
+            strict_equality_truthiness_assertion(call, source, method, &callee_text)
+    {
+        return Some(assertion);
     }
     // RIPR-SPEC-0243 rule 10: `node:assert` `throws` / `rejects` whose
     // second argument is an anchored regex or an all-literal object with a
@@ -2519,8 +2883,28 @@ fn assert_call_assertion(
     ) {
         (Some(literal), _) => (Some(js_double_quoted(&literal)), false),
         (None, Some(literal)) => (Some(literal.to_string()), false),
+        // #17780: an all-literal array or nested literal object is a fixed
+        // expected value for a deep comparison, as it is for `toEqual`. A
+        // reference comparison (`strictEqual`, loose `equal`) never holds
+        // against a fresh literal, so it keeps the dynamic reading.
+        (None, None)
+            if (matches!(method, "deepEqual" | "deepStrictEqual")
+                || (flavor == AssertFlavor::Uvu && method == "equal"))
+                && expected_arg.is_some_and(is_literal_container_argument) =>
+        {
+            (
+                expected_arg.and_then(|arg| source_text_for_argument(arg, source)),
+                false,
+            )
+        }
         (None, None) => expected_argument_metadata(expected_arg, source),
     };
+    // RIPR-SPEC-0243 rule 9b (#18871).
+    (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
     let rendered_call = match &error_payload {
@@ -2535,6 +2919,7 @@ fn assert_call_assertion(
         oracle_strength,
         mock_payload: None,
         error_payload,
+        observed_start: call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -2546,16 +2931,16 @@ fn assert_call_assertion(
         rendered_call: Some(rendered_call),
         loose_number_expected,
         expected_object_const: None,
-        compares_reference_identity: TypeScriptAssertion::node_assert_compares_reference_identity(
-            method,
-        ),
+        compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
+            || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
 }
 
 /// The exact error payload of a `node:assert` `throws` / `rejects` second
 /// argument (RIPR-SPEC-0243 rule 10): a regex literal anchored with `^` and
-/// `$` and no top-level alternation, or an all-literal object whose
-/// `message` is a string literal. Anything else stays broad.
+/// `$` and no top-level alternation, an all-literal object whose
+/// `message` is a string literal, or a built-in error instance with a
+/// string-literal message (#17576). Anything else stays broad.
 fn node_assert_error_payload(
     rejects: bool,
     arg: &Argument<'_>,
@@ -2582,6 +2967,10 @@ fn node_assert_error_payload(
                 TypeScriptErrorPayloadKind::AssertThrowsContainsRegex
             },
         });
+    }
+    if let Some(payload) = throws_payload::node_assert_error_instance_payload(rejects, arg, source)
+    {
+        return Some(payload);
     }
     let Argument::ObjectExpression(object) = arg else {
         return None;
@@ -2771,6 +3160,7 @@ fn oracle_for_chai_terminal(
             | "below" | "least" | "most" | "lengthOf",
             true,
         ) => (OracleKind::RelationalCheck, OracleStrength::Weak),
+        ("empty", false) => (OracleKind::RelationalCheck, OracleStrength::Weak),
         ("true" | "false" | "ok" | "null" | "undefined" | "exist", false) => {
             (OracleKind::SmokeOnly, OracleStrength::Smoke)
         }
@@ -2853,6 +3243,12 @@ pub(crate) fn chai_expect_assertion_from_expression(
         .filter(|_| takes_expected);
     let (expected_value_or_variant, has_dynamic_matcher_arg) =
         expected_argument_metadata(expected_arg, source);
+    // RIPR-SPEC-0243 rule 9b (#18871).
+    (oracle_kind, oracle_strength) = demote_boolean_projection(
+        (oracle_kind, oracle_strength),
+        observed_expression.as_deref(),
+        expected_value_or_variant.as_deref(),
+    );
     let oracle_confidence =
         derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, terminal);
     let mut rendered = format!("{expect_text}(...)");
@@ -2878,6 +3274,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         oracle_strength,
         mock_payload: None,
         error_payload,
+        observed_start: expect_call.arguments.first().map(|arg| arg.span().start),
         observed_expression,
         expected_value_or_variant,
         has_dynamic_matcher_arg,
@@ -2970,6 +3367,9 @@ pub(crate) fn expect_assertion_chain<'a>(
 fn negated_oracle_cap(matcher: &str) -> (OracleKind, OracleStrength) {
     match matcher {
         "toBe"
+        | "toBeTrue"
+        | "toBeFalse"
+        | "toHaveSize"
         | "toEqual"
         | "toStrictEqual"
         | "toContain"
@@ -3254,8 +3654,9 @@ pub(crate) fn mock_call_count_assertions(test: &TypeScriptTest) -> Vec<bool> {
     .unwrap_or(fallback)
 }
 
-/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon-style
-/// `<path>.callCount` / `.callCount()` / `.getCalls().length` on a plain
+/// `<path>.mock.callCount()`, `<path>.mock.calls.length` or a sinon/jasmine-style
+/// `<path>.callCount` / `.callCount()` / `.getCalls().length` / `.args.length` /
+/// `.calls.count()` on a plain
 /// identifier path (no optional chaining, indexing or alias). Used only
 /// when the parse worker refuses, so a worker failure cannot restore the
 /// exact argument credit this demotion exists to withhold.
@@ -3267,6 +3668,12 @@ fn is_mock_call_count_expression(text: &str) -> bool {
         .or_else(|| text.strip_suffix(".callCount()"))
         .or_else(|| text.strip_suffix(".callCount"))
         .or_else(|| text.strip_suffix(".getCalls().length"))
+        .or_else(|| {
+            text.strip_suffix(".args.length").filter(|receiver| {
+                !is_single_call_record(receiver.rsplit('.').next().unwrap_or(receiver))
+            })
+        })
+        .or_else(|| text.strip_suffix(".calls.count()"))
     else {
         return false;
     };
@@ -3476,6 +3883,21 @@ fn mock_count_suffix(path: &[MockCountPart]) -> bool {
         || matches!(path, [.., Property(count)] if count == "callCount")
         || matches!(path, [.., Property(count), Call] if count == "callCount")
         || matches!(path, [.., Property(calls), Call, Property(length)] if calls == "getCalls" && length == "length")
+        // Sinon `spy.args.length` and Jasmine `spy.calls.count()` (#13766).
+        || matches!(path, [.., Property(receiver), Property(args), Property(length)]
+            if args == "args" && length == "length" && !is_single_call_record(receiver))
+        || matches!(path, [.., Property(calls), Property(count), Call] if calls == "calls" && count == "count")
+}
+
+/// Sinon's one-call records (`spy.firstCall.args.length`): their `args.length`
+/// is one call's arity, which discriminates an added or dropped argument, not
+/// a call count (#13766). A `getCall(n)` / `mostRecent()` receiver ends in a
+/// call, so the `args.length` rule above never matches it.
+fn is_single_call_record(receiver: &str) -> bool {
+    matches!(
+        receiver,
+        "firstCall" | "secondCall" | "thirdCall" | "lastCall"
+    )
 }
 
 /// Retain a bounded suffix, rather than refusing long receiver paths and
@@ -3866,7 +4288,7 @@ pub(crate) fn is_literal_array_argument(arg: &Argument<'_>) -> bool {
     }
 }
 
-fn literal_array_elements(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
+pub(super) fn literal_array_elements(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
     use oxc_ast::ast::ArrayExpressionElement as Element;
     array.elements.iter().all(|element| match element {
         Element::StringLiteral(_)
@@ -4142,6 +4564,11 @@ pub(crate) fn oracle_metadata_evidence_lines(
 pub(crate) fn collect_oracle_metadata_evidence_lines(
     probe_family: &ProbeFamily,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> Vec<String> {
     // Candidates observing an owner-name call: trusted relations by
     // construction, plus gate-denied relations whose test still calls the
@@ -4157,16 +4584,715 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
         .filter_map(|candidate| {
             select_family_relevant_assertion(&candidate.test.assertions, Some(probe_family))
                 .assertion()
-                .map(|assertion| (assertion, candidate.test))
+                .map(|assertion| (assertion, candidate))
         })
         .max_by_key(|(assertion, _)| assertion.oracle_strength.rank());
 
     match strongest_assertion_with_file {
-        Some((assertion, test)) => {
-            oracle_metadata_evidence_lines(assertion, &test.file, test.evidence_line(assertion))
+        Some((assertion, candidate)) => {
+            let test = candidate.test;
+            let mut lines = oracle_metadata_evidence_lines(
+                assertion,
+                &test.file,
+                test.evidence_line(assertion),
+            );
+            lines.extend(repair_callable_evidence(
+                assertion,
+                test,
+                owner,
+                reexport_index,
+                sources,
+                alias_map,
+                workspace_root,
+            ));
+            if *probe_family == ProbeFamily::Predicate
+                && candidate.relation.uses_oracle()
+                && let Some(observed) = assertion.observed_expression.as_deref()
+                && observed.matches('(').nth(1).is_some()
+                && selected_calls_nested_owner(
+                    observed,
+                    test,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+            {
+                lines.push(format!(
+                    "typescript_oracle_nested_owner_call: {}",
+                    owner.name
+                ));
+            }
+            lines
         }
         None => Vec::new(),
     }
+}
+
+/// Resolve the selected test call before using a renamed import or namespace
+/// member in a repair. The public finding retains the production owner.
+fn repair_callable_evidence(
+    assertion: &TypeScriptAssertion,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    sources: Option<&std::collections::HashMap<PathBuf, String>>,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let Some(observed) = assertion.observed_expression.as_deref() else {
+        return Vec::new();
+    };
+    let imports: Vec<_> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| {
+            !import.namespace
+                && !owner.commonjs_whole_function
+                && (import.imported.as_deref() == Some(owner.name.as_str())
+                    || (owner.exported_as_default && import.imported.as_deref() == Some("default")))
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        })
+        .collect();
+    let erased: std::collections::BTreeSet<_> = test
+        .type_only_import_locals
+        .iter()
+        .filter(|name| !imports.iter().any(|import| import.local == **name))
+        .cloned()
+        .collect();
+    let test_source = sources.and_then(|files| files.get(&test.file));
+    let namespaces: std::collections::BTreeSet<_> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.namespace && import.imported.is_none())
+        .filter(|import| {
+            test.imports_in_file
+                .iter()
+                .filter(|other| other.local == import.local)
+                .count()
+                == 1
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        })
+        .filter(|import| {
+            test.namespace_member_calls_in_file()
+                .any(|(local, member)| local == &import.local && member == &owner.name)
+                || (observed.starts_with(&format!("{}.{}(", import.local, owner.name))
+                    && test_source.is_some_and(|source| {
+                        tests_extract::namespace_repair_member_in_file(
+                            &test.file,
+                            source,
+                            import,
+                            &owner.name,
+                        )
+                    }))
+        })
+        .map(|import| import.local.clone())
+        .collect();
+    let receivers: std::collections::BTreeSet<_> = test
+        .imports_in_file
+        .iter()
+        .filter(|import| import.namespace && import.imported.is_none())
+        .map(|import| import.local.clone())
+        .collect();
+    let has_owner_import = !imports.is_empty()
+        || test.imports_in_file.iter().any(|import| {
+            import.namespace
+                && import.imported.is_none()
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+        });
+    let direct_callable = has_owner_import
+        && matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::Component
+        );
+    let aliases = imports
+        .iter()
+        .filter(|import| import.local != owner.name)
+        .map(|import| import.local.clone())
+        .collect();
+    let member_name = owner.name.clone();
+    let referenced = erased.clone();
+    let (needs_binding, plain_owner_call, selected) = if !erased.is_empty()
+        || !receivers.is_empty()
+        || has_owner_import
+    {
+        parse_on_worker(&test.file, observed, move |file, text, allocator| {
+            let Ok(expr) = Parser::new(allocator, text, source_type_for(file)).parse_expression()
+            else {
+                return (true, false, None);
+            };
+            use oxc_ast_visit::{Visit, walk};
+            struct NeedsBinding<'s> {
+                receivers: &'s std::collections::BTreeSet<String>,
+                erased: &'s std::collections::BTreeSet<String>,
+                member: Option<&'s str>,
+                found: bool,
+            }
+            impl<'a> Visit<'a> for NeedsBinding<'_> {
+                fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+                fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+                    self.found |= self.erased.contains(id.name.as_str());
+                }
+                fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+                    if let Some(access) = call.callee.get_member_expr() {
+                        self.found |= matches!(access.object(), Expression::Identifier(id) if self.receivers.contains(id.name.as_str()))
+                            || self.member.is_some_and(|owner| access.static_property_name().is_none_or(|name| name == owner));
+                    }
+                    if !self.found { walk::walk_call_expression(self, call); }
+                }
+            }
+            // Wrapping an unresolved receiver cannot route the suggestion back
+            // through the legacy short-name projection.
+            let mut needs = NeedsBinding {receivers: &receivers, erased: &referenced,
+                member: has_owner_import.then_some(member_name.as_str()), found: false};
+            needs.visit_expression(&expr);
+            let selected = direct_callable.then(|| selected_repair_call(
+                &expr, text, &member_name, &aliases, &receivers,
+            )).flatten();
+            let plain = selected.as_ref().is_some_and(|call|
+                call.bare && call.spelling == member_name
+            );
+            let mut other_aliases = RepairValueReads {names: &aliases, reads: Vec::new()};
+            if plain { other_aliases.visit_expression(&expr); }
+            (needs.found || selected.is_some(), !needs.found && plain && other_aliases.reads.is_empty(), selected)
+        })
+        .unwrap_or((true, false, None))
+    } else {
+        (false, false, None)
+    };
+    let stable = || {
+        sources
+            .and_then(|files| files.get(&owner.file))
+            .is_some_and(|source| related_tests::stable_repair_callable(owner, source))
+    };
+    let named_export =
+        || reexport_index.direct_named_callable_export(owner, test, alias_map, workspace_root);
+    let valid_import = |import: &TypeScriptImport| {
+        test.imports_in_file
+            .iter()
+            .filter(|other| other.local == import.local)
+            .count()
+            == 1
+            && match import.imported.as_deref() {
+                Some("default") => owner.exported_as_default,
+                Some(name) if name == owner.name => named_export(),
+                _ => false,
+            }
+    };
+    // A sole runtime binding makes every bare use of this spelling the
+    // validated import, including an assertion specialized from a table row.
+    if plain_owner_call
+        && imports
+            .iter()
+            .any(|import| import.local == owner.name && valid_import(import))
+        && stable()
+        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && test_source.is_some_and(|source| {
+            related_tests::sole_repair_binding(&test.file, source, &owner.name)
+        })
+    {
+        // The only binding of this name in the whole file is the import, so
+        // the proof also holds for any other test of the file (the packet's
+        // row can be an equal-strength sibling, #11228).
+        let mut proof = repair_witness_lines(&owner.name, &owner.name, observed, selected);
+        proof.push(format!("typescript_repair_file_binding: {}", owner.name));
+        return proof;
+    }
+    // A value-only oracle (`expect(result)`) has no call to witness. A route
+    // that introduces the owner's own name into a new call still needs that
+    // name to be the validated import wherever it appears in the file.
+    if !needs_binding
+        && direct_callable
+        && selected.is_none()
+        && super::value_hiding_guard::is_plain_identifier(observed)
+        && imports
+            .iter()
+            .any(|import| import.local == owner.name && valid_import(import))
+        && stable()
+        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && test_source.is_some_and(|source| {
+            related_tests::sole_repair_binding(&test.file, source, &owner.name)
+        })
+    {
+        return vec![format!("typescript_repair_file_binding: {}", owner.name)];
+    }
+    if !needs_binding
+        && !imports.iter().any(|import| {
+            import.local != owner.name && import.imported.as_deref() == Some(owner.name.as_str())
+        })
+    {
+        if let Some(import) = imports.iter().find(|import| {
+            observed
+                .strip_prefix(&import.local)
+                .is_some_and(|tail| tail.starts_with('('))
+        }) && (!stable() || !valid_import(import))
+        {
+            return vec!["typescript_repair_owner_identity: unresolved".to_owned()];
+        }
+        return Vec::new();
+    }
+    let owner_names: std::collections::BTreeSet<String> = imports
+        .iter()
+        .map(|import| import.local.clone())
+        .chain(std::iter::once(owner.name.clone()))
+        .chain(namespaces.iter().cloned())
+        .collect();
+    let selected_span = selected.as_ref().map(|call| call.span);
+    let original = observed;
+    let observed = observed.to_string();
+    // A specialized row or older cache may lack an original source offset.
+    // A different call with the same text cannot stand in for that witness.
+    let bound = assertion
+        .observed_start
+        .zip(test_source)
+        .and_then(|(start, source)| {
+            let end = start.checked_add(u32::try_from(observed.len()).ok()?)?;
+            if source.get(start as usize..end as usize)? != observed {
+                return None;
+            }
+            let span = selected_span.unwrap_or(oxc_span::Span::new(0, end - start));
+            let offset = start.checked_add(span.start)?;
+            let text = span.source_text(&observed).to_string();
+            parse_on_worker(&test.file, source, move |file, source, allocator| {
+                repair_call_binding(
+                    file,
+                    source,
+                    allocator,
+                    (&text, offset),
+                    &owner_names,
+                    &erased,
+                )
+            })
+            .ok()
+            .flatten()
+        })
+        .and_then(|(local, member)| {
+            if enclosing_scope_shadows(test, &local)
+                || !stable()
+                || function_replacement::owner_function_replaced_in_file(test, owner)
+            {
+                return None;
+            }
+            match member {
+                Some(member)
+                    if member == owner.name && namespaces.contains(&local) && named_export() =>
+                {
+                    Some(format!("{local}.{member}"))
+                }
+                None if imports
+                    .iter()
+                    .any(|import| import.local == local && valid_import(import)) =>
+                {
+                    Some(local)
+                }
+                _ => None,
+            }
+        });
+    let Some(bound) = bound else {
+        return vec!["typescript_repair_owner_identity: unresolved".to_string()];
+    };
+    let mut proof = repair_witness_lines(&bound, &owner.name, original, selected);
+    if bound == owner.name
+        && test_source
+            .is_some_and(|source| related_tests::sole_repair_binding(&test.file, source, &bound))
+    {
+        proof.push(format!("typescript_repair_file_binding: {bound}"));
+    }
+    proof
+}
+
+fn repair_witness_lines(
+    bound: &str,
+    owner: &str,
+    original: &str,
+    selected: Option<SelectedRepairCall>,
+) -> Vec<String> {
+    let mut proof = vec![format!("typescript_repair_witness: {bound} = {original}")];
+    if bound != owner {
+        proof.push(format!("typescript_repair_callable: {bound}"));
+    }
+    if let Some(call) = selected.filter(|call| call.projected != original) {
+        proof.push(format!(
+            "typescript_repair_observed_call: {}",
+            call.projected
+        ));
+    }
+    proof
+}
+
+struct SelectedRepairCall {
+    span: oxc_span::Span,
+    spelling: String,
+    projected: String,
+    candidate: bool,
+    bare: bool,
+}
+
+/// Select the call whose result the assertion actually reads. Keep its span
+/// relative to the original argument so the binding check uses that same AST
+/// site in the test file. Multiple possible argument calls are ambiguous.
+fn selected_repair_call(
+    expression: &Expression<'_>,
+    source: &str,
+    owner: &str,
+    aliases: &std::collections::BTreeSet<String>,
+    receivers: &std::collections::BTreeSet<String>,
+) -> Option<SelectedRepairCall> {
+    use oxc_ast::ast::CallExpression;
+
+    let site = |call: &CallExpression<'_>| {
+        let (id, member) = static_repair_callee(call, source)?;
+        let local = id.name.as_str();
+        let spelling = member.map_or_else(|| local.to_string(), |field| format!("{local}.{field}"));
+        let candidate = match member {
+            Some(field) => receivers.contains(local) || field == owner,
+            None => local == owner || aliases.contains(local),
+        };
+        let callee = call.callee.span();
+        let tail = source.get(callee.end as usize..call.span.end as usize)?;
+        Some(SelectedRepairCall {
+            span: call.span,
+            projected: format!("{spelling}{tail}"),
+            spelling,
+            candidate,
+            bare: member.is_none(),
+        })
+    };
+    let direct_operand = |expr: &Expression<'_>| {
+        let Expression::CallExpression(inner) = expr.without_parentheses() else {
+            return None;
+        };
+        site(inner).filter(|call| call.candidate)
+    };
+    let Expression::CallExpression(outer) = expression.without_parentheses() else {
+        let mut selected = match expression.get_inner_expression() {
+            Expression::AwaitExpression(value) => direct_operand(&value.argument),
+            Expression::UnaryExpression(value) => direct_operand(&value.argument),
+            Expression::BinaryExpression(value) => {
+                match (direct_operand(&value.left), direct_operand(&value.right)) {
+                    (Some(call), None) | (None, Some(call)) => Some(call),
+                    _ => None,
+                }
+            }
+            Expression::ArrowFunctionExpression(arrow) if arrow.expression => {
+                arrow.get_expression().and_then(direct_operand)
+            }
+            Expression::CallExpression(call) => site(call).filter(|call| call.candidate),
+            _ => None,
+        }?;
+        // The existing output rules own await, thunk, operator and typed-value
+        // semantics. Supply identity without rewriting these expressions.
+        selected.projected = source.to_owned();
+        return Some(selected);
+    };
+    let outer_site = site(outer)?;
+    if outer_site.candidate {
+        return Some(outer_site);
+    }
+    let mut calls = outer.arguments.iter().filter_map(|arg| {
+        let Expression::CallExpression(inner) = arg.as_expression()?.without_parentheses() else {
+            return None;
+        };
+        Some(inner)
+    });
+    if let Some(inner) = calls.next() {
+        // A wrapper with two call results does not select either result.
+        return if calls.next().is_some() {
+            Some(outer_site)
+        } else {
+            site(inner)
+        };
+    }
+    // A different bare call is also a candidate: its binding must be refused.
+    outer_site.bare.then_some(outer_site)
+}
+
+/// The syntax admitted for both selection and declaration resolution.
+fn static_repair_callee<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    source: &str,
+) -> Option<(&'b oxc_ast::ast::IdentifierReference<'a>, Option<&'b str>)> {
+    if call.optional {
+        return None;
+    }
+    match call.callee.without_parentheses() {
+        Expression::Identifier(id) => Some((id.as_ref(), None)),
+        Expression::StaticMemberExpression(access)
+            if !access.optional && call.type_arguments.is_none() =>
+        {
+            let Expression::Identifier(id) = &access.object else {
+                return None;
+            };
+            let member = access.property.name.as_str();
+            (access.span.source_text(source) == format!("{}.{member}", id.name))
+                .then_some((id.as_ref(), Some(member)))
+        }
+        _ => None,
+    }
+}
+
+struct RepairValueReads<'s> {
+    names: &'s std::collections::BTreeSet<String>,
+    reads: Vec<(String, oxc_span::Span)>,
+}
+impl<'a> oxc_ast_visit::Visit<'a> for RepairValueReads<'_> {
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        if self.names.contains(id.name.as_str()) {
+            self.reads.push((id.name.to_string(), id.span));
+        }
+    }
+}
+
+/// Locate the observed call in the parsed registration body. The parser
+/// decides which side of a declaration or expression a binding belongs to.
+fn repair_call_binding(
+    file: &Path,
+    source: &str,
+    allocator: &Allocator,
+    observed: (&str, u32),
+    owner_names: &std::collections::BTreeSet<String>,
+    erased: &std::collections::BTreeSet<String>,
+) -> Option<(String, Option<String>)> {
+    use oxc_ast::ast::{BindingIdentifier, CallExpression};
+    use oxc_ast_visit::{Visit, walk};
+    use oxc_span::Span;
+
+    struct CallTarget {
+        local: String,
+        member: Option<String>,
+    }
+
+    /// One observed call: its bound name, its span and its argument reads.
+    type CallMatch = (CallTarget, Span, Vec<(String, Span)>);
+
+    struct Calls<'s> {
+        source: &'s str,
+        observed: (&'s str, u32),
+        matches: Vec<CallMatch>,
+        erased: &'s std::collections::BTreeSet<String>,
+        owner_names: &'s std::collections::BTreeSet<String>,
+    }
+    impl<'a> Visit<'a> for Calls<'_> {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            let binding = static_repair_callee(call, self.source);
+            if let Some((id, member)) = binding
+                && call.span.start == self.observed.1
+                && call.span.source_text(self.source) == self.observed.0
+            {
+                let mut reads = RepairValueReads {
+                    names: self.owner_names,
+                    reads: Vec::new(),
+                };
+                reads.visit_call_expression(call);
+                if matches!(reads.reads.as_slice(), [(_, span)] if *span == id.span) {
+                    let mut arguments = RepairValueReads {
+                        names: self.erased,
+                        reads: Vec::new(),
+                    };
+                    arguments.visit_call_expression(call);
+                    let target = CallTarget {
+                        local: id.name.to_string(),
+                        member: member.map(str::to_owned),
+                    };
+                    self.matches.push((target, id.span, arguments.reads));
+                }
+            }
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    // OXC supplies the lexical scope boundaries, including loops, catch
+    // parameters and functions. On exit only the call propagates to its
+    // ancestors. A sibling scope never contributes its lexical bindings.
+    #[derive(Default)]
+    struct Scope {
+        var_scope: bool,
+        has_binding: bool,
+        initialized_local: bool,
+        has_read: bool,
+    }
+    struct Bindings<'s> {
+        name: &'s str,
+        read: Span,
+        scopes: Vec<Scope>,
+        resolved: Option<bool>,
+    }
+    impl<'a> Visit<'a> for Bindings<'_> {
+        // Import provenance is checked against the resolved module and export.
+        // Other declarations still shadow the selected reference normally.
+        fn visit_import_declaration(&mut self, _: &oxc_ast::ast::ImportDeclaration<'a>) {}
+        // Only value-space declarations can shadow the runtime callable.
+        // OXC classifies interfaces and type aliases separately from enums,
+        // namespaces, classes and functions, which can all bind a value.
+        fn visit_declaration(&mut self, decl: &Declaration<'a>) {
+            if !decl.is_type() {
+                walk::walk_declaration(self, decl);
+            }
+        }
+        fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+        fn visit_ts_type_parameter_declaration(
+            &mut self,
+            _: &oxc_ast::ast::TSTypeParameterDeclaration<'a>,
+        ) {
+        }
+        fn enter_scope(
+            &mut self,
+            flags: oxc_syntax::scope::ScopeFlags,
+            _: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+        ) {
+            self.scopes.push(Scope {
+                var_scope: flags.is_var(),
+                ..Scope::default()
+            });
+        }
+        fn leave_scope(&mut self) {
+            if let Some(scope) = self.scopes.pop() {
+                if scope.has_read && scope.has_binding {
+                    self.resolved = Some(scope.initialized_local);
+                }
+                if let Some(parent) = self.scopes.last_mut() {
+                    parent.has_read |= scope.has_read && !scope.has_binding;
+                }
+            }
+        }
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.span == self.read
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.has_read = true;
+            }
+        }
+        fn visit_variable_declaration(&mut self, decl: &oxc_ast::ast::VariableDeclaration<'a>) {
+            if decl.declare {
+                for declarator in &decl.declarations {
+                    self.visit_binding_pattern(&declarator.id);
+                }
+            } else {
+                walk::walk_variable_declaration(self, decl);
+            }
+        }
+        fn visit_variable_declarator(&mut self, decl: &VariableDeclarator<'a>) {
+            // Only accept an erased-name argument when its nearest lexical
+            // binding is a concrete local initialized before this read.
+            if !decl.kind.is_var()
+                && decl.init.is_some()
+                && decl.span.end <= self.read.start
+                && let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &decl.id
+                && id.name == self.name
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.initialized_local = true;
+            }
+            if decl.kind.is_var()
+                && decl
+                    .id
+                    .get_binding_identifiers()
+                    .iter()
+                    .any(|id| id.name == self.name)
+                && let Some(scope) = self.scopes.iter_mut().rev().find(|scope| scope.var_scope)
+            {
+                scope.has_binding = true;
+            }
+            walk::walk_variable_declarator(self, decl);
+        }
+        fn visit_function(
+            &mut self,
+            function: &Function<'a>,
+            flags: oxc_syntax::scope::ScopeFlags,
+        ) {
+            // OXC visits the function's id inside its own scope. A declaration
+            // also binds that name in the surrounding scope.
+            if function.is_declaration()
+                && let Some(id) = &function.id
+            {
+                self.visit_binding_identifier(id);
+            }
+            walk::walk_function(self, function, flags);
+        }
+        fn visit_expression(&mut self, expr: &Expression<'a>) {
+            // A class expression's private id is visited before its class
+            // scope opens. It can only bind a call within the expression.
+            if matches!(expr, Expression::ClassExpression(_))
+                && !expr.span().contains_inclusive(self.read)
+            {
+                return;
+            }
+            walk::walk_expression(self, expr);
+        }
+        fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+            if id.name == self.name
+                && let Some(scope) = self.scopes.last_mut()
+            {
+                scope.has_binding = true;
+            }
+        }
+    }
+    let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+    if !parsed.errors.is_empty() {
+        return None;
+    }
+    let mut calls = Calls {
+        source,
+        observed,
+        matches: Vec::new(),
+        owner_names,
+        erased,
+    };
+    calls.visit_program(&parsed.program);
+    let [(target, read, arguments)] = calls.matches.as_slice() else {
+        return None;
+    };
+    let resolve = |name: &str, read: Span| {
+        let mut bindings = Bindings {
+            name,
+            read,
+            scopes: Vec::new(),
+            resolved: None,
+        };
+        bindings.visit_program(&parsed.program);
+        bindings.resolved
+    };
+    (resolve(&target.local, *read).is_none()
+        && arguments
+            .iter()
+            .all(|(arg, read)| resolve(arg, *read) == Some(true)))
+    .then(|| (target.local.clone(), target.member.clone()))
+}
+
+/// Extra refusal evidence for identities the output layer cannot infer from
+/// spelling. Read only the selected oracle's own test and relation rules.
+fn selected_calls_nested_owner(
+    observed: &str,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    root: Option<&Path>,
+) -> bool {
+    if let Some(receivers) = method_call_receivers(test, owner, alias_map, root) {
+        return nested_owner_call(
+            observed,
+            NestedOwnerIdentity::Method {
+                name: &owner.name,
+                receivers: &receivers,
+            },
+        )
+        .ok()
+        .flatten()
+        .is_some();
+    }
+    let mut names = named_import_owner_locals(test, owner, alias_map, root);
+    names.extend(reexport_owner_call_locals(
+        test, owner, index, alias_map, root,
+    ));
+    names.sort_unstable();
+    names.dedup();
+    names.len() > 1
+        && nested_owner_call(observed, NestedOwnerIdentity::Selected(&names))
+            .ok()
+            .flatten()
+            .is_some()
 }
 
 /// Pick the highest-rank assertion from a test body. Used to summarise a
@@ -4269,15 +5395,8 @@ fn js_double_quoted(text: &str) -> String {
     out
 }
 
-#[cfg(test)]
-mod js_literal_tests {
-    use super::js_double_quoted;
+pub(crate) mod throws_advice;
+mod throws_payload;
 
-    #[test]
-    fn js_double_quoted_writes_javascript_escapes() {
-        assert_eq!(js_double_quoted("a-b"), "\"a-b\"");
-        assert_eq!(js_double_quoted("say \"hi\"\\"), "\"say \\\"hi\\\"\\\\\"");
-        assert_eq!(js_double_quoted("é"), "\"é\"");
-        assert_eq!(js_double_quoted("a\u{0}b\u{2028}"), "\"a\\u0000b\\u2028\"");
-    }
-}
+#[cfg(test)]
+mod js_literal_tests;

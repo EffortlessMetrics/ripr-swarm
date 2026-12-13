@@ -62,8 +62,12 @@ def scenario(name, mode='clean', stage=1, baseline='old'):
     shutil.copyfile(ROOT / '.github/scripts/check-base-recovery-state.py', helper)
     git(subject, 'add', '.')
     git(subject, '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'base')
+    base = git(subject, 'rev-parse', 'HEAD')
+    git(subject, '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', 'queue prefix')
     git(subject, '-c', 'core.hooksPath=/dev/null', 'commit', '--allow-empty', '-qm', 'subject')
-    env = dict(ENV, RUNNER_TEMP=str(runner), GITHUB_WORKSPACE=str(subject))
+    head = git(subject, 'rev-parse', 'HEAD')
+    env = dict(ENV, RUNNER_TEMP=str(runner), GITHUB_WORKSPACE=str(subject),
+               EVENT_NAME='merge_group', EVENT_SHA=head, GROUP_HEAD_SHA=head, GROUP_BASE_SHA=base)
     row = dict(case=name, exits=[])
     tree = runner / 'user-text-base'
 
@@ -73,7 +77,10 @@ def scenario(name, mode='clean', stage=1, baseline='old'):
         row['exits'].append(dict(step=index, exit=result.returncode, stderr=result.stderr.decode()))
         return result.returncode
 
-    assert execute(0) == 0
+    env['GROUP_HEAD_SHA'] = base
+    assert execute(0) != 0 and not tree.exists()
+    env['GROUP_HEAD_SHA'] = head
+    assert execute(0) == 0 and git(tree, 'rev-parse', 'HEAD') == base
     before = [git(tree, 'hash-object', path) for path in FILES]
     if stage == 2:
         assert execute(1) == 0

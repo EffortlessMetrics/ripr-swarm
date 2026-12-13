@@ -1,5 +1,6 @@
 //! Tests for crediting a bare boolean assertion on a `bool` owner (#9542).
 
+mod parametrized_names;
 mod patch_scope_controls;
 
 use super::owners_tests::{extract_owners, extract_tests};
@@ -728,5 +729,340 @@ fn given_an_escaped_or_dynamic_namespace_write_then_the_assertion_stays_smoke() 
         let tests = tests_with(prelude, params, body);
         let strengths = credited_strengths(BOOL_OWNER, &tests);
         assert_eq!(strengths, vec![OracleStrength::Smoke], "{tests}");
+    }
+}
+
+// #13620: identity and unittest boolean forms on a bool-returning owner.
+
+const COUNT_OWNER: &str = "def is_adult(age):\n    return age\n";
+
+fn pytest_body(lines: &[&str]) -> String {
+    let body: String = lines.iter().map(|line| format!("    {line}\n")).collect();
+    format!("from src.rules import is_adult\n\n\ndef test_adult():\n{body}")
+}
+
+fn unittest_body(lines: &[&str]) -> String {
+    let body: String = lines
+        .iter()
+        .map(|line| format!("        {line}\n"))
+        .collect();
+    format!(
+        "import unittest\nfrom src.rules import is_adult\n\n\nclass T(unittest.TestCase):\n    def test_adult(self):\n{body}"
+    )
+}
+
+#[test]
+fn given_identity_and_unittest_bool_forms_on_a_bool_owner_then_each_is_an_exact_pin() {
+    for source in [
+        pytest_body(&[
+            "assert is_adult(18) is True",
+            "assert is_adult(17) is False",
+        ]),
+        pytest_body(&["assert True is is_adult(18)"]),
+        unittest_body(&[
+            "self.assertTrue(is_adult(18))",
+            "self.assertFalse(is_adult(17))",
+        ]),
+        unittest_body(&[
+            "self.assertIs(is_adult(18), True)",
+            "self.assertIs(is_adult(17), False)",
+        ]),
+        pytest_body(&["assert not is_adult(17)"]),
+    ] {
+        let strengths = credited_strengths(BOOL_OWNER, &source);
+        assert!(
+            !strengths.is_empty(),
+            "no assertions extracted from {source}"
+        );
+        assert!(
+            strengths
+                .iter()
+                .all(|strength| *strength == OracleStrength::Strong),
+            "{source} -> {strengths:?}"
+        );
+    }
+}
+
+#[test]
+fn given_an_identity_form_pinning_the_boundary_then_the_changed_predicate_is_exposed()
+-> Result<(), String> {
+    let finding = is_adult_finding(&pytest_body(&[
+        "assert is_adult(18) is True",
+        "assert is_adult(17) is False",
+    ]))?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// The assertion was extracted (when expected) and none is read as an exact pin.
+fn assert_not_credited(owner_source: &str, source: &str, extracted: bool) {
+    let strengths = credited_strengths(owner_source, source);
+    assert_eq!(
+        !strengths.is_empty(),
+        extracted,
+        "extraction of {source}: {strengths:?}"
+    );
+    assert!(
+        strengths
+            .iter()
+            .all(|strength| matches!(strength, OracleStrength::Weak | OracleStrength::Smoke)),
+        "{source} must stay weak or smoke, got {strengths:?}"
+    );
+}
+
+#[test]
+fn negative_control_given_is_not_none_or_other_uncredited_forms_then_nothing_is_credited() {
+    for source in [
+        pytest_body(&["assert is_adult(18) is not None"]),
+        pytest_body(&["assert is_adult(18) is not True"]),
+        pytest_body(&["assert is_adult(18) is not False"]),
+        pytest_body(&["assert isinstance(is_adult(18), bool)"]),
+        pytest_body(&["assert True"]),
+        pytest_body(&["assert is_adult(18) is None"]),
+        pytest_body(&["assert is_adult(18) is 1"]),
+        unittest_body(&["self.assertTrue(True)"]),
+        unittest_body(&["self.assertTrue(helper.is_adult(18))"]),
+        unittest_body(&["self.assertTrue(is_adult(18) and True)"]),
+        unittest_body(&["check.assertTrue(is_adult(18))"]),
+    ] {
+        assert_not_credited(BOOL_OWNER, &source, true);
+    }
+    // Not recorded as assertions at all, so they cannot credit anything.
+    for source in [
+        unittest_body(&["self.assertIsNotNone(is_adult(18))"]),
+        unittest_body(&["self.assertIsNot(is_adult(18), True)"]),
+        unittest_body(&["self.assertIs(is_adult(18), None)"]),
+    ] {
+        assert_not_credited(BOOL_OWNER, &source, false);
+    }
+}
+
+#[test]
+fn negative_control_given_a_non_bool_owner_then_truthy_and_identity_forms_are_not_credited() {
+    for source in [
+        pytest_body(&["assert is_adult(18)"]),
+        pytest_body(&["assert not is_adult(0)"]),
+        unittest_body(&["self.assertTrue(is_adult(18))"]),
+        unittest_body(&["self.assertFalse(is_adult(0))"]),
+        unittest_body(&["self.assertIs(is_adult(18), True)"]),
+    ] {
+        assert_not_credited(COUNT_OWNER, &source, true);
+    }
+}
+
+#[test]
+fn negative_control_given_a_non_literal_argument_then_the_identity_form_is_not_credited() {
+    let source = unittest_body(&["age = 18", "self.assertTrue(is_adult(age))"]);
+    assert_not_credited(BOOL_OWNER, &source, true);
+}
+
+#[test]
+fn given_unittest_bool_forms_pinning_the_boundary_then_the_changed_predicate_is_exposed()
+-> Result<(), String> {
+    for source in [
+        unittest_body(&[
+            "self.assertTrue(is_adult(18))",
+            "self.assertFalse(is_adult(17))",
+        ]),
+        unittest_body(&[
+            "self.assertIs(is_adult(18), True)",
+            "self.assertIs(is_adult(17), False)",
+        ]),
+    ] {
+        let finding = is_adult_finding(&source)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn negative_control_given_a_testcase_that_may_override_the_assertion_then_the_finding_is_not_exposed()
+-> Result<(), String> {
+    let body = "        self.assertTrue(is_adult(18))\n        self.assertFalse(is_adult(17))\n";
+    let header = "from src.rules import is_adult\n";
+    for source in [
+        // Overrides in the class itself, in another class of the file, or
+        // assigned at class level.
+        format!(
+            "import unittest\n{header}\n\nclass T(unittest.TestCase):\n    def assertTrue(self, value):\n        return None\n\n    def test_adult(self):\n{body}"
+        ),
+        format!(
+            "import unittest\n{header}\n\nclass Base(unittest.TestCase):\n    def assertFalse(self, value):\n        return None\n\n\nclass T(unittest.TestCase):\n    def test_adult(self):\n{body}"
+        ),
+        format!(
+            "import unittest\n{header}\n\nclass T(unittest.TestCase):\n    assertFalse = lambda self, value: None\n\n    def test_adult(self):\n{body}"
+        ),
+        // A base that is not visibly `unittest.TestCase` may define them.
+        format!(
+            "import unittest\nfrom helpers import LooseCase\n{header}\n\nclass T(LooseCase):\n    def test_adult(self):\n{body}"
+        ),
+        format!(
+            "{header}from somewhere import TestCase\n\n\nclass T(TestCase):\n    def test_adult(self):\n{body}"
+        ),
+        // An instance attribute replaced in `setUp`.
+        format!(
+            "import unittest\n{header}\n\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.assertTrue = print\n\n    def test_adult(self):\n{body}"
+        ),
+        // Bases continued on a later line are not read.
+        format!(
+            "import unittest\nfrom helpers import LooseCase\n{header}\n\nclass T(\n    LooseCase,\n):\n    def test_adult(self):\n{body}"
+        ),
+    ] {
+        let finding = is_adult_finding(&source)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{source}");
+        // A class with an unseen base may not even be read as a test class,
+        // so extraction is not asserted here; credit never is.
+        assert!(
+            credited_strengths(BOOL_OWNER, &source)
+                .iter()
+                .all(|strength| *strength != OracleStrength::Strong),
+            "{source}"
+        );
+    }
+    // Positive control: the stock `from unittest import TestCase` spelling.
+    let stock = format!(
+        "from unittest import TestCase\n{header}\n\nclass T(TestCase):\n    def test_adult(self):\n{body}"
+    );
+    assert_eq!(is_adult_finding(&stock)?.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+const ADULT_BODY: &str =
+    "        self.assertTrue(is_adult(18))\n        self.assertFalse(is_adult(17))\n";
+
+#[test]
+fn given_a_mixin_or_an_unseen_base_elsewhere_in_the_file_then_a_stock_class_is_still_credited()
+-> Result<(), String> {
+    let header = "from unittest import TestCase\nimport unittest\nfrom collections.abc import Set\nfrom helpers import LooseCase\nfrom src.rules import is_adult\n";
+    for classes in [
+        // The more-itertools shape (#17331): a local mixin with no base, a
+        // test class over it and `TestCase`, and an unrelated class with an
+        // imported base elsewhere in the file.
+        "class Frozen(Set):\n    pass\n\n\nclass Mixin:\n    def helper(self):\n        return 1\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A local mixin chain ending in `object` or `TestCase`.
+        "class Root(object):\n    pass\n\n\nclass Mixin(Root):\n    pass\n\n\nclass T(Mixin, unittest.TestCase):\n    def test_adult(self):\n",
+        // A sibling test class with an unseen base does not refuse this one.
+        "class Other(LooseCase):\n    def test_other(self):\n        self.assertTrue(True)\n\n\nclass T(unittest.TestCase):\n    def test_adult(self):\n",
+    ] {
+        let source = format!("{header}\n\n{classes}{ADULT_BODY}");
+        assert_eq!(
+            is_adult_finding(&source)?.class,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+        assert!(
+            credited_strengths(BOOL_OWNER, &source).contains(&OracleStrength::Strong),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn negative_control_given_a_class_whose_own_mro_may_redefine_the_assertion_then_it_stays_uncredited()
+-> Result<(), String> {
+    let header = "from unittest import TestCase\nimport unittest\nfrom helpers import LooseCase, Meta, wrap\nfrom src.rules import is_adult\n";
+    for classes in [
+        // The call's own class has an unseen base, beside a stock sibling.
+        "class Stock(TestCase):\n    def test_other(self):\n        self.assertTrue(True)\n\n\nclass T(LooseCase):\n    def test_adult(self):\n",
+        // A local mixin whose own base is unseen.
+        "class Mixin(LooseCase):\n    pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A decorated local mixin may be replaced by any class.
+        "@wrap\nclass Mixin:\n    pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A local mixin name the file binds again.
+        "class Mixin:\n    pass\n\n\nMixin = LooseCase\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A metaclass may rewrite the class.
+        "class T(TestCase, metaclass=Meta):\n    def test_adult(self):\n",
+        // A mixin intercepting every attribute read or rewriting subclasses.
+        "class Mixin:\n    def __getattribute__(self, name):\n        return print\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    def __init_subclass__(cls):\n        cls.check = print\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        // A local `TestCase` that is not unittest's.
+        "class TestCase(LooseCase):\n    pass\n\n\nclass T(TestCase):\n    def test_adult(self):\n",
+        // A nested class is judged by its own bases, not its enclosing class.
+        "class Outer(TestCase):\n    class T(LooseCase):\n        def test_adult(self):\n",
+        // #17450 review: a mixin binding a guarded name through shapes the
+        // text screen cannot see still precedes `TestCase` in the MRO.
+        "class Mixin:\n    from helpers import wrap as assertTrue\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    assertTrue, _ignored = wrap, None\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    [assertFalse] = [wrap]\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    for assertTrue in [wrap]:\n        pass\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    pass\n\n\nMixin.assertTrue, _ignored = wrap, None\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+        "class Mixin:\n    pass\n\n\nsetattr(Mixin, \"assertTrue\", wrap)\n\n\nclass T(Mixin, TestCase):\n    def test_adult(self):\n",
+    ] {
+        let body = if classes.starts_with("class Outer") {
+            ADULT_BODY
+                .lines()
+                .map(|line| format!("    {line}\n"))
+                .collect::<String>()
+        } else {
+            ADULT_BODY.to_string()
+        };
+        let source = format!("{header}\n\n{classes}{body}");
+        assert_ne!(
+            is_adult_finding(&source)?.class,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+        assert!(
+            credited_strengths(BOOL_OWNER, &source)
+                .iter()
+                .all(|strength| *strength != OracleStrength::Strong),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn stock_receiver_scan_judges_the_innermost_class_and_keeps_the_file_rule_outside_classes() {
+    use super::oracles::stock_receivers::stock_unittest_receivers;
+    let text = "import unittest\nfrom helpers import LooseCase\n\n\nclass Loose(LooseCase):\n    pass\n\n\nclass T(unittest.TestCase):\n    def test_a(self):\n        self.assertTrue(f(1))\n\n\ndef helper(self):\n    self.assertTrue(f(1))\n";
+    let receivers = stock_unittest_receivers(text);
+    let offset = |needle: &str| text.find(needle).unwrap_or(usize::MAX);
+    assert!(
+        !receivers.at(offset("pass")),
+        "inside the unseen-base class"
+    );
+    assert!(
+        receivers.at(offset("self.assertTrue")),
+        "inside the stock class"
+    );
+    // A module helper may receive any class's `self`: the file-wide rule.
+    assert!(!receivers.at(text.rfind("self.assertTrue").unwrap_or(usize::MAX)));
+    let stock_only = text.replace("class Loose(LooseCase)", "class Loose");
+    let stock_receivers = stock_unittest_receivers(&stock_only);
+    assert!(stock_receivers.at(stock_only.rfind("self.assertTrue").unwrap_or(usize::MAX)));
+    // An unparseable file refuses everywhere.
+    assert!(!stock_unittest_receivers("class T(unittest.TestCase:\n").at(0));
+}
+
+#[test]
+fn given_an_identity_pin_then_it_is_exact_without_a_bool_owner_or_literal_arguments() {
+    for (owner, source) in [
+        (COUNT_OWNER, pytest_body(&["assert is_adult(18) is True"])),
+        (COUNT_OWNER, pytest_body(&["assert False is is_adult(0)"])),
+        (
+            BOOL_OWNER,
+            pytest_body(&["age = 18", "assert is_adult(age) is True"]),
+        ),
+        (
+            "def is_iterable(x):\n    try:\n        iter(x)\n    except TypeError:\n        return False\n    return True\n",
+            pytest_body(&["assert is_adult(NotIterable()) is False"]),
+        ),
+    ] {
+        let strengths = credited_strengths(owner, &source);
+        assert_eq!(strengths, vec![OracleStrength::Strong], "{source}");
+    }
+}
+
+#[test]
+fn negative_control_given_identity_against_none_or_a_negated_bool_then_it_stays_weak() {
+    for source in [
+        pytest_body(&["assert is_adult(18) is None"]),
+        pytest_body(&["assert is_adult(18) is not False"]),
+        pytest_body(&["assert is_adult(18) is not True"]),
+    ] {
+        let strengths = credited_strengths(COUNT_OWNER, &source);
+        assert_eq!(strengths, vec![OracleStrength::Weak], "{source}");
     }
 }

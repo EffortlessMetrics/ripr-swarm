@@ -19,7 +19,10 @@
 //! limited to this closure-callback path. The plain-helper path (a helper that
 //! invokes no parameter, so it never runs a closure or only forwards it, the
 //! tracing `with_default` shape of #9981) asks [`passes_call_making_closure`]
-//! and lends nothing when the test hands it a call-making closure (#9997).
+//! and lends nothing when the test hands it a call-making closure (#9997),
+//! except that [`forwarded_callback_params`] lets the facts producer follow
+//! one forwarded parameter into a same-file function that eagerly invokes it
+//! (#9981 forwarding residual).
 
 use super::*;
 use crate::analysis::syntax::node_has_macro_escape;
@@ -36,6 +39,426 @@ pub(crate) struct InvokedCallbackParam {
     /// point, which also orders two statements that share a line.
     pub(crate) end_line: usize,
     pub(crate) end_column: usize,
+}
+
+/// A helper parameter the helper body hands, as a bare argument, to another
+/// call instead of invoking it (#9981 forwarding residual):
+/// `with_default(subscriber, fun);`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ForwardedCallbackParam {
+    pub(crate) position: usize,
+    pub(crate) name: String,
+    /// The receiving callee as written, whitespace removed: a path
+    /// (`with_default`, `tracing::subscriber::with_default`) or `.method`.
+    pub(crate) callee: String,
+    /// The callee's name when it is a single-segment free-function call, the
+    /// only spelling a same-file resolution may follow.
+    pub(crate) local_callee: Option<String>,
+    /// Position of the forwarded name among the receiving call's arguments.
+    pub(crate) argument_position: usize,
+    /// 1-based line, relative to the parsed text, where the forwarding
+    /// statement ends, and the byte column of that end within the line.
+    pub(crate) end_line: usize,
+    pub(crate) end_column: usize,
+}
+
+/// Parameters of the free function in `helper_text` that its body does not
+/// invoke but passes, as a bare unparenthesized argument, to a call that is
+/// itself a statement the body reaches unconditionally and in order (the
+/// same grammar as [`invoked_callback_params`]: `g(.., f, ..);`, a tail
+/// `g(f)`, or `let PAT = g(f);`, optionally as the receiver of a method chain
+/// such as `g(f).unwrap()`). The parameter must be a plain immutable
+/// identifier bound nowhere else, and the forwarding argument must be its only
+/// mention in the body (an identifier token count, so a mention inside a macro
+/// argument also refuses). An `async fn`, a method (`self`) or an unparsable
+/// text yields `None`.
+///
+/// Forwarding says nothing about whether the receiving call runs the closure;
+/// the facts producer decides that, and only for a same-file callee whose own
+/// body eagerly invokes the forwarded argument.
+pub(crate) fn forwarded_callback_params(helper_text: &str) -> Option<Vec<ForwardedCallbackParam>> {
+    let parse = parse_clean_source_file(helper_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    if function.async_token().is_some() {
+        return None;
+    }
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let body = function.body()?;
+    let eager = eager_statement_exprs(&body);
+    let line_index = LineIndex::new(helper_text);
+    let mut forwarded = Vec::new();
+    for (position, parameter) in parameters.params().enumerate() {
+        let Some(name) = plain_callback_param(&function, &parameter) else {
+            continue;
+        };
+        if eager_invocation_end(&body, &name).is_some() {
+            continue;
+        }
+        let mentions = body
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| {
+                token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == name.as_str()
+            })
+            .count();
+        if mentions != 1 {
+            continue;
+        }
+        let Some((callee, local_callee, argument_position, end)) =
+            eager.iter().find_map(|(expression, end)| {
+                let (callee, local, argument_position) = forwarding_call(expression, &name)?;
+                Some((callee, local, argument_position, *end))
+            })
+        else {
+            continue;
+        };
+        let end_line = line_index.line_for_range_end(end);
+        let line_start = line_index.starts.get(end_line - 1).copied().unwrap_or(0);
+        forwarded.push(ForwardedCallbackParam {
+            position,
+            name,
+            callee,
+            local_callee,
+            argument_position,
+            end_line,
+            end_column: text_size_to_usize(end).saturating_sub(line_start),
+        });
+    }
+    Some(forwarded)
+}
+
+/// Names of the parameters of the free function in `function_text` that are
+/// plain identifier patterns (`f`, `mut f`; no `ref`, no `@` subpattern)
+/// bound nowhere else in the function (#9478). A call spelled with such a
+/// name can only call the argument passed at that position, whatever that
+/// argument is, so the helper-credit pass may treat it as an opaque call that
+/// names no function. `mut` is admitted: reassigning the parameter changes
+/// which function the opaque call runs, and the caller credits none of them.
+/// `None` for a method (`self`) or an unparsable text.
+pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSet<String>> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let mut names = BTreeSet::new();
+    for parameter in parameters.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            continue;
+        };
+        if pattern.at_token().is_some() || pattern.ref_token().is_some() {
+            continue;
+        }
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let bindings = function
+            .syntax()
+            .descendants()
+            .filter(|node| node != function.syntax())
+            .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
+            .filter(|bound| bound.text() == name)
+            .count();
+        if bindings == 1 {
+            names.insert(name);
+        }
+    }
+    Some(names)
+}
+
+/// The names an assertion in the free function in `function_text` may read
+/// when the helper's `called` parameters run opaque function values (#9478).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LendableNames {
+    /// Every name the function binds: parameters and any pattern or item
+    /// binding in its body.
+    pub(crate) bound: BTreeSet<String>,
+    /// The bound names an assertion may read: immutable plain parameters that
+    /// are not `called`, are bound once, and whose type cannot be written
+    /// through (`read_only_type`); then, to a fixed point, the immutable
+    /// single-binding names of a `for` pattern whose iterable reads only such
+    /// names or unbound paths.
+    pub(crate) readable: BTreeSet<String>,
+}
+
+/// [`LendableNames`] for the free function in `function_text`. An allowlist,
+/// not a taint walk: a value an opaque parameter call produced can reach a
+/// local through any store (`s.push(f(v))`, `*slot = f(v)` through a `&mut`
+/// alias, a block inside a macro argument), and no forward walk names them
+/// all. An immutable parameter of a read-only type cannot be rebound or
+/// written through except by interior mutability behind a shared borrow,
+/// which is the documented residual. `None` for a method (`self`) or an
+/// unparsable text.
+pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<LendableNames> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let mut counts = BTreeMap::<String, usize>::new();
+    for node in function.syntax().descendants() {
+        if node == *function.syntax() {
+            continue;
+        }
+        if let Some(name) = ast::AnyHasName::cast(node).and_then(|named| named.name()) {
+            *counts.entry(name.text().to_string()).or_default() += 1;
+        }
+    }
+    let once = |name: &str| counts.get(name) == Some(&1);
+    let immutable_plain = |pattern: &ast::IdentPat| {
+        pattern.mut_token().is_none()
+            && pattern.ref_token().is_none()
+            && pattern.at_token().is_none()
+    };
+    let generics: BTreeSet<String> = function
+        .generic_param_list()
+        .map(|list| {
+            list.type_or_const_params()
+                .filter_map(|param| param.name().map(|name| name.text().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut readable = BTreeSet::new();
+    for parameter in parameters.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            continue;
+        };
+        let Some(name) = pattern.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        let read_only = parameter
+            .ty()
+            .is_some_and(|ty| read_only_type(&ty, &generics, false));
+        if immutable_plain(&pattern) && once(&name) && !called.contains(&name) && read_only {
+            readable.insert(name);
+        }
+    }
+    let bound: BTreeSet<String> = counts.keys().cloned().collect();
+    loop {
+        let before = readable.len();
+        for each in function
+            .syntax()
+            .descendants()
+            .filter_map(ast::ForExpr::cast)
+        {
+            let (Some(pattern), Some(iterable)) = (each.pat(), each.iterable()) else {
+                continue;
+            };
+            let reads_readable = iterable
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+                .all(|token| readable.contains(token.text()) || !bound.contains(token.text()));
+            let names: Vec<ast::IdentPat> = pattern
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .collect();
+            let plain = names.iter().all(|ident| {
+                immutable_plain(ident) && ident.name().is_some_and(|name| once(name.text()))
+            });
+            if reads_readable && plain {
+                readable.extend(
+                    names
+                        .iter()
+                        .filter_map(|ident| ident.name().map(|name| name.text().to_string())),
+                );
+            }
+        }
+        if readable.len() == before {
+            return Some(LendableNames { bound, readable });
+        }
+    }
+}
+
+/// Whether an immutable binding of type `ty` can never be written through.
+/// An allowlist, because a type's text cannot show what a path names: `type
+/// Slot<'a> = &'a mut bool` and a struct holding `&'a mut bool` both let
+/// `*slot = ..` or `*hold.r = ..` write through an immutable binding (second
+/// review of #9478). Readable by value: primitives, `String` and the
+/// function's own type parameters (no `*t = ..` or `&mut self` call typechecks
+/// on a bare `T`), and tuples, arrays and slices of those. Behind a shared
+/// reference any path is readable, since `&&mut T` cannot be written through,
+/// unless its text names `mut`, `impl` or `dyn`. Interior mutability behind a
+/// shared reference remains the documented residual (#18658).
+fn read_only_type(ty: &ast::Type, generics: &BTreeSet<String>, behind_shared: bool) -> bool {
+    const OWNED_READ_ONLY: [&str; 18] = [
+        "bool", "char", "str", "String", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16",
+        "i32", "i64", "i128", "isize", "f32", "f64",
+    ];
+    match ty {
+        ast::Type::RefType(reference) => {
+            reference.mut_token().is_none()
+                && reference
+                    .ty()
+                    .is_some_and(|inner| read_only_type(&inner, generics, true))
+        }
+        ast::Type::PathType(path) if behind_shared => !path
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| matches!(token.text(), "mut" | "impl" | "dyn")),
+        ast::Type::PathType(path) => {
+            let text = path.syntax().text().to_string();
+            OWNED_READ_ONLY.contains(&text.as_str()) || generics.contains(&text)
+        }
+        ast::Type::TupleType(tuple) => tuple
+            .fields()
+            .all(|field| read_only_type(&field, generics, behind_shared)),
+        ast::Type::SliceType(slice) => slice
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        ast::Type::ArrayType(array) => array
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        ast::Type::ParenType(paren) => paren
+            .ty()
+            .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
+        _ => false,
+    }
+}
+
+/// Whether the free function in `function_text` never names its parameter at
+/// `position`: a `_` pattern, or a plain identifier (no `@` subpattern) with
+/// no identifier token of that name in the body, so the argument passed there
+/// is never used and a closure passed there never runs (#9981). `Some(false)`
+/// for any other pattern or a mentioned name; `None` for a method (`self`),
+/// a missing parameter or an unparsable text.
+pub(crate) fn param_never_mentioned(function_text: &str, position: usize) -> Option<bool> {
+    let parse = parse_clean_source_file(function_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let parameters = function.param_list()?;
+    if parameters.self_param().is_some() {
+        return None;
+    }
+    let parameter = parameters.params().nth(position)?;
+    let name = match parameter.pat()? {
+        ast::Pat::WildcardPat(_) => return Some(true),
+        ast::Pat::IdentPat(pattern) if pattern.pat().is_none() => {
+            pattern.name()?.text().to_string()
+        }
+        _ => return Some(false),
+    };
+    let body = function.body()?;
+    Some(
+        !body
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                token.kind() == ra_ap_syntax::SyntaxKind::IDENT && token.text() == name.as_str()
+            }),
+    )
+}
+
+/// The call in a statement expression that receives `name` as a bare
+/// argument: the expression itself, or the receiver of a method chain on it
+/// (`with_default(f).unwrap()`), which is evaluated first and in full. Yields
+/// the callee spelling, single-segment name and argument position.
+fn forwarding_call(expression: &ast::Expr, name: &str) -> Option<(String, Option<String>, usize)> {
+    let mut current = expression.clone();
+    loop {
+        if let Some((callee, local, arguments)) = forwarding_call_parts(&current)
+            && let Some(position) = arguments.args().position(|argument| {
+                matches!(&argument, ast::Expr::PathExpr(path)
+                    if path.path().is_some_and(|path| path.qualifier().is_none()
+                        && path.segment().and_then(|segment| segment.name_ref())
+                            .is_some_and(|reference| reference.text() == name)))
+            })
+        {
+            return Some((callee, local, position));
+        }
+        let ast::Expr::MethodCallExpr(method) = current else {
+            return None;
+        };
+        current = method.receiver()?;
+    }
+}
+
+/// The callee spelling, single-segment name and argument list of a call or
+/// method call. A computed callee (`(g)(f)`, `self.g(f)` field call) yields
+/// `None`.
+fn forwarding_call_parts(expression: &ast::Expr) -> Option<(String, Option<String>, ast::ArgList)> {
+    match expression {
+        ast::Expr::CallExpr(call) => {
+            let ast::Expr::PathExpr(path) = call.expr()? else {
+                return None;
+            };
+            let spelling: String = path
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            Some((spelling, single_segment_callee(call), call.arg_list()?))
+        }
+        ast::Expr::MethodCallExpr(method) => Some((
+            format!(".{}", method.name_ref()?.text()),
+            None,
+            method.arg_list()?,
+        )),
+        _ => None,
+    }
+}
+
+/// Argument positions at which any call to `helper` in `test_text`, reached or
+/// not, passes an argument that holds a call-making closure literal or a name
+/// bound earlier to one (the [`passes_call_making_closure`] reading, per
+/// position). Unlike that reading, a closure whose body holds a macro call
+/// (`|| my_macro!(greet("bob"))`) also counts here: the macro may expand to the
+/// owner call, and counting it can only withhold credit. The forwarding credit (#9981) requires this set to be exactly
+/// the forwarded position, so a second closure the helper never runs cannot
+/// carry the owner call. `None` when the text does not parse cleanly.
+pub(crate) fn call_making_closure_positions(
+    test_text: &str,
+    helper: &str,
+) -> Option<BTreeSet<usize>> {
+    let parse = parse_clean_source_file(test_text)?;
+    let mut positions = BTreeSet::new();
+    for call in parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| single_segment_callee(call).as_deref() == Some(helper))
+    {
+        let Some(arguments) = call.arg_list() else {
+            continue;
+        };
+        for (position, argument) in arguments.args().enumerate() {
+            if holds_code_running_closure(argument.syntax(), CountsMacros::Yes)
+                || retained_callback_name(argument).is_some_and(|name| {
+                    bound_to_code_running_closure(&call, &name, CountsMacros::Yes)
+                })
+            {
+                positions.insert(position);
+            }
+        }
+    }
+    Some(positions)
 }
 
 /// Argument positions at which a direct call to `helper` in `test_text`
@@ -142,6 +565,59 @@ pub(crate) fn passes_call_making_closure(test_text: &str, helper: &str) -> bool 
     )
 }
 
+/// [`passes_call_making_closure`] for many `(test_text, helper)` queries under
+/// the same memo key, the scope's misses computed on the rayon pool (#12947).
+pub(crate) fn passes_call_making_closure_many(queries: &[(&str, &str)]) -> Vec<bool> {
+    use super::super::run_memo::{Product, memoize_many_with};
+    memoize_many_with(
+        Product::CallMakingClosure,
+        &text_helper_queries(queries),
+        |query| passes_call_making_closure_uncached(query.source, query.extra),
+    )
+}
+
+/// [`closure_argument_positions`] for many `(test_text, helper)` queries
+/// under the same memo key, the scope's misses computed on the rayon pool
+/// (#12947).
+pub(crate) fn closure_argument_positions_many(
+    queries: &[(&str, &str)],
+) -> Vec<Option<BTreeSet<usize>>> {
+    use super::super::run_memo::{Product, memoize_many_with};
+    memoize_many_with(
+        Product::ClosureArgumentPositions,
+        &text_helper_queries(queries),
+        |query| closure_argument_positions_uncached(query.source, query.extra),
+    )
+}
+
+/// [`invoked_callback_params`] for many helper texts under the same memo
+/// key, the scope's misses computed on the rayon pool (#12947).
+pub(crate) fn invoked_callback_params_many(
+    helper_texts: &[&str],
+) -> Vec<Option<Vec<InvokedCallbackParam>>> {
+    crate::analysis::syntax::run_memo::memoize_many(
+        crate::analysis::syntax::run_memo::Product::InvokedCallbackParams,
+        helper_texts,
+        invoked_callback_params_uncached,
+    )
+}
+
+/// `(text, helper name)` as the keys [`super::super::run_memo::memoize_with`]
+/// uses for the per-call products above: discriminator 0, the name as the
+/// extra query.
+fn text_helper_queries<'a>(
+    queries: &[(&'a str, &'a str)],
+) -> Vec<super::super::run_memo::MemoQuery<'a>> {
+    queries
+        .iter()
+        .map(|(source, extra)| super::super::run_memo::MemoQuery {
+            discriminator: 0,
+            extra,
+            source,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 thread_local! {
     static CALL_MAKING_CLOSURE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -175,10 +651,25 @@ fn passes_call_making_closure_uncached(test_text: &str, helper: &str) -> bool {
         })
 }
 
+/// Whether a closure body's macro call counts as code that may call the owner.
+/// Only the forwarding-credit position check counts it (#9981); the #9997
+/// withholding reading is unchanged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CountsMacros {
+    Yes,
+    No,
+}
+
 /// Whether `node` holds a closure literal whose body has a call or method call.
 /// Any closure inside it counts, so `&|| ..`, `(|| ..)` and `Box::new(|| ..)`
 /// do; one inside a nested `fn` item within `node` does not.
 fn holds_call_making_closure(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    holds_code_running_closure(node, CountsMacros::No)
+}
+
+/// [`holds_call_making_closure`], also counting a macro call in the closure
+/// body when `macros` is [`CountsMacros::Yes`].
+fn holds_code_running_closure(node: &ra_ap_syntax::SyntaxNode, macros: CountsMacros) -> bool {
     node.descendants()
         .filter_map(ast::ClosureExpr::cast)
         .filter(|closure| {
@@ -193,6 +684,7 @@ fn holds_call_making_closure(node: &ra_ap_syntax::SyntaxNode) -> bool {
                 body.syntax().descendants().any(|inner| {
                     ast::CallExpr::can_cast(inner.kind())
                         || ast::MethodCallExpr::can_cast(inner.kind())
+                        || (macros == CountsMacros::Yes && ast::MacroCall::can_cast(inner.kind()))
                 })
             })
         })
@@ -230,7 +722,19 @@ fn retained_callback_name(argument: ast::Expr) -> Option<String> {
 /// `new` of one, or a name retained through aliases/clones of either (depth cap
 /// four, then fail-closed withhold).
 fn bound_to_call_making_closure(call: &ast::CallExpr, name: &str) -> bool {
-    bound_to_call_making_closure_before(call.syntax().text_range().start(), call.syntax(), name, 0)
+    bound_to_code_running_closure(call, name, CountsMacros::No)
+}
+
+/// [`bound_to_call_making_closure`] with the macro reading of
+/// [`holds_code_running_closure`].
+fn bound_to_code_running_closure(call: &ast::CallExpr, name: &str, macros: CountsMacros) -> bool {
+    bound_to_call_making_closure_before(
+        call.syntax().text_range().start(),
+        call.syntax(),
+        name,
+        0,
+        macros,
+    )
 }
 
 const PLAIN_HELPER_NAMED_BINDING_DEPTH_CAP: u8 = 4;
@@ -240,6 +744,7 @@ fn bound_to_call_making_closure_before(
     context: &ra_ap_syntax::SyntaxNode,
     name: &str,
     depth: u8,
+    macros: CountsMacros,
 ) -> bool {
     if depth > PLAIN_HELPER_NAMED_BINDING_DEPTH_CAP {
         return true;
@@ -259,7 +764,7 @@ fn bound_to_call_making_closure_before(
         })
         .any(|binding| {
             binding.initializer().is_some_and(|initializer| {
-                call_making_closure_initializer(initializer, binding, depth)
+                call_making_closure_initializer(initializer, binding, depth, macros)
             })
         })
 }
@@ -268,11 +773,14 @@ fn call_making_closure_initializer(
     initializer: ast::Expr,
     binding: ast::LetStmt,
     depth: u8,
+    macros: CountsMacros,
 ) -> bool {
-    if closure_literal(initializer.clone()).is_some_and(closure_makes_call) {
+    if closure_literal(initializer.clone())
+        .is_some_and(|closure| holds_code_running_closure(closure.syntax(), macros))
+    {
         return true;
     }
-    if smart_pointer_new_with_call_making_closure(initializer.clone()) {
+    if smart_pointer_new_with_call_making_closure(initializer.clone(), macros) {
         return true;
     }
     let Some(alias) = retained_callback_name(initializer) else {
@@ -283,10 +791,11 @@ fn call_making_closure_initializer(
         binding.syntax(),
         &alias,
         depth.saturating_add(1),
+        macros,
     )
 }
 
-fn smart_pointer_new_with_call_making_closure(expression: ast::Expr) -> bool {
+fn smart_pointer_new_with_call_making_closure(expression: ast::Expr, macros: CountsMacros) -> bool {
     let expression = match expression {
         ast::Expr::ParenExpr(paren) => {
             let Some(inner) = paren.expr() else {
@@ -321,7 +830,8 @@ fn smart_pointer_new_with_call_making_closure(expression: ast::Expr) -> bool {
     if args.next().is_some() {
         return false;
     }
-    closure_literal(first).is_some_and(closure_makes_call)
+    closure_literal(first)
+        .is_some_and(|closure| holds_code_running_closure(closure.syntax(), macros))
 }
 
 fn smart_pointer_new_callee(expression: ast::Expr) -> bool {
@@ -365,10 +875,6 @@ fn closure_literal(expression: ast::Expr) -> Option<ast::ClosureExpr> {
         ast::Expr::ClosureExpr(closure) => Some(closure),
         _ => None,
     }
-}
-
-fn closure_makes_call(closure: ast::ClosureExpr) -> bool {
-    holds_call_making_closure(closure.syntax())
 }
 
 /// End of the statement that eagerly invokes `name`, when the function body

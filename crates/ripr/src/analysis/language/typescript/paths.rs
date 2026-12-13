@@ -12,6 +12,8 @@ use super::*;
 /// and `&str` helpers keep working unchanged.
 pub(crate) struct SourceText<'a> {
     text: &'a str,
+    /// The parser input, when the execution view rewrites a callee.
+    pub(super) original: Option<&'a str>,
     /// Byte offsets of every `\n`, in ascending order.
     newline_offsets: Vec<usize>,
 }
@@ -30,8 +32,17 @@ impl<'a> SourceText<'a> {
             .collect();
         Self {
             text,
+            original: None,
             newline_offsets,
         }
+    }
+
+    /// A projected body has the same byte length as the parser input.
+    pub(super) fn with_original(mut self, original: &'a str) -> Self {
+        if !std::ptr::eq(self.text, original) {
+            self.original = Some(original);
+        }
+        self
     }
 
     /// 1-indexed line for a 0-indexed byte offset (an oxc `u32` span bound
@@ -121,4 +132,33 @@ pub(crate) fn output_language_for(path: &Path) -> DomainLanguageId {
         Some("js" | "jsx" | "mjs" | "cjs") => DomainLanguageId::JavaScript,
         _ => DomainLanguageId::TypeScript,
     }
+}
+
+/// Source extensions a JavaScript output spelling can stand for.
+pub(crate) fn typescript_rewrite_targets(ext: &str) -> &'static [&'static str] {
+    match ext {
+        "js" => &["ts", "tsx"],
+        "jsx" => &["tsx"],
+        "mjs" => &["mts"],
+        "cjs" => &["cts"],
+        _ => &[],
+    }
+}
+
+pub(crate) fn relative_import_base(test_file: &Path, source: &str) -> Option<PathBuf> {
+    // Lexically normalize the joined path so `..` segments collapse before
+    // probing; the test file and specifier are workspace-relative strings.
+    // PathBuf accepts forward slashes in components on every platform.
+    let test_dir = test_file.parent().unwrap_or(Path::new(""));
+    let joined = test_dir.join(source);
+    let mut base = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::ParentDir if base.pop() => {}
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(part) => base.push(part),
+            _ => return None,
+        }
+    }
+    Some(base)
 }

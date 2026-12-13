@@ -25,7 +25,7 @@ fn observation_output(program: &str, args: &[&str]) -> Result<String, String> {
 fn validate_build_environment(names: impl IntoIterator<Item = String>) -> Result<(), String> {
     for key in names {
         let key = key.to_ascii_uppercase();
-        if key.starts_with("CARGO_PROFILE_")
+        if key.starts_with("CARGO_PROFILE_") && key != "CARGO_PROFILE_DEV_DEBUG"
             || key.starts_with("CARGO_TARGET_") && key != "CARGO_TARGET_DIR"
             || key.starts_with("CARGO_BUILD_") && key != "CARGO_BUILD_JOBS"
             || matches!(
@@ -50,6 +50,11 @@ fn validate_build_environment(names: impl IntoIterator<Item = String>) -> Result
 // incremental compilation. Accept exactly that configuration (or local default),
 // and bind the distinction. Unreviewed Cargo config search paths fail closed.
 fn build_configuration() -> Result<String, String> {
+    if let Some(value) = std::env::var_os("CARGO_PROFILE_DEV_DEBUG")
+        && value != "0"
+    {
+        return Err("unsupported dev debug profile".into());
+    }
     let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let home = std::env::var_os(home_key).ok_or("missing platform home")?;
     let expected = std::path::PathBuf::from(home).join(".cargo");
@@ -226,13 +231,34 @@ fn observed_plan() -> Result<Plan, String> {
         "CARGO_ENCODED_RUSTFLAGS",
         "RUSTC_WRAPPER",
         "CARGO_BUILD_TARGET",
+        "CARGO_PROFILE_DEV_DEBUG",
     ] {
         configuration.push_str(key);
         configuration.push_str(&std::env::var(key).unwrap_or_default());
         configuration.push('\0');
     }
+    let members: serde_json::Value =
+        serde_json::from_str(&env("RIPR_DAG_MEMBERS")?).map_err(|e| e.to_string())?;
+    let [member] = members
+        .as_array()
+        .ok_or("missing native member array")?
+        .as_slice()
+    else {
+        return Err("expected one native queue entry".into());
+    };
+    let number = subject["pr_number"]
+        .as_u64()
+        .filter(|n| *n > 0)
+        .ok_or("missing PR identity")?;
+    if member["pr"].as_u64() != Some(number)
+        || member["head"].as_str() != Some(field("head")?)
+        || member["queue_entry"].as_str().is_none_or(str::is_empty)
+    {
+        return Err("queue entry differs from the native subject".into());
+    }
     Ok(Plan {
-        version: 1,
+        version: 2,
+        members,
         subject: subject.clone(),
         // Hex is lossless for NUL-separated inventory and non-UTF8 Git paths.
         inventory: inventory.iter().map(|byte| format!("{byte:02x}")).collect(),
@@ -467,7 +493,7 @@ mod tests {
             record(
                 plan.clone(),
                 Branch::Clippy,
-                &serde_json::json!({"goldens":{"outcome":"success"}}),
+                &serde_json::json!({"goldens_fixtures":{"outcome":"success"}}),
                 0
             )
             .is_err(),

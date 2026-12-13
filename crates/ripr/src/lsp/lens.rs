@@ -1,9 +1,13 @@
 /// Advisory LSP codeLens for changed symbols.
 ///
 /// RIPR-SPEC-0100: emits one advisory `CodeLens` per distinct line and title
-/// among the `Finding`s whose probe location maps to the requested document URI. The title cites the finding's
-/// `related_tests.len()` from the cached `AnalysisSnapshot` — the same source
-/// that feeds `finding.class` — so the count is never fabricated.
+/// among the `Finding`s whose probe location maps to the requested document
+/// URI; identical lenses of one owner share its topmost row (#14362). The
+/// click target is the witness-selected related test, which never names a
+/// proximity-only test (#5354), so it can name fewer tests than the count.
+/// The title cites the finding's `related_tests.len()` from the cached
+/// `AnalysisSnapshot` — the same source that feeds `finding.class` — so the
+/// count is never fabricated.
 ///
 /// Honesty invariants (enforced by unit tests):
 /// - `snapshot == None` → empty Vec (absence of analysis ≠ fabricated 0-count).
@@ -21,9 +25,7 @@ use super::actions::related_test_navigation_route;
 use super::client_features::ClientFeatureProfile;
 use super::uri::{file_uri_for_path, file_uris_match};
 use super::{REFRESH_COMMAND, state::AnalysisSnapshot};
-use crate::domain::{
-    ExposureClass, Finding, LanguageStatus, OracleStrength, RelatedTest, RelationConfidence,
-};
+use crate::domain::{ExposureClass, Finding, LanguageStatus, RelatedTest, SymbolId};
 use std::path::Path;
 use std::time::Duration;
 use tower_lsp_server::ls_types::{CodeLens, Command, Position, Range, Uri};
@@ -167,13 +169,35 @@ pub(super) fn code_lens_response(
         return Vec::new();
     };
     let age = snapshot.refresh.age();
+    let rendered: Vec<(CodeLens, Option<&SymbolId>)> = lens_findings(uri, snapshot)
+        .map(|finding| {
+            (
+                finding_to_code_lens(snapshot, finding, age, client_features),
+                finding.probe.owner.as_ref(),
+            )
+        })
+        .collect();
     let mut lenses: Vec<CodeLens> = Vec::new();
-    for lens in lens_findings(uri, snapshot)
-        .map(|finding| finding_to_code_lens(snapshot, finding, age, client_features))
-    {
+    for (lens, owner) in &rendered {
+        // Probes on neighbouring changed lines of one function usually read
+        // identically, so every lens of an owner that repeats the same title,
+        // command and arguments moves to the topmost of those rows (#14362).
+        // Hover and diagnostics still cover every finding on its own line.
+        let mut lens = lens.clone();
+        if owner.is_some() {
+            for (other, other_owner) in &rendered {
+                if other_owner == owner
+                    && other.command == lens.command
+                    && other.range.start.line < lens.range.start.line
+                {
+                    lens.range = other.range;
+                }
+            }
+        }
         // Several probes on one line (a predicate and its returned value) often
         // read identically; one lens per distinct line and title keeps the
-        // editor from stacking repeated text. Hover still lists every finding.
+        // editor from stacking repeated text, including lenses of different
+        // functions that land on the same row.
         if !lenses
             .iter()
             .any(|seen| seen.range == lens.range && seen.command == lens.command)
@@ -181,6 +205,9 @@ pub(super) fn code_lens_response(
             lenses.push(lens);
         }
     }
+    // Moving a lens up can leave the list out of row order; keep it sorted
+    // so clients that render in response order stay top to bottom.
+    lenses.sort_by_key(|lens| lens.range.start.line);
     lenses
 }
 
@@ -201,8 +228,9 @@ fn lens_findings<'a>(
         .filter(|finding| finding_matches_uri(finding, uri, &snapshot.root))
 }
 
-/// The findings whose code lens sits on the zero-based `line` of `uri`, so
-/// hover can list every finding the lens (or lenses) on that line summarize.
+/// The findings whose own lens row is the zero-based `line` of `uri`, so hover
+/// on a changed line lists every finding recorded there, even when the lens
+/// for those findings is shown once on the function's topmost row.
 pub(super) fn lens_findings_at_line<'a>(
     uri: &'a Uri,
     snapshot: &'a AnalysisSnapshot,
@@ -246,6 +274,10 @@ fn lens_line(snapshot: &AnalysisSnapshot, finding: &Finding) -> u32 {
 const PARSE_FAILED_LENS_TITLE: &str =
     "ripr: related tests unknown, this file did not parse · fix the syntax error and save";
 
+/// Advisory for a file the nesting budget declined: not a syntax error claim
+/// (#13660).
+const NESTING_BUDGET_LENS_TITLE: &str = "ripr: related tests unknown, this file is over the parse nesting budget · split the deeply nested expression and save";
+
 /// True when `snapshot.analysis_outcome` carries a language-adapter producer
 /// failure limitation for the same portable path as `finding`.
 fn file_parse_failed(snapshot: &AnalysisSnapshot, finding: &Finding) -> bool {
@@ -260,11 +292,10 @@ fn file_parse_failed(snapshot: &AnalysisSnapshot, finding: &Finding) -> bool {
 /// honest target. Fail closed: a finding with no static path, no related test,
 /// or a file that did not parse never navigates, and neither does a test that
 /// is not an existing file inside the workspace root (the same check
-/// `ripr.showRelatedTest` applies). Selection mirrors the navigate code
-/// action's `best_related_test_for_editor` over the finding's own
-/// `related_tests` (the list the title count comes from, so count and target
-/// agree): a strong-oracle test first, else the lowest relation-confidence
-/// rank, ties to the earliest listed.
+/// `ripr.showRelatedTest` applies). Selection is the witness fix site
+/// (`DiagnosticWitness::selected_related_test`), so the lens opens the test
+/// hover and related information name; a test linked only by proximity is
+/// never the target (#5354).
 ///
 /// Containment and `is_file` are filesystem reads, so they run only for the
 /// one selected test per lens, never for every related test.
@@ -276,29 +307,10 @@ fn lens_navigation_test<'a>(
     {
         return None;
     }
-    let test = finding
-        .related_tests
-        .iter()
-        .find(|test| test.oracle_strength == OracleStrength::Strong)
-        .or_else(|| {
-            finding
-                .related_tests
-                .iter()
-                .min_by_key(|test| relation_confidence_rank(test.relation_confidence))
-        })?;
+    let test = crate::domain::DiagnosticWitness::selected_related_test(finding)?;
     let path = related_test_path(snapshot, test);
     (super::uri::path_is_within_root(snapshot.root.as_path(), &path) && path.is_file())
         .then_some(test)
-}
-
-fn relation_confidence_rank(confidence: Option<RelationConfidence>) -> u8 {
-    match confidence {
-        Some(RelationConfidence::High) => 0,
-        Some(RelationConfidence::Medium) => 1,
-        Some(RelationConfidence::Low) => 2,
-        Some(RelationConfidence::Opaque) => 3,
-        None => 4,
-    }
 }
 
 fn related_test_path(snapshot: &AnalysisSnapshot, test: &RelatedTest) -> std::path::PathBuf {
@@ -379,7 +391,15 @@ fn finding_to_code_lens(
         end: Position { line, character: 0 },
     };
     let body = if file_parse_failed(snapshot, finding) {
-        PARSE_FAILED_LENS_TITLE.to_string()
+        if super::diagnostics::file_parse_failure_is_nesting_budget(
+            &snapshot.root,
+            &finding.probe.location.file,
+            snapshot.analysis_outcome.as_ref(),
+        ) {
+            NESTING_BUDGET_LENS_TITLE.to_string()
+        } else {
+            PARSE_FAILED_LENS_TITLE.to_string()
+        }
     } else {
         related_test_lens_title(finding, age)
     };
@@ -430,7 +450,7 @@ fn finding_matches_uri(finding: &Finding, uri: &Uri, root: &Path) -> bool {
 ///
 /// - Preview tier (`language_status == Some(Preview)`): prefix `preview:`,
 ///   use softened phrasing — the count may be incomplete for preview adapters.
-/// - `NoStaticPath`: `ripr: no test reaches this change (PLAIN) · static, cached`
+/// - `NoStaticPath`: `ripr: no static test path found (PLAIN) · static, cached`
 ///   regardless of file/name-token overlap in `related_tests` (count is not shown
 ///   as a positive related-test grip).
 /// - N > 0 + discriminating class (`Exposed`):
@@ -464,17 +484,18 @@ pub(super) fn related_test_lens_title(finding: &Finding, age: Option<Duration>) 
     let body = if is_preview {
         // Preview tier: count may be incomplete; soften claim.
         if matches!(finding.class, ExposureClass::NoStaticPath) {
-            format!("preview: no test reaches this change ({class_label}) · static, cached")
+            format!("preview: no static test path found ({class_label}) · static, cached")
         } else if count == 0 {
             format!("preview: no related tests found ({class_label}) · static, cached")
         } else {
+            // #14462: the leading `preview:` already marks the tier.
             format!(
-                "preview: {} (preview, {class_label}) · static, cached",
+                "preview: {} ({class_label}) · static, cached",
                 related_tests_phrase(count)
             )
         }
     } else if matches!(finding.class, ExposureClass::NoStaticPath) {
-        format!("ripr: no test reaches this change ({class_label}) · static, cached")
+        format!("ripr: no static test path found ({class_label}) · static, cached")
     } else {
         match count {
             0 => format!("ripr: no related tests found ({class_label}) · static, cached"),
@@ -504,1308 +525,4 @@ pub(super) fn lens_title_is_static_language_clean(title: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis_outcome::{
-        AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
-        AnalysisOutcomeCounts, AnalysisOutcomeKind, AnalysisRecovery, AnalysisRecoveryKind,
-        AnalysisStage,
-    };
-    use crate::app::Mode;
-    use crate::domain::{
-        ActivationEvidence, Confidence, DeltaKind, ExposureClass, Finding, LanguageStatus,
-        OracleKind, OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest, RevealEvidence,
-        RiprEvidence, SourceLocation, StageEvidence, StageState, SymbolId,
-    };
-    use crate::lsp::gap_artifacts::{GapArtifactRejection, ValidatedGapArtifact};
-    use crate::lsp::state::{AnalysisSnapshot, RefreshMetadata};
-    use crate::lsp::{OPEN_RELATED_TEST_COMMAND, SHOW_RELATED_TEST_COMMAND};
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-    use tower_lsp_server::ls_types::{Diagnostic, Position, Range};
-
-    fn parse_uri(s: &str) -> Result<Uri, String> {
-        s.parse()
-            .map_err(|e| format!("failed to parse test URI {s}: {e}"))
-    }
-
-    fn make_related_test(i: usize) -> RelatedTest {
-        RelatedTest {
-            name: format!("test_{i}"),
-            file: PathBuf::from("tests/lib.rs"),
-            line: 10 + i,
-            oracle: None,
-            oracle_kind: OracleKind::Unknown,
-            oracle_strength: OracleStrength::Weak,
-            relation_reason: None,
-            relation_confidence: None,
-            miss: None,
-            miss_support: None,
-            role: crate::domain::RelatedTestRole::Contributing,
-        }
-    }
-
-    fn make_finding(
-        file: &str,
-        line: usize,
-        class: ExposureClass,
-        related_test_count: usize,
-        language_status: Option<LanguageStatus>,
-    ) -> Finding {
-        let related_tests = (0..related_test_count).map(make_related_test).collect();
-        Finding {
-            analysis_scope: crate::domain::AnalysisScope::Diff,
-            confidence_basis: Vec::new(),
-            id: format!("probe:{file}:{line}:test_family:aabbccdd"),
-            canonical_gap: None,
-            probe: Probe {
-                id: ProbeId(format!("probe:{file}:{line}:test_family:aabbccdd")),
-                location: SourceLocation::new(file, line, 1),
-                owner: Some(SymbolId("owner::fn".to_string())),
-                family: ProbeFamily::Predicate,
-                delta: DeltaKind::Value,
-                before: None,
-                after: Some("true".to_string()),
-                expression: "x > 0".to_string(),
-                expected_sinks: Vec::new(),
-                required_oracles: Vec::new(),
-            },
-            class,
-            ripr: RiprEvidence {
-                reach: StageEvidence::new(StageState::Yes, Confidence::High, "reachable"),
-                infect: StageEvidence::new(StageState::Yes, Confidence::High, "infectable"),
-                propagate: StageEvidence::new(StageState::Yes, Confidence::Medium, "propagatable"),
-                reveal: RevealEvidence {
-                    observe: StageEvidence::new(StageState::Weak, Confidence::Medium, "observed"),
-                    discriminate: StageEvidence::new(
-                        StageState::Weak,
-                        Confidence::Medium,
-                        "discriminated",
-                    ),
-                },
-            },
-            confidence: 1.0,
-            evidence: Vec::new(),
-            missing: Vec::new(),
-            flow_sinks: Vec::new(),
-            activation: ActivationEvidence::default(),
-            stop_reasons: Vec::new(),
-            related_tests_matched_total: None,
-            related_tests,
-            recommended_next_step: None,
-            language: None,
-            language_status,
-            owner_kind: None,
-            static_limit_kind: None,
-            changed_sink: None,
-            observed_sink: None,
-            oracle_alignment: None,
-            alignment_reason: None,
-            source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
-        }
-    }
-
-    fn language_adapter_producer_failure_limitation(
-        path: &str,
-    ) -> Result<AnalysisLimitation, String> {
-        let recovery = AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
-            crate::analysis_outcome::RUST_PARSE_FAILURE_RECOVERY,
-        )?;
-        AnalysisLimitation::new(
-            AnalysisLimitationKind::ProducerFailure,
-            AnalysisStage::LanguageAdapter,
-            recovery,
-        )
-        .with_path(path)
-    }
-
-    fn snapshot_with_parse_failure_limitation(
-        root: &str,
-        findings: Vec<Finding>,
-        limitation: AnalysisLimitation,
-    ) -> Result<AnalysisSnapshot, String> {
-        let mut snapshot = make_snapshot_with_findings(root, findings);
-        snapshot.analysis_outcome = Some(AnalysisOutcome::new(
-            AnalysisOutcomeKind::PartialWithLimitations,
-            AnalysisIdentity::default(),
-            AnalysisOutcomeCounts {
-                finding_count: snapshot.findings.len() as u64,
-                ..AnalysisOutcomeCounts::default()
-            },
-            vec![limitation],
-        )?);
-        Ok(snapshot)
-    }
-
-    fn make_snapshot_with_findings(root: &str, findings: Vec<Finding>) -> AnalysisSnapshot {
-        // Build a diagnostics_by_uri that satisfies is_consistent():
-        // one diagnostic per finding, each carrying "finding_id".
-        let mut diagnostics_by_uri = BTreeMap::new();
-        for finding in &findings {
-            let file = &finding.probe.location.file;
-            let absolute = if file.is_absolute() {
-                file.clone()
-            } else {
-                PathBuf::from(root).join(file)
-            };
-            if let Ok(uri) = file_uri_for_path(&absolute) {
-                let line = finding.probe.location.line.saturating_sub(1) as u32;
-                let diag = Diagnostic {
-                    range: Range {
-                        start: Position { line, character: 0 },
-                        end: Position {
-                            line,
-                            character: 120,
-                        },
-                    },
-                    severity: None,
-                    code: None,
-                    code_description: None,
-                    source: Some("ripr".to_string()),
-                    message: "test".to_string(),
-                    related_information: None,
-                    tags: None,
-                    data: Some(serde_json::json!({ "finding_id": finding.id })),
-                };
-                diagnostics_by_uri
-                    .entry(uri)
-                    .or_insert_with(Vec::new)
-                    .push(diag);
-            }
-        }
-        AnalysisSnapshot {
-            root: PathBuf::from(root),
-            rust_consumed_sources: Default::default(),
-            input_identity: None,
-            base: None,
-            mode: Mode::Draft,
-            refresh: RefreshMetadata::default(),
-            findings,
-            analysis_outcome: None,
-            diagnostic_profile: crate::config::LspDiagnosticProfile::Full,
-            classified_seams: Vec::new(),
-            repair_card_candidate_seams: None,
-            gap_artifacts: Vec::<ValidatedGapArtifact>::new(),
-            gap_artifact_rejections: Vec::<GapArtifactRejection>::new(),
-            harness_facts: super::super::state::HarnessFactsOnSnapshot::NotRegistered,
-            diagnostics_by_uri: diagnostics_by_uri.into(),
-            diagnostic_uri_index: None,
-            delivery_selection: None,
-            seams_deferred: false,
-            partial_scope: None,
-            component_outcomes: Vec::new(),
-            out_of_scope_test_file_findings: 0,
-            unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
-            language_view: None,
-            rust_diagnostic_origins: Default::default(),
-        }
-    }
-
-    #[test]
-    fn lens_view_identity_ignores_wall_clock_age() -> Result<(), String> {
-        // The wall-clock trap (#2032): a byte-identical re-commit differs only
-        // in refresh metadata, which feeds the rendered `· as of Xs ago`
-        // title suffix. The structured identity must NOT change, or every
-        // snapshot would falsely trigger a codeLens refresh.
-        let root = "/workspace";
-        let finding = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 2, None);
-        let first = make_snapshot_with_findings(root, vec![finding.clone()]);
-        let mut second = make_snapshot_with_findings(root, vec![finding]);
-        second.refresh.generated_at = first
-            .refresh
-            .generated_at
-            .checked_add(Duration::from_hours(1))
-            .ok_or_else(|| "failed to offset test timestamp".to_string())?;
-        second.refresh.duration = Some(Duration::from_millis(42));
-
-        if lens_view_identity(&first) != lens_view_identity(&second) {
-            return Err(
-                "wall-clock-only snapshot difference must not change the lens-view identity"
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_view_identity_tracks_semantic_lens_fields() -> Result<(), String> {
-        let root = "/workspace";
-        let base = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![make_finding(
-                "src/lib.rs",
-                10,
-                ExposureClass::Exposed,
-                2,
-                None,
-            )],
-        ));
-
-        let count_changed = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![make_finding(
-                "src/lib.rs",
-                10,
-                ExposureClass::Exposed,
-                3,
-                None,
-            )],
-        ));
-        if base == count_changed {
-            return Err(
-                "a related-test count change must change the lens-view identity".to_string(),
-            );
-        }
-
-        let class_changed = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![make_finding(
-                "src/lib.rs",
-                10,
-                ExposureClass::WeaklyExposed,
-                2,
-                None,
-            )],
-        ));
-        if base == class_changed {
-            return Err("a classification change must change the lens-view identity".to_string());
-        }
-
-        let line_changed = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![make_finding(
-                "src/lib.rs",
-                11,
-                ExposureClass::Exposed,
-                2,
-                None,
-            )],
-        ));
-        if base == line_changed {
-            return Err("a lens line change must change the lens-view identity".to_string());
-        }
-
-        let preview_changed = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![make_finding(
-                "src/lib.rs",
-                10,
-                ExposureClass::Exposed,
-                2,
-                Some(LanguageStatus::Preview),
-            )],
-        ));
-        if base == preview_changed {
-            return Err("a preview-marker change must change the lens-view identity".to_string());
-        }
-
-        // Findings order alone does not change the visible lens set.
-        let finding_a = make_finding("src/a.rs", 10, ExposureClass::Exposed, 1, None);
-        let finding_b = make_finding("src/b.rs", 20, ExposureClass::NoStaticPath, 0, None);
-        let ordered = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![finding_a.clone(), finding_b.clone()],
-        ));
-        let reversed = lens_view_identity(&make_snapshot_with_findings(
-            root,
-            vec![finding_b, finding_a],
-        ));
-        if ordered != reversed {
-            return Err("findings order must not change the lens-view identity".to_string());
-        }
-
-        // The snapshot's input identity is part of the view identity.
-        let mut identified = make_snapshot_with_findings(
-            root,
-            vec![make_finding(
-                "src/lib.rs",
-                10,
-                ExposureClass::Exposed,
-                2,
-                None,
-            )],
-        );
-        let config = crate::lsp::config::LspAnalysisConfig::default();
-        identified.input_identity = Some(
-            crate::lsp::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
-                PathBuf::from(root),
-                7,
-                &config,
-            ),
-        );
-        if lens_view_identity(&identified) == base {
-            return Err("an input-identity change must change the lens-view identity".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_wire_advertises_an_honest_registered_refresh() -> Result<(), String> {
-        let provider = super::super::capabilities::initialize_result()
-            .capabilities
-            .execute_command_provider
-            .ok_or("missing actual command advertisement")?;
-        for status in [None, Some(LanguageStatus::Preview)] {
-            let preview = status.is_some();
-            let finding = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 2, status);
-            let snapshot = make_snapshot_with_findings("/workspace", vec![finding]);
-            let uri = parse_uri("file:///workspace/src/lib.rs")?;
-            let lenses =
-                code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-            if lenses.len() != 1 {
-                return Err(format!(
-                    "wire control must emit exactly one lens: {lenses:?}"
-                ));
-            }
-            let lens = lenses.first().ok_or("missing actual emitted lens")?;
-            let wire = serde_json::to_value(lens).map_err(|error| error.to_string())?;
-            let command = wire.get("command").ok_or("missing wire command")?;
-            let id = command
-                .get("command")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("missing wire command identifier")?;
-            if id != "ripr.refresh" {
-                return Err(format!("lens must offer registered refresh, got {id:?}"));
-            }
-            if !provider.commands.iter().any(|advertised| advertised == id) {
-                return Err(format!("emitted command was not advertised: {id}"));
-            }
-            let title = command
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .ok_or("missing wire command title")?;
-            if !title.contains("2 related tests")
-                || !title.ends_with("· refresh saved workspace")
-                || !title.contains("exposed")
-                || !title.contains("static, cached")
-                || preview != title.contains("preview")
-            {
-                return Err(format!(
-                    "refresh action lost its honest cached summary: {title}"
-                ));
-            }
-            if command
-                .get("arguments")
-                .is_some_and(|arguments| !arguments.is_null())
-            {
-                return Err("lens refresh must not introduce command arguments".into());
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_collapses_identical_lenses_on_one_line() -> Result<(), String> {
-        let first = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 3, None);
-        // A distinct probe on the same expression line that renders the same
-        // title: the case the user sees, so dedupe cannot key on finding id.
-        let mut twin = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 3, None);
-        twin.id = "probe:src/lib.rs:10:return_value:11223344".to_string();
-        twin.probe.id = ProbeId(twin.id.clone());
-        twin.probe.family = ProbeFamily::ReturnValue;
-        let other_line = make_finding("src/lib.rs", 20, ExposureClass::Exposed, 3, None);
-        let different = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 5, None);
-        let snapshot =
-            make_snapshot_with_findings("/workspace", vec![first, twin, other_line, different]);
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-
-        // Twin on the same line with the same title collapses; a distinct line
-        // and a distinct title on the same line both survive.
-        let survivors: Vec<(u32, String)> = lenses
-            .iter()
-            .map(|lens| {
-                let title = lens
-                    .command
-                    .as_ref()
-                    .map(|command| command.title.clone())
-                    .unwrap_or_default();
-                (lens.range.start.line, title)
-            })
-            .collect();
-        let lines: Vec<u32> = survivors.iter().map(|(line, _)| *line).collect();
-        if lines != vec![9, 19, 9] {
-            return Err(format!(
-                "expected survivors on lines [9, 19, 9] in snapshot order, got {survivors:?}"
-            ));
-        }
-        if survivors[0].1 == survivors[2].1 || !survivors[2].1.contains('5') {
-            return Err(format!(
-                "the distinct title on line 9 must survive: {survivors:?}"
-            ));
-        }
-        if survivors[0].1 != survivors[1].1 {
-            return Err(format!(
-                "same-count lenses must share a title: {survivors:?}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_reports_real_related_test_count() -> Result<(), String> {
-        let root = "/workspace";
-        let finding = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 3, None);
-        let snapshot = make_snapshot_with_findings(root, vec![finding]);
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-
-        if lenses.len() != 1 {
-            return Err(format!("expected exactly 1 lens, got {}", lenses.len()));
-        }
-        let title = lenses[0]
-            .command
-            .as_ref()
-            .ok_or("expected command (title) in lens")?
-            .title
-            .clone();
-        if !title.contains("3") {
-            return Err(format!("title should cite 3 related tests, got: {title}"));
-        }
-        if !title.contains("exposed") {
-            return Err(format!("title should cite class 'exposed', got: {title}"));
-        }
-        // Line should be 0-indexed (10 - 1 = 9)
-        let line = lenses[0].range.start.line;
-        if line != 9 {
-            return Err(format!("expected lens at line 9 (0-indexed), got {line}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_zero_related_tests_is_honest() -> Result<(), String> {
-        let root = "/workspace";
-        let finding = make_finding("src/lib.rs", 5, ExposureClass::NoStaticPath, 0, None);
-        let snapshot = make_snapshot_with_findings(root, vec![finding]);
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-
-        if lenses.len() != 1 {
-            return Err(format!("expected 1 lens, got {}", lenses.len()));
-        }
-        let title = lenses[0]
-            .command
-            .as_ref()
-            .ok_or("expected command in lens")?
-            .title
-            .clone();
-        if !title.contains("no test reaches this change") {
-            return Err(format!(
-                "title must say no test reaches this change, got: {title}"
-            ));
-        }
-        if !title.contains("no path") {
-            return Err(format!(
-                "title must include plain class label 'no path', got: {title}"
-            ));
-        }
-        // Test guard: confirm the lens title uses none of the forbidden
-        // static-language vocabulary (delegates to the shared helper, which
-        // holds the flagged terms on stable, fmt-safe array lines).
-        if !lens_title_is_static_language_clean(&title) {
-            return Err(format!(
-                "title must not use forbidden static-language vocabulary, got: {title}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn related_test_lens_title_no_static_path_never_claims_related_test_grip() -> Result<(), String>
-    {
-        for count in [0_usize, 1, 3] {
-            let finding = make_finding("src/lib.rs", 5, ExposureClass::NoStaticPath, count, None);
-            let title = related_test_lens_title(&finding, None);
-            if !title.contains("no test reaches this change") {
-                return Err(format!(
-                    "NoStaticPath count={count} must not imply reach, got: {title}"
-                ));
-            }
-            if title.contains("related test") {
-                return Err(format!(
-                    "NoStaticPath count={count} must not cite related-test count, got: {title}"
-                ));
-            }
-            if !title.contains("no path") {
-                return Err(format!(
-                    "NoStaticPath must include plain class label, got: {title}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn related_test_lens_title_pluralizes_related_test_count() -> Result<(), String> {
-        let one = related_test_lens_title(
-            &make_finding("src/lib.rs", 1, ExposureClass::Exposed, 1, None),
-            None,
-        );
-        if !one.contains("1 related test (exposed)") || one.contains("1 related tests") {
-            return Err(format!("expected singular related test label, got: {one}"));
-        }
-        let many = related_test_lens_title(
-            &make_finding("src/lib.rs", 1, ExposureClass::Exposed, 2, None),
-            None,
-        );
-        if !many.contains("2 related tests (exposed)") {
-            return Err(format!("expected plural related tests label, got: {many}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_preview_finding_softens() -> Result<(), String> {
-        let root = "/workspace";
-        let finding = make_finding(
-            "src/service.ts",
-            20,
-            ExposureClass::Exposed,
-            1,
-            Some(LanguageStatus::Preview),
-        );
-        let snapshot = make_snapshot_with_findings(root, vec![finding]);
-        let uri = parse_uri("file:///workspace/src/service.ts")?;
-
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-
-        if lenses.len() != 1 {
-            return Err(format!("expected 1 lens, got {}", lenses.len()));
-        }
-        let title = lenses[0]
-            .command
-            .as_ref()
-            .ok_or("expected command in lens")?
-            .title
-            .clone();
-        if !title.contains("preview") {
-            return Err(format!(
-                "preview finding must have 'preview' in title, got: {title}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_uncertain_class_does_not_claim_grip() -> Result<(), String> {
-        let root = "/workspace";
-        let finding = make_finding("src/lib.rs", 8, ExposureClass::ReachableUnrevealed, 2, None);
-        let snapshot = make_snapshot_with_findings(root, vec![finding]);
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-
-        if lenses.len() != 1 {
-            return Err(format!("expected 1 lens, got {}", lenses.len()));
-        }
-        let title = lenses[0]
-            .command
-            .as_ref()
-            .ok_or("expected command in lens")?
-            .title
-            .clone();
-        if !title.contains("no static check of this change") {
-            return Err(format!(
-                "uncertain class must state 'no static check of this change', got: {title}"
-            ));
-        }
-        if !title.contains("unrevealed") {
-            return Err(format!(
-                "title must include plain class label 'unrevealed', got: {title}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_no_snapshot_emits_nothing() -> Result<(), String> {
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-        let lenses = code_lens_response(&uri, None, &ClientFeatureProfile::unsupported());
-        if !lenses.is_empty() {
-            return Err(
-                "no snapshot must produce empty Vec, not a fabricated 0-count lens".to_string(),
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_filters_to_requested_file() -> Result<(), String> {
-        let root = "/workspace";
-        let finding_a = make_finding("src/a.rs", 10, ExposureClass::Exposed, 2, None);
-        let finding_b = make_finding("src/b.rs", 20, ExposureClass::NoStaticPath, 0, None);
-        let snapshot = make_snapshot_with_findings(root, vec![finding_a, finding_b]);
-
-        let uri_a = parse_uri("file:///workspace/src/a.rs")?;
-        let lenses = code_lens_response(
-            &uri_a,
-            Some(&snapshot),
-            &ClientFeatureProfile::unsupported(),
-        );
-
-        if lenses.len() != 1 {
-            return Err(format!(
-                "expected 1 lens for file a (only its finding), got {}",
-                lenses.len()
-            ));
-        }
-        let title = lenses[0]
-            .command
-            .as_ref()
-            .ok_or("expected command in lens")?
-            .title
-            .clone();
-        if !title.contains("2") {
-            return Err(format!(
-                "lens for a.rs must cite 2 related tests, got: {title}"
-            ));
-        }
-        Ok(())
-    }
-
-    fn navigating_client(
-        commands: &[&str],
-        show_document: bool,
-    ) -> Result<ClientFeatureProfile, String> {
-        let params: tower_lsp_server::ls_types::InitializeParams =
-            serde_json::from_value(serde_json::json!({
-                "capabilities": {
-                    "window": { "showDocument": { "support": show_document } },
-                    "experimental": {
-                        "riprEditor": {
-                            "version": "0.10.0",
-                            "commands": commands,
-                            "guardedTestEdit": false
-                        }
-                    }
-                }
-            }))
-            .map_err(|err| format!("fixture params must parse: {err}"))?;
-        Ok(ClientFeatureProfile::from_initialize_params(&params))
-    }
-
-    /// A real workspace directory holding the files a navigating lens may
-    /// open (`tests/lib.rs`, `tests/other.rs`) so the existing-file check runs.
-    fn navigation_root(name: &str) -> Result<PathBuf, String> {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let root = std::env::temp_dir().join(format!(
-            "ripr-lens-nav-{name}-{}-{stamp}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(root.join("tests"))
-            .map_err(|err| format!("create fixture dirs failed: {err}"))?;
-        for file in ["tests/lib.rs", "tests/other.rs"] {
-            std::fs::write(root.join(file), "fn t() {}\n")
-                .map_err(|err| format!("write fixture failed: {err}"))?;
-        }
-        Ok(root)
-    }
-
-    fn root_str(root: &Path) -> Result<&str, String> {
-        root.to_str()
-            .ok_or_else(|| "non-utf8 temp root".to_string())
-    }
-
-    fn lenses_for(
-        snapshot: &AnalysisSnapshot,
-        file: &str,
-        client: &ClientFeatureProfile,
-    ) -> Result<Vec<CodeLens>, String> {
-        let uri = file_uri_for_path(&snapshot.root.join(file))
-            .map_err(|err| format!("fixture uri failed: {err}"))?;
-        Ok(code_lens_response(&uri, Some(snapshot), client))
-    }
-
-    fn only_lens(
-        snapshot: &AnalysisSnapshot,
-        file: &str,
-        client: &ClientFeatureProfile,
-    ) -> Result<Command, String> {
-        let mut lenses = lenses_for(snapshot, file, client)?;
-        if lenses.len() != 1 {
-            return Err(format!("expected exactly one lens, got {lenses:?}"));
-        }
-        lenses
-            .remove(0)
-            .command
-            .ok_or_else(|| "lens carries no command".to_string())
-    }
-
-    fn target_of(command: &Command) -> Result<&serde_json::Value, String> {
-        command
-            .arguments
-            .as_ref()
-            .and_then(|args| args.first())
-            .ok_or_else(|| format!("navigation lens must carry its target: {command:?}"))
-    }
-
-    fn exposed_finding(tests: usize) -> Finding {
-        make_finding("src/lib.rs", 10, ExposureClass::Exposed, tests, None)
-    }
-
-    #[test]
-    fn lens_click_opens_the_related_test_when_the_row_has_a_target() -> Result<(), String> {
-        let root = navigation_root("open")?;
-        let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![exposed_finding(2)]);
-        let client = navigating_client(&[OPEN_RELATED_TEST_COMMAND], false)?;
-        let command = only_lens(&snapshot, "src/lib.rs", &client)?;
-        if command.command != OPEN_RELATED_TEST_COMMAND {
-            return Err(format!("expected navigation, got {}", command.command));
-        }
-        let target = target_of(&command)?;
-        let expected_uri = file_uri_for_path(&root.join("tests/lib.rs"))
-            .map_err(|err| format!("uri failed: {err}"))?;
-        if target.get("uri").and_then(|v| v.as_str()) != Some(expected_uri.as_str())
-            || target.get("line").and_then(|v| v.as_u64()) != Some(10)
-            || target.get("test_name").and_then(|v| v.as_str()) != Some("test_0")
-        {
-            return Err(format!("unexpected navigation target: {target}"));
-        }
-        if !command.title.ends_with("· open test_0") || command.title.contains("refresh") {
-            return Err(format!(
-                "title must name the opened test: {}",
-                command.title
-            ));
-        }
-        if !lens_title_is_static_language_clean(&command.title) {
-            return Err(format!("forbidden vocabulary: {}", command.title));
-        }
-        // Navigation only: no repair or actionability data on the wire.
-        if target.get("input_identity").is_some() || target.get("repair").is_some() {
-            return Err(format!("client-side target must stay minimal: {target}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_click_uses_server_navigation_for_show_document_clients() -> Result<(), String> {
-        let root = navigation_root("show")?;
-        let mut snapshot = make_snapshot_with_findings(
-            root_str(&root)?,
-            vec![make_finding(
-                "src/lib.rs",
-                10,
-                ExposureClass::WeaklyExposed,
-                1,
-                None,
-            )],
-        );
-        let config = crate::lsp::config::LspAnalysisConfig::default();
-        snapshot.input_identity = Some(
-            crate::lsp::input_identity::LspAnalysisInputIdentity::from_refresh_inputs(
-                root.clone(),
-                7,
-                &config,
-            ),
-        );
-        let client = navigating_client(&[], true)?;
-        let command = only_lens(&snapshot, "src/lib.rs", &client)?;
-        if command.command != SHOW_RELATED_TEST_COMMAND {
-            return Err(format!(
-                "expected server navigation, got {}",
-                command.command
-            ));
-        }
-        let bound = target_of(&command)?
-            .get("input_identity")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        if bound != snapshot.input_identity_id() || bound.is_none() {
-            return Err("server navigation must bind the snapshot input identity".to_string());
-        }
-        // Without an identity the server route cannot bind: refresh, not a stale target.
-        snapshot.input_identity = None;
-        let fallback = only_lens(&snapshot, "src/lib.rs", &client)?;
-        if fallback.command != REFRESH_COMMAND || fallback.arguments.is_some() {
-            return Err(format!("unbound snapshot must refresh: {fallback:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_click_falls_back_to_refresh_without_an_honest_target() -> Result<(), String> {
-        let root = navigation_root("fallback")?;
-        let root_text = root_str(&root)?;
-        let navigating = navigating_client(&[OPEN_RELATED_TEST_COMMAND], true)?;
-        let refreshes = |snapshot: &AnalysisSnapshot,
-                         client: &ClientFeatureProfile,
-                         label: &str|
-         -> Result<(), String> {
-            let command = only_lens(snapshot, "src/lib.rs", client)?;
-            if command.command != REFRESH_COMMAND || command.arguments.is_some() {
-                return Err(format!("{label} must refresh, got {command:?}"));
-            }
-            if !command.title.ends_with("· refresh saved workspace") {
-                return Err(format!("{label} lost the refresh title: {}", command.title));
-            }
-            Ok(())
-        };
-        let case = |class, tests| {
-            make_snapshot_with_findings(
-                root_text,
-                vec![make_finding("src/lib.rs", 10, class, tests, None)],
-            )
-        };
-        refreshes(
-            &case(ExposureClass::ReachableUnrevealed, 0),
-            &navigating,
-            "no related tests",
-        )?;
-        // No static path never navigates, even if related tests are listed.
-        refreshes(
-            &case(ExposureClass::NoStaticPath, 2),
-            &navigating,
-            "no_static_path",
-        )?;
-        // A related test outside the workspace root is never a target.
-        let mut outside = exposed_finding(1);
-        outside.related_tests[0].file = PathBuf::from("/elsewhere/tests/lib.rs");
-        refreshes(
-            &make_snapshot_with_findings(root_text, vec![outside]),
-            &navigating,
-            "outside-root test",
-        )?;
-        // A deleted test file keeps refresh (the file must still exist).
-        let mut gone = exposed_finding(1);
-        gone.related_tests[0].file = PathBuf::from("tests/deleted.rs");
-        refreshes(
-            &make_snapshot_with_findings(root_text, vec![gone]),
-            &navigating,
-            "deleted test file",
-        )?;
-        // A generic client that advertised neither route keeps refresh.
-        refreshes(
-            &case(ExposureClass::Exposed, 2),
-            &ClientFeatureProfile::unsupported(),
-            "generic client",
-        )?;
-        // Parse-failed file: related tests are unknown, so nothing to open.
-        let parse_failed = snapshot_with_parse_failure_limitation(
-            root_text,
-            vec![exposed_finding(2)],
-            language_adapter_producer_failure_limitation("src/lib.rs")?,
-        )?;
-        refreshes(&parse_failed, &navigating, "parse-failed file")
-    }
-
-    #[test]
-    fn lens_click_prefers_a_strong_oracle_then_the_best_confidence() -> Result<(), String> {
-        let root = navigation_root("select")?;
-        let client = navigating_client(&[OPEN_RELATED_TEST_COMMAND], false)?;
-        let opened = |finding: Finding| -> Result<String, String> {
-            let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![finding]);
-            let command = only_lens(&snapshot, "src/lib.rs", &client)?;
-            target_of(&command)?
-                .get("test_name")
-                .and_then(|name| name.as_str())
-                .map(str::to_string)
-                .ok_or_else(|| "target lost its test name".to_string())
-        };
-        // Strong beats an earlier-listed weak test.
-        let mut strong = exposed_finding(3);
-        strong.related_tests[2].oracle_strength = OracleStrength::Strong;
-        if opened(strong)? != "test_2" {
-            return Err("a strong-oracle test must be opened over the first listed".to_string());
-        }
-        // Without a strong test the highest relation confidence wins, not order.
-        let mut ranked = exposed_finding(3);
-        ranked.related_tests[0].relation_confidence = Some(RelationConfidence::Low);
-        ranked.related_tests[1].relation_confidence = Some(RelationConfidence::Opaque);
-        ranked.related_tests[2].relation_confidence = Some(RelationConfidence::High);
-        if opened(ranked)? != "test_2" {
-            return Err("the highest-confidence test must be opened".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_click_joins_a_relative_test_file_to_the_workspace_root() -> Result<(), String> {
-        let root = navigation_root("relative")?;
-        let mut finding = exposed_finding(1);
-        finding.related_tests[0].file = PathBuf::from("tests/other.rs");
-        let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![finding]);
-        let client = navigating_client(&[OPEN_RELATED_TEST_COMMAND], false)?;
-        let command = only_lens(&snapshot, "src/lib.rs", &client)?;
-        let expected = file_uri_for_path(&root.join("tests/other.rs"))
-            .map_err(|err| format!("uri failed: {err}"))?;
-        let uri = target_of(&command)?.get("uri").and_then(|v| v.as_str());
-        if uri != Some(expected.as_str()) {
-            return Err(format!("relative path was not rooted: {uri:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_click_preview_tier_findings_navigate_with_the_softened_title() -> Result<(), String> {
-        let root = navigation_root("preview")?;
-        let finding = make_finding(
-            "src/lib.rs",
-            10,
-            ExposureClass::WeaklyExposed,
-            1,
-            Some(LanguageStatus::Preview),
-        );
-        let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![finding]);
-        let client = navigating_client(&[OPEN_RELATED_TEST_COMMAND], false)?;
-        let command = only_lens(&snapshot, "src/lib.rs", &client)?;
-        if command.command != OPEN_RELATED_TEST_COMMAND || !command.title.starts_with("preview:") {
-            return Err(format!("preview lens must navigate softly: {command:?}"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_title_names_a_sanitized_bounded_test_or_a_neutral_stand_in() -> Result<(), String> {
-        let root = navigation_root("label")?;
-        let client = navigating_client(&[OPEN_RELATED_TEST_COMMAND], false)?;
-        let title_for = |name: &str| -> Result<(String, String), String> {
-            let mut finding = exposed_finding(1);
-            finding.related_tests[0].name = name.to_string();
-            let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![finding]);
-            let command = only_lens(&snapshot, "src/lib.rs", &client)?;
-            let target_name = target_of(&command)?
-                .get("test_name")
-                .and_then(|n| n.as_str())
-                .unwrap_or_default()
-                .to_string();
-            Ok((command.title, target_name))
-        };
-        let (title, target_name) = title_for("test_a\n\t  b\r\nc")?;
-        if !title.ends_with("· open test_a b c") || title.contains(['\n', '\r', '\t']) {
-            return Err(format!("whitespace and controls must collapse: {title:?}"));
-        }
-        if target_name != "test_a\n\t  b\r\nc" {
-            return Err("sanitising the title must not change the target".to_string());
-        }
-        let long = "t".repeat(200);
-        let (title, _) = title_for(&long)?;
-        let label = title.rsplit("· open ").next().unwrap_or_default();
-        if !label.ends_with('…') || label.chars().count() > LENS_TEST_NAME_MAX_CHARS + 1 {
-            return Err(format!("a long name must be cut with an ellipsis: {label}"));
-        }
-        for name in ["test_passing_case", "covered_branch", "Test_Killed_Path"] {
-            let (title, target_name) = title_for(name)?;
-            if !title.ends_with("· open related test") || target_name != name {
-                return Err(format!("{name} must use the neutral label, got {title}"));
-            }
-            if !lens_title_is_static_language_clean(&title.to_lowercase()) {
-                return Err(format!("forbidden vocabulary leaked: {title}"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_dedup_keeps_distinct_targets_and_collapses_identical_rows() -> Result<(), String> {
-        let root = navigation_root("dedup")?;
-        let client = navigating_client(&[OPEN_RELATED_TEST_COMMAND], false)?;
-        // Same test name in different files on one row: same title, different
-        // target. Both lenses stay so neither click lands on an arbitrary file.
-        let mut first = exposed_finding(1);
-        first.related_tests[0].name = "shared".to_string();
-        let mut second = first.clone();
-        second.id = format!("{}-b", first.id);
-        second.related_tests[0].file = PathBuf::from("tests/other.rs");
-        let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![first.clone(), second]);
-        let lenses = lenses_for(&snapshot, "src/lib.rs", &client)?;
-        if lenses.len() != 2 {
-            return Err(format!(
-                "distinct targets must not collapse: {} lenses",
-                lenses.len()
-            ));
-        }
-        // Two findings on one row that resolve to the same target and title collapse.
-        let mut twin = first.clone();
-        twin.id = format!("{}-c", first.id);
-        let snapshot = make_snapshot_with_findings(root_str(&root)?, vec![first, twin]);
-        let lenses = lenses_for(&snapshot, "src/lib.rs", &client)?;
-        if lenses.len() != 1 {
-            return Err(format!(
-                "identical rows must collapse: {} lenses",
-                lenses.len()
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn lens_view_identity_tracks_the_navigation_target() -> Result<(), String> {
-        let root = navigation_root("identity")?;
-        let first = exposed_finding(2);
-        let mut second = first.clone();
-        second.related_tests[0].name = "other_test".to_string();
-        let a = lens_view_identity(&make_snapshot_with_findings(root_str(&root)?, vec![first]));
-        let b = lens_view_identity(&make_snapshot_with_findings(root_str(&root)?, vec![second]));
-        if a == b {
-            return Err("a changed navigation target must change the lens view".to_string());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn code_lens_response_static_language_clean() -> Result<(), String> {
-        let root = "/workspace";
-        let classes: &[(ExposureClass, usize)] = &[
-            (ExposureClass::Exposed, 3),
-            (ExposureClass::WeaklyExposed, 1),
-            (ExposureClass::ReachableUnrevealed, 2),
-            (ExposureClass::NoStaticPath, 0),
-            (ExposureClass::InfectionUnknown, 1),
-            (ExposureClass::PropagationUnknown, 0),
-            (ExposureClass::StaticUnknown, 0),
-        ];
-        for (i, (class, count)) in classes.iter().enumerate() {
-            let finding = make_finding(&format!("src/file{i}.rs"), 10, class.clone(), *count, None);
-            let snapshot = make_snapshot_with_findings(root, vec![finding]);
-            let uri = parse_uri(&format!("file:///workspace/src/file{i}.rs"))?;
-            let lenses =
-                code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-            for lens in &lenses {
-                if let Some(cmd) = &lens.command
-                    && !lens_title_is_static_language_clean(&cmd.title)
-                {
-                    return Err(format!(
-                        "forbidden vocab in lens title for class {:?}: {}",
-                        class.as_str(),
-                        cmd.title
-                    ));
-                }
-            }
-        }
-        // Also check preview tier.
-        let preview_finding = make_finding(
-            "src/preview.ts",
-            5,
-            ExposureClass::Exposed,
-            1,
-            Some(LanguageStatus::Preview),
-        );
-        let snapshot = make_snapshot_with_findings(root, vec![preview_finding]);
-        let uri = parse_uri("file:///workspace/src/preview.ts")?;
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-        for lens in &lenses {
-            if let Some(cmd) = &lens.command
-                && !lens_title_is_static_language_clean(&cmd.title)
-            {
-                return Err(format!(
-                    "forbidden vocab in preview lens title: {}",
-                    cmd.title
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn parse_failed_file_lens_title_is_honest_not_zero_related_tests() -> Result<(), String> {
-        let finding = make_finding("src/lib.rs", 10, ExposureClass::WeaklyExposed, 0, None);
-        let limitation = language_adapter_producer_failure_limitation("src/lib.rs")?;
-        let snapshot =
-            snapshot_with_parse_failure_limitation("/workspace", vec![finding], limitation)?;
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-        let title = lenses
-            .first()
-            .and_then(|lens| lens.command.as_ref())
-            .map(|command| command.title.clone())
-            .ok_or("expected one parse-failed lens")?;
-        if title.contains("no related tests found") {
-            return Err(format!(
-                "parse-failed file must not claim no related tests found: {title}"
-            ));
-        }
-        if !title.contains("did not parse") {
-            return Err(format!(
-                "parse-failed file lens must cite parse failure: {title}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn parse_failure_lens_identity_is_one_file_marker() -> Result<(), String> {
-        let first = make_finding("src/lib.rs", 10, ExposureClass::WeaklyExposed, 0, None);
-        let second = make_finding("src/lib.rs", 20, ExposureClass::Exposed, 3, None);
-        let limitation = language_adapter_producer_failure_limitation("src/lib.rs")?;
-        let mut snapshot =
-            snapshot_with_parse_failure_limitation("/workspace", vec![first, second], limitation)?;
-        let identity = lens_view_identity(&snapshot);
-        assert_eq!(identity.rows(), vec![0]);
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-        assert!(lens_findings_at_line(&uri, &snapshot, 0).is_empty());
-        snapshot.findings.reverse();
-        snapshot.findings[0].related_tests.clear();
-        assert_eq!(identity, lens_view_identity(&snapshot));
-        snapshot.analysis_outcome = None;
-        assert_ne!(identity, lens_view_identity(&snapshot));
-        Ok(())
-    }
-
-    #[test]
-    fn parse_failed_limitation_on_other_file_leaves_lens_unchanged() -> Result<(), String> {
-        let finding = make_finding("src/lib.rs", 10, ExposureClass::WeaklyExposed, 0, None);
-        let limitation = language_adapter_producer_failure_limitation("src/other.rs")?;
-        let snapshot =
-            snapshot_with_parse_failure_limitation("/workspace", vec![finding], limitation)?;
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-        let title = lenses
-            .first()
-            .and_then(|lens| lens.command.as_ref())
-            .map(|command| command.title.clone())
-            .ok_or("expected one lens")?;
-        if !title.contains("no related tests found") {
-            return Err(format!(
-                "limitation on another file must not change src/lib.rs lens: {title}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn parse_failed_lens_unchanged_for_non_matching_limitation() -> Result<(), String> {
-        let finding = make_finding("src/lib.rs", 10, ExposureClass::WeaklyExposed, 0, None);
-        let recovery = AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
-            "Inspect the typed limitation before retrying.",
-        )?;
-        let wrong_stage = AnalysisLimitation::new(
-            AnalysisLimitationKind::ProducerFailure,
-            AnalysisStage::DiffParse,
-            recovery.clone(),
-        )
-        .with_path("src/lib.rs")?;
-        let snapshot_wrong_stage = snapshot_with_parse_failure_limitation(
-            "/workspace",
-            vec![finding.clone()],
-            wrong_stage,
-        )?;
-        let wrong_kind = AnalysisLimitation::new(
-            AnalysisLimitationKind::ProducerTimeout,
-            AnalysisStage::LanguageAdapter,
-            recovery,
-        )
-        .with_path("src/lib.rs")?;
-        let snapshot_wrong_kind =
-            snapshot_with_parse_failure_limitation("/workspace", vec![finding], wrong_kind)?;
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-        for snapshot in [snapshot_wrong_stage, snapshot_wrong_kind] {
-            let lenses =
-                code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-            let title = lenses
-                .first()
-                .and_then(|lens| lens.command.as_ref())
-                .map(|command| command.title.clone())
-                .ok_or("expected one lens")?;
-            if !title.contains("no related tests found") {
-                return Err(format!(
-                    "non-matching limitation must keep zero-count lens: {title}"
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn per_file_producer_failure_that_is_not_a_parse_failure_keeps_the_lens() -> Result<(), String>
-    {
-        // `classification_incomplete`: a per-file language-adapter failure that
-        // is an internal error, not a parse failure (#11799).
-        let finding = make_finding("src/lib.rs", 10, ExposureClass::WeaklyExposed, 0, None);
-        let recovery = AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
-            "Report the failure with the file and diff, then re-run.",
-        )?;
-        let limitation = AnalysisLimitation::new(
-            AnalysisLimitationKind::ProducerFailure,
-            AnalysisStage::LanguageAdapter,
-            recovery,
-        )
-        .with_path("src/lib.rs")?;
-        let snapshot =
-            snapshot_with_parse_failure_limitation("/workspace", vec![finding], limitation)?;
-        let uri = parse_uri("file:///workspace/src/lib.rs")?;
-        let title = code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported())
-            .first()
-            .and_then(|lens| lens.command.as_ref())
-            .map(|command| command.title.clone())
-            .ok_or("expected one lens")?;
-        if title.contains("did not parse") {
-            return Err(format!(
-                "not a parse failure, lens must not say so: {title}"
-            ));
-        }
-        let origins = crate::analysis::diagnostic_origin::RustDiagnosticOrigins::default();
-        let diagnostics = super::super::diagnostics::finding_diagnostics_by_uri_with_profile(
-            &snapshot.root,
-            &snapshot.findings,
-            &crate::config::SeverityConfig::default(),
-            false,
-            super::super::diagnostics::FindingDiagnosticProjection::new(
-                crate::config::LspDiagnosticProfile::Full,
-                &tower_lsp_server::ls_types::PositionEncodingKind::UTF16,
-                &origins,
-            )
-            .with_analysis_outcome(snapshot.analysis_outcome.as_ref()),
-        )?;
-        if diagnostics.values().map(Vec::len).sum::<usize>() != 1 {
-            return Err("a non-parse limitation must not withhold the finding diagnostic".into());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn parse_failed_lens_title_is_static_language_clean() -> Result<(), String> {
-        if !lens_title_is_static_language_clean(PARSE_FAILED_LENS_TITLE) {
-            return Err(format!(
-                "parse-failed lens title must pass static-language guard: {PARSE_FAILED_LENS_TITLE}"
-            ));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn base_deleted_findings_get_no_code_lens() -> Result<(), String> {
-        // #3282: a lens anchors an advisory at the finding's recorded line.
-        // A base-deleted finding's recorded coordinate is the projected
-        // new-side line (the #3212 incident shape — base line 29 against
-        // a 13-line candidate), so pinning a lens there presents
-        // deleted-side evidence at an impossible candidate position with
-        // no revision marker. Candidate-actionable eligibility gates the
-        // lens exactly as it gates diagnostics and annotations
-        // (RIPR-SPEC-0152).
-        let uri = parse_uri("file:///ws/src/lib.rs")?;
-        let mut deleted = make_finding("src/lib.rs", 29, ExposureClass::NoStaticPath, 1, None);
-        deleted.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
-        let current = make_finding("src/lib.rs", 3, ExposureClass::NoStaticPath, 1, None);
-        let snapshot = make_snapshot_with_findings("/ws", vec![deleted, current]);
-        let lenses =
-            code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
-        let lines: Vec<u32> = lenses.iter().map(|lens| lens.range.start.line).collect();
-        assert!(
-            !lines.contains(&(29 - 1)),
-            "base_deleted finding must not receive a lens at its projected coordinate: {lines:?}"
-        );
-        assert!(
-            lines.contains(&(3 - 1)),
-            "the candidate-current twin keeps its lens: {lines:?}"
-        );
-        Ok(())
-    }
-}
+mod tests;

@@ -75,6 +75,13 @@ verification step.
    `{ "status": "not_actionable_or_incomplete", "reason": "..." }`
    sentinel when the gap is not actionable or the packet is incomplete.
    Never emits a partial packet.
+6. When neither artifact holds a packet (#13636), emits the same sentinel
+   with a `reason` that names both artifact paths, says that `ripr check`
+   writes neither (so the route below does not make this command answer,
+   #16984), and names the per-change CLI route instead:
+   `ripr check --root .` to list the gaps, then the repair start `check`
+   prints for one (`ripr repair <id> --root .` for Rust). It does not point
+   at the whole-repo `ripr pilot` or gap-ledger recipes.
 
 ### Actionable verification provenance
 
@@ -117,6 +124,24 @@ stdout split. Quoted operators in identities or destinations are data. The
 redirect still requires one final `shell_arg` token under the selected root's
 `target/ripr/`; active operators, append/stderr/joined/multiple redirects, extra
 tail arguments and escaping paths refuse.
+
+### Portable-root binding decision (#17999)
+
+The binder reads the same unquoted top-level tokens as the payload check and
+decides each `--root` spelling fail-closed:
+
+| Spelling | Decision |
+| --- | --- |
+| `--root .`, `--root ./` (also quoted) | bound to the selected workspace root |
+| the selected workspace root itself | kept as written (idempotent re-bind) |
+| `--root ./sub`, `--root sub`, another absolute root inside the workspace | withheld |
+| a root outside the workspace, `../x`, or `--root` with no value | not payload-safe: left unbound here and refused at gap-artifact ingestion |
+| `--root=<path>` (any path, including `.`) | withheld; never rewritten |
+| no `--root` | unchanged; producer commands without it (test runners, `ripr outcome`) are workspace-relative, so the binder does not insert one |
+
+A withheld route is not shown: a pasted command with another root would
+analyze a different directory than the one the editor display names. `--root`
+text inside a quoted argument is data and does not decide anything.
 
 Exactly the ledger producer's operational `python_preview` and
 `python_repair_card_unavailable` markers join the existing closed analyzer-kind
@@ -183,7 +208,10 @@ Not-actionable / incomplete sentinel:
 
 ## Acceptance Examples
 
-1. No artifact on disk → null (no sentinel, no packet).
+1. No current analysis snapshot → `analysis_snapshot_stale` sentinel (no
+   packet). A current snapshot with no artifact on disk →
+   `not_actionable_or_incomplete` sentinel whose `reason` names both
+   artifact paths and the `ripr check` route (Behavior item 6; no packet).
 2. Actionable-gaps.json with missing `receipt_command` → sentinel with
    `status: "not_actionable_or_incomplete"`.
 3. Well-formed actionable-gaps.json → full packet with real integer
@@ -197,7 +225,8 @@ Not-actionable / incomplete sentinel:
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/tests.rs::execute_command_collect_repair_packet_no_snapshot_and_no_file_returns_null`
+- `crates/ripr/src/lsp/tests.rs::execute_command_collect_repair_packet_no_snapshot_and_no_file_returns_sentinel`
+- `crates/ripr/src/lsp/tests.rs::execute_command_collect_repair_packet_without_a_packet_source_names_the_route`
 - `crates/ripr/src/lsp/tests.rs::execute_command_collect_repair_packet_incomplete_gap_returns_sentinel`
 - `crates/ripr/src/lsp/tests.rs::execute_command_collect_repair_packet_complete_gap_returns_full_packet`
 - `crates/ripr/src/lsp/tests.rs::execute_command_collect_repair_packet_registered_in_capabilities`
@@ -231,6 +260,8 @@ Not-actionable / incomplete sentinel:
 
 ## Failure Modes
 
-- No artifact on disk → null (safe fallback, not an error).
+- No current snapshot → `analysis_snapshot_stale` sentinel; current snapshot
+  but no artifact on disk → sentinel naming the `ripr check` route. Neither is
+  an error, and neither is a packet.
 - Incomplete packet → sentinel, never a partial packet.
 - `source_location` line is zero or absent → `source_location_unresolved`, never fabricated.

@@ -16,7 +16,7 @@ pub use command::run;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Branch {
     Preflight,
-    Policy,
+    RustOnly,
     BaseMatcher,
     AllFeatures,
     Clippy,
@@ -29,7 +29,7 @@ pub(crate) enum Branch {
 impl Branch {
     pub(crate) const ALL: [Self; 9] = [
         Self::Preflight,
-        Self::Policy,
+        Self::RustOnly,
         Self::BaseMatcher,
         Self::AllFeatures,
         Self::Clippy,
@@ -41,7 +41,7 @@ impl Branch {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Preflight => "preflight",
-            Self::Policy => "policy",
+            Self::RustOnly => "rust_only",
             Self::BaseMatcher => "base_matcher",
             Self::AllFeatures => "all_features",
             Self::Clippy => "clippy",
@@ -66,6 +66,11 @@ pub(crate) fn definitions() -> Vec<ProductGateDefinition> {
         .collect::<BTreeSet<_>>();
     for (id, command, claim) in [
         (
+            ProductGateId::RustOnlyClippy,
+            "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings",
+            "the Rust-only library passes its supported feature lint",
+        ),
+        (
             ProductGateId::WorkspacePreparation,
             "cargo test --no-run --locked --workspace",
             "current full default workspace test targets are prepared before native policy inventory; no test success or reuse is inferred",
@@ -73,7 +78,7 @@ pub(crate) fn definitions() -> Vec<ProductGateDefinition> {
         (
             ProductGateId::BasePreparation,
             "git worktree add --detach \"$base_tree\" \"$base_sha\"",
-            "exact first-parent matcher worktree exists before pinned recovery",
+            "event-bound independent matcher worktree exists before pinned recovery",
         ),
         (
             ProductGateId::BaseCompilerRecovery,
@@ -136,7 +141,8 @@ pub(crate) fn definitions() -> Vec<ProductGateDefinition> {
 impl ProductGateId {
     pub(crate) fn branch(self) -> Branch {
         match self {
-            Self::Dependencies | Self::ProcessPolicy | Self::NetworkPolicy => Branch::Policy,
+            Self::Dependencies | Self::ProcessPolicy | Self::NetworkPolicy => Branch::Tests,
+            Self::RustOnlyClippy => Branch::RustOnly,
             Self::BasePreparation
             | Self::BaseCompilerRecovery
             | Self::BaseFormatRecovery
@@ -162,6 +168,7 @@ impl ProductGateId {
             Self::WorkspacePreparation => {
                 "Prepare default workspace before native policy inventory"
             }
+            Self::RustOnlyClippy => "Strict Rust-only ripr library Clippy",
             Self::Formatting => "Formatting preflight",
             Self::AllFeaturesCheck => "Strict all-features ripr Clippy",
             Self::Clippy => "Strict workspace Clippy",
@@ -170,11 +177,11 @@ impl ProductGateId {
             Self::Precommit => "Repository policy preflight",
             Self::EvidencePromotionHonesty => "Evidence promotion honesty",
             Self::AgentSkills => "Agent skill contracts",
-            Self::Dependencies => "Dependency policy",
-            Self::ProcessPolicy => "Process policy",
-            Self::NetworkPolicy => "Network policy",
-            Self::Goldens => "Golden output contracts",
-            Self::Fixtures => "Fixture contracts",
+            Self::Dependencies => "Repository policy preflight",
+            Self::ProcessPolicy => "Repository policy preflight",
+            Self::NetworkPolicy => "Repository policy preflight",
+            Self::Goldens => "Golden and fixture contracts",
+            Self::Fixtures => "Golden and fixture contracts",
             Self::BasePreparation => "Prepare independent user-text base",
             Self::BaseCompilerRecovery => "Recover pinned base compiler arity if needed",
             Self::BaseFormatRecovery => "Recover pinned base missed-txt match if needed",
@@ -191,6 +198,7 @@ impl ProductGateId {
     pub(crate) fn step_id(self) -> &'static str {
         match self {
             Self::WorkspacePreparation => "workspace_preparation",
+            Self::RustOnlyClippy => "rust_only_clippy",
             Self::Formatting => "formatting",
             Self::AllFeaturesCheck => "all_features_check",
             Self::Clippy => "clippy",
@@ -199,11 +207,11 @@ impl ProductGateId {
             Self::Precommit => "precommit",
             Self::EvidencePromotionHonesty => "promotion_honesty",
             Self::AgentSkills => "agent_skills",
-            Self::Dependencies => "dependencies",
-            Self::ProcessPolicy => "process_policy",
-            Self::NetworkPolicy => "network_policy",
-            Self::Goldens => "goldens",
-            Self::Fixtures => "fixtures",
+            Self::Dependencies => "precommit",
+            Self::ProcessPolicy => "precommit",
+            Self::NetworkPolicy => "precommit",
+            Self::Goldens => "goldens_fixtures",
+            Self::Fixtures => "goldens_fixtures",
             Self::BasePreparation => "user_text_base",
             Self::BaseCompilerRecovery => "user_text_recovery",
             Self::BaseFormatRecovery => "base_format_recovery",
@@ -265,6 +273,7 @@ fn rows() -> Vec<Row> {
 pub(crate) struct Plan {
     version: u32,
     subject: serde_json::Value,
+    members: serde_json::Value,
     inventory: String,
     configuration: String,
     producer: String,
@@ -289,7 +298,7 @@ pub(crate) struct BranchResult {
 }
 
 fn reconcile(plan: &Plan, results: &[BranchResult]) -> Result<(), String> {
-    if plan.version != 1 || plan.rows != rows() {
+    if plan.version != 2 || plan.rows != rows() {
         return Err("noncanonical/empty expected denominator".into());
     }
     let mut seen = BTreeSet::new();
@@ -306,7 +315,7 @@ fn reconcile(plan: &Plan, results: &[BranchResult]) -> Result<(), String> {
 }
 
 fn reconcile_branch(plan: &Plan, result: &BranchResult) -> Result<(), String> {
-    if &result.plan != plan || plan.rows != rows() || plan.version != 1 {
+    if &result.plan != plan || plan.rows != rows() || plan.version != 2 {
         return Err("stale or noncanonical branch receipt".into());
     }
     let expected: Vec<_> = plan

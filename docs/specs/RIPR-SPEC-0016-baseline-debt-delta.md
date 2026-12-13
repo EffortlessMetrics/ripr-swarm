@@ -146,7 +146,10 @@ JSON. It includes `advisory`, `acknowledged`, and `blocking` decisions; skips
 `suppressed`, configured-off, `not_applicable`, and malformed decisions; writes
 `reviewed = false` with an initial adoption review reason plus optional owner,
 created, review-after, and source metadata fields; refuses to overwrite without
-`--force`; and supports `--dry-run` for review without writing. The baseline is
+`--force`; and supports `--dry-run` for review without writing. It refuses a
+source decision whose top-level `status` is `config_error` (#17767): that gate
+run stopped before evaluating any candidate, so its empty `decisions` list is
+not evidence of zero existing debt and must not become an empty baseline. The baseline is
 a historical-debt ledger and does not suppress or silence current findings by
 itself.
 
@@ -265,7 +268,19 @@ bucket:
 - `acknowledged` - a current decision is visible and acknowledged by label or
   policy.
 - `suppressed` - a current decision is suppressed or configured off and remains
-  visible in the report.
+  visible in the report. A baseline entry absent from current evidence because
+  the current side withheld its owner by an owner opt-out (a
+  `#[mutants::skip]` added after the baseline, disclosed as
+  `analysis_scope.owner_opt_outs` and copied from the gap ledger by `gate
+  evaluate`) is also `suppressed`, carries `"withheld_by":
+  "owner_mutants_skip"`, and is never `resolved` (issue #14898). The entry
+  matches by its seam id, or by the `changed_owner` the baseline recorded from
+  the decision's `repair_route.changed_owner`, because the inserted attribute
+  line gives the owner's seams new ids. A suffixed same-named owner (`#<n>`,
+  or `#L<line>` before #18075), a legacy entry with no `changed_owner` in a withheld owner's
+  file, or a malformed disclosure cannot establish identity: that entry is
+  `stale_baseline_entry` with `"evaluation": "not_evaluated"`. `baseline update
+  --remove-resolved` keeps both through the same predicate.
 - `stale_baseline_entry` - a baseline record can be parsed but no longer joins
   cleanly because its identity is ambiguous, obsolete, or incompatible,
   including analyzer-version identity discontinuity across an upgrade. A
@@ -514,9 +529,54 @@ malformed or ambiguous entries for manual review, and never adopts new current
 debt. Adopting new debt must require a later explicit flag and reviewed reason
 if it is implemented. Current decisions without a usable identity make update
 refuse before producing a modified baseline, including migration-only updates.
+A current decision whose top-level `status` is `config_error` makes update
+refuse the same way (#17842): that gate run evaluated no candidate, so its
+empty `decisions` list cannot show which reviewed entries are resolved.
 Generated CI must not rewrite baselines, run
 `ripr baseline update`, pass `--remove-resolved`, or synthesize an
 `--adopt-new` path.
+
+### Whole-repository baseline from a check artifact
+
+`ripr baseline create --from-check check.json --out <path>` builds the first
+baseline of an entire tree from a `ripr check --format json` (or `json-terse`)
+artifact instead of a gate decision. The producer is
+`ripr check --candidate-tree "$(git rev-parse HEAD^{tree})" --format json`,
+which compares the candidate tree with the empty tree. When the findings
+exceed the default JSON findings byte budget the producer writes a bounded
+document, which this route refuses, so a large repository runs it with
+`RIPR_CHECK_FINDINGS_BYTES=0`. Exactly one of `--from-check` and `--from` is
+given, and the operator workflow lives in `docs/BASELINE_LEDGER_WORKFLOW.md`.
+
+The route projects each finding onto the gate-decision shape and goes through
+the same entry builder as `--from`, so identity, review metadata and skip
+counting have one owner. It is fail-closed. It refuses, naming the producer
+command in the error:
+
+- input that is not a `ripr check` artifact or has no `schema_version`;
+- an artifact without `analysis_outcome`, or whose outcome is not
+  `complete_with_findings` or `complete_no_findings` with
+  `analysis_complete = true`;
+- an artifact that discloses a findings-budget-bounded document (a prefix of
+  the findings) or a partial-scope run;
+- an artifact whose base tree is not the empty tree (a diff-scoped
+  run would baseline only the slice it saw);
+- an artifact without a `findings` array.
+
+It baselines only `weakly_exposed`, `reachable_unrevealed` and
+`no_static_path`. Every other class is counted under `skipped.other` and never
+written. An entry carries the finding's `canonical_gap_id`, the identity
+`baseline diff` joins on; a finding without one is refused rather than
+baselined by path and line. A `json-terse` artifact omits the finding-level
+`canonical_gap_id` and `missing_discriminators` aliases when they equal their
+owners, so each is read from its alias first and its owner
+(`canonical_gap.id`, `activation.missing_discriminators`) second, and a terse
+artifact yields the same baseline as the full one. An artifact with no
+findings writes an empty baseline. A check artifact written by a Windows
+PowerShell redirect (UTF-16LE or UTF-8 with a byte-order mark) gives the same
+baseline as plain UTF-8; UTF-16 that cannot be decoded exactly is refused with
+the encoding named. The result is an ordinary unreviewed `gate_baseline` that
+warns it came from a check artifact, not a gate decision.
 
 ## Required Evidence
 
@@ -577,6 +637,9 @@ The implementation adds tests for:
 - JSON and Markdown report shape;
 - shrink-only baseline update preserving malformed or ambiguous entries and
   ignoring new current debt;
+- `baseline update` refusing a `config_error` current decision and leaving a
+  non-empty baseline unchanged, while a completed empty decision still removes
+  resolved entries;
 - baseline create, diff, and shrink-only update preserving additive review
   metadata without rejecting older Campaign 17 baseline files;
 - generated CI assertions proving baseline projection is diff-only and never
@@ -594,6 +657,15 @@ The implementation adds tests for:
 - zero-status rejection of present-but-malformed disclosure envelopes,
   including corrupt predicate-consumed members and blank or missing
   discriminators.
+- `baseline create --from` refusing a `config_error` gate decision while a
+  completed decision with no candidates still writes an empty baseline;
+- `baseline create --from-check`: gap-class-only entries with canonical
+  identity, terse and full artifacts giving the same baseline, the entry
+  joining on the identity a gate decision carries, refusal of scoped,
+  incomplete, foreign, bounded and partial-scope artifacts, an empty baseline
+  from a run without findings, flag parsing and source exclusivity, a real
+  whole-tree producer artifact through the binary, and PowerShell-encoded
+  artifacts.
 
 ## Implementation Mapping
 
@@ -604,6 +676,8 @@ The expected implementation surface is:
 - `crates/ripr/src/output/baseline_delta.rs` for JSON/Markdown rendering;
 - `crates/ripr/src/output/baseline_update.rs` for shrink-only baseline
   refreshes;
+- `crates/ripr/src/output/baseline.rs` for `baseline create`, including the
+  `--from-check` projection of a whole-repository check artifact;
 - `docs/OUTPUT_SCHEMA.md` for the public contract;
 - fixtures under `fixtures/boundary_gap/expected/baseline-debt-delta/`;
 - generated CI wiring after the command and fixture contract are pinned, with

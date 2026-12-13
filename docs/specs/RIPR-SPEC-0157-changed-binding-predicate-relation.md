@@ -111,6 +111,11 @@ generic syntax reason.
   flips repair readiness.
 - A predicate line the diff itself changes keeps its own direct probe;
   the retarget never duplicates it.
+- Several changed bindings that are operands of the same comparison
+  (named in one `&&`/`||` term of the predicate line) retarget to it
+  once (#14132): the comparison keeps the probe the first changed
+  binding seeded. Changed bindings in different terms of one line
+  (`a < lo && c < hi`) keep their own probes.
 - Removed-only changed bindings do not retarget (base-side evidence per
   RIPR-SPEC-0151).
 
@@ -159,9 +164,9 @@ These semantic assertions supplement the corpus's runtime-label citations.
 
 ## Implementation Mapping
 
-- `analysis/probes/binding_predicate.rs` — the typed relation.
-- `analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
-- `analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
+- `crates/ripr/src/analysis/probes/binding_predicate.rs` — the typed relation.
+- `crates/ripr/src/analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
+- `crates/ripr/src/analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
 
 ## Metrics
 

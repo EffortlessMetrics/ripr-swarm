@@ -129,6 +129,12 @@ pub(crate) struct TypeScriptAdmissionContext {
     setup_assertion_like: bool,
     /// Modules and strict scripts keep block functions inside their block.
     pub(super) block_functions_are_lexical: bool,
+    /// Locals of ES default imports (`import check from 'tape'`), the only
+    /// non-namespace `default` records that are the module's own default
+    /// export. A CommonJS `{ default: check } = require(...)` reads a
+    /// property that may be absent (#16431 review).
+    esm_default_locals: BTreeSet<String>,
+    tap_test_receivers: BTreeSet<String>,
 }
 
 impl TypeScriptAdmissionContext {
@@ -164,14 +170,18 @@ impl TypeScriptAdmissionContext {
                 .iter()
                 .filter(|statement| {
                     matches!(statement, Statement::ImportDeclaration(_))
+                        // `import test = require('tape')` compiles to a `const`
+                        // `require()` binding and TypeScript refuses writes to
+                        // it (#16370).
+                        || (known_require
+                            && super::export_equals::import_equals_require(statement).is_some())
                         || matches!(statement, Statement::VariableDeclaration(declaration)
                             if known_require && !declaration.declare
                                 && (declaration.kind == oxc_ast::ast::VariableDeclarationKind::Const
                                     || !unwritten_declarator_locals(declaration, scan.as_ref()).is_empty()))
                 })
                 .flat_map(|statement| {
-                    let mut imports =
-                        extract_imports_from_statements(std::slice::from_ref(statement));
+                    let mut imports = super::owners::direct_declaration_imports(statement);
                     if let Statement::VariableDeclaration(declaration) = statement {
                         for declarator in &declaration.declarations {
                             let Some(Expression::StaticMemberExpression(member)) = declarator
@@ -193,30 +203,6 @@ impl TypeScriptAdmissionContext {
                                 });
                             }
                         }
-                        // A member picked off a namespace declared in this same
-                        // statement is read by the extractor with that one
-                        // statement in view, so a later `runner.test = stub`
-                        // is invisible to it. The whole-program pass below
-                        // decides every namespace pick (#10477).
-                        let namespace_picked: Vec<String> = declaration
-                            .declarations
-                            .iter()
-                            .filter(|declarator| {
-                                declarator.init.as_ref().is_some_and(|init| {
-                                    match init.get_inner_expression() {
-                                        Expression::Identifier(_) => true,
-                                        Expression::StaticMemberExpression(member) => matches!(
-                                            member.object.get_inner_expression(),
-                                            Expression::Identifier(_)
-                                        ),
-                                        _ => false,
-                                    }
-                                })
-                            })
-                            .flat_map(|declarator| declarator.id.get_binding_identifiers())
-                            .map(|id| id.name.to_string())
-                            .collect();
-                        imports.retain(|import| !namespace_picked.contains(&import.local));
                         if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
                             let kept = unwritten_declarator_locals(declaration, scan.as_ref());
                             imports.retain(|import| kept.contains(&import.local));
@@ -226,6 +212,12 @@ impl TypeScriptAdmissionContext {
                 })
                 .collect(),
             reexport_names: reexport_spellings(statements),
+            tap_test_receivers: super::tap::esm_test_receivers(program, &esm_imports, imports),
+            esm_default_locals: esm_imports
+                .iter()
+                .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
+                .map(|import| import.local.clone())
+                .collect(),
             // Callers pass a workspace-relative path (the analysis loop's
             // `relative`). An absolute path whose ancestors contain `test` /
             // `spec` over-withholds every relative import as test support;
@@ -297,7 +289,7 @@ impl TypeScriptAdmissionContext {
         }
         let mut scan = Scan::new(self, true);
         scan.test_registration(call);
-        if scan.assertion_like || self.runner_fails_without_assertions() {
+        if scan.assertion_like || self.runner_withholds_assertion_absence() {
             TypeScriptAssertionAdmission::Unresolved
         } else {
             TypeScriptAssertionAdmission::NoAssertionLike
@@ -306,12 +298,17 @@ impl TypeScriptAdmissionContext {
 
     /// AVA fails a test that makes no assertions (`failWithoutAssertions`,
     /// default true). The body may contain only production calls and still
-    /// fail, so the established absence is not honest (#6889).
-    fn runner_fails_without_assertions(&self) -> bool {
-        self.imports.iter().any(|import| {
-            let source = import.source.as_str();
-            source == "ava" || source.starts_with("ava/")
-        })
+    /// fail, so the established absence is not honest (#6889). Tap also has
+    /// completion/plan requirements outside our bounded oracle profile; a
+    /// pure production call with no end is not an established absence.
+    fn runner_withholds_assertion_absence(&self) -> bool {
+        self.imports
+            .iter()
+            .chain(&self.registration_imports)
+            .any(|import| {
+                let source = import.source.as_str();
+                source == "ava" || source.starts_with("ava/") || source == "tap"
+            })
     }
 
     /// Root admission for bare and awaited registrations. Reuse the
@@ -344,10 +341,31 @@ impl TypeScriptAdmissionContext {
         family: impl Fn(&str) -> bool,
     ) -> bool {
         self.imports.iter().any(|import| {
-            !import.namespace
-                && import.local == local
-                && import.imported.as_deref().is_some_and(&family)
+            import.local == local
+                && ((!import.namespace && import.imported.as_deref().is_some_and(&family))
+                    // A runner whose default export is its `test` function
+                    // registers under any local name (`const check =
+                    // require('tape')`, `import check from 'ava'`, #16431).
+                    // Only the whole module (`require()`, import-equals) or
+                    // an ES default import is that function.
+                    || (family("test") && self.import_is_default_test_runner(import)))
         })
+    }
+
+    /// Whether `local` is bound to the default export of a runner whose
+    /// default export is its `test` function: the whole module (`require()`,
+    /// import-equals) or an ES default import of `tape`, `ava`, `node:test`
+    /// or `test` (#16431, #16436).
+    pub(crate) fn binds_default_test_runner(&self, local: &str) -> bool {
+        self.imports
+            .iter()
+            .any(|import| import.local == local && self.import_is_default_test_runner(import))
+    }
+
+    fn import_is_default_test_runner(&self, import: &TypeScriptImport) -> bool {
+        import.imported.as_deref() == Some("default")
+            && (import.namespace || self.esm_default_locals.contains(&import.local))
+            && DEFAULT_TEST_RUNNERS.contains(&import.source.as_str())
     }
 
     /// The context a registration is resolved in: the runner imports only,
@@ -359,7 +377,9 @@ impl TypeScriptAdmissionContext {
             .iter()
             // ESM namespace objects are not callable runner registrations.
             // A literal CommonJS require has imported = Some("default").
-            .filter(|import| import.imported.is_some())
+            .filter(|import| {
+                import.imported.is_some() || self.tap_test_receivers.contains(&import.local)
+            })
             .cloned()
             .collect();
         Self {
@@ -376,6 +396,8 @@ impl TypeScriptAdmissionContext {
                 .collect(),
             imports,
             test_dir: self.test_dir.clone(),
+            esm_default_locals: self.esm_default_locals.clone(),
+            tap_test_receivers: self.tap_test_receivers.clone(),
             ..Self::default()
         }
     }
@@ -390,11 +412,15 @@ impl TypeScriptAdmissionContext {
         names: &RegistrationNames,
     ) -> bool {
         let mut scan = Scan::new(self, false);
-        if let Some((Expression::Identifier(root), _, _)) = registration_shape(call)
-            && names.binds(root.name.as_str(), &self.imports)
-        {
+        let root = self.tap_test_member(call).or_else(|| {
+            let (Expression::Identifier(id), _, _) = registration_shape(call)? else {
+                return None;
+            };
+            Some(id.name.as_str())
+        });
+        if let Some(root) = root.filter(|name| names.binds(name, &self.imports)) {
             scan.scopes
-                .push(BTreeMap::from([(root.name.to_string(), Bound::Local)]));
+                .push(BTreeMap::from([(root.to_string(), Bound::Local)]));
         } else {
             scan.scopes.push(BTreeMap::new());
         }
@@ -407,6 +433,41 @@ impl TypeScriptAdmissionContext {
             .is_some_and(|registration| registration.kind == expected)
     }
 
+    /// Whether `root` is bound, in a context from `registration_context`, by
+    /// a named `test` / `it` import from `vitest`: the only runner whose
+    /// whole-row `.for` factory the extractor reads (#10760).
+    pub(crate) fn root_is_vitest_test(&self, root: &str) -> bool {
+        self.imports.iter().any(|import| {
+            import.local == root
+                && import.source == "vitest"
+                && !import.namespace
+                && matches!(import.imported.as_deref(), Some("test" | "it"))
+        })
+    }
+
+    /// Whether every import in the file that binds `name` is a named or
+    /// default ES/CommonJS import from a relative module (`'..'`, `'./x'`),
+    /// and at least one does: the name is then a workspace helper, never an
+    /// ambient runner global (#18335). A graph-only re-export spelled `name`
+    /// (`export { helper as test } from './h'`) binds nothing here, so it
+    /// never counts as that evidence.
+    pub(crate) fn name_bound_only_by_relative_import(&self, name: &str) -> bool {
+        if self.reexport_names.contains(name) {
+            return false;
+        }
+        let mut bindings = self
+            .imports
+            .iter()
+            .chain(&self.registration_imports)
+            .filter(|import| import.local == name)
+            .peekable();
+        bindings.peek().is_some()
+            && bindings.all(|import| {
+                !import.namespace
+                    && (import.source.starts_with('.') || import.source.starts_with('/'))
+            })
+    }
+
     /// Validated runner imports shared by registration disclosure (#10169).
     pub(super) fn runner_declaration_imports(&self) -> impl Iterator<Item = &TypeScriptImport> {
         self.registration_imports
@@ -415,7 +476,30 @@ impl TypeScriptAdmissionContext {
     }
 
     fn import_class(&self, import: &TypeScriptImport) -> ImportClass {
+        // node-tap's namespace is an assertion package, not a callable test
+        // registration. Only its named test export gains runner authority.
+        if import.source == "tap" && !import.namespace && import.imported.as_deref() == Some("test")
+        {
+            return ImportClass::Runner;
+        }
         classify_source(&import.source, &self.test_dir)
+    }
+
+    pub(super) fn tap_test_member<'a>(
+        &self,
+        call: &'a oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<&'a str> {
+        super::tap::test_member_receiver(call)
+            .filter(|name| self.tap_test_receivers.contains(*name))
+    }
+
+    pub(super) fn binds_tap_test(&self, local: Option<&str>) -> bool {
+        self.imports.iter().any(|import| {
+            Some(import.local.as_str()) == local
+                && import.source == "tap"
+                && !import.namespace
+                && import.imported.as_deref() == Some("test")
+        })
     }
 }
 
@@ -635,9 +719,9 @@ fn verified_extended_registrations(
 
 /// Registrations picked off a whole-module `require()` namespace
 /// (`const runner = require('node:test'); const test = runner.test;`, also
-/// `const { test } = runner`) (#10477). Each declaration is extracted alone, so
-/// the namespace binding it reads is not in view there; this pass carries it
-/// across declarations. Anything ambiguous records nothing:
+/// `const { test } = runner`) (#10477). The whole-file import extractor owns
+/// the source/member/local identity and namespace mutation checks (#10600).
+/// Registration additionally restricts how that namespace and local are used:
 ///
 /// * the namespace has exactly one top-level declaration, every other use of it
 ///   is a `const` pick declared after it (a forward pick, a write, a direct
@@ -675,6 +759,15 @@ fn verified_namespace_member_registrations(
     if super::tests_extract::file_is_opaque(&code) {
         return Vec::new();
     }
+    // Use the import the whole-file extractor actually emitted. A local with
+    // conflicting named imports from the same module has no unique identity.
+    let mut named_imports = std::collections::HashMap::new();
+    for import in context.imports.iter().filter(|import| !import.namespace) {
+        named_imports
+            .entry((import.source.as_str(), import.local.as_str()))
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(import));
+    }
     // Scanned on the first pick only, so a file with no pick scans no writes.
     let writes = std::cell::OnceCell::new();
     let mut result = Vec::new();
@@ -682,6 +775,13 @@ fn verified_namespace_member_registrations(
         // The one declaration of the namespace.
         let mut declarations = Vec::new();
         for statement in &program.body {
+            // `import runner = require('node:test')` declares it too (#16370).
+            if let Statement::TSImportEqualsDeclaration(declaration) = statement
+                && declaration.id.name.as_str() == namespace.local
+            {
+                declarations.push((declaration.span.start, declaration.id.span));
+                continue;
+            }
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
             };
@@ -698,8 +798,7 @@ fn verified_namespace_member_registrations(
         };
         let mut allowed: Vec<std::ops::Range<usize>> = Vec::new();
         allowed.push(declared_id.start as usize..declared_id.end as usize);
-        // (member, local, declarator span) per qualifying pick.
-        let mut picks: Vec<(String, String, oxc_span::Span)> = Vec::new();
+        let mut picks = Vec::new();
         for statement in &program.body {
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
@@ -734,13 +833,7 @@ fn verified_namespace_member_registrations(
                             // A member read is a use of the namespace whatever the
                             // member; only an active registration root is picked.
                             allowed.push(receiver.span.start as usize..receiver.span.end as usize);
-                            if active_runner_member(member.property.name.as_str()) {
-                                picks.push((
-                                    member.property.name.to_string(),
-                                    local.name.to_string(),
-                                    declarator.span,
-                                ));
-                            }
+                            picks.push((local.name.as_str(), declarator.span));
                         }
                     }
                     (BindingPattern::ObjectPattern(pattern), Expression::Identifier(receiver))
@@ -763,13 +856,7 @@ fn verified_namespace_member_registrations(
                                 key_spans.clear();
                                 break;
                             }
-                            if active_runner_member(key.name.as_str()) {
-                                group.push((
-                                    key.name.to_string(),
-                                    local.name.to_string(),
-                                    declarator.span,
-                                ));
-                            }
+                            group.push((local.name.as_str(), declarator.span));
                             // The key names an export; it is not a use of the
                             // namespace even when the namespace is spelled alike.
                             key_spans.push(key.span.start as usize..key.span.end as usize);
@@ -789,29 +876,33 @@ fn verified_namespace_member_registrations(
         {
             continue;
         }
-        for (member, local, span) in picks {
-            if local == namespace.local {
+        for (local, span) in picks {
+            let Some(import) = named_imports
+                .get(&(namespace.source.as_str(), local))
+                .copied()
+                .flatten()
+            else {
+                continue;
+            };
+            if local == namespace.local
+                || !import.imported.as_deref().is_some_and(active_runner_member)
+            {
                 continue;
             }
             let writes = writes.get_or_init(|| FileWrites::scan(&code));
-            let only_called = picked_local_is_only_called(&code, writes, &local, span);
+            let only_called = picked_local_is_only_called(&code, writes, local, span);
             // Equivalence control (#10646): the one-scan verdict must equal the
             // per-pick cut-and-rescan it replaced, for every pick any test makes.
             #[cfg(test)]
             assert_eq!(
                 only_called,
-                picked_local_is_only_called_by_recut(&code, &local, span),
+                picked_local_is_only_called_by_recut(&code, local, span),
                 "namespace pick `{local}` diverged from the cut-and-rescan reference"
             );
             if !only_called {
                 continue;
             }
-            result.push(TypeScriptImport {
-                source: namespace.source.clone(),
-                imported: Some(member),
-                local,
-                namespace: false,
-            });
+            result.push(import.clone());
         }
     }
     result
@@ -984,19 +1075,25 @@ pub(super) fn program_require_is_known(
             let Some(Expression::CallExpression(call)) = &declarator.init else {
                 return false;
             };
-            let Expression::Identifier(factory) = &call.callee else {
-                return false;
-            };
-            imports.iter().any(|import| {
-                import.local == factory.name.as_str()
-                    && matches!(import.source.as_str(), "node:module" | "module")
-                    && import.imported.as_deref() == Some("createRequire")
-            }) && matches!(call.arguments.as_slice(), [Argument::StaticMemberExpression(member)]
-                if member.property.name == "url"
-                    && matches!(&member.object, Expression::MetaProperty(meta)
-                        if meta.meta.name == "import" && meta.property.name == "meta"))
+            matches!(&call.callee, Expression::Identifier(factory) if imports.iter().any(|import|
+                node_create_require_import(import) && import.local == factory.name.as_str()))
+                && current_module_loader_base(call)
         })
     })
+}
+
+/// Named runtime import of Node's createRequire factory.
+pub(super) fn node_create_require_import(import: &TypeScriptImport) -> bool {
+    matches!(import.source.as_str(), "node:module" | "module")
+        && import.imported.as_deref() == Some("createRequire")
+}
+
+/// The loader resolves relative paths from the importing file.
+pub(super) fn current_module_loader_base(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(call.arguments.as_slice(), [Argument::StaticMemberExpression(member)]
+        if member.property.name == "url"
+            && matches!(&member.object, Expression::MetaProperty(meta)
+                if meta.meta.name == "import" && meta.property.name == "meta"))
 }
 
 /// What a module specifier is, for admission purposes.
@@ -1014,6 +1111,10 @@ enum ImportClass {
     /// dependency RIPR cannot see into.
     Package,
 }
+
+/// Runner modules whose default export (and CommonJS `module.exports`) is
+/// the `test` registration function itself (#16431).
+const DEFAULT_TEST_RUNNERS: &[&str] = &["tape", "ava", "node:test", "test"];
 
 const RUNNER_MODULES: &[&str] = &[
     "vitest",
@@ -1523,6 +1624,13 @@ impl<'c> Scan<'c> {
         &self,
         call: &'b oxc_ast::ast::CallExpression<'a>,
     ) -> Option<Registration<'a, 'b>> {
+        if let Some(root) = self.context.tap_test_member(call) {
+            return matches!(self.resolve(root), Name::Import(_)).then_some(Registration {
+                kind: RegistrationKind::Test,
+                factory_args: &[],
+                table: false,
+            });
+        }
         let (root, factory, playwright_describe) = registration_shape(call)?;
         let Expression::Identifier(root) = root else {
             return None;
@@ -1530,6 +1638,15 @@ impl<'c> Scan<'c> {
         let kind = match self.resolve(root.name.as_str()) {
             Name::Global => registration_kind(root.name.as_str())?,
             Name::Import(import) if self.context.import_class(import) == ImportClass::Runner => {
+                // tap.test has no Jest-style .only/.each registration API.
+                if import.source == "tap"
+                    && !matches!(
+                        call.callee.get_inner_expression(),
+                        Expression::Identifier(_)
+                    )
+                {
+                    return None;
+                }
                 match import.imported.as_deref() {
                     // `import test from 'ava'` / `'node:test'` / `'tape'`.
                     Some("default") | None => RegistrationKind::Test,

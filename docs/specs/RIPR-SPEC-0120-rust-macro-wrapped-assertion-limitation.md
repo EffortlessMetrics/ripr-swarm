@@ -142,6 +142,12 @@ shows no assertion, a duplicate, imported or cfg-gated definition, a macro
 from another file or crate, and a call in a closure, branch or `use`-bearing
 test keep this limit.
 
+A `macro_rules!` defined as a statement of the test function's own body is read
+by the same rules, but its textual scope is that function body only (#17763): a
+call after the definition in the same body is credited as above, while a sibling
+test that calls the same name, a second definition in scope at once, and a name
+that is also defined at module level or as a `macro` item credit nothing.
+
 ### Exactly expandable same-file macro (#10650)
 
 A definition gated by exactly `#[cfg(test)]` is read as in scope: a `#[test]`
@@ -174,6 +180,47 @@ what the call compares, so the call is graded `unknown` and never exact, even
 for an equality-named helper. A macro invocation (`assert_eq!(..)`) or a
 macro in the callee position is not a helper call. Negation and inequality
 arguments (`!x`, `a != b`) do not change this grade.
+
+### Row of a test that checks only through an unread macro (#15237)
+
+A related-test row that would read `no_assertion` keeps that miss only when
+its test body invokes no assertion-like macro. When the body invokes one that
+ripr does not classify (the `assert`/`assert_*` name predicate the #7089
+witness uses, without its import-alias spellings, read from comment- and
+string-masked text; recognized std macros excluded), the row reads `assertion_admission_unproven`. The finding
+gains one evidence line per such test. The line starts with "assertion-like
+macro not read:" and names the test and the macro. strsim's
+`assert_delta!(0.767, jaro("dixon", "dicksonx"), 0.001)`, whose body is
+`if ($x - $y).abs() > $d { panic!(..) }`, is the motivating case.
+
+Only the false absence claim is withdrawn. The rewrite runs after every
+limit and gap decision of the Rust post-classify pass, so the refusal miss
+never reads as an assertion ripr judged to the #7089 limit or a withhold gate.
+This grants no oracle, strength, class or static limit, and the observe and
+discriminate stage summaries keep their wording: unlike a #9981 forwarded callback or a returned QuickCheck
+property, these rows never count toward replacing those summaries. A test with
+no macro, a non-assertion macro (`vec!`, `println!`), or the spelling only in
+a comment or string keeps `no_assertion`.
+
+The macro must be invoked as code. A spelling inside another macro's input
+(`stringify!(assert_near!(..))`) or inside a `macro_rules!` definition the
+test never invokes keeps `no_assertion` (#15452). A test-local `macro_rules!`
+wrapper that the test invokes as code (`macro_rules! check { () => {
+assert_near!(..) } } check!();`) runs the check, so the row reads
+`assertion_admission_unproven` and the line names the wrapped macro
+(#15475). Every arm of the wrapper must run such a macro as code, by the
+same rule, and the definition must still be live: one inside another
+macro's input, one in a block that has ended, or one shadowed by a later
+definition of the same name keeps `no_assertion`. So does a wrapper whose
+body only stringifies the macro or compares an `assert_*` variable.
+
+A statement-level call to a same-file wrapper with one expression-fragment
+arm can also name an unproven row when the arm binds input values to plain
+immutable locals and ends in a standard assertion using a bound operand
+(#17945). The call must occur after the definition, directly in the test
+body. A nested or unreachable call, a shadowed name or an assertion spelling
+inside inert macro input supplies no such witness. This changes the missing
+assertion report only.
 
 ## Fail-Closed Boundaries
 
@@ -293,7 +340,7 @@ arguments (`!x`, `a != b`) do not change this grade.
 - `crates/ripr/src/analysis/language/rust/oracles.rs::tests::weakly_exposed_limit_needs_a_complete_direct_window_and_a_proximity_oracle`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_owner_call_inside_an_unread_assertion_macro_names_the_macro_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_unread_assertion_macro_without_the_owner_call_keeps_the_gap`
-- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_direct_test_with_a_recognized_oracle_keeps_the_gap`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_direct_test_whose_own_boolean_assert_is_unadmitted_beside_a_custom_macro_is_named_not_credited`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_owner_call_quoted_by_stringify_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_trait_default_method_owner_keeps_the_gap`
 - `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
@@ -307,6 +354,7 @@ arguments (`!x`, `a != b`) do not change this grade.
 - `fixtures/evidence-promotion-honesty-corpus/corpus.json` case
   `rust_macro_wrapped_assertion_named_limitation`
 - `crates/ripr/tests/local_macro_assertion_expansion.rs`
+- `crates/ripr/tests/unread_assertion_macro_row.rs`
 - `crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::exactly_expandable_local_assertion_macro_earns_the_expanded_assertions_grade`
 - `crates/ripr/src/analysis/facts/test_helpers/tests/assertion_macros.rs::local_assertion_macro_that_does_not_expand_exactly_stays_capped_at_unknown`
 - `cargo xtask check-evidence-promotion-honesty`
@@ -317,6 +365,7 @@ arguments (`!x`, `a != b`) do not change this grade.
 |---|---|
 | Static limit enum and text | `crates/ripr-contract/src/domain/language.rs` |
 | Rust post-classification selection | `crates/ripr/src/analysis/language/rust/oracles.rs` |
+| Unread-macro row miss (#15237) | `crates/ripr/src/analysis/language/rust/oracles.rs::name_unread_assertion_macro_rows` |
 | LSP gap-artifact known-kind validation | `crates/ripr/src/lsp/gap_artifacts.rs` |
 | Output contract docs | `docs/OUTPUT_SCHEMA.md` |
 | Static limit docs | `docs/STATIC_LIMITS.md` |

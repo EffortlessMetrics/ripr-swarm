@@ -130,7 +130,22 @@ Test discovery:
   runner-source, shadowing, skip/todo-options and inactive-modifier fences
   (#10987). The namespace object's own name, a member read off it
   (`runner.test(...)`), and an aliased `.each` factory register nothing
-  through this path
+  through this path, except that a default binding of a runner whose default
+  export is its `test` function (`tape`, `ava`, `node:test`, `test`) is that
+  function under any local name: `const check = require('tape')`,
+  `import check = require('tape')` and `import check from 'ava'` register like
+  `test` (#16431). Only the whole module (`require()`, import-equals) or an ES
+  default import is that function: a CommonJS `{ default: check } =
+  require('tape')`, with or without a fallback, reads a property that may be
+  absent and stays unregistered, as do other runners' defaults (mocha,
+  node-tap's namespace) and a local module's default. Such a default bound
+  under a suite spelling (`const suite = require('tape')`,
+  `import describe from 'tape'`) still runs its calls as tests, so a bare or
+  active-modifier call through it (`suite(...)`, `suite.only(...)`, an awaited
+  `await suite(...)`) registers a test, is not opened as a suite body and is
+  not disclosed as a runner kind mismatch (#16436). A genuine named `suite` /
+  `describe` import still opens its body, and a renamed named member under a
+  suite spelling (`import { test as describe }`) stays unindexed and disclosed
 - AVA's macro form, a named macro between the title and the callback
   (`test(name, macro, async (t) => {})`, `test(name, ns.macro, fn)`): the
   function third argument is the callback (#10964) for a root bound to AVA's `test`, and only an inline function; a macro without a
@@ -165,6 +180,9 @@ Test discovery:
   suite is named by the computed-title placeholder `<computed title, line N>`
 - Jest/Vitest `test.each`, `it.each`, and table-driven variants when
   syntactically identifiable
+  - An inline generator function used as a row callback contributes no assertions.
+    Calling it returns an iterator without executing its body. This also applies
+    when the table cannot be resolved to literal rows (#14833).
   - An inline empty literal table (including erased TypeScript wrappers)
     registers no callback and contributes no test or descendant-suite evidence.
     Its dormant callback does not create a partial-extraction warning. Direct
@@ -198,11 +216,26 @@ Test discovery:
   of the registration. A string literal or a substitution-free template keeps
   its text.
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
-  registration is not indexed (the table call and the title/callback call
-  are not decomposed), so an active, non-empty, non-skipped one is disclosed
-  as the `test.for registration` shape of
-  `typescript_test_extraction_partial` instead of being silently lost; an
-  empty table, a skip option and an unrelated `.for` helper are not (#10757).
+  registration whose root is a named `test` / `it` import from `vitest` and
+  whose table is an inline literal table is indexed with one concrete case
+  per row (#10760). The native boundary fixture at
+  `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
+  changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
+  saved edit through each surface. Vitest passes each row whole as the
+  callback's first argument, so the row binding is read from that parameter only: plain
+  array destructuring whose element count equals every row's length, a
+  plain identifier over a table of literal scalars, a plain identifier read
+  only as `row[<digit index>]` over array rows, or no parameter. The second
+  parameter is the `TestContext`: exactly `{ expect }` supplies the runner
+  `expect` unless the body re-declares it or writes to it. A named context is accepted
+  only when the body never mentions it (so `ctx.skip()` withdraws the test).
+  Any other `.for` registration (a global `test`, a variable, object or
+  spread table, defaulted, rest or extra destructured parameters, an
+  `.each`-style `(a, b)` parameter list, a used named context) is not
+  indexed, and an active, non-empty, non-skipped one is disclosed as the
+  `test.for registration` shape of `typescript_test_extraction_partial`
+  instead of being silently lost; an empty table, a skip option and an
+  unrelated `.for` helper are not (#10757).
 - a registration the extractor drops makes the analysis partial
   (`typescript_test_extraction_partial`) only when a test in that file can be
   related to the diff. The test index is workspace-wide, so the disclosure is
@@ -449,7 +482,24 @@ any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
 line, is still probed. An unrecognised line keeps the non-specific predicate
-fallback and is never classified `exposed`.
+fallback and is never classified `exposed`. The fallback is an analysis
+choice, not a claim that a condition changed: when the unrecognised line is a
+plain single-name `const`/`let`/`var` declaration (with at most a simple type
+annotation) whose statement ends on the line with `;`, with balanced brackets,
+and whose initializer, read outside quoted text, carries no `<` or `>`
+(comparisons, generics and casts alike), `=`, `!`, `?` other than optional
+chaining, `&&`, `||`, `;`, `in`, `instanceof`, `typeof`, `function`, `await`
+or `yield`, no comment and no template interpolation `${`, with any run of
+whitespace read as one space and brackets spaced out, so `typeof(value)` and
+`key in(obj)` are refused like their spaced forms
+(`const desc = Object.getOwnPropertyDescriptor(raw, key);`). A leading
+`export` is allowed. A line
+without the closing `;` may continue into a condition on the next line and
+keeps the fallback presentation. When the line qualifies, the finding presents
+family `return_value` and delta `value` instead (#14381). Every analysis
+decision still reads the fallback shape, so classification, credit, oracle
+admission and gates do not move, and the finding keeps its
+`probe_fact: ambiguous_fallback` evidence.
 
 A changed line whose in-place removed counterpart differs only in erased
 TypeScript type syntax also produces no probe (#4282). Both sides must parse
@@ -537,7 +587,11 @@ boundary without changing the guards (#4104 E):
   a nested helper's same-named `const`). A wrapper around the call, a
   derived value, a `let` reassigned after the call (plain or compound
   assignment, or an increment/decrement), or a twice-declared name stays
-  fail-closed.
+  fail-closed. This includes destructuring, loop writes and assignments
+  through a type assertion. Direct `eval` can also replace a mutable
+  result. A write to a different object's same-named property leaves
+  the binding intact. Comments inside a call do not change the input
+  that the assertion observes (#19354).
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
@@ -599,6 +653,17 @@ boundary without changing the guards (#4104 E):
   level, by a non-`declare` `const` with an integer literal initializer, whose
   every other occurrence in the module is a plain read. Anything else emits
   nothing.
+- **Positional comparison witnesses** (#15582): a field read such as `o.ms`
+  or `this.ms` cannot use a standalone literal argument as its value, even
+  when the signature binds a parameter named `ms`. Arithmetic operands have
+  no simple boundary label. A simple parameter, including a Unicode binding,
+  reads its own argument position. When both operands name parameters, only
+  equal arguments at those two positions witness the equality boundary. An
+  empty array passed to the receiver parameter witnesses a length of zero.
+  For a stable receiver, a plain quoted string in that position witnesses
+  its length in UTF-16 code units (#11137). Escapes, interpolation, and
+  computed strings leave the boundary unconfirmed. The string rule also
+  abstains on parameter defaults or Unicode escapes in the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits
@@ -613,6 +678,15 @@ boundary without changing the guards (#4104 E):
   simple operands. A compound (`&&`, `||`) or arithmetic condition stays
   unparsed, and a line whose condition equals the removed line's condition
   (an edit to the statement) is not a predicate boundary change.
+  For a synchronous function's direct `if (condition) return [ ... ];`
+  (#18984), a single replacement that keeps the guard and changes the
+  length of a dense literal array reads `return_value` when a strong
+  `toEqual` or `toStrictEqual` compares a whole named-import call with the
+  old array as written. The call must supply literal scalar arguments and
+  must not be known to skip the arm. A second literal return of the old
+  length, an asynchronous modifier, a spread or a computed cell gives no
+  such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
+  the braced control and the guarded form.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a
@@ -692,6 +766,17 @@ boundary without changing the guards (#4104 E):
   the before and after check-findings artifacts already state (unchanged, or
   changed from one to the other). With no discriminator in the after artifact
   it appends nothing; the refusal reads as before and no reason is invented.
+- **Strictness flip whose branch returns a compared operand** (#17779): when
+  the only change flips `<` and `<=` (or `>` and `>=`) in a single-line guard
+  `if (left op right) return x;` (or `return left op right ? x : y;`) and `x`
+  is `left` or `right`, the changed input `left == right` reaches a branch
+  whose result equals both operands there. Whether the code after the guard
+  returns something else at that input is not modelled, so the finding names
+  no missing discriminator, emits no repair packet, and its next step asks the
+  reader to check that by hand. A branch that returns any other expression,
+  including one over a compared operand (`lo - 1`), keeps the boundary
+  discriminator. Fixtures: `javascript_boundary_flip_returns_compared_operand`
+  and the control `javascript_boundary_flip_returns_other_value`.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
@@ -875,6 +960,20 @@ and
 `xtask/src/main.rs::tests::bun_ub_calibration_command_writes_markdown_and_json`,
 which keep TS-discriminated, missing-discriminator, mention-only, and
 bridge-unknown cases advisory and non-repair-ready.
+
+`crates/ripr/src/analysis/language/typescript/tests/renamed_default_runner_tests.rs`
+pins #16431: a tape default bound as `check` by `require()`, import-equals or
+an ES default import, and renamed ava and `node:test` default imports read
+`exposed` like the `test` reference, while a written binding, mocha's and
+node-tap's defaults, a local module's default and a `.skip` call stay
+`no_static_path`.
+`a_default_runner_named_like_a_suite_registers_its_tests` pins #16436: a
+tape default bound as `suite` or `describe` and a `node:test` default bound as
+`suite` read `exposed`, as do `suite.only`, a call inside a `describe`, and a
+genuine Vitest `suite` import. Mocha's default, `suite.skip`, a suite-level
+local `suite` and `import { test as describe }` stay `no_static_path`.
+`awaited_default_runner_named_like_a_suite_is_indexed_without_a_gap`
+pins the awaited form: indexed, with no partial-extraction disclosure.
 
 ## Implementation Mapping
 

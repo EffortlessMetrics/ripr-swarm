@@ -19,11 +19,14 @@
 //! An exact-value oracle alone does not say the example notices the edit
 //! (`truncate("abc", 5)` returns `'abc'` with or without an off-by-one cut), so
 //! an example is kept only when running it distinguishes the old function from
-//! the new one ([`super::doctest_eval`]); an example the evaluator cannot run
-//! is dropped. An example is read at all only when it is certain to be that
+//! the new one ([`super::doctest_eval`]). An example the evaluator cannot run
+//! still calls the owner and compares its output, so it is kept as an opaque
+//! comparison: it reaches the owner, earns no credit and asks for no repair
+//! (#13869). An example is read at all only when it is certain to be that
 //! assertion:
 //!
-//! - the docstring belongs to an undecorated top-level `def` and every example
+//! - the docstring belongs to a top-level `def` (a decorated one is never
+//!   evaluated, only kept as an opaque comparison) and every example
 //!   in it is one `>>>` line, a call of a bare name with literal arguments,
 //!   followed by one expected line equal to the `repr` of a string, integer or
 //!   boolean. Any other example (a statement, a continuation, a trace, `...`,
@@ -48,6 +51,13 @@ use super::source_utils::SourceText;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
 
+mod glob;
+pub(super) use glob::GlobDoctests;
+pub(crate) use glob::PythonDoctestInputs;
+
+/// The unknown custom helper an undecided example's comparison is written as.
+pub(super) const OPAQUE_DOCTEST_HELPER: &str = "assert_doctest_output_matches(";
+
 /// The most examples read from one module, so a generated file of thousands of
 /// docstrings cannot dominate the run.
 const MAX_EXAMPLES_PER_MODULE: usize = 64;
@@ -57,7 +67,8 @@ const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 /// The tests the doctest examples of changed module `file` state: examples of
 /// the new source that also stand in the old source, that pytest collects and
-/// whose result differs between the old and the new function.
+/// whose result differs between the old and the new function (an exact
+/// assertion), or that the evaluator cannot run (an opaque comparison).
 pub(super) fn doctest_tests(
     file: &Path,
     new_source: &str,
@@ -107,10 +118,8 @@ pub(super) fn doctest_tests(
             continue;
         };
         let old_examples = examples_of(old_function, &old_text, old_source).unwrap_or_default();
-        let (Some(new_body), Some(old_body)) = (Function::of(function), Function::of(old_function))
-        else {
-            continue;
-        };
+        // A body the evaluator cannot run leaves every example undecided.
+        let bodies = Function::of(function).zip(Function::of(old_function));
         for example in new_examples {
             // The example must have been there before the diff.
             if !old_examples
@@ -123,37 +132,39 @@ pub(super) fn doctest_tests(
             if count > MAX_EXAMPLES_PER_MODULE {
                 return tests;
             }
-            if !example_notices_edit(&example, &old_body, &new_body, name) {
+            if !example.calls(name) {
                 continue;
             }
-            if let Some(test) = example_test(file, &import_module, name, &example) {
-                tests.push(test);
-            }
+            let decided = bodies.as_ref().and_then(|(new_body, old_body)| {
+                example_notices_edit(&example, old_body, new_body, name)
+            });
+            let test = match decided {
+                Some(true) => example_test(file, &import_module, name, &example),
+                Some(false) => None,
+                // A collected example the evaluator cannot run still calls the
+                // owner and compares its output; reading nothing would claim
+                // no test path (#13869). It stays an opaque comparison.
+                None => undecided_example_test(file, &import_module, name, &example),
+            };
+            tests.extend(test);
         }
     }
     tests
 }
 
 /// Whether the example, run against the old and the new function, passes on
-/// the old and fails on the new. Anything the evaluator cannot run is `false`.
+/// the old and fails on the new; `None` when the evaluator cannot run it.
 fn example_notices_edit(
     example: &Example,
     old_function: &Function<'_>,
     new_function: &Function<'_>,
     name: &str,
-) -> bool {
-    let Some(arguments) = example.arguments(name) else {
-        return false;
-    };
-    let Some(expected) = example.expected_value() else {
-        return false;
-    };
-    let (Some(before), Some(after)) =
-        (old_function.call(&arguments), new_function.call(&arguments))
-    else {
-        return false;
-    };
-    before == expected && after != expected
+) -> Option<bool> {
+    let arguments = example.arguments(name)?;
+    let expected = example.expected_value()?;
+    let before = old_function.call(&arguments)?;
+    let after = new_function.call(&arguments)?;
+    Some(before == expected && after != expected)
 }
 
 /// Whether pytest collects the doctests of `file` (RIPR-SPEC-0238 rule 26).
@@ -207,6 +218,38 @@ struct PytestSection {
 
 impl PytestSection {
     fn collects(&self, file: &Path) -> bool {
+        self.addopts
+            .iter()
+            .any(|token| token == "--doctest-modules")
+            && !self.refuses("")
+            && self.under_testpaths(file)
+    }
+
+    /// The `--doctest-glob` patterns of `addopts`, when a bare `pytest` run
+    /// collects the text files they match (#17649): nothing else in the
+    /// section selects, skips or reshapes collection.
+    fn doctest_globs(&self) -> Vec<String> {
+        if self.refuses("--doctest-glob") {
+            return Vec::new();
+        }
+        let mut globs = Vec::new();
+        let mut tokens = self.addopts.iter();
+        while let Some(token) = tokens.next() {
+            if token == "--doctest-glob" {
+                match tokens.next() {
+                    Some(value) => globs.push(value.clone()),
+                    None => return Vec::new(),
+                }
+            } else if let Some(value) = token.strip_prefix("--doctest-glob=") {
+                globs.push(value.to_string());
+            }
+        }
+        globs
+    }
+
+    /// Whether an option selects, skips or reshapes what a bare run collects.
+    /// `allowed` names the one refused flag the caller reads itself.
+    fn refuses(&self, allowed: &str) -> bool {
         const REFUSED_FLAGS: [&str; 18] = [
             "--ignore",
             "--ignore-glob",
@@ -228,9 +271,16 @@ impl PytestSection {
             "-p",
         ];
         // A positional token names a collection target, so a bare `pytest` run
-        // collects that target and not the whole tree.
-        if self.reshapes
-            || self.addopts.iter().any(|token| !token.starts_with('-'))
+        // collects that target and not the whole tree. The value of an allowed
+        // flag given as a separate token is not a target.
+        let mut previous_allowed = false;
+        let positional = self.addopts.iter().any(|token| {
+            let value_of_allowed = previous_allowed;
+            previous_allowed = !allowed.is_empty() && token == allowed;
+            !token.starts_with('-') && !value_of_allowed
+        });
+        self.reshapes
+            || positional
             || self.addopts.iter().any(|token| {
                 ["-k", "-m", "-o", "-c", "-p"]
                     .iter()
@@ -247,21 +297,21 @@ impl PytestSection {
                             | "--new-first"
                     )
             })
-            || !self
-                .addopts
-                .iter()
-                .any(|token| token == "--doctest-modules")
             || self.addopts.iter().any(|token| {
-                REFUSED_FLAGS.iter().any(|flag| {
-                    token == flag
-                        || token
-                            .strip_prefix(flag)
-                            .is_some_and(|rest| rest.starts_with('='))
-                }) || token.contains("no:doctest")
+                REFUSED_FLAGS
+                    .iter()
+                    .filter(|flag| **flag != allowed)
+                    .any(|flag| {
+                        token == flag
+                            || token
+                                .strip_prefix(flag)
+                                .is_some_and(|rest| rest.starts_with('='))
+                    })
+                    || token.contains("no:doctest")
             })
-        {
-            return false;
-        }
+    }
+
+    fn under_testpaths(&self, file: &Path) -> bool {
         match &self.testpaths {
             None => true,
             Some(paths) => {
@@ -527,6 +577,12 @@ struct Example {
 }
 
 impl Example {
+    /// Whether the example's call names `name` directly.
+    fn calls(&self, name: &str) -> bool {
+        matches!(parse_expression(&self.call), Some(Expr::Call(call))
+            if matches!(call.func.as_ref(), Expr::Name(callee) if callee.id.as_str() == name))
+    }
+
     /// The literal arguments of `name(...)`, in call order.
     fn arguments(&self, name: &str) -> Option<Vec<Value>> {
         let Expr::Call(call) = parse_expression(&self.call)? else {
@@ -646,13 +702,20 @@ fn example_test(
         "from {import_module} import {name}\n\n\ndef {test_name}():\n    assert (\n        {}\n    ) == {}\n",
         example.call, example.expected
     );
-    let path = synthetic_path(file, example.line);
-    let mut tests = extract_source_facts(&path, &synthetic).tests;
+    synthetic_test(file, example, &synthetic)
+}
+
+/// Extract the one test of `synthetic`, placed at the example's line.
+fn synthetic_test(file: &Path, example: &Example, synthetic: &str) -> Option<PythonTest> {
+    // Extraction admits ordinary test modules. Its input exists only in
+    // memory; public test identity belongs to the file containing the prompt.
+    let mut tests = extract_source_facts(Path::new("tests/test_doctest.py"), synthetic).tests;
     if tests.len() != 1 {
         return None;
     }
     let mut test = tests.remove(0);
-    test.file = path;
+    test.file = file.to_path_buf();
+    test.doctest_example = true;
     test.line = example.line;
     for assertion in &mut test.assertions {
         assertion.line = example.line;
@@ -660,16 +723,37 @@ fn example_test(
     Some(test)
 }
 
-/// A path no file has, under a `tests` directory so the test-file predicate
-/// admits it.
-fn synthetic_path(file: &Path, line: usize) -> PathBuf {
-    let stem = file
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("module");
-    Path::new("tests")
-        .join("__doctest__")
-        .join(format!("test_{stem}_line_{line}.py"))
+/// The test an example states when the evaluator cannot run it: the owner
+/// call compared by the doctest runner, which ripr does not evaluate. The
+/// comparison is an opaque assertion helper, so the example reaches the owner
+/// without an oracle ripr can credit or call weak.
+fn undecided_example_test(
+    file: &Path,
+    import_module: &str,
+    name: &str,
+    example: &Example,
+) -> Option<PythonTest> {
+    let test_name = format!("test_doctest_line_{}", example.line);
+    let synthetic = format!(
+        "from {import_module} import {name}\n\n\ndef {test_name}():\n    assert_doctest_output_matches(\n        {}\n        ,\n        {},\n    )\n",
+        example.call,
+        // The comparison is opaque, so the expected text is evidence only; a
+        // text that cannot be written plainly is named by a placeholder and
+        // the example still abstains instead of reading no test path.
+        python_string_literal(&example.expected)
+            .unwrap_or_else(|| "\"<doctest output>\"".to_string())
+    );
+    synthetic_test(file, example, &synthetic)
+}
+
+/// `text` as a one-line Python string literal: any character but a
+/// backslash (the doctest reader admits none), a control character or
+/// whitespace other than a plain space, so no escape or line break is
+/// written. Anything else is not written.
+fn python_string_literal(text: &str) -> Option<String> {
+    text.chars()
+        .all(|ch| ch == ' ' || !(ch.is_control() || ch.is_whitespace() || ch == '\\'))
+        .then(|| format!("\"{}\"", text.replace('"', "\\\"")))
 }
 
 /// `idioms/texts.py` as `idioms.texts`, or `None` when a component is not an

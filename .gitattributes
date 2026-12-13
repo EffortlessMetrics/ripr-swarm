@@ -15,9 +15,11 @@
 *.woff  binary
 *.woff2 binary
 
-# A unified diff encodes an empty context line as one space.
-# That byte is patch syntax, not source trailing whitespace.
-fixtures/*/diff.patch whitespace=-blank-at-eol
+# A unified diff encodes an empty context line as one space, and a context
+# line of tab-indented source as a space followed by that tab. Those bytes
+# are patch syntax, not source whitespace; a trailing empty context line is
+# one too.
+fixtures/*/diff.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
 
 # Incomplete-diff corpus retains one CRLF-byte control (#4514); -text keeps checkout bytes exact.
 fixtures/incomplete_diff_corpus/diffs/old_side_unfinished_crlf.patch -text whitespace=-blank-at-eol
@@ -44,6 +46,10 @@ xtask/src/reports/release/candidate_harness/live_head/fixtures/last-integrated.c
 # #8445 retains the timestamp separator and native diagnostic blanks verbatim.
 # The captured LF fixture is pinned by SHA-256 in its adjacent README.
 xtask/tests/windows_advisory_identity/owner_pin_execution-39023007917.log whitespace=-blank-at-eol
+
+# #14460 retains native compiler diagnostic blanks as captured; their hashes
+# are recorded with the Kani cover-evidence fixtures.
+xtask/tests/fixtures/kani-cover-evidence/*.stderr.txt whitespace=-blank-at-eof
 
 # Labeled verdict corpus (RIPR-SPEC-0219): case diffs carry patch-syntax
 # context spaces, and retained subjects are byte-identical upstream files
@@ -88,6 +94,10 @@ package-lock.json linguist-generated
 Cargo.lock linguist-generated
 fixtures/**/expected/** linguist-generated
 metrics/public-proof/** linguist-generated
+# The canonical DX scoreboard report, promoted from `cargo xtask dx-scoreboard`
+# output (#14557). Only this exact file: neighboring baselines and the
+# hand-written benchmarks/dx_scoreboard/scoreboards.toml stay counted.
+metrics/dx-scoreboard/baseline.json linguist-generated
 fixtures/perl-verdict-corpus/packets/** linguist-generated
 # Repo-exposure captures written by `ripr check --format repo-exposure-json` and
 # bound by the honesty gate (content_sha256 plus regeneration from the Cargo

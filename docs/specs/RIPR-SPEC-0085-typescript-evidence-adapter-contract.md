@@ -183,13 +183,19 @@ A `verify_command` is emitted only when repo evidence supports it
 ```bash
 bun test <file>
 <launch> vitest run <file>
-<launch> jest <file>
+<launch> jest --coverage=false <file>
 <launch> ava <file>
+<launch> mocha <file>
 node --test <file>
 npm test -- <file>
 pnpm test -- <file>
 yarn test <file>
 ```
+
+Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
+global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
+every test passes. That is the one runner option a producer emits, and the
+command validators accept it only directly after `jest`.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -199,6 +205,16 @@ resolved runner), `pnpm exec` (pnpm), `yarn` (Yarn), or `bun run` (Bun). A bare
 the package root. Each launcher runs only the installed binary: `npx` without
 `--no-install` and `bunx` fetch a missing package from the registry (npx skips
 its prompt in a non-interactive shell), which would run an unlocked version.
+
+`npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
+manifest's `scripts.test`, so they are never emitted when that script is the
+`npm init` placeholder (`echo "Error: no test specified" && exit 1`).
+
+Choose the verification route from package runner evidence. An import in a
+related test cannot establish that the entire file runs directly under Node.
+File startup still evaluates skipped registration calls, which may rely on a
+package script to supply their runner. Retain the package route when test
+extraction is the only evidence for a direct Node command.
 
 An unresolved or ambiguous runner becomes the named limitation
 `typescript_test_runner_unresolved`. No command is ever synthesized from
@@ -217,6 +233,32 @@ t.equal / t.deepEqual              -> exact_value
 ```
 
 #### Execution-context (`t.*`) assertion shapes
+
+The bounded node-tap profile (#9187) admits the named `test` export from
+`require('tap').test`, destructured `{ test }`, and named ESM imports. A
+default or namespace ESM import also registers through a direct `.test(...)`
+call while the runner object is used only for those calls. The bounded
+reader withholds registration when the object is passed elsewhere, its
+method is replaced or its name is shadowed. Multiple registrations also need
+callbacks with bounded uses of their contexts. A subtest can use its parent
+to replace the runner before a later call. Another Tap import can expose
+the same runner. Jest-style registration chains are outside this profile.
+An inline callback may supply two-argument `equal` / `strictEqual` evidence
+only when its context is used solely for those calls and completion: a
+synchronous callback needs one final `t.end()`, while an async callback can
+return its lifetime without `end`. Rebinding, matcher replacement, context
+escape, opaque code, early completion, skipped assertion options and other
+methods (including `same`) withhold oracle credit. Existing registration
+skip/todo and detached-callback fences still apply. This profile does not
+establish general tap coverage, runtime adequacy, or a support-tier change.
+Tap callbacks without a modeled oracle keep unresolved assertion admission;
+the profile does not establish absence of runner plan/completion checks.
+Tap registration arguments with ambiguous option or callback roles withhold
+oracle credit. A uniquely bound, preceding top-level `const` string literal
+remains a supported computed name; literal options must be simple data and
+may not supply a prototype.
+Tap does not establish an ambient Jest `expect`; assertion-library imports
+retain their independently verified bindings.
 
 AVA, tape, and `node:test` do not use the global `expect(...)`; they assert
 on the execution context passed as the test callback's first parameter
@@ -242,7 +284,7 @@ t.notEqual / t.notStrictEqual       -> relational_check (weak)   # tape / node:t
 t.deepEqual                         -> exact_value (strong)      # shared
 t.notDeepEqual                      -> relational_check (weak)   # shared
 t.truthy / t.falsy / t.pass / t.fail / t.assert / t.ok / t.notOk -> smoke_only (smoke)
-t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object)
+t.throws / t.throwsAsync / t.notThrows / t.notThrowsAsync -> broad_error (weak)  # except RIPR-SPEC-0243 rule 10 (AVA message object, optionally with instanceOf)
 t.regex / t.notRegex / t.like / t.notLike -> relational_check (weak)
 <any other t.method>                -> not an oracle (fail-closed)
 ```
@@ -422,9 +464,19 @@ PR 13 reports          TypeScript limitation leaderboard + route-quality slice
 - `typescript_limitation_leaderboard_reports` — `ripr reports ts-limitations`
   can aggregate existing check-output limitation evidence by kind without
   rerunning analysis or promoting TypeScript/JavaScript preview authority.
+  For each limitation, JSON lists up to three samples in ascending order by
+  finding ID, language, file and numeric line. Missing locations sort first
+  within their key. Markdown shows the first sample in that order (#9040).
   A findings-bounded input must disclose incomplete counts and rankings in
   both report formats, retain the supplied findings as its denominator, and
   name `RIPR_CHECK_FINDINGS_BYTES=0` as the full-document recovery route.
+  Both Markdown reports (`ts-limitations` and `ts-false-actionable`) render
+  imported text (paths, finding and case ids, limitation kinds, sources, risk
+  classes) through the shared Markdown helpers: `<` does not open raw HTML,
+  `@name` (a Next.js `app/@modal/...` path, for example) does not notify an
+  account, a `|` or line ending does not split a row, and a backtick does not
+  close a code span. The leaderboard's sample location is one code span, so a
+  `__tests__` directory keeps its underscores. JSON output is unaffected.
 - `language_adapter_typescript_false_actionable_audit` — the checked
   TypeScript-family preview false-actionable audit corpus and the dogfood/report
   projections track whether rows that must remain non-actionable accidentally
