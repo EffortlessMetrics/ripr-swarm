@@ -246,6 +246,10 @@ fn a_module_with_top_level_code_refuses() {
     assert!(inert(
         "import { decode } from \"./encoding\";\nimport type { T } from './t';\n\nconst tag = Symbol.for(\"a:b\");\nexport const RE = /\\/([^/]+)$/i;\nconst N = 10;\nconst S = \"s\";\n\n// a comment\nexport interface Parsed extends Base<T> {\n  host: string;\n}\n\nexport type Path = Pick<Parsed, \"host\" | \"hash\">;\n\nexport function parse(input = \"\", proto?: string): Parsed {\n  return { host: input };\n}\n\nexport async function load(\n  input: string,\n): Promise<string | undefined> {\n  return input;\n}\nfunction bare(x) {\n}\n"
     ));
+    // A regular expression beside a comment that quotes code in backticks.
+    assert!(inert(
+        "const RE = /\\/([^/]+)$/;\n\n/**\n * If `{ strict: true }` is passed, `x` is used.\n */\nfunction f(a) {\n  return a;\n}\n// see `g`\n"
+    ));
     for refused in [
         "S.for = (k) => k;\n",
         "const S = (Object.getOwnPropertySymbols(Array.prototype)[0] as any).constructor;\n",

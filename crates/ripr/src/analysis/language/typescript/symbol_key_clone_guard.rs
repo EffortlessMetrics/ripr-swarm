@@ -225,9 +225,13 @@ fn is_inert_declaration(line: &str) -> bool {
                     && init
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
-                let regex = init
-                    .strip_prefix("//")
-                    .is_some_and(|flags| flags.chars().all(|c| c.is_ascii_lowercase()));
+                // The mask keeps a regular expression's slashes when it reads the
+                // text lexically and blanks the closing one when the parser
+                // located the literal.
+                let regex = init == "/"
+                    || init
+                        .strip_prefix("//")
+                        .is_some_and(|flags| flags.chars().all(|c| c.is_ascii_lowercase()));
                 number
                     || regex
                     || matches!(
