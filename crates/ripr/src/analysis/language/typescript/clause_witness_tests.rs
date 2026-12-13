@@ -320,6 +320,12 @@ fn every_rebinding_spelling_withholds() {
         "  rows.map((enabled, index) => enabled);",
         "  function inner(enabled: boolean) {}",
         "  ++enabled;",
+        "  (enabled) = false;",
+        "  [enabled, k = 1] = [false, 2];",
+        "  ({ enabled, k = 3 } = opts);",
+        "  ({ enabled, z: { k = 3 } } = opts);",
+        "  for ([enabled, k = 1] of rows) {}",
+        "  [enabled, k = Math.max(1, 2)] = pair;",
     ] {
         assert!(!permits_after(before, &["5", "true"]), "{before}");
     }
@@ -380,4 +386,71 @@ fn a_default_in_the_owner_signature_keeps_a_passed_argument() {
     // The default itself is never read: a missing or `undefined` argument is unknown.
     assert!(!at(&["5"]));
     assert!(!at(&["5", "undefined"]));
+}
+
+#[test]
+fn a_ternary_branch_is_not_part_of_the_condition() {
+    let params = ["x", "a", "b"];
+    let args = ["5", "true", "true"];
+    assert!(permits(
+        "  return x >= 5 ? a && b : false;",
+        X5,
+        &params,
+        &args
+    ));
+    assert!(permits(
+        "  return x >= 5 ? \"y\" : (a || \"n\");",
+        X5,
+        &params,
+        &args
+    ));
+    // A join in the test itself withholds: the branches decide too.
+    assert!(!permits(
+        "  return x >= 5 && a ? 1 : 2;",
+        X5,
+        &params,
+        &args
+    ));
+}
+
+#[test]
+fn a_regex_literal_does_not_hide_a_join() {
+    let params = ["x", "label"];
+    let args = ["5", "\"zzz\""];
+    assert!(!permits(
+        "  if (/a\"b/.test(label) && x >= 5) return 1;",
+        X5,
+        &params,
+        &args
+    ));
+    assert!(!permits(
+        "  if (/\\/\\//.test(label) && x >= 5) return 1;",
+        X5,
+        &params,
+        &args
+    ));
+    // A division is not a regex.
+    assert!(permits(
+        "  if (x >= 5) return label / 2 / 3;",
+        X5,
+        &params,
+        &args
+    ));
+}
+
+#[test]
+fn wrapped_conditions_with_groups_comments_and_blank_lines_withhold() {
+    let args = strings(&["5", "false"]);
+    let params = strings(&["x", "enabled"]);
+    for owner in [
+        "function pick(x, enabled) {\n  if (\n    enabled && (\n      x >= 5\n    )\n  ) return 1;\n}",
+        "function pick(x, enabled) {\n  if (\n    enabled && // gate\n    x >= 5\n  ) return 1;\n}",
+        "function pick(x, enabled) {\n  if (\n    enabled &&\n\n    x >= 5\n  ) return 1;\n}",
+        "function pick(x, enabled) {\n  if ((\n    x >= 5\n  ) && enabled) return 1;\n}",
+    ] {
+        assert!(
+            !other_clauses_permit("    x >= 5", "x", "5", &args, &params, Some(owner)),
+            "{owner}"
+        );
+    }
 }

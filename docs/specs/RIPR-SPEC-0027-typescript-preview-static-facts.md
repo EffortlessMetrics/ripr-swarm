@@ -595,15 +595,20 @@ parameter, its `typeof` or the `.length` of a string argument compared with a
 number, string or boolean literal of the same kind. A clause wrapped whole in
 parentheses is read as the clause. Everything else is unknown and withholds the
 witness: a mixed `&&` / `||` condition, a group around several clauses, a
-ternary, `??`, template or comment in the condition, a derived local, call,
-property read or non-literal argument, a spread, a missing argument, an owner
-with no parameter facts, a parameter the owner text
-may rebind (any assignment, `++` / `--`, a declaration, loop head, `catch` or
-inner-function parameter of the same name, a destructuring pattern that names
-it), a clause on its own line of a condition wrapped across lines, and a
+conditional expression whose test holds a join, `??`, a template or comment
+among the clauses, a derived local, call, property read or non-literal
+argument, a spread, a missing argument, an owner with no parameter facts, a
+parameter the owner text rebinds in a spelling the scan reads (an assignment
+operator after the name or after a pattern that names it, `++` / `--`, a
+declaration, loop head, `catch` or inner-function parameter of the same name),
+a clause on its own line whose neighbouring code line carries the join, and a
 condition that is not the test of an `if` / `while` or the value of a `return`
-or expression arrow. A single-clause condition is unchanged, and `&&` or `||`
-spelled only inside a string or comment is not a join.
+or expression arrow. A single-clause condition is unchanged: `&&` or `||`
+spelled only inside a string, comment, regex literal or the branch of a
+conditional expression is not a join. The scan is textual, so a rebinding it
+cannot read (a comment between the name and `=`) and a `return a && b` value,
+which is not a predicate boundary, keep the reading they have without this
+rule.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
 Three one-hop input resolutions credit the idiom shapes that reach the same

@@ -63,22 +63,37 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
     if wanted.is_empty() {
         return false;
     }
-    let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let joins = |line: Option<&&str>, at_end: bool| {
-        line.is_some_and(|line| {
-            if at_end {
-                line.ends_with("&&") || line.ends_with("||")
-            } else {
-                line.starts_with("&&") || line.starts_with("||")
-            }
-        })
+    // Code text of each line: no trailing line comment, no blank lines.
+    let code = |line: &str| -> String {
+        line.find("//")
+            .and_then(|at| line.get(..at))
+            .unwrap_or(line)
+            .trim()
+            .to_string()
     };
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
     lines.iter().enumerate().any(|(index, line)| {
-        *line == wanted
-            && (joins(
-                index.checked_sub(1).and_then(|above| lines.get(above)),
-                true,
-            ) || joins(lines.get(index + 1), false))
+        if *line != wanted {
+            return false;
+        }
+        let above = lines.get(..index).and_then(|head| {
+            head.iter()
+                .rev()
+                .map(|line| code(line))
+                .find(|line| !line.is_empty())
+        });
+        let below = lines.get(index + 1..).and_then(|tail| {
+            tail.iter()
+                .map(|line| code(line))
+                .find(|line| !line.is_empty())
+        });
+        above.is_some_and(|line| {
+            let line = line.trim_end_matches('(').trim_end();
+            line.ends_with("&&") || line.ends_with("||")
+        }) || below.is_some_and(|line| {
+            let line = line.trim_start_matches(')').trim_start();
+            line.starts_with("&&") || line.starts_with("||")
+        })
     })
 }
 
@@ -88,6 +103,9 @@ fn has_logical_operator(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut quote: Option<u8> = None;
     let mut escaped = false;
+    // The last code byte that is not a space: a `/` after an operator or an
+    // opening bracket starts a regex literal, not a division.
+    let mut previous: Option<u8> = None;
     let mut at = 0usize;
     while let Some(&byte) = bytes.get(at) {
         let next = bytes.get(at + 1).copied();
@@ -99,18 +117,29 @@ fn has_logical_operator(text: &str) -> bool {
             } else if byte == open {
                 quote = None;
             }
-        } else if matches!(byte, b'"' | b'\'' | b'`') {
+            at += 1;
+            continue;
+        }
+        if matches!(byte, b'"' | b'\'' | b'`') {
             quote = Some(byte);
-        } else if byte == b'/' && next == Some(b'/') {
-            return false;
         } else if byte == b'/' && next == Some(b'*') {
             let Some(close) = text.get(at + 2..).and_then(|rest| rest.find("*/")) else {
                 return false;
             };
             at += close + 4;
             continue;
+        } else if byte == b'/' && next == Some(b'/') {
+            return false;
+        } else if byte == b'/'
+            && previous.is_none_or(|before| b"(,=:[!&|?{};<>+-*%~^".contains(&before))
+        {
+            // A regex literal: its text ends at the next unescaped `/`.
+            quote = Some(b'/');
         } else if matches!(byte, b'&' | b'|') && next == Some(byte) {
             return true;
+        }
+        if !byte.is_ascii_whitespace() {
+            previous = Some(byte);
         }
         at += 1;
     }
@@ -121,6 +150,55 @@ fn has_logical_operator(text: &str) -> bool {
 /// `if` / `while`, the value of a `return` or the body of an expression
 /// arrow. `None` for any other shape.
 fn extract_condition(line: &str) -> Option<&str> {
+    let whole = whole_condition(line)?;
+    let test = ternary_test(whole);
+    // A join in the test of a conditional expression: the branches decide
+    // too, and nothing here reads them.
+    if test.len() != whole.len() && has_logical_operator(test) {
+        return None;
+    }
+    Some(test)
+}
+
+/// The test of a depth-0 conditional expression (`test ? a : b`), or all of
+/// `value` when it has none. The branches are not part of the condition.
+fn ternary_test(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut at = 0usize;
+    while let Some(&byte) = bytes.get(at) {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+            at += 1;
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' | b'`' => quote = Some(byte),
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'?' if depth == 0 => {
+                if matches!(bytes.get(at + 1), Some(b'?' | b'.')) {
+                    at += 2;
+                    continue;
+                }
+                return value.get(..at).map_or(value, str::trim);
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    value
+}
+
+fn whole_condition(line: &str) -> Option<&str> {
     let mut text = line.trim();
     text = text.strip_prefix('}').map_or(text, str::trim_start);
     text = text.strip_prefix("else").map_or(text, |rest| {
@@ -511,7 +589,10 @@ fn parameter_written(source: &str, name: &str) -> bool {
             || head
                 .strip_suffix('(')
                 .is_some_and(|rest| ends_with_word(rest.trim_end(), "catch"))
-            || pattern_is_bound(after)
+            || pattern_is_bound(head, after)
+            || after.strip_prefix(')').is_some_and(|rest| {
+                starts_with_assignment(rest.trim_start_matches(')').trim_start())
+            })
         {
             return true;
         }
@@ -551,31 +632,28 @@ fn ends_with_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// Whether the text after a name runs, through pattern punctuation only, to
-/// the end of a destructuring pattern that is then assigned or iterated:
-/// `, b] = pair`, ` } of rows`.
-fn pattern_is_bound(after: &str) -> bool {
-    let mut closed = false;
-    let mut rest = after;
-    loop {
-        rest = rest.trim_start();
-        if closed
-            && (starts_with_assignment(rest)
-                || starts_with_word(rest, "of")
-                || starts_with_word(rest, "in"))
-        {
-            return true;
-        }
-        let Some(ch) = rest.chars().next() else {
-            return false;
-        };
-        if matches!(ch, ']' | '}') {
-            closed = true;
-        } else if !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | ',' | ':' | '.' | '[' | '{')) {
-            return false;
-        }
-        rest = rest.get(ch.len_utf8()..).unwrap_or("");
+/// Whether a name in pattern position (after `[`, `{`, `,` or `:`) sits in a
+/// destructuring pattern that is then assigned or iterated: the rest of its
+/// statement closes a bracket right before `=`, `of` or `in`
+/// (`, k = 1] = pair`, ` } of rows`). Over-reports on `[i, name]; o[k] = 1`
+/// shapes, which only withholds credit.
+fn pattern_is_bound(head: &str, after: &str) -> bool {
+    if !head.ends_with(['[', '{', ',', ':']) {
+        return false;
     }
+    let statement = after
+        .find(';')
+        .and_then(|end| after.get(..end))
+        .unwrap_or(after);
+    statement.char_indices().any(|(at, ch)| {
+        matches!(ch, ']' | '}')
+            && statement.get(at + 1..).is_some_and(|rest| {
+                let rest = rest.trim_start();
+                starts_with_assignment(rest)
+                    || starts_with_word(rest, "of")
+                    || starts_with_word(rest, "in")
+            })
+    })
 }
 
 /// Whether the text after a name runs through plain parameter text to the
