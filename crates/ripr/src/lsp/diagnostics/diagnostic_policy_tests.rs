@@ -36,7 +36,7 @@ fn withheld_static_limit_keeps_the_run_limited() -> Result<(), String> {
     Ok(())
 }
 
-fn policy_finding() -> Finding {
+pub(super) fn policy_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -825,7 +825,8 @@ fn withheld_preview_findings_publish_one_passive_hint_per_file() -> Result<(), S
                 ))
             || !marker.message.starts_with("preview: 2 preview ")
             || !marker.message.contains(name)
-            || !marker.message.contains("diagnosticProfile: full")
+            || !marker.message.contains("set diagnosticProfile to full")
+            || !marker.message.contains("`ripr.diagnosticProfile`")
             || !marker.message.contains("ripr check")
         {
             return Err(format!("{file}: marker shape wrong: {marker:?}"));
@@ -1372,7 +1373,8 @@ fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<()
             .message
             .starts_with("ripr: 2 changed-behavior finding(s)")
         || !marker.message.contains("no static test path found")
-        || !marker.message.contains("diagnosticProfile: full")
+        || !marker.message.contains("set diagnosticProfile to full")
+        || !marker.message.contains("`ripr.diagnosticProfile`")
         || !marker.message.contains("ripr check")
         || marker.message.contains("preview")
     {
