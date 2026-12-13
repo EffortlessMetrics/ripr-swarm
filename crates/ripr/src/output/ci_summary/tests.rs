@@ -21,6 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const REPAIR: &str = "ripr agent repair --root . --seam-id s1 --phase before";
+/// How the step summary shows [`REPAIR`]: the public `ripr repair` spelling
+/// `ripr check` prints (#17620).
+const REPAIR_DISPLAY: &str = "ripr repair s1 --root .";
 
 /// Every heading the summary can print, in print order.
 const SECTIONS: &[&str] = &[
@@ -543,7 +546,7 @@ fn a_carried_repair_start_leads_every_block_that_has_one() -> TestResult {
         ("#### Recommended next test at a glance", "Repair start"),
         ("#### PR movement at a glance", "Repair start"),
     ] {
-        let lead = format!("{heading}\n- {label}: `{REPAIR}`\n{after}");
+        let lead = format!("{heading}\n- {label}: `{REPAIR_DISPLAY}`\n{after}");
         assert!(
             summary.contains(&lead),
             "{heading} must lead with the repair start:\n{summary}"
@@ -590,7 +593,7 @@ fn the_agent_review_packet_leads_with_the_repair_before_any_edit() -> TestResult
     let packet = block(&summary, "### Agent review packet");
     assert!(
         packet.starts_with(&format!(
-            "- Receipt: {NO_RECEIPT_BEFORE_REPAIR}\n- Start repair: `{REPAIR}`\n- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n- Full packet: `ripr/workflow/agent-review-summary.md` in the `ripr-reports` artifact.\n"
+            "- Receipt: {NO_RECEIPT_BEFORE_REPAIR}\n- Start repair: `{REPAIR_DISPLAY}`\n- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n- Full packet: `ripr/workflow/agent-review-summary.md` in the `ripr-reports` artifact.\n"
         )),
         "{packet}"
     );
@@ -988,7 +991,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
     // An uploaded diff SARIF becomes code-scanning review comments that
     // `RIPR_COMMENT_MODE` does not control; the summary says so.
-    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
     assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
     let disabled_sarif = block(&disabled, "### SARIF and badge status");
@@ -1267,7 +1270,133 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
         head.contains("- Missing check: `amount == discount_threshold`"),
         "{head}"
     );
-    assert!(head.contains(&format!("- Next step: `{REPAIR}`")), "{head}");
+    assert!(
+        head.contains(&format!("- Next step: `{REPAIR_DISPLAY}`")),
+        "{head}"
+    );
+    Ok(())
+}
+
+/// A completed review report with no rows whose producer says the pull
+/// request changed preview-language files it does not list.
+fn preview_only_report() -> Value {
+    json!({
+        "summary": {"comments": 0},
+        "analysis_outcome": {"analysis_complete": true},
+        "comments": [],
+        "warnings": [{
+            "kind": "other",
+            "message": "preview_language_findings_not_projected: the base/head review-comments path is seam-scoped (Rust)",
+        }],
+    })
+}
+
+fn check_finding(language: &str, classification: &str, file: &str, line: u64) -> Value {
+    json!({
+        "language": language,
+        "classification": classification,
+        "probe": {"file": file, "line": line},
+    })
+}
+
+#[test]
+fn changed_python_or_typescript_files_are_never_reported_as_clean() -> TestResult {
+    // #17884: a Python pull request with one weakly exposed change read
+    // "No changed-behavior spot with weak test evidence", because the review
+    // report lists Rust seams only.
+    let fixture = Fixture::new("headline-preview")?;
+    fixture.json("target/ripr/review/comments.json", &preview_only_report())?;
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [
+            check_finding("python", "exposed", "src/ok.py", 3),
+            check_finding("python", "weakly_exposed", "src/app.py", 9),
+            check_finding("typescript", "no_static_path", "src/app.ts", 4),
+            check_finding("typescript", "static_unknown", "src/other.ts", 2),
+            check_finding("rust", "weakly_exposed", "src/lib.rs", 1),
+        ]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(!head.contains("No changed-behavior spot"), "{head}");
+    assert!(head.contains("not a clean result for them"), "{head}");
+    // A finding ripr could not judge is counted apart, not as a weak spot.
+    assert!(
+        head.contains("- Changed behaviors in those files that ripr could not judge: 1."),
+        "{head}"
+    );
+    assert!(
+        head.contains("**2 changed-behavior spots in those files where the tests may not notice a wrong result (preview analysis, advisory).**"),
+        "{head}"
+    );
+    assert!(head.contains("- First: `src/app.py:9`"), "{head}");
+    assert!(head.contains("`ripr/pr/check.json`"), "{head}");
+
+    // The check report lists nothing weak in those files: say that, with its
+    // preview limit, and still not the Rust clean line.
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [
+            check_finding("python", "exposed", "src/ok.py", 3),
+            check_finding("rust", "weakly_exposed", "src/lib.rs", 1),
+        ]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(!head.contains("No changed-behavior spot"), "{head}");
+    assert!(
+        !head.contains("changed-behavior spot in those files"),
+        "{head}"
+    );
+    assert!(head.contains("lists no weak spot in those files"), "{head}");
+    assert!(head.contains("may be incomplete"), "{head}");
+
+    // Only unjudged findings: no weak-spot count and no all-clear either.
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [check_finding("python", "infection_unknown", "src/app.py", 9)]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        !head.contains("changed-behavior spot in those files"),
+        "{head}"
+    );
+    assert!(!head.contains("lists no weak spot"), "{head}");
+    assert!(head.contains("ripr could not judge: 1."), "{head}");
+    assert!(
+        head.contains("- Next step: open `ripr/pr/check.json`"),
+        "{head}"
+    );
+    Ok(())
+}
+
+#[test]
+fn without_a_readable_check_report_the_preview_note_names_the_command() -> TestResult {
+    let fixture = Fixture::new("headline-preview-no-check")?;
+    fixture.json("target/ripr/review/comments.json", &preview_only_report())?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(!head.contains("No changed-behavior spot"), "{head}");
+    assert!(head.contains("not a clean result for them"), "{head}");
+    assert!(
+        head.contains("run `ripr check` on the pull request branch"),
+        "{head}"
+    );
+
+    // Discriminating alternate: another producer warning does not make a
+    // Rust-only clean report read as unclean.
+    let mut other = preview_only_report();
+    other["warnings"] =
+        json!([{"kind": "other", "message": "No seams matched the requested scope"}]);
+    fixture.json("target/ripr/review/comments.json", &other)?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("No changed-behavior spot with weak test evidence"),
+        "{head}"
+    );
+    assert!(!head.contains("not a clean result for them"), "{head}");
     Ok(())
 }
 
@@ -2239,7 +2368,7 @@ fn a_compact_page_carries_the_packet_repair_start_when_the_headline_has_none() -
     assert!(!compact.contains("- Next step: "), "{compact}");
     assert_eq!(
         compact
-            .matches(&format!("- Start repair: `{REPAIR}`"))
+            .matches(&format!("- Start repair: `{REPAIR_DISPLAY}`"))
             .count(),
         1,
         "{compact}"
@@ -2290,10 +2419,10 @@ fn a_compact_page_prints_one_repair_command_when_the_headline_names_one() -> Tes
     )?;
     let compact = render_event(&fixture, "pull_request")?;
     assert!(
-        compact.contains(&format!("- Next step: `{REPAIR}`")),
+        compact.contains(&format!("- Next step: `{REPAIR_DISPLAY}`")),
         "{compact}"
     );
-    assert_eq!(compact.matches(REPAIR).count(), 1, "{compact}");
+    assert_eq!(compact.matches(REPAIR_DISPLAY).count(), 1, "{compact}");
     assert!(!compact.contains(carried), "{compact}");
     assert!(!compact.contains("- Start repair: "), "{compact}");
     Ok(())
