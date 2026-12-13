@@ -520,6 +520,7 @@ fn pilot_deadline_extension_keeps_the_running_analysis() {
             Ok(analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
