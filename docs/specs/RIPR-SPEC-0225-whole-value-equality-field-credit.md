@@ -605,7 +605,13 @@ rejected alternative. Any can be reversed later without touching the rest.
     initializer while the new side reads, the pin is refused even if no
     mixed reading existed (a wrapped `minor: k` over `+ 4,` under a `let k`
     the new owner renamed; review round 5). Over-refusal there includes an
-    old last field without its trailing comma (`minor: k + 1` above `}`).
+    old last field without its trailing comma (`minor: k + 1` above `}`)
+    and an old field line carrying a comment or string. An exact old owner
+    that cannot run the test's call (a parameter count the call does not
+    fit, or a step that leaves the integer range and so panics) cannot pass
+    on the old version, so a pin the new version provably misses is refused
+    there, as main's mixed reading refused it (review round 6); only the
+    exact reading may say this.
     This deliberately
     over-refuses: `let k = 1; minor: k + 1` to `let k = 2; let _unused = 0;
     minor: k` stays `weakly_exposed` for pins 9, 1 and 3, and also for pin 2
@@ -746,16 +752,17 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (twelve
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (fourteen
   public-path tests: old-value credit, refused unpinned values, the
   equal-valued rewrite's class, unshown old owners including an old-only
   `let` and a pure deletion above the field, a wrapped old initializer (also
-  over a renamed `let`), and
+  over a renamed `let`), an old signature the call does not fit and an old
+  version that panics on the call, and
   lines inserted after the field, directly under it, or deleted above the
   signature keeping the exact reading; disabling any one of the unshown
   refusal, the prefix limit, the unpaired-removal check, the source-line
-  old read and its refusal, the field-block pairing or the above-signature
-  exception makes
+  old read and its refusal, the field-block pairing, the above-signature
+  exception or the exact old-cannot-run refusal makes
   its own test fail), `an_old_field_line_reads_through_the_old_let` in
   `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
   `fixtures/whole_value_earlier_let_mixed_pin`,

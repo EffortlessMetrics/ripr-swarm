@@ -559,3 +559,66 @@ index 1111111..2222222 100644
     }
     Ok(())
 }
+
+/// Review of #19190 (round 6): the old signature took a fourth parameter, so
+/// the test's three-argument call cannot compile against the old version.
+/// The exact old owner cannot run the call; a pin the new version (2 + 3)
+/// misses (9) fails on both versions and is refused, as main's mixed reading
+/// refused it. The new value (5) is still credited.
+#[test]
+fn an_old_signature_the_call_does_not_fit_refuses_a_pin_the_new_version_misses()
+-> Result<(), String> {
+    for (pinned, expected) in [
+        (9, ExposureClass::WeaklyExposed),
+        (5, ExposureClass::Exposed),
+    ] {
+        let lib = source("let k = 2;", "k + patch", &pin(pinned));
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ pub struct Version {
+-pub fn version(major: u64, minor: u64, patch: u64, scale: u64) -> Version {
++pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+     let k = 2;
+     Version {
+         major,
+-        minor: k + 1,
++        minor: k + patch,
+         patch,
+     }
+";
+        assert_eq!(
+            class_of(&lib, patch, 12, "minor: k + patch")?,
+            expected,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}
+
+/// Review of #19190 (round 6): the old `let k = minor - 5;` underflows `u64`
+/// for `version(1, 2, 3)`, so the old version panics on the call. A pin the
+/// new version (3) misses (9) fails on both and is refused; the new value
+/// is still credited.
+#[test]
+fn an_old_version_that_panics_on_the_call_refuses_a_pin_the_new_version_misses()
+-> Result<(), String> {
+    assert_eq!(
+        class(
+            ("let k = minor - 5;", "k + 10"),
+            ("let k = minor;", "k + 1"),
+            9
+        )?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        class(
+            ("let k = minor - 5;", "k + 10"),
+            ("let k = minor;", "k + 1"),
+            3
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

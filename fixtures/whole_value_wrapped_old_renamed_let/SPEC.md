@@ -12,7 +12,12 @@ old field line `minor: k` is only the first line of the old initializer:
 ```rust
 pub fn version(major: u64, minor: u64, patch: u64) -> Version {
     let j = 3;
-    Version { major, minor: j + 2, /* note */ patch }
+    Version {
+        major,
+        minor: j + 2,
+        // note
+        patch,
+    }
 }
 ```
 

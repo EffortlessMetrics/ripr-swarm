@@ -919,6 +919,23 @@ impl ClosedChange {
         self.after.provably_differs(name, call, expected)
             && self.before.provably_differs(name, call, expected)
     }
+
+    /// #19190 review round 6: for an old version read exactly from the
+    /// diff's old owner, a call the new version evaluates but the old one
+    /// does not (a parameter count the call does not match, so the test
+    /// cannot compile against it, or a step that leaves the field's integer
+    /// range, so it panics) cannot pass on the old version. A pin the new
+    /// version provably misses then fails on both. Only an exact old owner
+    /// may say this: a mixed reading's failure to run says nothing about
+    /// the real old version.
+    pub(super) fn exact_old_cannot_pass(&self, name: &str, call: &str, expected: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        self.after.run(&arguments).is_some()
+            && self.before.run(&arguments).is_none()
+            && self.after.provably_differs(name, call, expected)
+    }
 }
 
 /// The owner `fn name(<its parameters>) -> field_ty { <initializer of field on

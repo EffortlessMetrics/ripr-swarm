@@ -5586,6 +5586,10 @@ struct WholeValueField {
     /// exact old owner, so the closed reading (the gate's only refusal) cannot
     /// be formed from one version. The pin is then not credited at all.
     old_owner_unknown: bool,
+    /// #19190: [`Self::closed`] was read from the diff's exact old owner
+    /// (not the mixed or sole-change reading), so an old version that cannot
+    /// run the call is a real fact about the old code.
+    closed_exact: bool,
 }
 
 /// The inputs of one [`super::owner_value::ClosedChange::read_field`].
@@ -6001,6 +6005,7 @@ impl OwnerReturnPin {
             gate.closed = old_owner
                 .zip(gate.closed_input.as_ref())
                 .and_then(|(old, input)| input.read_old_owner(old));
+            gate.closed_exact = gate.closed.is_some();
             gate.old_owner_unknown = gate.closed.is_none()
                 && match old_owner {
                     // The old owner is shown. A pin whose mixed reading
@@ -6669,6 +6674,7 @@ impl OwnerReturnPin {
                 closed,
                 closed_input,
                 old_owner_unknown: false,
+                closed_exact: false,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -8004,7 +8010,13 @@ impl OwnerReturnPin {
             // An awaited call evaluates like its bare call, as in the
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
-            && closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+            && (closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+                || (gate.closed_exact
+                    && closed.exact_old_cannot_pass(
+                        &self.name,
+                        self.polled_call_text(&call),
+                        &pinned,
+                    )))
         {
             return false;
         }
