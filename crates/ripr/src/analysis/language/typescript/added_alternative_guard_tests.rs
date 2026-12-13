@@ -423,6 +423,29 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
             r#".replace(/~/g, "")"#,
             (strings(&["~"]), false),
         ),
+        // A later step that may remove the written needle, a trim that may
+        // drop a whitespace needle, and sticky patterns keep the plain
+        // reading.
+        (
+            r#"s.replace(/x/g, ";").replaceAll(";", "")"#,
+            r#".replace(/;/g, "-")"#,
+            (strings(&[";"]), false),
+        ),
+        (
+            r#"s.replace(/x/g, " ").trim()"#,
+            r#".replace(/ /g, "")"#,
+            (strings(&[" "]), false),
+        ),
+        (
+            r#"s.replace(/x/y, ";")"#,
+            r#".replace(/;/g, "")"#,
+            (strings(&[";"]), false),
+        ),
+        (
+            r#"s.replace(/x/g, ";")"#,
+            r#".replace(/;/y, "")"#,
+            (strings(&[";"]), false),
+        ),
     ];
     for (old, appended, expected) in cases {
         assert_eq!(

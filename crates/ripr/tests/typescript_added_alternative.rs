@@ -463,6 +463,58 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'a1'",
             "weakly_exposed",
         ),
+        // Devin review survivors: a later step removes the written needle, a sticky
+        // pattern, and a folded value search matched by substring.
+        (
+            "removed-mid-x",
+            r#"s.replace(/x/g, ";").replaceAll(";", "")"#,
+            r#"s.replace(/x/g, ";").replaceAll(";", "").replace(/;/g, "-")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "trim-space-x",
+            r#"s.replace(/x/g, " ").trim()"#,
+            r#"s.replace(/x/g, " ").trim().replace(/ /g, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-ax",
+            r#"s.replace(/x/y, ";")"#,
+            r#"s.replace(/x/y, ";").replace(/;/g, "")"#,
+            "'ax'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-appended-ax",
+            r#"s.replace(/x/g, ";")"#,
+            r#"s.replace(/x/g, ";").replace(/;/y, "")"#,
+            "'ax'",
+            "weakly_exposed",
+        ),
+        (
+            "lower-BETA",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            "'BETA'",
+            "weakly_exposed",
+        ),
+        // Known under-credit from the same repairs.
+        (
+            "under-sticky-x",
+            r#"s.replace(/x/y, ";")"#,
+            r#"s.replace(/x/y, ";").replace(/;/g, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "under-negative-from-index-B",
+            r#"["b"].includes(s.toLowerCase(), -1)"#,
+            r#"["b", "B"].includes(s.toLowerCase(), -1)"#,
+            "'B'",
+            "weakly_exposed",
+        ),
     ];
     let mut misses = Vec::new();
     for (label, old, new, input, expected) in rows {

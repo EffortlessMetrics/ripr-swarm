@@ -76,11 +76,34 @@ impl AddedAlternative {
         )
     }
 
+    /// Whether one observed call argument activates the alternative. A
+    /// case-folded value search compares the whole argument with the
+    /// element, so a literal argument must equal it in some case: `"BETA"`
+    /// does not activate an added `"b"` (#17589).
+    fn matches_argument(&self, argument: &str) -> bool {
+        if self.folded_value_search() {
+            let Some(needles) = &self.needles else {
+                return false;
+            };
+            return plain_string_literal(argument.trim()).is_some_and(|value| {
+                let value = value.to_lowercase();
+                needles.iter().any(|needle| needle.to_lowercase() == value)
+            });
+        }
+        self.matches(argument)
+    }
+
+    fn folded_value_search(&self) -> bool {
+        self.case_insensitive && matches!(self.kind, AddedAlternativeKind::ArrayElement { .. })
+    }
+
     fn matches(&self, text: &str) -> bool {
         let Some(needles) = &self.needles else {
             return false;
         };
-        if self.case_insensitive {
+        // Outside a literal argument a folded value search keeps the plain
+        // reading: the text must hold the element as written.
+        if self.case_insensitive && !self.folded_value_search() {
             let text = text.to_lowercase();
             needles
                 .iter()
@@ -363,9 +386,13 @@ fn appended_replace(
     // that an appended `.replace(/;/g, "")` removes (#17589). The activating
     // set is widened only where the widening is exact; anything the reader
     // cannot follow keeps the plain reading.
+    // A sticky pattern matches only at its start offset, so the plain
+    // reading is the most the reader can say about it.
     let (needles, case_insensitive) = match needles {
-        Some(needles) => chain_activating_needles(new, masked, at, needles, case_insensitive),
-        None => (None, case_insensitive),
+        Some(needles) if !sticky_regex(pattern.trim()) => {
+            chain_activating_needles(new, masked, at, needles, case_insensitive)
+        }
+        needles => (needles, case_insensitive),
     };
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ChainedReplace {
@@ -566,7 +593,7 @@ pub(crate) fn ts_added_alternative_witnessed(
                 if let Some(arguments) = &arguments {
                     if arguments
                         .iter()
-                        .any(|argument| alternative.matches(argument))
+                        .any(|argument| alternative.matches_argument(argument))
                     {
                         return true;
                     }
@@ -680,14 +707,15 @@ enum ChainStep {
 /// The activating needles of the appended replace at `at` and whether they
 /// compare case-insensitively. Walks the chain back from the appended call,
 /// keeping the set of texts the value must hold at each point:
-/// - a trim step keeps it (a trimmed string's substrings are the input's);
+/// - a trim step keeps it unless a needle holds whitespace the trim may drop;
 /// - a case change keeps only needles already in its case and folds the
 ///   compare; a set it empties means no input activates the call;
-/// - a replace whose plain replacement holds a one-character needle adds its
-///   own pattern's needles, and one whose replacement holds none adds
-///   nothing.
+/// - a replace whose pattern matches a needle may remove it, so it stops
+///   the widening; one whose plain replacement holds a one-character needle
+///   adds its own pattern's needles, and one whose replacement holds none
+///   adds nothing.
 ///
-/// Anything else (an unreadable base, call or pattern, a function or `$`
+/// Anything else (an unreadable base, call or pattern, a sticky pattern, a function or `$`
 /// replacement that may write a needle, a longer needle after a replace, or
 /// pattern flags that disagree on a cased needle) returns the plain reading:
 /// the appended needles alone.
@@ -705,7 +733,15 @@ fn chain_activating_needles(
     let (mut targets, mut folded) = (needles, case_insensitive);
     for step in steps {
         match step {
-            ChainStep::Trim => {}
+            ChainStep::Trim => {
+                // A trim can drop a whitespace needle that an earlier step wrote.
+                if targets
+                    .iter()
+                    .any(|target| target.chars().any(char::is_whitespace))
+                {
+                    return plain;
+                }
+            }
             ChainStep::Case(mode) => {
                 if !folded {
                     targets.retain(|target| mode.keeps(target));
@@ -720,7 +756,7 @@ fn chain_activating_needles(
                 case_insensitive: pattern_folded,
                 replacement,
             } => {
-                let Some(replacement) = replacement else {
+                let (Some(replacement), Some(pattern)) = (replacement, pattern) else {
                     return plain;
                 };
                 let fold = |text: &str| {
@@ -738,12 +774,25 @@ fn chain_activating_needles(
                     // A replace can join or split a longer needle.
                     return plain;
                 }
+                // A step whose pattern matches a needle can remove the text an
+                // earlier step wrote (`.replaceAll(";", "")`), so an input
+                // credited through that earlier step might never reach the
+                // appended call holding it.
+                let removes = pattern.iter().any(|needle| {
+                    targets.iter().any(|target| {
+                        if pattern_folded || folded {
+                            needle.to_lowercase().contains(&target.to_lowercase())
+                        } else {
+                            needle.contains(target.as_str())
+                        }
+                    })
+                });
+                if removes {
+                    return plain;
+                }
                 if !writes {
                     continue;
                 }
-                let Some(pattern) = pattern else {
-                    return plain;
-                };
                 // One flag covers the whole set, so a cased needle may not
                 // borrow the other side's flag.
                 let cased = |texts: &[String]| {
@@ -809,6 +858,7 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<Vec<ChainStep
                 return None;
             };
             let (needles, case_insensitive) = pattern_needles(pattern.trim());
+            let needles = needles.filter(|_| !sticky_regex(pattern.trim()));
             steps.push(ChainStep::Replace {
                 needles,
                 case_insensitive,
@@ -824,6 +874,14 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<Vec<ChainStep
         }
         index = dot - 1;
     }
+}
+
+/// Whether a replace pattern is a regex literal with the sticky `y` flag.
+fn sticky_regex(pattern: &str) -> bool {
+    pattern
+        .strip_prefix('/')
+        .and_then(|rest| rest.rfind('/').map(|close| &rest[close + 1..]))
+        .is_some_and(|flags| flags.contains('y'))
 }
 
 /// The case a name or member path followed only by
