@@ -2045,6 +2045,16 @@ change.
    neither version computes for the call's literal arguments, the pin does not
    credit; the other fields of the literal are not read. This applies to
    `assert_eq!` and the claims `assert_ok_eq!` / `assert_some_eq!` alike.
+   Both-version arithmetic panics (#19571). A zero divisor, and the signed
+   minimum of a fixed-width parameter type divided by `-1` (`/` or `%`),
+   panic in Rust under every overflow-check setting. A call no version
+   returns from is not evaluable as a value: `i32::MIN % -1` is not `0`.
+   When both versions stop on the same one of those four panics for the
+   call's arguments, with `&&` and `||` skipping their right side as Rust
+   does, the test has one outcome on either version and the pin does not
+   credit, whatever literal it names. Two different panics, a panic on one
+   version only, an overflow that panics only with overflow checks on, and
+   the 32-bit minimum of an `isize` owner keep their current result.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.

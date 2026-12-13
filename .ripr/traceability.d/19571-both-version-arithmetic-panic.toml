@@ -1,0 +1,9 @@
+# Registers the both-version arithmetic panic reading (#19571) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_value/tests.rs::signed_minimum_by_minus_one_does_not_run",
+  "crates/ripr/src/analysis/classify/owner_value/tests.rs::both_versions_stopping_on_one_arithmetic_panic_are_unpinned",
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_call_both_versions_panic_on_credits_no_pin",
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_call_beside_the_signed_minimum_keeps_its_pin",
+]
