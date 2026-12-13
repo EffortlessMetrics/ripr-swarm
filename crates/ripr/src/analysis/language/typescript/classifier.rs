@@ -11313,10 +11313,6 @@ fn classify_resolved_owner_once(
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
-    // #18978: past the boundary readers above, a changed constant's label
-    // and missing-discriminator readers name the discriminating comparison
-    // (or none), not the edited line's own comparison.
-    let boundary_text = label_text;
     let mut predicate_activations: Vec<TypeScriptPredicateActivation> = related_candidates
         .iter()
         .map(|candidate| row_activation(candidate, None))
@@ -11415,6 +11411,10 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
         );
+    // #18978: past the boundary readers above, a changed constant's label
+    // and missing-discriminator readers name the discriminating comparison
+    // (or none), not the edited line's own comparison.
+    let boundary_text = label_text;
     // #17554: a changed field of a literal handed to a call outside the
     // workspace (`fetch(url, { headers })`) goes to that callee, not into the
     // owner's return; an exact assertion on the return does not observe it.
