@@ -437,12 +437,15 @@ pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
 ///
 /// Fail closed: the owner is an inherent method taking exactly `self` or
 /// `&self`; one side of the comparison is exactly `self.<tuple index>` and the
-/// other a plain decimal literal; the constructed value is read only by the
+/// other a plain decimal literal or a constant the owner's file declares once
+/// with a plain integer value (#9637); the constructed value is read only by the
 /// shared receiver-value authority (a same-crate tuple struct declared once,
 /// and a unique `const fn` constructor whose whole body is the evaluated
 /// `Self(<expr>)`), on a line where every owner call has an own-type
-/// receiver. The comparison must be the owner's whole body, because the
-/// generic diversion rule declines a one-line owner. A constructor that
+/// receiver. The comparison (`==`, or since #9637 any of `!=`, `<`, `<=`, `>`,
+/// `>=` whose pre-edit form answers differently at equality) must be the
+/// owner's whole body, because the generic diversion rule declines a one-line
+/// owner. A constructor that
 /// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
 /// only a `1024` boundary. A fact is recorded only when the stored value
 /// equals the boundary exactly, and only for a line that carries exactly one
@@ -452,6 +455,7 @@ fn receiver_constructor_boundary_facts(
     owner: &FunctionSummary,
     left: &str,
     right: &str,
+    before: Option<&str>,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Vec<ValueFact> {
@@ -464,9 +468,9 @@ fn receiver_constructor_boundary_facts(
         (None, Some(field)) => (field, left.trim()),
         _ => return Vec::new(),
     };
-    if boundary.is_empty() || !boundary.chars().all(|ch| ch.is_ascii_digit()) {
+    let Some(boundary_value) = receiver_boundary_value(owner, boundary, index) else {
         return Vec::new();
-    }
+    };
     // The comparison is the owner's whole body: no earlier branch, return or
     // `?` can take a receiver away from it.
     let masked_body = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
@@ -479,10 +483,31 @@ fn receiver_constructor_boundary_facts(
         return Vec::new();
     };
     let (left_compact, right_compact) = (compact(left), compact(right));
-    if inner != format!("{left_compact}=={right_compact}")
-        && inner != format!("{right_compact}=={left_compact}")
-    {
+    let Some(holds_at_boundary) =
+        comparison_holds_at_equality(&inner, &left_compact, &right_compact)
+    else {
         return Vec::new();
+    };
+    // #9637: the stored value sits exactly on the boundary, so it tells the
+    // old comparison from the new one only when exactly one of them holds at
+    // equality (`>` against `>=`, `==` against `!=`). A relational comparison
+    // therefore needs its pre-edit text, over the same two operands; an
+    // equality keeps the #17810 reading when no such text is known, and is
+    // refused when the known old comparison held at equality too (`>= 0` to
+    // `== 0`).
+    let old_holds = before.and_then(|before| {
+        let masked = crate::analysis::language::mask_rust_comments_and_strings(before);
+        let old = compact(&masked);
+        let old = old.rsplit_once('{').map_or(old.as_str(), |(_, body)| body);
+        let old = old.strip_suffix('}').unwrap_or(old);
+        let old = old.strip_suffix(';').unwrap_or(old);
+        comparison_holds_at_equality(old, &left_compact, &right_compact)
+    });
+    let equality = inner.contains("==");
+    match old_holds {
+        Some(old_holds) if old_holds == holds_at_boundary => return Vec::new(),
+        None if !equality => return Vec::new(),
+        _ => {}
     }
     let plain_self = signature_parameter_texts(owner)
         .first()
@@ -520,11 +545,11 @@ fn receiver_constructor_boundary_facts(
             ) else {
                 continue;
             };
-            if values.iter().any(|value| value == boundary) {
+            if values.contains(&boundary_value) {
                 facts.push(ValueFact {
                     file: Some(test.file.clone()),
                     line: call.line,
-                    text: format!("{}{RECEIVER_CONSTRUCTOR_MARKER}{boundary}", call.text),
+                    text: format!("{}{RECEIVER_CONSTRUCTOR_MARKER}{boundary_value}", call.text),
                     value: format!("{left} == {right}"),
                     context: ValueContext::FunctionArgument,
                 });
@@ -532,6 +557,52 @@ fn receiver_constructor_boundary_facts(
         }
     }
     facts
+}
+
+/// Whether `text` is exactly one comparison of the two compacted operands, in
+/// either order, and whether that comparison holds when they are equal
+/// (`==`, `>=`, `<=` do; `!=`, `>`, `<` do not). Equality is symmetric, so the
+/// operand order does not change the answer.
+fn comparison_holds_at_equality(text: &str, left: &str, right: &str) -> Option<bool> {
+    [
+        ("==", true),
+        (">=", true),
+        ("<=", true),
+        ("!=", false),
+        (">", false),
+        ("<", false),
+    ]
+    .into_iter()
+    .find(|(operator, _)| {
+        text == format!("{left}{operator}{right}") || text == format!("{right}{operator}{left}")
+    })
+    .map(|(_, holds)| holds)
+}
+
+/// The decimal value of a receiver-field comparison's other operand (#9637):
+/// a plain decimal literal as written, or a constant the owner's own file
+/// declares exactly once with a plain integer value (`KIB` with
+/// `pub const KIB: u64 = 1_024;`), through the shared named-constant lookup.
+/// A computed operand, an offset, an ambiguous or opaque constant and a
+/// constant declared in another file have no value here.
+fn receiver_boundary_value(
+    owner: &FunctionSummary,
+    boundary: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let plain = |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit());
+    if plain(boundary) {
+        return Some(boundary.to_string());
+    }
+    crate::analysis::value_resolution::constant_operand_name(boundary)?;
+    let constant = boundary_constant(owner, boundary, index)?;
+    if constant.offset != 0 || !constant.lookup.is_declared_once() {
+        return None;
+    }
+    let value = visible_operand(boundary, Some(&constant))?
+        .value
+        .replace('_', "");
+    plain(&value).then_some(value)
 }
 
 fn observed_discriminator_values(
@@ -869,6 +940,7 @@ fn observed_discriminator_values(
         owner,
         &left,
         &right,
+        probe.before.as_deref(),
         related_tests,
         index,
     ));
@@ -4914,6 +4986,15 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // #18029: a method owner also reads the UFCS call and a constructor-call
+    // receiver; `arm_reading_test_names_owner` below ties each one to the
+    // owner's own impl type before any call counts.
+    let selector = match super::helper_transfer::impl_self_type(owner) {
+        Some(entry_type) if owner.item.has_self_param => {
+            selector.with_method_call_forms(&entry_type)
+        }
+        _ => selector,
+    };
     // The caller's body cannot establish a receiver inside a borrowed helper.
     // Admit only free-function loans here. Ordinary inline assertions do not
     // need the helper syntax lookup.
@@ -4939,7 +5020,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
         // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
         // its inputs select no arm.
         !test_may_be_ignored(test)
-            && arm_reading_test_names_owner(&context, index, owner, test, unique)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique, true)
             && (selector.some_call_selects(test)
                 || test
                     .assertions
@@ -4980,7 +5061,7 @@ pub(in crate::analysis) fn repo_seam_arm_direct_selections(
         .iter()
         .map(|test| {
             !test_may_be_ignored(test)
-                && arm_reading_test_names_owner(&context, index, owner, test, unique)
+                && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
                 && selector.some_call_selects(test)
         })
         .collect();
@@ -5047,7 +5128,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
             related_tests.iter().any(|test| {
                 // #16942: an `#[ignore]`d test never runs by default.
                 !test_may_be_ignored(test)
-                    && arm_reading_test_names_owner(&context, index, owner, test, unique)
+                    && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
                     // statement panics, so a later call may never run.
@@ -5117,7 +5198,7 @@ pub(in crate::analysis) fn repo_seam_owner_named_by_a_test(
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
         test.body_calls().any(|call| call.name == owner.name)
-            && arm_reading_test_names_owner(&context, index, owner, test, unique)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
     })
 }
 
@@ -5168,12 +5249,15 @@ fn arm_reading_owner_identity(
 /// whose same-named method the index never sees, so a method owner always
 /// needs a receiver the reading ties to its type (#15359 review), and a test
 /// file that imports the name from a foreign path may call that item instead.
+/// `read_ufcs` is true only for the selector that reads `Type::owner(&value, ..)`
+/// (#18029); every other reading keeps the `.owner(` form alone.
 fn arm_reading_test_names_owner(
     context: &super::context::ProbeContext<'_>,
     index: &crate::analysis::rust_index::RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
     unique: bool,
+    read_ufcs: bool,
 ) -> bool {
     let imports_foreign = index.files().get(&test.file).is_some_and(|facts| {
         context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
@@ -5189,7 +5273,15 @@ fn arm_reading_test_names_owner(
                 )
                 .is_empty()
             })
-            .all(|line| super::helper_transfer::receivers_are_entry_type(index, test, owner, line));
+            .all(|line| {
+                if read_ufcs {
+                    super::helper_transfer::receivers_are_entry_type_reading_ufcs(
+                        index, test, owner, line,
+                    )
+                } else {
+                    super::helper_transfer::receivers_are_entry_type(index, test, owner, line)
+                }
+            });
     identity && !imports_foreign
 }
 
@@ -9013,7 +9105,7 @@ fn owner_call_parameter_values_reporting(
                     let table_column = !values.is_empty()
                         && crate::analysis::syntax::constant_table_column(
                             &test.body,
-                            argument.trim(),
+                            crate::analysis::syntax::dereferenced_identifier(argument),
                         )
                         .is_some();
                     Some((parameter, values, argument.trim(), table_column))
@@ -11701,7 +11793,7 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
     if !direct.is_empty() {
         return direct;
     }
-    let name = argument.trim();
+    let name = crate::analysis::syntax::dereferenced_identifier(argument);
     if !is_plain_identifier(name) {
         return Vec::new();
     }

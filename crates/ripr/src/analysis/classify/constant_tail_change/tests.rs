@@ -235,6 +235,117 @@ fn a_name_in_the_new_tail_is_refused() -> Result<(), String> {
     Ok(())
 }
 
+/// #15274: a unit variant of a file-local enum replaced by a sibling unit
+/// variant is a changed constant tail, for a free function and a method.
+#[test]
+fn a_unit_variant_replaced_by_a_sibling_variant_is_admitted() -> Result<(), String> {
+    let enum_decl =
+        "#[derive(Debug, PartialEq)]\npub enum Lv {\n    Off,\n    Debug,\n    Trace,\n}\n";
+    let spaced = "#[derive(Clone, std::fmt::Debug,\n    core::cmp::PartialEq)]\npub enum Lv {\n    Debug,\n    Trace,\n}\n";
+    let old = format!("{spaced}pub fn maxf() -> Lv {{\n    Lv::Trace\n}}\n");
+    let new = format!("{spaced}pub fn maxf() -> Lv {{\n    Lv::Debug\n}}\n");
+    read(&old, &new, "maxf", "Lv::Debug")?.ok_or("path-spelled derive refused")?;
+    let old = format!("{enum_decl}pub fn maxf() -> Lv {{\n    Lv::Trace\n}}\n");
+    let new = format!("{enum_decl}pub fn maxf() -> Lv {{\n    Lv::Debug\n}}\n");
+    let change = read(&old, &new, "maxf", "Lv::Debug")?.ok_or("free fn variant refused")?;
+    assert_eq!(change.text, "Lv::Debug");
+    let old = format!(
+        "{enum_decl}impl Lv {{\n    pub fn max() -> Lv {{\n        Lv::Trace\n    }}\n}}\n"
+    );
+    let new = format!(
+        "{enum_decl}impl Lv {{\n    pub fn max() -> Lv {{\n        Lv::Debug\n    }}\n}}\n"
+    );
+    let change = read(&old, &new, "max", "Lv::Debug")?.ok_or("method variant refused")?;
+    assert_eq!(change.text, "Lv::Debug");
+    Ok(())
+}
+
+/// #15274: every variant tail the file does not prove to be two different
+/// unit variants of one local enum keeps the fail-closed reading.
+#[test]
+fn a_variant_tail_without_a_proven_local_unit_enum_is_refused() -> Result<(), String> {
+    let tail = |decl: &str, old_tail: &str, new_tail: &str| {
+        (
+            format!("{decl}pub fn maxf() -> Lv {{\n    {old_tail}\n}}\n"),
+            format!("{decl}pub fn maxf() -> Lv {{\n    {new_tail}\n}}\n"),
+            new_tail.to_string(),
+        )
+    };
+    for (old, new, changed) in [
+        // Not declared in this file.
+        tail("use other::Lv;\n", "Lv::Trace", "Lv::Debug"),
+        // Associated constants on a struct, which may hold equal values.
+        tail(
+            "pub struct Lv(u8);\nimpl Lv {\n    pub const Debug: Lv = Lv(1);\n    pub const Trace: Lv = Lv(1);\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // An enum whose associated const shadows a variant spelling.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\nimpl Lv {\n    pub const Debug: Lv = Lv::Trace;\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // A tuple variant is a constructor, not a unit value.
+        tail(
+            "pub enum Lv {\n    Debug(u8),\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // A variant of another enum (refused as not distinct).
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\npub enum Mode {\n    Debug,\n}\n",
+            "Lv::Trace",
+            "Mode::Debug",
+        ),
+        // `Self::` is not resolved here.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Self::Debug",
+        ),
+        // A constant replaced by a variant or the other way round.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "0",
+            "Lv::Debug",
+        ),
+        // A hand-written `PartialEq` may answer `true` for every pair.
+        tail(
+            "#[derive(Debug)]\npub enum Lv {\n    Debug,\n    Trace,\n}\nimpl PartialEq for Lv {\n    fn eq(&self, _: &Lv) -> bool {\n        true\n    }\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // No derive at all.
+        tail(
+            "pub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // A derive gated behind `cfg_attr` may be absent.
+        tail(
+            "#[cfg_attr(test, derive(Debug, PartialEq))]\npub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // `PartialEq` derived without `Debug` leaves a hand-written `{:?}`.
+        tail(
+            "#[derive(PartialEq)]\npub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+        // An imported `PartialEq` may be another derive macro.
+        tail(
+            "use my_derives::PartialEq;\n#[derive(Debug, PartialEq)]\npub enum Lv {\n    Debug,\n    Trace,\n}\n",
+            "Lv::Trace",
+            "Lv::Debug",
+        ),
+    ] {
+        assert_eq!(read(&old, &new, "maxf", &changed)?, None, "{changed}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_name_in_the_old_tail_is_refused() -> Result<(), String> {
     let old = "pub fn enabled(flag: bool) -> bool {\n    flag\n}\n";
@@ -798,4 +909,32 @@ fn a_second_deleted_guard_differing_only_inside_a_string_borrows_no_agreement() 
     assert!(read_deleted_guard(&old, new, "pick", first)?.is_some());
     assert_eq!(read_deleted_guard(&old, new, "pick", second)?, None);
     Ok(())
+}
+
+/// #15274: the whole-body variant tail and the local-enum reading the
+/// exact-assertion contradiction fold shares with the changed-tail reading.
+#[test]
+fn a_whole_body_variant_tail_and_its_local_siblings_are_read() {
+    let source = "#[derive(Debug, PartialEq)]\npub enum Lv {\n    Off,\n    Debug,\n    Trace,\n}\npub fn maxf() -> Lv {\n    Lv::Debug\n}\n";
+    assert_eq!(
+        whole_body_unit_variant_tail("pub fn maxf() -> Lv {\n    Lv::Debug\n}\n"),
+        Some(("Lv".to_string(), "Debug".to_string()))
+    );
+    assert_eq!(
+        whole_body_unit_variant_tail("pub fn maxf() -> Lv {\n    let x = 1;\n    Lv::Debug\n}\n"),
+        None
+    );
+    assert_eq!(
+        whole_body_unit_variant_tail("pub fn maxf() -> u8 {\n    7\n}\n"),
+        None
+    );
+    assert!(distinct_local_unit_variants(source, "Lv", "Debug", "Off"));
+    assert!(!distinct_local_unit_variants(
+        source, "Lv", "Debug", "Debug"
+    ));
+    assert!(!distinct_local_unit_variants(
+        source, "Lv", "Debug", "Missing"
+    ));
+    let hand_eq = "#[derive(Debug)]\npub enum Lv {\n    Off,\n    Debug,\n}\nimpl PartialEq for Lv {\n    fn eq(&self, _: &Lv) -> bool {\n        true\n    }\n}\n";
+    assert!(!distinct_local_unit_variants(hand_eq, "Lv", "Debug", "Off"));
 }

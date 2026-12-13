@@ -656,6 +656,19 @@ must have no guard or attribute, every earlier arm must be `None` or another
 alignment written the same way, and the formatter parameter must not be `mut`
 or rebound before the match. Any other arm keeps the plain spec.
 
+A stub owner that takes a `&mut fmt::Formatter` parameter and is not the `fmt`
+method of a trait impl refuses as `formatter_parameter` (#18827): a test cannot
+build a `Formatter`, so the stub would hold a `todo!()` nobody can fill in. The
+reason names the way out, which is to call the owner from a small type's
+`Display::fmt` in the test and assert on the formatted string, and the
+hand-written test step of `ripr check` says the same. The parameter is matched
+by spelling (`Formatter`, `fmt::Formatter`, or the path through `std`, `core`
+or `alloc`), so a file's own type of that name is refused too and an aliased
+import is not. A trait impl's `fmt` method is left as it was: a `std::fmt`
+trait's `fmt` that the formatted-string rule recognises keeps that stub
+(#15802), and any other trait impl method named `fmt` keeps its direct-call
+stub, which is a remaining limit.
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl
@@ -1506,8 +1519,11 @@ already be tested, so reading it as a gap would be a wrong actionable signal.
 most one `limit=` line, `owner=` and `before=` lines when the producer recorded
 them (plus a `seen=` line of observed test inputs when `next=` is omitted), exactly one terminal line, and a scope-bound `next=ripr context ...`
 command. `next=` is omitted only for an `open=` test-side gap that names no
-concrete missing discriminator and has at most one related test, because the
-packet then restates the record (#14298). The terminal states are:
+concrete missing discriminator and has at most four related tests, all
+retained by the producer. Those tests are then all listed as `tK=` rows, so
+the packet restates the record (#14298, #18836). Past four tests, or when the
+producer's display limit cut any, only the headline test is listed and
+`next=` stays. The terminal states are:
 
 - `open=` only for a candidate-current, unsuppressed test-side gap (or a
   reach-only limit that still carries a weak related test), using the same
@@ -1623,6 +1639,8 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_context_pointer_when_the_packet_holds_more`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_lists_every_retained_related_test_in_place_of_the_context_pointer`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_limit`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_prints_observed_inputs_only_when_it_drops_the_context_pointer`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_before_line_is_omitted_when_it_repeats_the_expression`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_exposed_finding_is_done_not_open`

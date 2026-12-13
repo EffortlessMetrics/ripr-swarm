@@ -13,7 +13,8 @@ mod const_flow;
 mod constant_tail_change;
 pub(in crate::analysis) use constant_tail_change::{
     ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
-    constant_tail_change, deleted_guard_agreement, is_equal_constant_respelling,
+    constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
+    is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
 mod tier_flow;
@@ -234,7 +235,7 @@ pub(in crate::analysis) use owner_pin::{
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
     OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
-    owner_record_read_masked_anywhere, use_may_rebind_owner,
+    owner_record_read_masked_anywhere, same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,

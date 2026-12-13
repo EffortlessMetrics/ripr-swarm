@@ -3598,6 +3598,52 @@ fn use_item_first_segment_marks_a_leading_separator() {
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", false)));
 }
 
+/// #18913: the raw scan in front of the `include!` parse. A miss means the
+/// file holds no token sequence `include !`, so it is answered without a
+/// parse; every invocation spelling still reaches the parser.
+#[test]
+fn only_a_spelled_include_invocation_is_parsed_for_include() {
+    use crate::analysis::syntax::nesting_parse_calls;
+    for prose in [
+        "// this file includes helpers\nfn f() {}\n",
+        "const A: &str = include_str!(\"a.txt\");\nconst B: &[u8] = include_bytes!(\"b\");\n",
+        "fn includes(include_dirs: usize) -> usize { include_dirs }\n",
+        "fn preinclude() {}\nfn include_all() {}\nstruct S { include: bool }\n",
+        // Does not parse cleanly, and spells no invocation.
+        "// include the rest\nfn broken( {\n",
+    ] {
+        let before = nesting_parse_calls();
+        assert!(!source_includes_a_file(prose), "{prose}");
+        assert_eq!(nesting_parse_calls(), before, "{prose}");
+    }
+    for invocation in [
+        "include!(\"generated.rs\");\n",
+        "include !(\"generated.rs\");\n",
+        "include\n\t!(\"generated.rs\");\n",
+        "include\u{b}!(\"generated.rs\");\n",
+        "r#include!(\"generated.rs\");\n",
+        "include/* why */!(\"generated.rs\");\n",
+        "mod m { include! { \"generated.rs\" } }\n",
+    ] {
+        assert!(spells_include_invocation(invocation), "{invocation}");
+        assert!(source_includes_a_file(invocation), "{invocation}");
+    }
+    // A spelled invocation in a source that does not parse cleanly counts.
+    assert!(source_includes_a_file(
+        "include!(\"generated.rs\");\nfn broken( {\n"
+    ));
+    // A non-ASCII neighbour is left to the parser, which reads another name.
+    assert!(spells_include_invocation("fn f() { \u{e9}include!(); }\n"));
+    assert!(spells_include_invocation("fn f() { include\u{e9}(); }\n"));
+    // The scan only decides whether to parse: an invocation spelled in a
+    // string reaches the parser, which finds no macro call.
+    let quoted = "const HELP: &str = \"use include!(path)\";\n";
+    let before = nesting_parse_calls();
+    assert!(spells_include_invocation(quoted));
+    assert!(!source_includes_a_file(quoted));
+    assert_eq!(nesting_parse_calls(), before + 1);
+}
+
 /// #18222: the per-file reading behind [`scan_call_identity_shapes`] fans
 /// out off the rayon pool and runs in line on a pool worker; the fold keeps
 /// index order, so both produce the same shapes.

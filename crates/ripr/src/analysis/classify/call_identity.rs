@@ -1712,10 +1712,10 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
 
 /// Whether `source` invokes `include!` (not `include_str!` or
 /// `include_bytes!`, which yield a value and no item). A source that
-/// mentions the word and does not parse cleanly counts.
+/// spells an invocation and does not parse cleanly counts.
 fn source_includes_a_file(source: &str) -> bool {
     use ra_ap_syntax::{AstNode, ast};
-    if !source.contains("include") {
+    if !spells_include_invocation(source) {
         return false;
     }
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
@@ -1732,6 +1732,32 @@ fn source_includes_a_file(source: &str) -> bool {
                 .and_then(|segment| segment.name_ref())
                 .is_none_or(|name| name.text().trim_start_matches("r#") == "include")
         })
+}
+
+/// Whether the raw text of `source` can hold an `include!` invocation: the
+/// word `include` as a whole identifier with `!` as the next token. A raw
+/// scan that only decides whether [`source_includes_a_file`] parses: text in
+/// a string, a comment or a macro body matches too, and a comment start or
+/// any non-ASCII neighbour is read as a possible invocation, so a miss means
+/// no token sequence `include !` exists in the file. Most files that mention
+/// the word do so in prose or in `include_str!`, and the scan runs over every
+/// indexed file of the workspace (#18913).
+fn spells_include_invocation(source: &str) -> bool {
+    const WORD: &str = "include";
+    let bytes = source.as_bytes();
+    source.match_indices(WORD).any(|(at, _)| {
+        if at
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return false;
+        }
+        let next = bytes[at + WORD.len()..]
+            .iter()
+            .find(|byte| !(byte.is_ascii_whitespace() || **byte == 0x0b));
+        next.is_some_and(|byte| matches!(byte, b'!' | b'/') || !byte.is_ascii())
+    })
 }
 
 /// Whether `file`'s package compiles every file into the crate its location
@@ -2703,11 +2729,32 @@ pub(super) fn root_library_item_module_path(
 /// (however its tokens are spaced or commented) or invokes any macro in item
 /// position (when `item_position_macros`). Read from the syntax tree, so `include /* c */ !(..)` counts.
 pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) -> bool {
+    source_may_splice_items_in(source, item_position_macros, false)
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
     parse.tree().syntax().descendants().any(|node| {
+        if native_host_build
+            && (ast::MacroRules::can_cast(node.kind())
+                || ast::MacroDef::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+            && crate::analysis::syntax::native_host_items::compiled_out_on_native_host(&node)
+        {
+            return false;
+        }
         if ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()) {
             return true;
         }

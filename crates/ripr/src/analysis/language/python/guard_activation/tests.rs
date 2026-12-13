@@ -11,6 +11,7 @@ fn quote_owner(source: &str) -> Result<PythonOwner, String> {
 fn test_row(bindings: &[(&str, &str)]) -> CallRow {
     use super::super::boundary::Binding;
     CallRow {
+        expansion: None,
         file: std::path::PathBuf::from("tests/test_subject.py"),
         line: 1,
         text: "quote(..)".to_string(),
@@ -183,7 +184,7 @@ fn walk_guards_never_bridges_unrelated_headers_into_a_chain() -> Result<(), Stri
     // directly with a parsed dummy owner instead of through the AST.
     let owner = quote_owner("def quote(total):\n    return total\n")?;
     let chain = |source: &str, else_index: usize| {
-        let lines: Vec<&str> = source.lines().collect();
+        let lines = super::super::line_index::line_index(source);
         else_chain_conditions(&lines, else_index, owner.start_line)
     };
     // Blank lines and comments between arms belong to the chain.
@@ -409,7 +410,7 @@ fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), Str
     let owner = quote_owner("def quote(total):\n    return total\n")?;
     // for/else after an `if`: the `for` header line is masked string text.
     let source = "def quote(total):\n    if total > 1:\n        y = 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        pass\n    else:\n        return 3\n";
-    let lines: Vec<&str> = source.lines().collect();
+    let lines = super::super::line_index::line_index(source);
     assert_eq!(else_chain_conditions(&lines, 6, owner.start_line), None);
     // Line 8 is the `return 3` inside the loop's `else`; line 7 is the
     // `else:` itself.
@@ -417,7 +418,7 @@ fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), Str
     // Control: a plain `if`/`else` chain is still read.
     let plain =
         "def quote(total):\n    if total > 1:\n        return 1\n    else:\n        return 3\n";
-    let lines: Vec<&str> = plain.lines().collect();
+    let lines = super::super::line_index::line_index(plain);
     assert!(else_chain_conditions(&lines, 3, owner.start_line).is_some());
     // A loop body under a string-opening header is not under the `if`.
     let body = "def quote(total):\n    if total > 1:\n        return 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        return 2\n";
@@ -800,5 +801,27 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
             .any(|token| token.is_err())
     );
     assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
+    Ok(())
+}
+
+#[test]
+fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
+    let owner_text = "def quote(total, rate):\n    rate = rate + 1\n    return rate\n";
+    let short = format!("{owner_text}\nNOTE = \"{}\"\n", "a".repeat(64));
+    let long = format!("{owner_text}\nOTHER = \"{}\"\n", "b".repeat(64 * 1024));
+    let owner = quote_owner(&short)?;
+    let scans = || OWNER_BINDING_SCANS.with(std::cell::Cell::get);
+    let start = scans();
+    let expected = vec![(1, "rate = rate + 1")];
+    assert_eq!(owner_binding_lines(&short, &owner, "rate"), expected);
+    // A different, much longer tail after the owner reuses the same answer:
+    // the tail is neither part of the key nor copied into the cache.
+    assert_eq!(owner_binding_lines(&long, &owner, "rate"), expected);
+    assert_eq!(scans() - start, 1);
+    assert_eq!(cached_owner_binding_source_len(), Some(owner_text.len()));
+    // Text inside the owner still keys the cache.
+    let edited = long.replace("rate = rate + 1", "pass");
+    assert!(owner_binding_lines(&edited, &owner, "rate").is_empty());
+    assert_eq!(scans() - start, 2);
     Ok(())
 }

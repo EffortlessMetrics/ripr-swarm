@@ -9,6 +9,15 @@
 //! The fixture's `ripr check` writes only the file-facts cache layer; the
 //! seam, compact-classified, fingerprint and sharded layers are not
 //! exercised here (#6663 tracks widening this).
+//!
+//! The delay-based termination sweeps cannot say where in a write the kill
+//! landed (a 0 microsecond kill precedes any temporary file). The
+//! publish-window sweeps below use the debug-build hook in `atomic_file`
+//! (`RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP`, #17994): the child creates a marker
+//! after its temporary file is complete and before the rename, the test kills
+//! it on that marker, and a stranded `.ripr-atomic-*.tmp` proves the kill
+//! landed in the publish window. Builds without debug assertions compile the
+//! hook out, so those sweeps are debug-only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -429,6 +438,189 @@ fn terminated_runs_leave_a_cache_every_later_run_agrees_with() -> Result<(), Str
     Ok(())
 }
 
+/// The torn-write oracle shared by the artifact sweeps and the non-atomic
+/// control: a published artifact is the previous one or a complete new one.
+fn artifact_is_previous_or_complete_new(
+    observed: &[u8],
+    old: &[u8],
+    new: &[u8],
+) -> Result<(), String> {
+    if observed == old || observed == new {
+        return Ok(());
+    }
+    Err(format!(
+        "artifact is neither the previous nor a complete new artifact ({} bytes)",
+        observed.len()
+    ))
+}
+
+/// Run `command` in its own process group with the publish-window hook armed,
+/// wait for the child to signal that its temporary file is complete and not yet
+/// renamed, then terminate the whole group and reap it. Fails when no signal
+/// arrives or the child exits first, so a kill that missed the window cannot
+/// pass as one that landed in it.
+#[cfg(debug_assertions)]
+fn terminate_tree_in_publish_window(mut command: Command, marker: &Path) -> Result<(), String> {
+    command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env("RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP", marker)
+        .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE);
+    let mut child = ripr::process_owner::OwnedProcess::spawn_isolated(command)
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    let group = child.id();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !marker.exists() {
+        if std::time::Instant::now() >= deadline {
+            child.terminate_tree()?;
+            let _ = child.wait();
+            return Err("the child never reached the publish window".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    child.terminate_tree()?;
+    let status = child.wait().map_err(|error| error.to_string())?;
+    if status.success() {
+        return Err("the child exited successfully despite the publish-window kill".to_string());
+    }
+    let survivors = settled_group_survivors(group)?;
+    assert!(
+        survivors.is_empty(),
+        "descendants {survivors:?} of ripr remained after the publish-window kill"
+    );
+    Ok(())
+}
+
+/// `.ripr-atomic-*.tmp` files directly in `dir`.
+#[cfg(debug_assertions)]
+fn stranded_atomic_temps_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".ripr-atomic-") && name.ends_with(".tmp"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn cache_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold() -> Result<(), String>
+{
+    let fixture = Fixture::new("window-cache")?;
+    let reference = Fixture::new("window-cache-ref")?;
+    let cold = reference.result("ge12.diff")?;
+
+    let marker = fixture.base.join("window.marker");
+    terminate_tree_in_publish_window(fixture.command("ge12.diff", &[]), &marker)?;
+    // Only the atomic writer's own temporaries count as proof the kill landed
+    // between temp creation and rename.
+    let stranded: Vec<PathBuf> = fixture
+        .stranded_temp_files()
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(".ripr-atomic-") && name.ends_with(".tmp"))
+        })
+        .collect();
+    assert!(
+        !stranded.is_empty(),
+        "the kill signalled in the publish window but no stranded `.ripr-atomic-*.tmp` exists"
+    );
+    same_result(
+        "after a publish-window kill",
+        &cold,
+        &fixture.result("ge12.diff")?,
+    )?;
+    same_result(
+        "after a publish-window kill, second rerun",
+        &cold,
+        &fixture.result("ge12.diff")?,
+    )?;
+    Ok(())
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn artifact_publish_window_kill_keeps_the_previous_artifact_and_strands_a_temp()
+-> Result<(), String> {
+    let fixture = Fixture::new("window-artifact")?;
+    let artifact = fixture.base.join("check-artifact.json");
+    let artifact_arg = artifact.display().to_string();
+    let old = fixture.run("ge12.diff", &["--write-artifact", &artifact_arg])?;
+    assert!(old.status.success(), "seed artifact write failed");
+    let old_bytes = fs::read(&artifact).map_err(|error| error.to_string())?;
+    let new_run = fixture.run("ge11.diff", &["--write-artifact", &artifact_arg])?;
+    assert!(new_run.status.success(), "reference artifact write failed");
+    let new_bytes = fs::read(&artifact).map_err(|error| error.to_string())?;
+    assert_ne!(
+        old_bytes, new_bytes,
+        "fixture must produce distinguishable artifacts"
+    );
+    fs::write(&artifact, &old_bytes).map_err(|error| error.to_string())?;
+
+    // A cache base that is a file makes cache writes fail quietly, so the
+    // first atomic publish in the child is the artifact write.
+    let blocker = fixture.base.join("cache-blocker");
+    write(&blocker, "not a directory")?;
+    let marker = fixture.base.join("window.marker");
+    let mut command = fixture.command("ge11.diff", &["--write-artifact", &artifact_arg]);
+    command.env(CACHE_DIR_ENV, &blocker);
+    terminate_tree_in_publish_window(command, &marker)?;
+
+    let stranded = stranded_atomic_temps_in(&fixture.base);
+    assert!(
+        !stranded.is_empty(),
+        "the kill signalled in the publish window but no stranded temporary file exists next to the artifact"
+    );
+    let observed = fs::read(&artifact).map_err(|error| error.to_string())?;
+    artifact_is_previous_or_complete_new(&observed, &old_bytes, &new_bytes)?;
+    assert_eq!(
+        observed, old_bytes,
+        "the unpublished temporary file must not replace the artifact"
+    );
+    Ok(())
+}
+
+/// Control for the torn-write oracle (#17994): a deliberately non-atomic
+/// writer that truncates the destination and writes only part of the new bytes
+/// before being terminated leaves a file the oracle the artifact sweeps rely on
+/// rejects. The atomic path never produces such bytes, so this proves the
+/// oracle can fail and that a pass in the sweeps carries information. Test-only;
+/// no production code writes this way.
+#[test]
+fn non_atomic_in_place_writer_fails_the_torn_write_oracle() -> Result<(), String> {
+    let fixture = Fixture::new("non-atomic-control")?;
+    let artifact = fixture.base.join("check-artifact.json");
+    let old_bytes = b"{\"artifact\":\"previous complete content\"}".to_vec();
+    let new_bytes = b"{\"artifact\":\"new complete content that is longer\"}".to_vec();
+    artifact_is_previous_or_complete_new(&old_bytes, &old_bytes, &new_bytes)?;
+    artifact_is_previous_or_complete_new(&new_bytes, &old_bytes, &new_bytes)?;
+
+    fs::write(&artifact, &old_bytes).map_err(|error| error.to_string())?;
+    {
+        use std::io::Write;
+        // Truncate in place, write half, stop: the state a kill leaves.
+        let mut file = fs::File::create(&artifact).map_err(|error| error.to_string())?;
+        file.write_all(&new_bytes[..new_bytes.len() / 2])
+            .map_err(|error| error.to_string())?;
+    }
+    let observed = fs::read(&artifact).map_err(|error| error.to_string())?;
+    let verdict = artifact_is_previous_or_complete_new(&observed, &old_bytes, &new_bytes);
+    assert!(
+        verdict.is_err(),
+        "the oracle accepted a torn in-place write; it cannot detect a non-atomic writer"
+    );
+    Ok(())
+}
+
 #[test]
 fn interrupted_artifact_write_keeps_the_previous_artifact_or_a_complete_new_one()
 -> Result<(), String> {
@@ -466,11 +658,8 @@ fn interrupted_artifact_write_keeps_the_previous_artifact_or_a_complete_new_one(
         }
 
         let observed = fs::read(&artifact).map_err(|error| error.to_string())?;
-        assert!(
-            observed == old_bytes || observed == new_bytes,
-            "terminated after {delay_micros}us: artifact is neither the previous nor a complete new artifact ({} bytes)",
-            observed.len()
-        );
+        artifact_is_previous_or_complete_new(&observed, &old_bytes, &new_bytes)
+            .map_err(|error| format!("terminated after {delay_micros}us: {error}"))?;
         // Restore the previous artifact so each delay races the same swap.
         fs::write(&artifact, &old_bytes).map_err(|error| error.to_string())?;
     }
@@ -671,7 +860,7 @@ case $RIPR_LIFECYCLE_MODE in
         printf '%s\n' "$RIPR_LIFECYCLE_PACKET" > "$out"
         printf '%s' "$RIPR_LIFECYCLE_SIDECAR" > "${out%/*}/exporter-sidecar"
         ;;
-    partial|nonzero|exit130|selfsigint|ignore)
+    partial|nonzero|exit130|selfsigint|ignore|descendant)
         printf '%s' '{"interrupted_export":' > "$out"
         printf '%s' '{"interrupted_export":' > "${RIPR_LIFECYCLE_MARKER}.partial"
         ;;
@@ -679,6 +868,12 @@ case $RIPR_LIFECYCLE_MODE in
     *) exit 65 ;;
 esac
 [[ $RIPR_LIFECYCLE_MODE != ignore ]] || trap '' INT
+if [[ $RIPR_LIFECYCLE_MODE == descendant ]]; then
+    # A wrapper-style exporter: a child process that would outlive a
+    # timeout that kills only this primary (#19412).
+    sleep 30 &
+    printf '%s\n' "$!" > "${RIPR_LIFECYCLE_MARKER}.descendant"
+fi
 printf '%s\n' "$BASHPID" > "${RIPR_LIFECYCLE_MARKER}.pid"
 printf 'ready\n' > "${RIPR_LIFECYCLE_MARKER}.ready"
 case $RIPR_LIFECYCLE_MODE in
@@ -687,7 +882,8 @@ case $RIPR_LIFECYCLE_MODE in
     exit130) exit 130 ;;
     selfsigint) kill -s INT "$BASHPID"; exit 99 ;;
 esac
-# Builtins only: there is no descendant process to outlive this producer.
+# Builtins only: apart from the descendant mode's `sleep`, there is no
+# descendant process to outlive this producer.
 # The independent safety exit bounds a broken termination control.
 SECONDS=0
 while (( SECONDS < 8 )); do
@@ -935,7 +1131,7 @@ exit 66
             self.settled = true;
             if matches!(
                 self.mode.as_str(),
-                "partial" | "absent" | "directory" | "held"
+                "partial" | "absent" | "directory" | "held" | "descendant"
             ) && !self.observed_live
             {
                 return Err(
@@ -1149,6 +1345,56 @@ exit 66
         if fs::read(fixture.root.join("src/lib.rs")).map_err(|error| error.to_string())? != source {
             return Err("timeout/restart changed the analyzed source".to_string());
         }
+        fixture.preserve_on_drop = false;
+        Ok(())
+    }
+
+    /// Whether `pid` is still running: gone and zombie both read `false`.
+    fn process_running(pid: u32) -> Result<bool, String> {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, tail)| tail.split_whitespace().next())
+                    .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?;
+                Ok(state != "Z" && state != "X")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("observe exporter descendant {pid}: {error}")),
+        }
+    }
+
+    #[test]
+    fn managed_exporter_timeout_terminates_the_exporters_descendants() -> Result<(), String> {
+        // #19412: a wrapper exporter's child must not outlive the timeout.
+        // Killing only the primary re-parents this `sleep`, which then keeps
+        // running for its full 30 s.
+        let mut fixture = setup("managed-timeout-descendant")?;
+        let failed = attempt(&fixture, "timeout", "descendant")?;
+        let descendant = fs::read_to_string(failed.marker.with_extension("descendant"))
+            .map_err(|error| format!("read exporter descendant marker: {error}"))?
+            .trim()
+            .parse::<u32>()
+            .map_err(|error| format!("invalid exporter descendant PID: {error}"))?;
+        // A terminated descendant may stay a zombie until init reaps it; it must
+        // not still be running.
+        let observed = Instant::now();
+        while process_running(descendant)? {
+            if observed.elapsed() >= Duration::from_secs(2) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(
+                        i32::try_from(descendant).map_err(|error| error.to_string())?,
+                    ),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+                return Err(format!(
+                    "exporter descendant {descendant} kept running after the exporter timed out"
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        degraded(&failed, "timed out")?;
+        staging_removed(&fixture, &failed.tmp)?;
         fixture.preserve_on_drop = false;
         Ok(())
     }
