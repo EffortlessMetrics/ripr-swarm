@@ -770,7 +770,13 @@ Relations, first match wins (rank, oracle-eligible):
   `alias.name(`, or a submodule receiver by full dotted path;
 - R3: `api_client_route_call` (4, eligible): `client.<verb>(` whose first
   argument is a string literal equal to one of the owner's static route
-  paths, ignoring any query string. A whole-segment path parameter
+  paths, ignoring any query string. A route on a Flask blueprint bound
+  once at module level as `NAME = Blueprint(..., url_prefix="...")` (or
+  `flask.Blueprint`, with `Blueprint` or `flask` imported by an absolute
+  flask import and bound nowhere else in the module) with a plain string
+  prefix is read at the prefixed path, joined as Flask joins it (#17647);
+  any other blueprint keeps the decorator's path. A
+  whole-segment path parameter
   (braces or angle brackets, with or without a converter) matches one
   concrete segment the router accepts for its converter: untyped and
   `str` take any non-empty segment, `int`, `float` and `uuid` validate
@@ -1187,6 +1193,19 @@ This reverses the legacy no-token observing exception (#7526), which could
 credit an unrelated strong assertion. Ordinary module-import links retain their
 heuristic relation and do not gain oracle eligibility from this change.
 
+The two owner-name branches and the `alias` branch read the name only in
+code (#19178). The contents of a plain string literal are data: a key or
+value that merely spells the name (`labels["render"] == "string"`,
+`name == "render"`) is not a reference to the owner. An f-string keeps its
+contents, because its replacement fields are code. A keyword argument name
+(`dict(render=...)`) names a parameter of the called function and is not a
+reference. For the bound-receiver branch the method name must also stand as
+an attribute (`.render`) or a call (`render(`); a same-named local
+(`render == "string"`) is neither. An attribute read of that name is
+judged like a call (#8247, #19180): `other.render == "string"` on a receiver
+not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
+read (#14267) is unchanged.
+
 A name, alias or changed-sink credit also requires that the asserted value can
 depend on the owner's result (#6585). When every call of the owner in the
 assertion sits inside a call that is not a known value-preserving wrapper
@@ -1212,7 +1231,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    writes, or, for a changed condition, one the owner stores after it;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
-   `len` or a unittest `self.assertX` method; arguments are read from the
+   `len` that neither the test nor its module rebinds, or a unittest
+   `self.assertX` method, nor bind it to another name (`alias = r`, a tuple
+   target, a walrus), #18706; arguments are read from the
    parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
