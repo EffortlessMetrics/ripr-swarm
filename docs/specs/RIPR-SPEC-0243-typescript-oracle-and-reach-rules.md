@@ -45,6 +45,8 @@ Linked issues:
 - #16314 (class method replaced by an assignment; rule 29)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
+- #19460 (class prototype written by its own source file; rule 29. Static
+  property or second export beside a class whole export; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
@@ -1833,6 +1835,26 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+Rule 29 also covers a prototype write of the class's own source file that is
+no top-level `Class.prototype.NAME = ...` statement (#19460): a call whose
+first argument is a prototype and which takes a second argument
+(`Object.assign(Class.prototype, {...})`, `Object.defineProperty(..)`), an
+index assignment on a prototype (`Class.prototype[k] = ...`,
+`Object.getPrototypeOf(x)[k] = ...`), a member written through a local alias
+of a prototype (`const p = Class.prototype; p.total = ...`) and a destructured
+`prototype`. A write whose key is a string literal or an alias member names
+the one method it withholds; any other form withholds every instance method,
+getter and setter of every class in the file, because the scan (the file's
+text outside comments) does not tell which class a prototype belongs to. The
+method reads `no_static_path` and its guidance says the file writes to a
+prototype in a form ripr does not follow to one member. Not counted, because
+they replace no method: a bare `setPrototypeOf(..)` call
+(`Object.setPrototypeOf(this, new.target.prototype)` in an `Error` subclass),
+a `__proto__` assignment, an assignment to a class's `prototype` property
+itself (not writable), and the read-only calls listed below. Known limit: a
+source file that re-parents an instance onto another class
+(`Object.setPrototypeOf(this, Other.prototype)`) keeps its relation.
+
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
 hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without
@@ -2484,7 +2506,16 @@ class exported both ways keeps its named-`require` reading. A named `require` of
 is not related. A default-named binding (`const { default: Name } =
 require(...)`, ES `import Name from` of the CommonJS module) is refused as for
 a function export, and a `require()` of an ES default class stays a namespace
-object. A `let`/`var` local the test file writes again, a re-declared `var`,
+object. Amended 2026-12-12 (#19460): a plain write of one other property
+leaves both readings alone and is allowed, on the class binding
+(`Name.version = 1;`, `Name.create = function ...`) and on the export object
+(`module.exports.Other = Other;`): `require()` still returns the class. The
+property must not be the class's own name, `prototype`, `__proto__`,
+`constructor`, `default` or `__esModule`, and the write must be a plain `=`
+on a one-property chain; a read (`module.exports.other()`), a compound write
+(`Name.count += 1`), a deeper chain (`module.exports.prototype.total = ...`)
+or a bracketed key keeps the class out of the whole-export reading as
+before. A `let`/`var` local the test file writes again, a re-declared `var`,
 and a binding of the local in a `describe` body, a hook or the test body
 (including a `class Local {}` declared there) are not the class.
 
@@ -3986,6 +4017,24 @@ keys); do not take the next number.
   whose own method the write does replace. The owner is marked `Replaced`, while a
   constructor assignment to an accessor leaves the setter and getter as they
   are. Each test body asserts the runtime value.
+- #19460 (rule 29, source prototype write; rule 19, writes beside a class
+  whole export):
+  `crates/ripr/tests/typescript_class_source_prototype_writes.rs` runs
+  `ripr check` on a `module.exports = Negotiator;` class whose source file
+  replaces `first` through `Object.assign`, `Object.getPrototypeOf(..)[k]`
+  (before and after the export line), a computed or string-literal key, a
+  prototype alias, `Object.defineProperty` and a destructured `prototype`:
+  each reads `no_static_path` and names the prototype write. Controls that
+  keep `exposed`: no write, a write naming another member, a
+  `setPrototypeOf(this, ..)` in the constructor, prototype reads, a static
+  property before or after the export line, and a second named export. A
+  named `require` beside a static property or second export is not credited;
+  a class exported under its own name keeps its named reading; a
+  `module.exports.prototype` write, a `default` property, a compound static
+  write and an export read stay `no_static_path`. Runtime columns (Jest 29.7,
+  Vitest) are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_assign_withheld` and its
+  honesty-corpus case pin the `Object.assign` row at `no_static_path`.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
