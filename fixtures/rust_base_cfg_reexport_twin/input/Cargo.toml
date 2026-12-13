@@ -1,0 +1,6 @@
+[package]
+name = "rust_base_cfg_reexport_twin_fixture"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
