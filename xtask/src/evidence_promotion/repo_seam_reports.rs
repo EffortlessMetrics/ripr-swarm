@@ -834,6 +834,9 @@ pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| {
             format!("`{case_id}` is not a repo-seam case with source_report and report_subject")
         })?;
+    if let Some(refusal) = pinned_refusal(&corpus, &report_path) {
+        return Err(refusal);
+    }
     let subject = Path::new(&subject_path);
     if !subject.join("Cargo.toml").is_file() {
         return Err(format!(
@@ -865,6 +868,18 @@ pub(crate) fn recapture_report(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("failed to write {report_path}: {error}"))?;
     println!("recaptured {report_path} from {subject_path}");
     Ok(())
+}
+
+/// A capture held at an older generation by `report_cache_schema_pins` is not
+/// recaptured: a current-generation report would contradict its pin and fail
+/// the honesty gate. The maintainer removes the pin first.
+fn pinned_refusal(corpus: &Value, report_path: &str) -> Option<String> {
+    let pins = super::report_cache_schema::read_pins(corpus, &mut Vec::new());
+    pins.get(report_path).map(|(version, _)| {
+        format!(
+            "{report_path} is pinned at cache schema `{version}` in report_cache_schema_pins; remove that pin before recapturing it, or the honesty gate refuses the new capture (#12293)"
+        )
+    })
 }
 
 /// Copy a corpus subject, skipping build output.
@@ -1747,5 +1762,38 @@ mod tests {
                 "{leaked}: {refusal:?}"
             );
         }
+    }
+
+    /// A pinned capture is refused before anything is built or written, so
+    /// the pin and the committed report stay consistent; an unpinned one
+    /// passes this check.
+    #[test]
+    fn a_pinned_capture_is_not_recaptured() -> Result<(), String> {
+        let corpus_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fixtures/evidence-promotion-honesty-corpus/corpus.json"
+        );
+        let corpus = read_evidence_promotion_corpus(Path::new(corpus_path))?;
+        let pinned = "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-identical-inline-arms.json";
+        let refusal = pinned_refusal(&corpus, pinned);
+        assert!(
+            refusal
+                .as_deref()
+                .is_some_and(|refusal| refusal.contains("remove that pin")),
+            "{refusal:?}"
+        );
+        assert_eq!(
+            pinned_refusal(
+                &corpus,
+                "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-masked.json"
+            ),
+            None
+        );
+        let synthetic = json!({"report_cache_schema_pins": [
+            {"report": "r.json", "cache_schema_version": "1.1", "reason": "held"}
+        ]});
+        assert!(pinned_refusal(&synthetic, "r.json").is_some());
+        assert_eq!(pinned_refusal(&synthetic, "other.json"), None);
+        Ok(())
     }
 }
