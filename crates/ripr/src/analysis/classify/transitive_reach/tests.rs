@@ -970,7 +970,7 @@ fn transitive_reach_limitation_detail_names_edges_route_and_non_claim() {
         via_derive: None,
     };
 
-    let detail = transitive_reach_limitation_detail_lines(&witness, "inner");
+    let detail = transitive_reach_limitation_detail_lines(&witness, "inner", None);
 
     assert_eq!(
         detail[0],

@@ -1,0 +1,199 @@
+//! Chains above an inherent method whose name another type's method shares
+//! (#18010): identity is the impl type, never the bare name.
+
+use super::*;
+use crate::analysis::facts::OwnedRustIndex;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+fn index_of(files: &[(&str, &str)]) -> Result<RustIndex, String> {
+    let mut functions = Vec::new();
+    let mut tests = Vec::new();
+    let mut by_file = BTreeMap::new();
+    for (path, source) in files {
+        let facts =
+            crate::analysis::syntax::ra::summarize_file_with_parser(Path::new(path), source)?;
+        functions.extend(facts.functions.clone());
+        tests.extend(facts.tests.clone());
+        by_file.insert(PathBuf::from(path), facts);
+    }
+    Ok(RustIndex::from_owned(OwnedRustIndex {
+        functions,
+        tests,
+        files: by_file,
+        ..Default::default()
+    }))
+}
+
+/// One type with a private `unit` behind a private `go`.
+fn type_source(ty: &str, go_body: &str) -> String {
+    format!(
+        "pub struct {ty} {{ s: u64 }}\nimpl {ty} {{\n    fn go(&self) -> u64 {{\n{go_body}\n    }}\n    fn unit(&self) -> u64 {{ self.s * 2 }}\n}}\n"
+    )
+}
+
+const SELF_UNIT: &str = "        self.unit()";
+
+/// Each hop's function name and impl type.
+type HopNames = Vec<(String, Option<String>)>;
+
+fn chain_above_unit_of(ty: &str, source: &str) -> Result<(HopNames, HelperChain), String> {
+    let index = index_of(&[("src/lib.rs", source)])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "unit" && impl_self_type(function).as_deref() == Some(ty))
+        .ok_or_else(|| format!("no `{ty}::unit` in the fixture"))?;
+    let chain = resolve_chain_for(owner, &index, true, &[]);
+    let hops = chain
+        .hops
+        .iter()
+        .map(|hop| (hop.caller.name.clone(), impl_self_type(&hop.caller)))
+        .collect();
+    Ok((hops, chain))
+}
+
+fn two_types(top_p: &str, top_q: &str) -> String {
+    format!(
+        "{}{}pub fn top_p(n: u64) -> u64 {{\n{top_p}\n}}\npub fn top_q(n: u64) -> u64 {{\n{top_q}\n}}\n",
+        type_source("P", SELF_UNIT),
+        type_source("Q", SELF_UNIT),
+    )
+}
+
+fn owned(name: &str, ty: Option<&str>) -> (String, Option<String>) {
+    (name.to_string(), ty.map(str::to_string))
+}
+
+#[test]
+fn depth_two_chain_climbs_through_each_types_own_methods() -> Result<(), String> {
+    // Both receiver spellings of the constructed value bind: one line, and
+    // rustfmt's split `P {\n s: n,\n}\n.go()`.
+    for top_p in [
+        "    P { s: n }.go()",
+        "    P {\n        s: n,\n    }\n    .go()",
+    ] {
+        let source = two_types(top_p, "    Q { s: n }.go()");
+        let (p_hops, _) = chain_above_unit_of("P", &source)?;
+        assert_eq!(
+            p_hops,
+            [owned("go", Some("P")), owned("top_p", None)],
+            "{top_p}"
+        );
+        let (q_hops, _) = chain_above_unit_of("Q", &source)?;
+        assert_eq!(
+            q_hops,
+            [owned("go", Some("Q")), owned("top_q", None)],
+            "{top_p}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_different_types_same_named_middle_hop_gives_no_link() -> Result<(), String> {
+    // `top_p` constructs `Q`, so no caller binds to `P::go`: the chain stops
+    // at `P::go` on the uniqueness refusal and never reaches either `top_*`.
+    let source = two_types("    Q { s: n }.go()", "    Q { s: n }.go()");
+    let (hops, chain) = chain_above_unit_of("P", &source)?;
+    assert_eq!(hops, [owned("go", Some("P"))], "{chain:?}");
+    assert_eq!(uniqueness_refusal_callee(&chain), Some("go"));
+    Ok(())
+}
+
+#[test]
+fn a_free_function_of_the_middle_name_is_not_the_method() -> Result<(), String> {
+    let source = format!(
+        "{}pub fn go(n: u64) -> u64 {{ n }}\npub fn top(n: u64) -> u64 {{\n    go(n)\n}}\n{}",
+        type_source("P", SELF_UNIT),
+        type_source("Q", SELF_UNIT),
+    );
+    let (hops, chain) = chain_above_unit_of("P", &source)?;
+    assert_eq!(hops, [owned("go", Some("P"))], "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_production_caller_with_an_untyped_receiver_declines() -> Result<(), String> {
+    let source = format!(
+        "{}pub fn other(p: &P) -> u64 {{\n    p.unit()\n}}\npub fn top(n: u64) -> u64 {{\n    P {{ s: n }}.go()\n}}\n{}",
+        type_source("P", SELF_UNIT),
+        type_source("Q", SELF_UNIT),
+    );
+    let (hops, chain) = chain_above_unit_of("P", &source)?;
+    assert!(hops.is_empty(), "{chain:?}");
+    assert_eq!(uniqueness_refusal_callee(&chain), Some("unit"));
+    Ok(())
+}
+
+#[test]
+fn two_types_of_the_same_name_decline() -> Result<(), String> {
+    // `a::P` and `b::P` share the bare type name, so `self.unit()` in either
+    // impl is not identified by it.
+    let source = format!(
+        "mod a {{\n{}}}\nmod b {{\n{}}}\npub fn top(n: u64) -> u64 {{\n    a::P {{ s: n }}.go()\n}}\n",
+        type_source("P", SELF_UNIT),
+        type_source("P", SELF_UNIT),
+    );
+    let index = index_of(&[("src/lib.rs", &source)])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "unit")
+        .ok_or("no unit")?;
+    let chain = resolve_chain_for(owner, &index, true, &[]);
+    assert!(chain.hops.is_empty(), "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_recursive_middle_hop_stays_bounded() -> Result<(), String> {
+    let go_body = "        if self.s > 9 { self.go() } else { self.unit() }";
+    let source = format!(
+        "{}{}pub fn top(n: u64) -> u64 {{\n    P {{ s: n }}.go()\n}}\n",
+        type_source("P", go_body),
+        type_source("Q", SELF_UNIT),
+    );
+    let (hops, chain) = chain_above_unit_of("P", &source)?;
+    assert_eq!(
+        hops,
+        [owned("go", Some("P")), owned("top", None)],
+        "{chain:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_hop_bound_still_stops_a_deeper_chain() -> Result<(), String> {
+    // top -> go -> mid -> hop4 -> unit: four hops exceed MAX_HELPER_HOPS.
+    let source = format!(
+        "pub struct P {{ s: u64 }}\nimpl P {{\n    fn go(&self) -> u64 {{\n        self.mid()\n    }}\n    fn mid(&self) -> u64 {{\n        self.hop4()\n    }}\n    fn hop4(&self) -> u64 {{\n        self.unit()\n    }}\n    fn unit(&self) -> u64 {{ self.s * 2 }}\n}}\n{}pub fn top(n: u64) -> u64 {{\n    P {{ s: n }}.go()\n}}\n",
+        type_source("Q", SELF_UNIT),
+    );
+    let (hops, chain) = chain_above_unit_of("P", &source)?;
+    assert!(hops.len() <= MAX_HELPER_HOPS, "{chain:?}");
+    assert!(
+        !hops.iter().any(|(name, _)| name == "top"),
+        "the entry above the bound must not be credited: {chain:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_unique_name_resolves_exactly_as_the_name_resolver() -> Result<(), String> {
+    let source = format!(
+        "{}pub fn top(n: u64) -> u64 {{\n    P {{ s: n }}.go()\n}}\n",
+        type_source("P", SELF_UNIT)
+    );
+    let index = index_of(&[("src/lib.rs", &source)])?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "unit")
+        .ok_or("no unit")?;
+    assert_eq!(
+        resolve_chain_for(owner, &index, true, &[]),
+        resolve_chain("unit", &index, true, &[])
+    );
+    Ok(())
+}
