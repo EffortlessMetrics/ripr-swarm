@@ -218,13 +218,16 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). Vitest passes each row whole as the callback's first
-  argument, so the row binding is read from that parameter only: plain
+  per row (#10760). The native boundary fixture at
+  `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
+  changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
+  saved edit through each surface. Vitest passes each row whole as the
+  callback's first argument, so the row binding is read from that parameter only: plain
   array destructuring whose element count equals every row's length, a
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it, and a named context is accepted
+  `expect` unless the body re-declares it or writes to it. A named context is accepted
   only when the body never mentions it (so `ctx.skip()` withdraws the test).
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
@@ -609,7 +612,11 @@ boundary without changing the guards (#4104 E):
   a nested helper's same-named `const`). A wrapper around the call, a
   derived value, a `let` reassigned after the call (plain or compound
   assignment, or an increment/decrement), or a twice-declared name stays
-  fail-closed.
+  fail-closed. This includes destructuring, loop writes and assignments
+  through a type assertion. Direct `eval` can also replace a mutable
+  result. A write to a different object's same-named property leaves
+  the binding intact. Comments inside a call do not change the input
+  that the assertion observes (#19354).
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a

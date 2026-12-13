@@ -405,7 +405,8 @@ fn row_projection_moves_only_when_the_row_strength_moves() -> Result<(), String>
     ];
     for (name, family, body, expected) in cases {
         let test = parse_test("", body)?;
-        let got = row_projection_move(&test.assertions, family);
+        let selected = select_family_relevant_assertion(&test.assertions, Some(family));
+        let got = row_projection_move(&test.assertions, selected);
         if got != *expected {
             return Err(format!("{name}: move {got:?}, expected {expected:?}"));
         }

@@ -212,6 +212,7 @@ pub(super) struct RelatedCandidateMemo<'a> {
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
+    table_readers: super::table_readers::TableReaderMemo,
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
@@ -229,6 +230,11 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// The run's table-reader memo (#16975).
+    pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
+        &mut self.table_readers
+    }
+
     pub(super) fn candidates(
         &mut self,
         owner: &PythonOwner,
@@ -1025,7 +1031,10 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
 
 /// The owner is a top-level function, the only one of its name in its file,
 /// and still the binding that name resolves to there.
-fn helper_owner_is_unique_top_level_function(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+pub(super) fn helper_owner_is_unique_top_level_function(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
     top_level_function(owner)
         // A later module-level binding (`is_adult = lambda ...`) replaces the
         // definition, so a route that calls the name runs the replacement,
@@ -3903,7 +3912,7 @@ fn api_client_route_calls_owner(test: &PythonTest, owner: &PythonOwner) -> Optio
     if owner.route_paths.is_empty() {
         return None;
     }
-    let receivers = super::route_client::client_receivers(&test.body_text);
+    let receivers = super::route_client::test_client_receivers(test);
     let mut found = None;
     for (index, route) in owner.route_paths.iter().enumerate() {
         // An empty or missing verb list is an unknown verb, which keeps the
@@ -4661,8 +4670,13 @@ fn instance_bound_receivers(
 /// statically bound to the owner class (#8247). The relation-level evidence
 /// ([`strong_test_calls_owner_method_on_bound_receiver`]) reads the whole test
 /// body, so a test that calls the owner on `c = Cart()` and asserts a different
-/// object's `.total(...)` borrows the owner's identity. An assertion with no
-/// `.method(` call (it reads a result local, say) is not judged here.
+/// object's `.total(...)` borrows the owner's identity. A read of the name as
+/// an attribute without a call (`other.total == 3`) is judged the same way
+/// (#19180): a property owner is read like that, and so is a same-named
+/// attribute of an unrelated object. Only a call on a bound receiver clears
+/// the assertion: an uncalled `c.total` beside a foreign `.total(...)` is a
+/// method object and observes no result. An assertion that names the method
+/// neither way (it reads a result local, say) is not judged here.
 pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     test: &PythonTest,
     owner: &PythonOwner,
@@ -4670,15 +4684,25 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     method: &str,
     assertion_text: &str,
 ) -> bool {
-    let needle = format!(".{method}(");
+    let needle = format!(".{method}");
     let class_locals = owner_class_locals(test, owner, class);
     let bound_locals = owner_method_bound_locals(test, owner, class, method);
     let mut saw_call = false;
     for (dot, _) in assertion_text.match_indices(&needle) {
+        // `.total` must end the attribute name: `.totals` is another one.
+        if assertion_text[dot + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(is_python_identifier_char)
+        {
+            continue;
+        }
         if line_prefix_looks_like_comment_or_string(assertion_text, dot) {
             continue;
         }
-        saw_call = true;
+        let called = assertion_text[dot + needle.len()..]
+            .trim_start()
+            .starts_with('(');
         let before = assertion_text[..dot].trim_end();
         let receiver = if before.ends_with(')') {
             inline_construct_callee(before)
@@ -4693,8 +4717,14 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
                 || bound_locals.iter().any(|local| local == receiver)
         });
         if bound {
-            return false;
+            // A bound method object that is never called observes nothing of
+            // the owner's result, so it cannot clear a foreign call beside it.
+            if called {
+                return false;
+            }
+            continue;
         }
+        saw_call = true;
     }
     saw_call
 }
