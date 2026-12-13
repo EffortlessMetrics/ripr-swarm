@@ -146,6 +146,7 @@ A test keeps this table, the schema, and the parser's accepted keys identical.
 | --- | --- | --- |
 | `analysis.mode` | one of `instant`, `draft`, `fast`, `deep`, `ready` | Default analysis mode when CLI flags or LSP options do not set one. |
 | `analysis.include_unchanged_tests` | boolean | Also consider tests the diff did not touch. |
+| `analysis.base_ref` | string | Persistent default comparison base: a Git ref such as develop or origin/develop. An explicit --base or --diff wins; a ref that does not resolve is refused, never ignored. |
 | `analysis.production_like_targets` | array of string | Repository-relative source file paths treated as production-like test infrastructure. |
 | `analysis.test_harnesses[]` | array of tables | Exact custom test-harness registrations. Every field is required; `custom_harness` pairs with `libtest_mimic_v1` and `registered_attribute` with `exact_attribute_v1`. |
 | `analysis.test_harnesses[].registration_id` | string |  |
@@ -235,8 +236,11 @@ and [`crates/ripr/src/app.rs`](../crates/ripr/src/app.rs).
 Optional. Writes a repo-local `ripr.toml` at the selected workspace root that
 materializes the built-in defaults as repo policy so a team can review, commit,
 and tune them. `ripr.toml` is not required — missing config uses the same
-defaults. `[languages] enabled` starts at `["rust"]` and adds each Python or
-TypeScript project that `ripr init` detects. That includes TypeScript source
+defaults. `[languages] enabled` lists the languages `ripr init` detects: `rust` first
+when the repository has Rust, then each Python or TypeScript project found. A
+repository with no Rust gets only what was detected (for example
+`["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
+includes TypeScript source
 directly inside a child directory such as `web/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
@@ -278,7 +282,7 @@ remains but its executable refresh command is omitted.
 | `--root PATH` | current directory | Workspace root where `ripr.toml` should be written. |
 | `--ci github\|gitlab` | _(off)_ | Also write `.github/workflows/ripr.yml`. The workflow installs `ripr` through the `ripr-check` action (`install-only`), runs `ripr reports ci-packet` for the PR evidence packet, publishes a summary comment (and inline comments when `RIPR_COMMENT_MODE=inline`), writes `ripr reports ci-summary` to the job summary, uploads the `target/ripr` and `target/ci` report artifacts, renders and uploads diff or repo SARIF while `RIPR_UPLOAD_SARIF` is true, and uses `continue-on-error` so the default path is advisory. A development build pins the last published release; if that is 0.10.0, which has no `reports ci-packet`, the workflow fails (see [CI first hour](QUICKSTART.md#ci-first-hour)). `--ci gitlab` writes `.gitlab-ci.yml` with a merge-request check and review-comments flow instead. |
 | `--mcp` | _(off)_ | Also add the `ripr` MCP server to `.mcp.json` (Claude Code project config). Other servers in an existing file are kept; an existing `ripr` entry is kept unless `--force`; a symlink or a file that is not a JSON object is refused. The file is rewritten with sorted keys. Like `--ci`, `--mcp` keeps an existing `ripr.toml`. With `--agents codex`, `--mcp` also writes `.codex/config.toml`, which Codex loads in a trusted project; an existing file is only appended to, and an existing `ripr` server is kept, even with `--force`. |
-| `--agents TARGET` | _(off)_ | Also add the short ripr loop (find a gap, write a test, verify, with an explicit done and stop rule) for a coding agent: `claude` writes `CLAUDE.md`, `codex` writes `AGENTS.md`, `cursor` writes `.cursor/rules/ripr.mdc`, `all` writes all three; repeatable. The text sits in a `<!-- ripr:agents:begin -->` / `<!-- ripr:agents:end -->` section appended to an existing file, so your other content is never touched; a rerun changes nothing, an edited section is kept unless `--force` refreshes it, and a symlink, a non-UTF-8 file or an unterminated marker is refused. Like `--ci` and `--mcp`, `--agents` keeps an existing `ripr.toml`. With `cursor`, `--mcp` also merges the `ripr` server into `.cursor/mcp.json`. See [Agent quickstart](AGENT_QUICKSTART.md). |
+| `--agents TARGET` | _(off)_ | Also add the short ripr loop (find a gap, write a test, verify, with an explicit done and stop rule) for a coding agent: `claude` writes `CLAUDE.md`, `codex` writes `AGENTS.md`, `cursor` writes `.cursor/rules/ripr.mdc`, `all` writes all three; repeatable. The text sits in a `<!-- ripr:agents:begin -->` / `<!-- ripr:agents:end -->` section appended to an existing file, so your other content is never touched; a rerun changes nothing, an edited section is kept unless `--force` refreshes it, and a symlink, a non-UTF-8 file or an unterminated marker is refused. Like `--ci` and `--mcp`, `--agents` keeps an existing `ripr.toml`; on its own (no `--ci` or `--mcp`) it does not create a missing one, so the built-in defaults stay unpinned (run plain `ripr init` for a policy file). With `cursor`, `--mcp` also merges the `ripr` server into `.cursor/mcp.json`. See [Agent quickstart](AGENT_QUICKSTART.md). |
 | `--dry-run` | _(off)_ | Preview the run without writing. Prints a plan naming each target path and what would happen to it (`create`, `overwrite`, `leave existing`), then the body of each file that would be written. |
 | `--force` | _(off)_ | Overwrite an existing `ripr.toml`, generated workflow, or `ripr` MCP entry. Without this flag, existing repo policy and workflow files are left unchanged. |
 
@@ -345,7 +349,7 @@ Runs the static exposure analysis and renders findings.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (the file `ripr doctor` and `ripr pilot` would load from that cwd), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). |
-| `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. An explicit `--base` is used as given and is never substituted. |
+| `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. |
 | `--diff PATH` | _(unset)_ | Path to a unified diff file. Overrides `--base`. `--diff -` reads from stdin. |
 | `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. Mutually exclusive with `--diff` and `--base`. |
 | `--candidate-base BASE` | repository's empty tree | Base treeish for `--candidate-tree` (a commit, tag, or tree OID). |
@@ -574,7 +578,7 @@ ripr context [--root PATH] [--base REV] [--worktree | --diff PATH] [--from PATH]
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--at SELECTOR` | _(required)_ | Same selector grammar as `explain`. `--finding` is an alias. |
-| `--max-related-tests N` | `ripr.toml` `reports.max_related_tests`, otherwise `5` | Caps the number of related tests embedded in the packet. |
+| `--max-related-tests N` | `ripr.toml` `reports.max_related_tests`, otherwise `5` | Caps the number of related tests embedded in the packet. A Rust finding keeps at most 8 rows (one per assertion, so one test can fill two rows), so a larger `N` adds none there; `related_tests_total` counts every match. |
 | `--json` | _(off)_ | Forces JSON; `context` already returns JSON-shaped output, this flag is for parity with `check`. |
 | `--quiet` | _(off)_ | Suppresses the stderr progress stream, like `ripr check --quiet`. `explain` accepts it too. Stdout, exit codes and errors are unchanged. |
 
@@ -721,7 +725,7 @@ reads seven keys; everything else is ignored. The schema lives in
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `baseRef` | string | automatic loader base resolution | Git base ref for editor-triggered diffs. An omitted or empty value requests the loader's default-base resolution rather than a hardcoded branch. The VS Code extension defaults `ripr.baseRef` to `""`, so it requests the same resolution unless a user sets a ref. |
+| `baseRef` | string | `ripr.toml` `analysis.base_ref`, otherwise automatic loader base resolution | Git base ref for editor-triggered diffs. An omitted or empty value requests the loader's default-base resolution (which honors `analysis.base_ref`) rather than a hardcoded branch. The VS Code extension defaults `ripr.baseRef` to `""`, so it requests the same resolution unless a user sets a ref. |
 | `checkMode` | string | `ripr.toml` `analysis.mode`, otherwise `"draft"` | One of `instant`, `draft`, `fast`, `deep`, `ready`. Unknown values fall back to the repo config/default. |
 | `includeUnchangedTests` | boolean | `ripr.toml` `analysis.include_unchanged_tests`, otherwise `true` | Mirror of the CLI's `--no-unchanged-tests` (inverted). |
 | `seamDiagnostics` | boolean | `ripr.toml` `lsp.seam_diagnostics`, otherwise `true` | Enables repo seam evidence diagnostics in addition to diff-derived Finding diagnostics. Takes effect only when `diagnosticProfile` is `full`. |
@@ -1302,8 +1306,39 @@ them. It does not enable runtime mutation execution or CI blocking policy.
 | --- | --- | --- | --- |
 | `mode` | enum: `instant` \| `draft` \| `fast` \| `deep` \| `ready` | `draft` | Default analysis mode when not set by a CLI flag or LSP initialization option. MCP `ripr_refresh` uses it too, since it takes no mode argument. |
 | `include_unchanged_tests` | boolean | `true` | Whether unchanged tests may be indexed as static evidence. Applies to `ripr check`, the LSP and MCP `ripr_refresh` alike. |
+| `base_ref` | string (a Git ref) | _(unset — automatic resolution)_ | Persistent default comparison base (#17771), for a repository whose trunk is neither `main` nor `master` and has no `origin/HEAD`. See [Default base](#default-base). |
 | `production_like_targets` | array of repository-relative paths | `[]` (empty — no opt-in) | Workspace-relative targets opted in as production-like test infrastructure (#3283, RIPR-SPEC-0153): analyzed as production behavior rather than test evidence. Paths must be repository-relative with `/` separators — backslashes, drive/scheme prefixes, leading `/`, and `..` escape fail closed at parse time. |
 | `test_harnesses` | array of `[[analysis.test_harnesses]]` tables | `[]` (empty — no registration recognized) | Repository-governed test-harness registrations (#3532, RIPR-SPEC-0153). Registration is explicit configuration only: without an entry, no custom harness or registered test producer is recognized. See `[analysis.test_harnesses]` entries below. |
+
+#### Default base
+
+When no `--base` or `--diff` names a comparison base, `ripr check`, `pilot`,
+`diff`, `doctor` (its base-readiness line), the language server and MCP
+`ripr_refresh` all pick it in one place, in this order:
+
+1. `analysis.base_ref` from `ripr.toml`, when set;
+2. otherwise the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`,
+   `master` that exists.
+
+An explicit `--base`/`--diff` (or the editor's `baseRef` setting) always wins.
+CI does not choose a base: a pull-request job uses the same default as a local
+run (#17756). A configured ref that does not resolve is refused, never skipped
+for the automatic search: the message names `analysis.base_ref` and says it
+came from `ripr.toml` (it does not print the file's path), and gives a repair:
+`git fetch origin refs/heads/<branch>:refs/remotes/origin/<branch>` for an
+`origin/<branch>` value, or for a bare name
+`git fetch origin refs/heads/<branch>:refs/heads/<branch>` or
+`analysis.base_ref = "origin/<branch>"` after the first fetch above (the explicit
+destination matters: a plain `git fetch origin <branch>` writes only `FETCH_HEAD`
+in a single-branch clone), plus correcting or removing the key. The commands
+carry `git -C <root>` when `--root` is not the current directory. When no base resolves automatically, the
+refusal also points at `analysis.base_ref` as the persistent fix. `ripr check` prints one stderr line naming the base
+and the `ripr.toml` key when the configured base is in use.
+
+```toml
+[analysis]
+base_ref = "develop"   # or "origin/develop"
+```
 
 #### `[analysis.test_harnesses]` entries
 
@@ -1403,10 +1438,10 @@ result and an LSP Information diagnostic. The configured word itself is still
 printed in human output and JSON `severity`. A configured `warning` is shown
 at note level for base-side evidence or an unconfirmed test link (a
 `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
-established): `note` in human output, a GitHub `notice` annotation and a SARIF
-`note` result, so CI does not report an analyzer limit as a test gap
-(#17756). JSON `severity` keeps the configured word. In `ripr agent brief`
-seam ordering, `info` sorts ahead of `note`.
+established): `note` in human output, a GitHub `notice` annotation, a SARIF
+`note` result and an LSP Information diagnostic, so neither CI nor the editor
+reports an analyzer limit as a test gap (#17756). JSON `severity` keeps the
+configured word. In `ripr agent brief` seam ordering, `info` sorts ahead of `note`.
 
 | Key | Default |
 | --- | --- |
@@ -1507,7 +1542,7 @@ adapters:
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `handwritten_files` | array of exact paths | `[]` | Repository-relative files to analyze even though a path component matches the adapter's built-in excluded-directory conventions (`.git`, `target`, `node_modules`, virtualenvs, `site-packages`, caches, and build-output names such as `build/`, `dist/` and, for TypeScript, `out/`). Python declarations must name `.py` files; TypeScript declarations must name one of the routed TypeScript/JavaScript extensions (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs`). Exact paths only — globs are rejected. Generated-name conventions still exclude a declared path. The override applies to diff checks; repo-scope exposure remains convention-scoped. |
+| `handwritten_files` | array of exact paths | `[]` | Repository-relative files to analyze even though a path component matches the adapter's built-in excluded-directory conventions (`.git`, `target`, `node_modules`, virtualenvs, `site-packages`, caches, and build-output names such as `build/`, `dist/` and, for TypeScript, `out/`), and past the diff-only non-product rules: TypeScript `docs/` and tool configuration scripts; Python Sphinx `docs/conf.py`, `typing_tests/` and the repository-root `setup.py`/`noxfile.py` (a nested one, such as a package module named `setup.py`, stays a finding subject). Python declarations must name `.py` files; TypeScript declarations must name one of the routed TypeScript/JavaScript extensions (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs`). Exact paths only — globs are rejected. Generated-name conventions still exclude a declared path. The override applies to diff checks; repo-scope exposure remains convention-scoped. |
 | `excluded_file_patterns` | array of strings | `[]` | Additional repository-relative globs omitted from preview-language indexing during diff checks (#5380). Uses the same `/`-separated glob dialect as `[languages.rust] generated_file_patterns`. Files it leaves out are named in a `requested_scope_excluded` scope note on a complete outcome. Parse-budget refusals on paths that look like fixture or data files point here instead of advising a source rewrite. |
 
 For example, a project that keeps hand-written Python source under a `build/`
@@ -1677,6 +1712,8 @@ static_unknown = "note"
 weakly_gripped = "warning"
 opaque = "info"
 
+# `crate` must name a Cargo package in your workspace; `ripr config validate`
+# rejects a name that matches none.
 [[overrides]]
 crate = "xtask"
 severity.findings.weakly_exposed = "note"

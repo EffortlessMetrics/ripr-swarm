@@ -5,6 +5,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::json::escape as json_escape;
 use crate::output::path::{display_path, display_path_text};
+use crate::output::pilot::commands::repair_ineligibility;
 use std::path::Path;
 
 /// Human text for a top seam with no repair target. The typed producer reason
@@ -121,9 +122,30 @@ pub(super) fn push_top_seam_json(out: &mut String, entry: &ClassifiedSeam) {
         suggested_assertion_for_classified_seam(entry).is_some()
     ));
     out.push_str(&format!(
-        "      \"targeted_test_brief\": \"{}\"\n",
+        "      \"targeted_test_brief\": \"{}\",\n",
         json_escape(&targeted_test_brief_for_classified_seam(entry))
     ));
+    // #11977: whether pilot offers a repair start for this row, from the one
+    // gate behind the offered route and the ranking, with its reason.
+    match repair_ineligibility(entry) {
+        None => {
+            out.push_str("      \"repair_eligible\": true,\n");
+            out.push_str("      \"repair_ineligibility\": null\n");
+        }
+        Some(ineligibility) => {
+            let missing = ineligibility
+                .missing_evidence
+                .iter()
+                .map(|fact| format!("\"{}\"", json_escape(fact)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str("      \"repair_eligible\": false,\n");
+            out.push_str(&format!(
+                "      \"repair_ineligibility\": {{\"reason\": \"{}\", \"missing_evidence\": [{missing}]}}\n",
+                ineligibility.reason.as_str()
+            ));
+        }
+    }
     out.push_str("    }");
 }
 
