@@ -249,104 +249,12 @@ fn metadata_toml_refuses_directories_without_reading() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn repository_artifact_reads_a_regular_file_within_its_cap() -> Result<(), String> {
-    let path = temp_file("artifact-limit", b"{\"a\":1}")?;
-    let text = read_repository_artifact_with_limit(&path, 7).map_err(|err| err.to_string())?;
-    assert_eq!(text, "{\"a\":1}");
-    let oversize = read_repository_artifact_with_limit(&path, 6)
-        .err()
-        .ok_or("an artifact over its cap must be refused")?;
-    assert_eq!(oversize.kind(), std::io::ErrorKind::InvalidData);
-    let missing = read_repository_artifact(path.with_file_name("absent"))
-        .err()
-        .ok_or("a missing artifact must stay an error")?;
-    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn repository_artifact_refuses_fifo_device_and_links_to_them() -> Result<(), String> {
-    let path = temp_file("artifact-fifo", b"")?;
-    let fifo = path.with_file_name("fifo");
-    let _ = std::fs::remove_file(&fifo);
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .map_err(|err| format!("mkfifo: {err}"))?;
-    assert!(made.success(), "mkfifo failed");
-    let link = path.with_file_name("zero-link");
-    let _ = std::fs::remove_file(&link);
-    std::os::unix::fs::symlink("/dev/zero", &link).map_err(|err| err.to_string())?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let probes = [
-        fifo.clone(),
-        link.clone(),
-        std::path::PathBuf::from("/dev/zero"),
-    ];
-    std::thread::spawn(move || {
-        let outcomes = probes
-            .iter()
-            .map(|probe| read_repository_artifact(probe).map_err(|err| err.to_string()))
-            .collect::<Vec<_>>();
-        let _ = tx.send(outcomes);
-    });
-    let outcomes = rx
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .map_err(|err| format!("reading a non-regular artifact blocked: {err}"))?;
-    for outcome in outcomes {
-        let err = outcome
-            .err()
-            .ok_or("a non-regular artifact must be refused")?;
-        assert!(err.contains("is not a regular file"), "{err}");
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn metadata_toml_refuses_fifo_and_device_instead_of_blocking() -> Result<(), String> {
-    let path = temp_file("meta-fifo", b"")?;
-    let fifo = path.with_file_name("fifo");
-    let _ = std::fs::remove_file(&fifo);
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .map_err(|err| format!("mkfifo: {err}"))?;
-    assert!(made.success(), "mkfifo failed");
-    // A FIFO with no writer blocks `open` forever; run the read on a
-    // thread so a regression fails the test instead of hanging it.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let probe = fifo.clone();
-    std::thread::spawn(move || {
-        let _ = tx.send(read_metadata_toml(&probe).map_err(|err| err.to_string()));
-    });
-    let outcome = rx
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .map_err(|err| format!("reading a FIFO as metadata TOML blocked: {err}"))?;
-    let err = outcome.err().ok_or("a FIFO must be refused")?;
-    assert!(err.contains("is not a regular file"), "{err}");
-    let err = read_metadata_toml("/dev/zero")
-        .err()
-        .ok_or("/dev/zero must be refused")?;
-    assert!(err.to_string().contains("is not a regular file"), "{err}");
-    Ok(())
-}
-
 /// A user-named input that is not a regular file is refused before it is
 /// opened, so a FIFO at that path cannot block the read forever (#19227).
 #[cfg(unix)]
 #[test]
 fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String> {
-    let path = temp_file("regular-fifo", b"")?;
-    let fifo = path.with_file_name("fifo");
-    let _ = std::fs::remove_file(&fifo);
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .map_err(|err| format!("mkfifo: {err}"))?;
-    assert!(made.success(), "mkfifo failed");
+    let fifo = make_fifo("regular-fifo")?;
     // A FIFO with no writer blocks `open` forever; run the reads on a
     // thread so a regression fails the test instead of hanging it.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -406,5 +314,97 @@ fn a_user_named_input_reads_a_regular_file() -> Result<(), String> {
         read_required_input("input", &path, None).map_err(|err| err.to_string())?,
         "plain text"
     );
+    Ok(())
+}
+
+/// A FIFO with no writer in a fresh temp dir (Unix-only `mkfifo`).
+#[cfg(unix)]
+fn make_fifo(name: &str) -> Result<std::path::PathBuf, String> {
+    let path = temp_file(name, b"")?;
+    let fifo = path.with_file_name("fifo");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    Ok(fifo)
+}
+
+#[test]
+fn repository_artifact_reads_a_regular_file_within_its_cap() -> Result<(), String> {
+    let path = temp_file("artifact-limit", b"{\"a\":1}")?;
+    let text = read_repository_artifact_with_limit(&path, 7).map_err(|err| err.to_string())?;
+    assert_eq!(text, "{\"a\":1}");
+    let oversize = read_repository_artifact_with_limit(&path, 6)
+        .err()
+        .ok_or("an artifact over its cap must be refused")?;
+    assert_eq!(oversize.kind(), std::io::ErrorKind::InvalidData);
+    let missing = read_repository_artifact(path.with_file_name("absent"))
+        .err()
+        .ok_or("a missing artifact must stay an error")?;
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn repository_artifact_refuses_fifo_device_and_links_to_them() -> Result<(), String> {
+    let path = temp_file("artifact-fifo", b"")?;
+    let fifo = path.with_file_name("fifo");
+    let _ = std::fs::remove_file(&fifo);
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let link = path.with_file_name("zero-link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink("/dev/zero", &link).map_err(|err| err.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probes = [
+        fifo.clone(),
+        link.clone(),
+        std::path::PathBuf::from("/dev/zero"),
+    ];
+    std::thread::spawn(move || {
+        let outcomes = probes
+            .iter()
+            .map(|probe| read_repository_artifact(probe).map_err(|err| err.to_string()))
+            .collect::<Vec<_>>();
+        let _ = tx.send(outcomes);
+    });
+    let outcomes = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|err| format!("reading a non-regular artifact blocked: {err}"))?;
+    for outcome in outcomes {
+        let err = outcome
+            .err()
+            .ok_or("a non-regular artifact must be refused")?;
+        assert!(err.contains("is not a regular file"), "{err}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_toml_refuses_fifo_and_device_instead_of_blocking() -> Result<(), String> {
+    let fifo = make_fifo("meta-fifo")?;
+    // A FIFO with no writer blocks `open` forever; run the read on a
+    // thread so a regression fails the test instead of hanging it.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = fifo.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_metadata_toml(&probe).map_err(|err| err.to_string()));
+    });
+    let outcome = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|err| format!("reading a FIFO as metadata TOML blocked: {err}"))?;
+    let err = outcome.err().ok_or("a FIFO must be refused")?;
+    assert!(err.contains("is not a regular file"), "{err}");
+    let err = read_metadata_toml("/dev/zero")
+        .err()
+        .ok_or("/dev/zero must be refused")?;
+    assert!(err.to_string().contains("is not a regular file"), "{err}");
     Ok(())
 }

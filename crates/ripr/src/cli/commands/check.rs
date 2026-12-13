@@ -2778,6 +2778,25 @@ fn render_check_gap_ledger_badge(
     format: &OutputFormat,
     config: &RiprConfig,
 ) -> Result<String, String> {
+    // #19227: refuse a FIFO, device or socket before the read below opens it.
+    // Only for the badge formats, so a non-badge format keeps its own refusal.
+    if matches!(
+        format,
+        OutputFormat::RepoBadgeJson
+            | OutputFormat::RepoBadgeShields
+            | OutputFormat::RepoBadgePlusJson
+            | OutputFormat::RepoBadgePlusShields
+    ) {
+        // A missing or unreadable path falls through to the read, which names it.
+        if let Err(err) = crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            && err.kind() == std::io::ErrorKind::InvalidInput
+        {
+            return Err(format!(
+                "failed to read gap ledger {}: {err}; check the path passed to `--gap-ledger` exists and you can read it",
+                gap_ledger.display()
+            ));
+        }
+    }
     let (kind, shields) = match format {
         OutputFormat::RepoBadgeJson => (output::badge::BadgeKind::Ripr, false),
         OutputFormat::RepoBadgeShields => (output::badge::BadgeKind::Ripr, true),
@@ -2789,7 +2808,7 @@ fn render_check_gap_ledger_badge(
             );
         }
     };
-    let text = crate::bounded_input::read_regular_artifact_text(gap_ledger)
+    let text = crate::bounded_input::read_artifact_text(gap_ledger)
         .map_err(|err| format!("failed to read gap ledger {}: {err}; check the path passed to `--gap-ledger` exists and you can read it", gap_ledger.display()))?;
     let policy = output::badge::BadgePolicy {
         suppressions_path: config.suppressions().display_path(),

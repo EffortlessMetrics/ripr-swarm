@@ -96,6 +96,12 @@ pub(crate) fn read_regular_artifact_bytes_and_text(
 /// `metadata` follows symlinks, so a link to a FIFO or a device is refused
 /// too. A directory keeps the shared directory cause, so the message names
 /// the mistake instead of the host errno.
+/// Refuse a named input that is not a regular file before a caller opens it
+/// with a reader that does not check (#19227).
+pub(crate) fn refuse_non_regular_input(path: impl AsRef<Path>) -> std::io::Result<()> {
+    refuse_non_regular(path.as_ref())
+}
+
 fn refuse_non_regular(path: &Path) -> std::io::Result<()> {
     let metadata = std::fs::metadata(path)?;
     if metadata.is_dir() {
