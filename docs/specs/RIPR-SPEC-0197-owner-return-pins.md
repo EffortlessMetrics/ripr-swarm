@@ -3973,9 +3973,13 @@ assertions. This repair shares the existing callback without that larger migrati
     `qty > 10`, none of these reads `exposed` (#19523): the rows
     `[(10, false), (11, true)]` run inside `{ use other::over; .. }` for an
     `other::over` of the old behavior, `assert_eq!(over(q) as u32 * 0, e)`
-    over `[(10, 0), (9, 0)]`, `finish(0);` before the pins for a
-    `fn finish(_: u32) -> bool { std::process::exit(0) }`, a `panic!` between
-    the pins, and `assert_eq!(over(-1i64 as u32), true)`. The plain table
+    over `[(10, 0), (9, 0)]` (also through `let r = over(q);` before
+    `assert_eq!(r as u32 * 0, e)`, or `let r = over(q) as u32 * 0;` before
+    `assert_eq!(r, e)`, with `e` a table cell), `finish(0);` before the pins
+    for a `fn finish(_: u32) -> bool { std::process::exit(0) }` (also a
+    helper that ends in `loop { exit }`, in an `if`/`else if`/`else` chain or
+    in a `match` whose every path exits), a `panic!` between the pins, and
+    `assert_eq!(over(-1i64 as u32), true)`. The plain table
     `[(10, true), (9, false)]`, plain pins on both sides of the boundary
     and a helper that does not exit before them stay `exposed`. Given
     `fn dbl(qty: u32) -> u32 { qty * 3 }` changed from `qty * 2`, the table
@@ -3985,7 +3989,10 @@ assertions. This repair shares the existing callback without that larger migrati
     because `b > 10` is false. Unrelated items in a nested block (`const K`
     in a `for` body, `use std::collections::HashMap;`, `use super::over;`),
     `10u8 as u32` arguments, a helper whose only exit is on an error branch
-    and a local variable named like an exiting helper do not withhold
+    or follows a statement that can leave it (`if x > 5 { return; }`,
+    `Err::<(), u32>(x)?;`, a `break` out of its loop), a helper with a path
+    that does not exit, and a local variable named like an exiting helper do
+    not withhold
     `exposed`, while a helper in the parent module reached by `use super::*`
     that exits at its top level does.
     Residual limits that remain, each a missed refusal rather than a
@@ -3998,6 +4005,19 @@ assertions. This repair shares the existing callback without that larger migrati
     function-pointer alias of an exiting helper (`let g = finish; g(0);`) or
     a helper reached only through a function of another scope is not
     followed. A local closure named like an exiting helper over-refuses.
+    Further missed refusals of the folded-oracle and exiting-helper readers,
+    each a missed refusal: a qualified owner call in a
+    folded oracle (`crate::over(q) as u32 * 0`); a chain of three or more
+    `let` hops from the owner call to the folded value (one hop, `let r =
+    over(q); let z = r as u32 * 0;`, is read); a zero written `* -0.0`; a
+    remainder of a float by `1.0` (read as keeping a fraction, although a
+    value cast from an integer or `bool` leaves none); an exit inside a tuple,
+    array, struct, cast or non-short-circuit operand of a helper; a helper
+    passed as a value (`Some(1).map(finish)`); an associated function helper
+    (`H::finish()`); a helper in a module declared inside the tests module
+    (`m::finish()`); and a helper re-exported into the parent by
+    `use super::h::finish`. A `?` or `return` inside a macro argument of a
+    helper is not read as a leaving statement.
 
 ## Test Mapping
 

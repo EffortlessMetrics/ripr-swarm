@@ -5320,6 +5320,84 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
     [diverging, exiting_statement].into_iter().flatten().min()
 }
 
+/// Whether running `root` can leave the function or an enclosing loop
+/// before the code after it runs: a `return` or `?` of the function, or a
+/// `break` / `continue` aimed at a loop or labeled block outside `root`. With
+/// `upto`, only what runs before that call (nodes ending before it ends,
+/// other than ones enclosing it). A closure, nested function or async block
+/// is its own control context. Macro arguments are not read.
+fn may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
+    let label_of = |node: &SyntaxNode| {
+        node.children()
+            .find_map(ast::Label::cast)
+            .and_then(|label| label.lifetime())
+            .map(|lifetime| lifetime.text().to_string())
+    };
+    root.descendants()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::RETURN_EXPR
+                    | SyntaxKind::TRY_EXPR
+                    | SyntaxKind::BREAK_EXPR
+                    | SyntaxKind::CONTINUE_EXPR
+            )
+        })
+        .filter(|node| {
+            upto.is_none_or(|call| {
+                !node.text_range().contains_range(call.text_range())
+                    && node.text_range().start() < call.text_range().end()
+            })
+        })
+        .any(|node| {
+            // The statement is itself the jump: nothing inside it can aim it.
+            if node == *root {
+                return true;
+            }
+            let wanted = ast::BreakExpr::cast(node.clone())
+                .and_then(|expression| expression.lifetime())
+                .or_else(|| {
+                    ast::ContinueExpr::cast(node.clone())
+                        .and_then(|expression| expression.lifetime())
+                })
+                .map(|lifetime| lifetime.text().to_string());
+            let is_jump = matches!(
+                node.kind(),
+                SyntaxKind::BREAK_EXPR | SyntaxKind::CONTINUE_EXPR
+            );
+            for ancestor in node.ancestors().skip(1) {
+                if ast::ClosureExpr::can_cast(ancestor.kind())
+                    || ast::Fn::can_cast(ancestor.kind())
+                    || ast::BlockExpr::cast(ancestor.clone())
+                        .is_some_and(|block| block.async_token().is_some())
+                {
+                    return false;
+                }
+                if is_jump {
+                    match &wanted {
+                        None => {
+                            if ast::LoopExpr::can_cast(ancestor.kind())
+                                || ast::WhileExpr::can_cast(ancestor.kind())
+                                || ast::ForExpr::can_cast(ancestor.kind())
+                            {
+                                return false;
+                            }
+                        }
+                        Some(wanted) => {
+                            if label_of(&ancestor).as_ref() == Some(wanted) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                if ancestor == *root {
+                    break;
+                }
+            }
+            true
+        })
+}
+
 /// Whether `node` runs on every execution of the function body `body`
 /// that reaches it: every construct between them evaluates its parts
 /// unconditionally (a statement list, `let` initializer, call, `?`, plain or
@@ -5682,13 +5760,39 @@ impl StdProcessNames {
         std::rc::Rc::new(exiting)
     }
 
-    /// Whether `function` calls a process exit, or one of `known`, outside
-    /// every conditional, loop, closure and nested function.
+    /// Whether `function` always ends in a process exit, or a call of one of
+    /// `known`: a statement of its body reaches it on every path, and no
+    /// statement before that one can leave the function (a `return`, a `?`)
+    /// or its enclosing loop (`break`, `continue`).
     fn exits_at_top_level(&self, function: &ast::Fn, known: &BTreeSet<String>) -> bool {
-        let Some(body) = function.body() else {
+        function
+            .body()
+            .is_some_and(|body| self.block_exits(&body, known))
+    }
+
+    /// Whether running `block` from its start always reaches an exit.
+    fn block_exits(&self, block: &ast::BlockExpr, known: &BTreeSet<String>) -> bool {
+        let Some(statements) = block.stmt_list() else {
             return false;
         };
-        body.syntax()
+        for statement in statements.syntax().children() {
+            if self.statement_exits(&statement, known) {
+                return true;
+            }
+            if may_leave(&statement, None) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Whether `node` (a statement, a tail expression or a match arm) always
+    /// exits: a call that runs whenever it is entered, with nothing before
+    /// the call able to leave, or a branch construct every path of which
+    /// exits.
+    fn statement_exits(&self, node: &SyntaxNode, known: &BTreeSet<String>) -> bool {
+        let boundary = node.parent();
+        let calls_exit = node
             .descendants()
             .filter_map(ast::CallExpr::cast)
             .filter(|call| {
@@ -5716,7 +5820,70 @@ impl StdProcessNames {
                     .is_some_and(|name| known.contains(unraw(name.text()))));
                 self.diverges(path) || named
             })
-            .any(|call| runs_whenever_entered(call.syntax(), body.syntax()))
+            .any(|call| {
+                boundary
+                    .as_ref()
+                    .is_none_or(|boundary| runs_whenever_entered(call.syntax(), boundary))
+                    && !may_leave(node, Some(call.syntax()))
+            });
+        calls_exit || self.branches_exit(node, known)
+    }
+
+    /// An `if` / `else`, a `match`, a plain `loop` or a plain block whose
+    /// every path exits (#19523).
+    fn branches_exit(&self, node: &SyntaxNode, known: &BTreeSet<String>) -> bool {
+        let expression = ast::ExprStmt::cast(node.clone())
+            .and_then(|statement| statement.expr())
+            .or_else(|| ast::Expr::cast(node.clone()));
+        match expression {
+            Some(ast::Expr::BlockExpr(block)) => {
+                block.async_token().is_none()
+                    && block.const_token().is_none()
+                    && block.gen_token().is_none()
+                    && block.try_block_modifier().is_none()
+                    && block.label().is_none()
+                    && self.block_exits(&block, known)
+            }
+            Some(ast::Expr::IfExpr(branch)) => {
+                branch
+                    .condition()
+                    .is_some_and(|condition| !may_leave(condition.syntax(), None))
+                    && branch
+                        .then_branch()
+                        .is_some_and(|then| self.block_exits(&then, known))
+                    && match branch.else_branch() {
+                        Some(ast::ElseBranch::Block(block)) => self.block_exits(&block, known),
+                        Some(ast::ElseBranch::IfExpr(other)) => {
+                            self.branches_exit(other.syntax(), known)
+                        }
+                        None => false,
+                    }
+            }
+            Some(ast::Expr::MatchExpr(selection)) => {
+                let arms: Vec<_> = selection
+                    .match_arm_list()
+                    .map(|list| list.arms().collect())
+                    .unwrap_or_default();
+                selection
+                    .expr()
+                    .is_some_and(|scrutinee| !may_leave(scrutinee.syntax(), None))
+                    && !arms.is_empty()
+                    && arms.iter().all(|arm| {
+                        arm.guard()
+                            .is_none_or(|guard| !may_leave(guard.syntax(), None))
+                            && arm
+                                .expr()
+                                .is_some_and(|body| self.statement_exits(body.syntax(), known))
+                    })
+            }
+            Some(ast::Expr::LoopExpr(repeat)) => {
+                repeat.label().is_none()
+                    && repeat
+                        .loop_body()
+                        .is_some_and(|body| self.block_exits(&body, known))
+            }
+            _ => false,
+        }
     }
 
     fn diverges(&self, path: &str) -> bool {

@@ -356,7 +356,7 @@ fn test_pairs_boundary_input_with_oracle(
         // #19523: an asserted operand that folds the call's value to a
         // constant (`over(q) as u32 * 0`) observes no boundary.
         let bound = folded_operand::result_bindings(&test.body, &owner.name);
-        if asserted_result_operands(test, &assertion.text, owner)
+        if compared_assertion_operands(&assertion.text)
             .iter()
             .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
         {
@@ -761,17 +761,26 @@ fn asserted_result_operands(
     assertion_text: &str,
     owner: &FunctionSummary,
 ) -> Vec<String> {
+    let operands = compared_assertion_operands(assertion_text);
+    // An expected side that reaches the owner again compares the owner
+    // with itself (`assert_eq!(pos(&[0]), pos(&[0]))`): nothing pairs.
+    if assertion_comparison_operands(assertion_text).is_some()
+        && operands.iter().all(|operand| {
+            super::owner_pin::expected_reaches_owner(test, assertion_text, operand, &owner.name)
+        })
+    {
+        return Vec::new();
+    }
+    operands
+}
+
+/// Every operand the assertion compares, or its `assert!` condition, with no
+/// reading of what an operand may hold. A for-bound name may hold the owner's
+/// output (it fails closed in `expected_reaches_owner`), which is no reason
+/// to skip an operand that folds the owner's value away (#19523).
+fn compared_assertion_operands(assertion_text: &str) -> Vec<String> {
     match assertion_comparison_operands(assertion_text) {
-        // An expected side that reaches the owner again compares the owner
-        // with itself (`assert_eq!(pos(&[0]), pos(&[0]))`): nothing pairs.
-        Some(compared) => {
-            if compared.iter().all(|operand| {
-                super::owner_pin::expected_reaches_owner(test, assertion_text, operand, &owner.name)
-            }) {
-                return Vec::new();
-            }
-            compared.iter().map(|operand| operand.to_string()).collect()
-        }
+        Some(compared) => compared.iter().map(|operand| operand.to_string()).collect(),
         None => {
             let Some(index) = find_marker(assertion_text, "assert!(") else {
                 return Vec::new();

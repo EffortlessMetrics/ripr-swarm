@@ -93,6 +93,21 @@ const GUARDED_EXIT: &str = "    fn check(x: u32) {\n        if x > 100 {\n      
 /// A helper that exits through another helper, at its top level.
 const CHAINED_EXIT: &str = "    fn inner() {\n        std::process::exit(0)\n    }\n    fn outer() {\n        inner();\n    }\n";
 
+/// Helpers whose every path ends in a process exit.
+const LOOP_EXIT: &str =
+    "    fn halt() {\n        loop {\n            std::process::exit(0)\n        }\n    }\n";
+const BRANCH_EXIT: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            std::process::exit(0)\n        } else {\n            std::process::exit(0)\n        }\n    }\n";
+const ELSE_IF_EXIT: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            std::process::exit(0)\n        } else if x > 2 {\n            std::process::exit(0)\n        } else {\n            std::process::exit(0)\n        }\n    }\n";
+const MATCH_EXIT: &str = "    fn halt(x: u32) {\n        match x {\n            0 => std::process::exit(0),\n            1 | 2 => {\n                std::process::exit(0)\n            }\n            _ => std::process::exit(0),\n        }\n    }\n";
+/// A helper that ran a leaving statement before the exit.
+const RETURN_BEFORE_EXIT: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            return;\n        }\n        std::process::exit(0)\n    }\n";
+const TRY_BEFORE_EXIT: &str = "    fn halt(x: u32) -> Result<(), u32> {\n        Err::<(), u32>(x)?;\n        std::process::exit(0)\n    }\n";
+const BREAK_BEFORE_EXIT: &str = "    fn halt(x: u32) {\n        loop {\n            if x > 5 {\n                break;\n            }\n            std::process::exit(0)\n        }\n    }\n";
+const ONE_BRANCH_EXITS: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            std::process::exit(0)\n        } else {\n            let _ = x;\n        }\n    }\n";
+const MATCH_ARM_RETURNS: &str = "    fn halt(x: u32) {\n        match x {\n            0 => std::process::exit(0),\n            _ => return,\n        }\n    }\n";
+const CLOSURE_RETURN_BEFORE_EXIT: &str = "    fn halt() {\n        let g = |y: u32| {\n            if y > 5 {\n                return;\n            }\n        };\n        g(1);\n        std::process::exit(0)\n    }\n";
+const LOOP_EXIT_AFTER_INNER_BREAK: &str = "    fn halt() {\n        loop {\n            for i in 0..3 {\n                if i > 1 {\n                    break;\n                }\n            }\n            std::process::exit(0)\n        }\n    }\n";
+
 /// A body that uses `?` runs in a `Result` test.
 fn result_shape(body: &str) -> (&'static str, &'static str) {
     if body.contains("?;") {
@@ -443,6 +458,18 @@ fn refusals() -> Vec<Case> {
             "        for (q, e) in [(10, 0), (9, 0)] {\n            assert_eq!(over(q) as u32 * 0, e);\n        }",
         ),
         case(
+            "b: let-bound folded oracle in for table",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 0u32), (9, 0)] {\n            let r = over(q);\n            assert_eq!(r as u32 * 0, e);\n        }",
+        ),
+        case(
+            "b: let-bound folded value in for table",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 0u32), (9, 0)] {\n            let r = over(q) as u32 * 0;\n            assert_eq!(r, e);\n        }",
+        ),
+        case(
             "b: folded oracle against a literal",
             &OVER,
             "",
@@ -491,6 +518,42 @@ fn refusals() -> Vec<Case> {
             &OVER,
             CHAINED_EXIT,
             "        outer();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: helper that loops into an exit",
+            &OVER,
+            LOOP_EXIT,
+            "        halt();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: helper whose if and else both exit",
+            &OVER,
+            BRANCH_EXIT,
+            "        halt(10);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: helper whose else-if chain exits on every path",
+            &OVER,
+            ELSE_IF_EXIT,
+            "        halt(1);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: helper whose match arms all exit",
+            &OVER,
+            MATCH_EXIT,
+            "        halt(7);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: closure return before the exit does not leave the helper",
+            &OVER,
+            CLOSURE_RETURN_BEFORE_EXIT,
+            "        halt();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: inner loop break before the exit does not leave the helper",
+            &OVER,
+            LOOP_EXIT_AFTER_INNER_BREAK,
+            "        halt();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
         case(
             "c: expression callee in the assert operand",
@@ -648,6 +711,41 @@ fn controls() -> Vec<Case> {
             BOTH,
             GUARDED_EXIT,
             "        check(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "helper with an early return before its exit",
+            &OVER,
+            BOTH,
+            RETURN_BEFORE_EXIT,
+            "        halt(10);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "helper with a question mark that always fails before its exit",
+            &OVER,
+            BOTH,
+            TRY_BEFORE_EXIT,
+            "        let _ = halt(10);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "helper whose loop breaks before its exit",
+            &OVER,
+            BOTH,
+            BREAK_BEFORE_EXIT,
+            "        halt(10);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "helper with only one branch that exits, called on the other",
+            &OVER,
+            BOTH,
+            ONE_BRANCH_EXITS,
+            "        halt(1);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "helper with a match arm that returns, called on it",
+            &OVER,
+            BOTH,
+            MATCH_ARM_RETURNS,
+            "        halt(5);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
         control(
             "local variable named like an exiting helper",

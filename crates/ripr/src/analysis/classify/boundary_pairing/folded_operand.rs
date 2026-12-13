@@ -15,22 +15,33 @@ use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, ast};
 
-/// The names a test body binds directly to a call of `owner`
-/// (`let r = over(q);`), so an operand folding `r` reads as folding the call.
-pub(super) fn result_bindings(body: &str, owner: &str) -> Vec<String> {
+/// The names a test body binds to the owner's result.
+#[derive(Default)]
+pub(super) struct Bindings {
+    /// Bound directly to a call of the owner (`let r = over(q);`), so an
+    /// operand folding `r` reads as folding the call.
+    call: Vec<String>,
+    /// Bound once, immutably, to a value that folds a call of the owner
+    /// away (`let r = over(q) as u32 * 0;`): the name holds a constant.
+    folded: Vec<String>,
+}
+
+pub(super) fn result_bindings(body: &str, owner: &str) -> Bindings {
     if !body.contains(owner) {
-        return Vec::new();
+        return Bindings::default();
     }
     let wrapped = format!("fn ripr_folded_body() {{ {body}\n}}");
     let Some(parse) = parse_clean_source_file(&wrapped) else {
-        return Vec::new();
+        return Bindings::default();
     };
-    parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::LetStmt::cast)
-        .filter(|binding| binding.let_else().is_none())
+    let tree = parse.tree();
+    let lets = || {
+        tree.syntax()
+            .descendants()
+            .filter_map(ast::LetStmt::cast)
+            .filter(|binding| binding.let_else().is_none())
+    };
+    let call = lets()
         .filter_map(|binding| {
             let ast::Pat::IdentPat(name) = binding.pat()? else {
                 return None;
@@ -40,14 +51,44 @@ pub(super) fn result_bindings(body: &str, owner: &str) -> Vec<String> {
             };
             is_owner_call(&call, owner).then(|| name.name().map(|name| name.text().to_string()))?
         })
-        .collect()
+        .collect::<Vec<_>>();
+    // A name any other pattern rebinds (a second `let`, a loop or closure
+    // parameter) may hold something else at the assertion: not read.
+    let pattern_count = |name: &str| {
+        tree.syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|pat| pat.name().is_some_and(|bound| bound.text() == name))
+            .count()
+    };
+    let one_hop = Bindings {
+        call,
+        folded: Vec::new(),
+    };
+    let folded = lets()
+        .filter_map(|binding| {
+            let ast::Pat::IdentPat(pat) = binding.pat()? else {
+                return None;
+            };
+            let name = pat.name()?.text().to_string();
+            let initializer = binding.initializer()?.syntax().text().to_string();
+            (pat.mut_token().is_none()
+                && pat.ref_token().is_none()
+                && pattern_count(&name) == 1
+                && collapses_owner_call(&initializer, owner, &one_hop))
+            .then_some(name)
+        })
+        .collect();
+    Bindings { folded, ..one_hop }
 }
 
 /// Whether some owner call named `owner` in `operand` (or a name in `bound`
 /// that holds one) reaches the operand's value only through a step that
-/// discards it.
-pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &[String]) -> bool {
-    if !operand.contains(owner) && !bound.iter().any(|name| operand.contains(name.as_str())) {
+/// discards it, or the operand is a name bound to such a folded value.
+pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings) -> bool {
+    let named = |name: &String| operand.contains(name.as_str());
+    if !operand.contains(owner) && !bound.call.iter().any(named) && !bound.folded.iter().any(named)
+    {
         return false;
     }
     let wrapped = format!("fn ripr_folded_operand() {{ let _ = {operand}\n; }}");
@@ -63,6 +104,30 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &[String])
     else {
         return false;
     };
+    let name_of = |path: &ast::PathExpr| {
+        path.path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment()?.name_ref())
+            .map(|name| name.text().to_string())
+    };
+    // A bare name bound to a folded value, through parentheses and casts.
+    let mut whole = root.clone();
+    loop {
+        match whole {
+            ast::Expr::ParenExpr(ref paren) if paren.expr().is_some() => {
+                whole = paren.expr().unwrap_or_else(|| root.clone());
+            }
+            ast::Expr::CastExpr(ref cast) if cast.expr().is_some() => {
+                whole = cast.expr().unwrap_or_else(|| root.clone());
+            }
+            _ => break,
+        }
+    }
+    if let ast::Expr::PathExpr(path) = &whole
+        && name_of(path).is_some_and(|name| bound.folded.contains(&name))
+    {
+        return true;
+    }
     let calls = root
         .syntax()
         .descendants()
@@ -79,7 +144,7 @@ pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &[String])
                     && path
                         .segment()
                         .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| bound.iter().any(|bound| bound == name.text()))
+                        .is_some_and(|name| bound.call.iter().any(|bound| bound == name.text()))
             })
         })
         .map(|path| path.syntax().clone());
@@ -121,14 +186,38 @@ fn step_discards(binary: &ast::BinExpr, child: &ra_ap_syntax::SyntaxNode) -> boo
     let literal = literal_text(&other);
     match op {
         ArithOp(ast::ArithOp::Mul | ast::ArithOp::BitAnd) => literal.as_deref() == Some("0"),
-        // `x % 1` is 0 only with the call on the left.
+        // `x % 1` is 0 only with the call on the left and an integer one:
+        // a float `x % 1.0` keeps the fraction.
         ArithOp(ast::ArithOp::Rem) => {
-            binary.lhs().is_some_and(|lhs| lhs.syntax() == child) && literal.as_deref() == Some("1")
+            binary.lhs().is_some_and(|lhs| lhs.syntax() == child)
+                && literal.as_deref() == Some("1")
+                && is_integer_literal(&other)
         }
         LogicOp(ast::LogicOp::And) => literal.as_deref() == Some("false"),
         LogicOp(ast::LogicOp::Or) => literal.as_deref() == Some("true"),
         _ => false,
     }
+}
+
+/// Whether `expr` is an integer literal, in parentheses or not (`1`, `1u8`,
+/// `0x1`), never a float (`1.0`, `1e0`, `1f32`).
+fn is_integer_literal(expr: &ast::Expr) -> bool {
+    let mut expr = expr.clone();
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        let Some(inner) = paren.expr() else {
+            return false;
+        };
+        expr = inner;
+    }
+    let ast::Expr::Literal(literal) = expr else {
+        return false;
+    };
+    // The lexer reads `1f32` as an integer token with a float suffix; `0x1f32`
+    // is a hexadecimal integer.
+    let text = literal.syntax().text().to_string();
+    let hexadecimal = text.starts_with("0x");
+    matches!(literal.kind(), ast::LiteralKind::IntNumber(_))
+        && (hexadecimal || !(text.ends_with("f32") || text.ends_with("f64")))
 }
 
 /// The value of a literal operand as a normal spelling (`0u32`, `0_u32`,
