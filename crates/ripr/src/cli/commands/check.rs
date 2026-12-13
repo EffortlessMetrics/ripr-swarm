@@ -2792,7 +2792,7 @@ fn render_check_gap_ledger_badge(
             && err.kind() == std::io::ErrorKind::InvalidInput
         {
             return Err(format!(
-                "failed to read gap ledger {}: {err}; check the path passed to `--gap-ledger` exists and you can read it",
+                "failed to read gap ledger {}: {err} to `--gap-ledger`",
                 gap_ledger.display()
             ));
         }

@@ -24,9 +24,10 @@
 //! `read_regular_input`, `read_regular_artifact_text` or
 //! `read_regular_bytes` instead: it refuses a FIFO, device or socket before
 //! opening it, so the command answers with the cause instead of waiting for
-//! a writer that never comes. That is the rule for every input a user names
-//! on the command line (#19227); only the `--diff` family keeps the FIFO
-//! form, because a process substitution is a FIFO by design.
+//! a writer that never comes. #19227 moved the artifact flags it covers to
+//! these readers; other user-named reads still use the unchecked readers
+//! until they are converted. The `--diff` family keeps the FIFO form,
+//! because a process substitution is a FIFO by design.
 
 use std::io::Read;
 use std::path::Path;
@@ -91,17 +92,17 @@ pub(crate) fn read_regular_artifact_bytes_and_text(
     read_artifact_bytes_and_text(path)
 }
 
-/// Refuse a path that is not a regular file, before it is opened.
-///
-/// `metadata` follows symlinks, so a link to a FIFO or a device is refused
-/// too. A directory keeps the shared directory cause, so the message names
-/// the mistake instead of the host errno.
 /// Refuse a named input that is not a regular file before a caller opens it
 /// with a reader that does not check (#19227).
 pub(crate) fn refuse_non_regular_input(path: impl AsRef<Path>) -> std::io::Result<()> {
     refuse_non_regular(path.as_ref())
 }
 
+/// Refuse a path that is not a regular file, before it is opened.
+///
+/// `metadata` follows symlinks, so a link to a FIFO or a device is refused
+/// too. A directory keeps the shared directory cause, so the message names
+/// the mistake instead of the host errno.
 fn refuse_non_regular(path: &Path) -> std::io::Result<()> {
     let metadata = std::fs::metadata(path)?;
     if metadata.is_dir() {

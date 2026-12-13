@@ -510,12 +510,12 @@ settlement discards only the current unpublished packet. Cleanup blockers or
 unconfirmed settlement retain named staging; prior packets and user data survive.
 The next invocation uses fresh staging and never consumes that retained partial.
 
-Stdin (`--diff -`), a FIFO/nonregular/unresolved `--diff` input, `--output-dir`,
-and `--write-artifact` retain native SIGINT. Their blocking I/O or
+Stdin (`--diff -`), FIFO/nonregular/unresolved inputs, `--output-dir`,
+`--write-artifact`, and `--gap-ledger` retain native SIGINT. Their blocking I/O or
 separate publication paths are outside cooperative single-output qualification.
-A named input path that is not a regular file is refused before it is opened,
-so it cannot block the command; only the `--diff` family keeps the FIFO form,
-because a process substitution is a FIFO by design (#19227). After
+The artifact flags converted under #19227 refuse a path that is not a regular
+file before opening it, so such a path cannot block them; the `--diff` family
+keeps the FIFO form, because a process substitution is a FIFO by design. After
 analysis/rendering, stdout publication switches to native interruption;
 streamed bytes cannot be retracted. A second analysis SIGINT also permits native
 termination if I/O or cleanup stalls. Forced termination does not establish
