@@ -102,7 +102,14 @@ pub(super) fn top_gap_from_record(
     } else {
         None
     };
-    let recommended_repair_command = recommended_gap_repair_command(record, gap_ledger, options);
+    let (recommended_repair_command, repair_start_withheld) =
+        match recommended_gap_repair_command(record, gap_ledger, options) {
+            Some(command) => match subdirectory_root_refusal(options) {
+                Some(reason) => (None, Some(reason)),
+                None => (Some(command), None),
+            },
+            None => (None, None),
+        };
     let repair_route_kind = string_from_sources(&[(repair_route, &["route_kind"])])
         .unwrap_or_else(|| "RepairRouteUnavailable".to_string());
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
@@ -159,6 +166,7 @@ pub(super) fn top_gap_from_record(
         repair_command: None,
         static_recheck_command,
         recommended_repair_command,
+        repair_start_withheld,
         agent_packet_command: Some(format!(
             "ripr agent packet --root {} --gap-ledger {} --gap-id {} --json > {}",
             shell_arg(&options.command_root()),
@@ -250,6 +258,20 @@ pub(super) fn recommended_gap_repair_command(
         shell_arg(&options.base),
         shell_arg(&options.command_root())
     ))
+}
+
+/// The `ripr check` refusal for a root below the exact Git top-level (#15488).
+/// `ripr agent repair` refuses such a root before writing anything, so
+/// first-pr names that top-level instead of printing a start that cannot run.
+/// `None` at the top-level itself or when Git cannot place the root.
+fn subdirectory_root_refusal(options: &FirstPrOptions) -> Option<String> {
+    let top = crate::edit_cage::exact_git_top_level_above(Path::new(&options.root))?;
+    Some(
+        crate::app::RepairRouteRefusal::SubdirectoryRoot {
+            top_level: crate::agent::loop_commands::root_path_display(&top),
+        }
+        .advisory("ripr check"),
+    )
 }
 
 /// The TypeScript-family wording, with JavaScript named for JavaScript records.

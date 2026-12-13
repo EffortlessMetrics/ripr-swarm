@@ -1361,6 +1361,11 @@ struct TopGapSelection {
     /// decision `ripr check` uses to print that start. `None` leaves the
     /// by-hand verify/receipt route as the only route (fail closed).
     recommended_repair_command: Option<String>,
+    /// Why the recommended start above was withheld (#15488): a repair
+    /// attempt starts only at the exact Git top-level, so under a `--root`
+    /// below it the start would refuse at its before phase. Uses the
+    /// `ripr check` wording for the same refusal.
+    repair_start_withheld: Option<String>,
 }
 
 impl TopGapSelection {
@@ -1411,6 +1416,9 @@ impl TopGapSelection {
         }
         if let Some(command) = &self.recommended_repair_command {
             value["recommended_repair_command"] = Value::String(command.clone());
+        }
+        if let Some(reason) = &self.repair_start_withheld {
+            value["repair_start_withheld"] = Value::String(reason.clone());
         }
         if let Some(command) = &self.analysis_outcome_command {
             value["analysis_outcome_command"] = Value::String(command.clone());
@@ -1798,6 +1806,7 @@ fn top_gap_from_review_card(card: &Value, options: &FirstPrOptions) -> Option<To
         repair_command: Some(repair_command),
         static_recheck_command: None,
         recommended_repair_command: None,
+        repair_start_withheld: None,
     })
 }
 

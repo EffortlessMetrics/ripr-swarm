@@ -267,6 +267,75 @@ fn generated_output_directories_are_not_discovered() {
     );
 }
 
+#[test]
+fn bounded_diff_walk_visits_changed_directories_first_in_stable_order() {
+    let workspace = TempWorkspace::new("changed-order");
+    let first = Path::new("a/package/owner.ts");
+    let second = Path::new("b/changed.ts");
+    for name in [
+        "a/package/owner.ts",
+        "a/package/__tests__/owner.test.ts",
+        "a/package/__tests__/fixtures/unrelated.ts",
+        "a/unrelated/other.ts",
+        "b/changed.ts",
+        "z/1.ts",
+        "z/2.ts",
+        "z/3.ts",
+        "z/4.ts",
+    ] {
+        workspace.write(name, "");
+    }
+    let ordinary = visit_workspace_with_handwritten(&workspace.0, 3, &[], &[]);
+    assert!(ordinary.truncated);
+    assert!(ordinary.files.iter().all(|path| path.starts_with("z")));
+
+    // Both changed ancestors take precedence over the unrelated directories.
+    // A nearby test shares the changed directory without appearing in the diff.
+    for changes in [[first, second], [second, first]] {
+        let partial = visit_workspace_with_changed_paths(&workspace.0, 3, &[], &[], &changes);
+        assert!(partial.truncated);
+        assert_eq!(
+            partial.files,
+            [
+                Path::new("a/package/__tests__/owner.test.ts"),
+                first,
+                second
+            ]
+        );
+        assert!(LAST_WALK_TOTAL_ENTRIES.get() <= ts_workspace_entry_backstop(3) + 1);
+    }
+    // Once the local directories have been read, z precedes unrelated
+    // descendants of either changed ancestor, as it did in the ordinary walk.
+    let partial = visit_workspace_with_changed_paths(&workspace.0, 4, &[], &[], &[first, second]);
+    assert!(partial.files.contains(&PathBuf::from("z/1.ts")));
+    let full = visit_workspace_with_handwritten(&workspace.0, 100, &[], &[]);
+    let entries = LAST_WALK_TOTAL_ENTRIES.get();
+    let prioritized = visit_workspace_with_changed_paths(&workspace.0, 100, &[], &[], &[first]);
+    assert!(!prioritized.truncated);
+    assert_eq!(prioritized.files, full.files);
+    assert_eq!(LAST_WALK_TOTAL_ENTRIES.get(), entries);
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_directory_priority_respects_pruning_and_links() -> std::io::Result<()> {
+    let workspace = TempWorkspace::new("changed-pruned");
+    let outside = TempWorkspace::new("outside");
+    outside.write("hidden.ts", "");
+    std::os::unix::fs::symlink(&outside.0, workspace.0.join("link"))?;
+    workspace.write("node_modules/pkg/ignored.ts", "");
+    workspace.write("src/keep.ts", "");
+    let changes = [
+        Path::new("link/hidden.ts"),
+        Path::new("node_modules/pkg/ignored.ts"),
+    ];
+    let scan = visit_workspace_with_changed_paths(&workspace.0, 100, &[], &[], &changes);
+    assert_eq!(scan.files, [Path::new("src/keep.ts")]);
+    assert_eq!(scan.skipped_links, 1);
+    assert!(!scan.truncated);
+    Ok(())
+}
+
 /// #11984 item 2: compiler `tests/baselines/reference` (and `local`)
 /// trees are candidate `.js` sources. Without a path-shaped prune they
 /// consume `RIPR_TS_MAX_WORKSPACE_FILES` before `src/` is indexed.
