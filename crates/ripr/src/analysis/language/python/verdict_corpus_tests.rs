@@ -1230,7 +1230,8 @@ fn almost_equal_keeps_credit_beside_hooks_helpers_and_class_attributes() -> Resu
 fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<(), String> {
     // `def patch` defines a method; it writes no namespace, so the module's
     // `unittest` import still holds and rule 12 credits (#7567). A module
-    // scope `patch(...)` call can rebind it and still withholds.
+    // scope call to mock's `patch` can rebind it and still withholds; a
+    // `patch(...)` that no import can bind to mock writes nothing (#18112).
     let module = |helper: &str| {
         format!(
             "import unittest\n\n{helper}\n\nclass FeeTest(unittest.TestCase):\n    def test_fee(self):\n        self.assertAlmostEqual(fee(10), 30.0)\n"
@@ -1243,6 +1244,12 @@ fn a_method_named_like_a_namespace_writer_keeps_the_unittest_root() -> Result<()
         ExposureClass::Exposed
     );
     assert_ne!(
+        fee_class(&module(
+            "from unittest.mock import patch\npatch(\"tests.test_fee.unittest\", None)"
+        ))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
         fee_class(&module("patch(\"tests.test_fee.unittest\", None)"))?,
         ExposureClass::Exposed
     );

@@ -369,6 +369,50 @@ fn importing_a_writer_name_is_not_a_dynamic_write() {
     }
 }
 
+/// #18112: a module-bound `patch` (parameter, def, attribute, dict key) is
+/// not `unittest.mock.patch`; only a `patch` that can be mock's still writes.
+#[test]
+fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
+    for source in [
+        "class Version:\n    def __init__(self, major, minor, patch=0):\n        self._patch = patch\n\n    @property\n    def patch(self):\n        return self._patch\n\n    def to_dict(self):\n        return {\"patch\": self.patch}\n",
+        "def bump(version, patch):\n    return version.patch + patch\n",
+        // An f-string reading the attribute names no writer.
+        "class Ver:\n    def __str__(self):\n        return f\"{self.patch}-{self.pre}\"\n",
+        // Accepted gap (#18112): a mock module passed in as a parameter is not
+        // seen by this function; the test-side mock-syntax limit covers tests.
+        "def f(mock_lib):\n    mock_lib.patch('pkg.X', 5)\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+    for source in [
+        "from unittest.mock import patch\n\n@patch('pkg.X', 5)\ndef f(m):\n    pass\n",
+        "import mock\n\ndef f():\n    mock.patch('pkg.X', 5)\n",
+        "from unittest import mock\n\ndef f():\n    mock.patch.object(pkg, 'X', 5)\n",
+        "import unittest.mock\n\ndef f():\n    unittest.mock.patch('pkg.X', 5)\n",
+        "from unittest import mock as m\n\ndef f():\n    m.patch('pkg.X', 5)\n",
+        "from unittest.mock import *\n\ndef f():\n    patch('pkg.X', 5)\n",
+        "def test_x(mocker):\n    mocker.patch('pkg.X', 5)\n",
+        "def test_x(class_mocker):\n    class_mocker.patch('pkg.X', 5)\n",
+        "def test_x(session_mocker):\n    session_mocker.patch('pkg.X', 5)\n",
+        "def test_x(module_mocker):\n    module_mocker.patch('pkg.X', 5)\n",
+        "def test_x(package_mocker):\n    package_mocker.patch('pkg.X', 5)\n",
+        "import importlib\n\ndef f():\n    importlib.import_module('unittest.mock').patch('pkg.X', 5)\n",
+        "from helpers import patch as p\n",
+        // #18337: an import after a suite colon binds `patch` too; `helpers`
+        // may re-export `unittest.mock.patch`, and no `mock` token is present.
+        "if True: from helpers import patch\n\npatch('pkg.X', 5)\n",
+        "try: from helpers import patch\nexcept ImportError: pass\n\npatch('pkg.X', 5)\n",
+        "if True: import helpers; from helpers import patch\n\npatch('pkg.X', 5)\n",
+        "class C: from helpers import patch\n\nC.patch('pkg.X', 5)\n",
+        // A source module that patches its own class at import.
+        "from unittest.mock import patch\n\nclass Ver:\n    def f(self):\n        return 1\n\npatch.object(Ver, \"f\", lambda self: 2).start()\n",
+        "from unittest import mock\n\nclass Ver:\n    def f(self):\n        return 1\n\nmock.patch.object(Ver, \"f\", lambda self: 2).start()\n",
+        "from unittest.mock import patch\n\ndef s(v):\n    return f\"{patch.object(v, 'f', 1)}\"\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
 #[test]
 fn dynamic_namespace_writers_unresolve_owner_constants() -> Result<(), String> {
     for writer in [
@@ -405,6 +449,24 @@ fn dynamic_namespace_writers_unresolve_test_constants() -> Result<(), String> {
         assert!(discriminators(&finding).is_empty(), "{writer}");
     }
     Ok(())
+}
+
+/// Review on #18337: a mock source named only inside an f-string or a
+/// dotted string still makes `patch` mock's, so the constant is refused.
+#[test]
+fn a_patch_source_named_in_a_string_unresolves_the_constant() {
+    for source in [
+        "DISCOUNT_THRESHOLD = 10_000\nf\"{__import__('unittest.mock').mock.patch(__name__ + '.DISCOUNT_THRESHOLD', 5).start()}\"\n",
+        "from pydoc import locate\nDISCOUNT_THRESHOLD = 10_000\nlocate('importlib.import_module')('review_helpers').patch(\n    __name__ + '.DISCOUNT_THRESHOLD', 5\n).start()\n",
+        "from pydoc import locate\nDISCOUNT_THRESHOLD = 10_000\nlocate('importlib')('review_helpers').patch(__name__ + '.DISCOUNT_THRESHOLD', 5).start()\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+        assert!(visible_constants(source).is_empty(), "{source}");
+    }
+    // The read-only f-string control keeps the constant.
+    let source = "DISCOUNT_THRESHOLD = 10_000\nclass Ver:\n    def __str__(self):\n        return f\"{self.patch}\"\n";
+    assert!(!super::writes_namespace_dynamically(source), "{source}");
+    assert_eq!(visible_constants(source), threshold(), "{source}");
 }
 
 #[test]
