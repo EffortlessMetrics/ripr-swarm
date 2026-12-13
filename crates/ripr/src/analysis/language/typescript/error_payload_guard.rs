@@ -697,11 +697,18 @@ impl ErrorChangeFacts {
 
     /// On a class-only change, whether an anchored regex source spells the
     /// old or the new class name right after its `^`. `String(err)` starts
-    /// with the class name, so such a regex matches one version at most.
+    /// with the class name, so such a regex matches one version at most. A
+    /// source with a `|` anywhere is refused: another branch may match the
+    /// other class.
     fn regex_names_changed_class(&self, regex: &str) -> bool {
         let Some(rest) = regex.trim().strip_prefix("/^") else {
             return false;
         };
+        // An alternation can match the other class through a later branch
+        // (`/^TypeError:|^RangeError:/`), so the leading name proves nothing.
+        if rest.contains('|') {
+            return false;
+        }
         [&self.old_builtin_class, &self.new_builtin_class]
             .into_iter()
             .flatten()
