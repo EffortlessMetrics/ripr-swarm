@@ -468,3 +468,14 @@ fn a_conversion_owner_observed_through_into_keeps_the_repo_grip() -> Result<(), 
         other => Err(format!("expected strongly_gripped, found {other}")),
     }
 }
+
+/// A constant named with two characters (`MB`) is the same tie as `MIB`: the
+/// proximity-only assertion cannot grip the constructor seam (#19151 review).
+#[test]
+fn a_two_character_constant_name_is_read_like_a_longer_one() -> Result<(), String> {
+    let lib = "pub const MB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {\n    pub const fn mib(n: u64) -> Size {\n        Size(n * MB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn mb_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MB, 2_097_152);\n    }\n\n    #[test]\n    fn smoke() {\n        let _ = Size::mib(2);\n    }\n}\n";
+    match repo_seam_grip_in("Size::mib", lib)?.as_str() {
+        "reachable_unrevealed" => Ok(()),
+        other => Err(format!("expected reachable_unrevealed, found {other}")),
+    }
+}

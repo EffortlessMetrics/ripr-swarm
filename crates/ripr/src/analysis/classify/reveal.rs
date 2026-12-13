@@ -7234,7 +7234,17 @@ pub(in crate::analysis) fn assertion_shares_only_constant_names(
     let operands = return_confirmation_operands(assertion_text);
     let operands = operands.as_deref().unwrap_or(assertion_text);
     let mut constant_shared = false;
-    for token in crate::analysis::extract::extract_identifier_tokens(expression) {
+    // The generic extractor drops names of one or two characters, which are
+    // noise for token matching. A short constant (`MB`, `KB`, `PI`) is the
+    // tie this rule reads, so those join the names here.
+    let short_constants = expression
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| (1..=2).contains(&word.len()) && super::argument_fold::is_const_like(word))
+        .map(str::to_string);
+    for token in crate::analysis::extract::extract_identifier_tokens(expression)
+        .into_iter()
+        .chain(short_constants)
+    {
         if !contains_as_whole_word(operands, &token) {
             continue;
         }

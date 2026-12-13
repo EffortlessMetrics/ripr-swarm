@@ -1588,4 +1588,11 @@ or of such a function as an identifier (a macro parameter spelled like the
 owner counts, whether or not the macro calls it), or when the chain passes the
 transitive depth. An inherent method that merely shares such a name (`Size::from`,
 `Size::clone`) is not blind. The `predicate_boundary` seam on the same
-expression is not covered.
+expression is not covered. A constant named with one or two characters (`MB`)
+is read like a longer one. Two further shapes keep the earlier repo reading
+and are tracked in #19539: an assertion macro written with a path or another
+delimiter (`std::assert_eq!(..)`, `assert_eq![..]`) keeps its diagnostic text
+in the compared operands, so a name shared only with the message keeps the
+credit; and an inherent method that shares its name with an unrelated trait
+method the language dispatches (`Size::from` beside `impl From<u64> for
+Other`) is treated as an owner the name walk cannot follow.

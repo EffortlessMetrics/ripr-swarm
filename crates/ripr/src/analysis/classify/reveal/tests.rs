@@ -7132,6 +7132,13 @@ fn assertion_shares_only_constant_names_reads_the_shared_names() {
     ));
     // Nothing shared: not a constant-name tie.
     assert!(!shares("self.0 >= MIB", "assert_eq!(units.len(), 2);"));
+    // A constant of one or two characters is the same tie (#19151 review).
+    assert!(shares(
+        "Size(count * MB)",
+        "assert_eq!(units.len() as u64 * MB, 2_097_152);"
+    ));
+    // A short lower-case name is not a constant and is not read at all.
+    assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
 }
 
 fn probe_named_lower() -> Probe {
