@@ -13536,6 +13536,8 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        // An untaken ternary arm is a branch, never an early exit (#17978).
+        past_early_exit: false,
     })
 }
 
