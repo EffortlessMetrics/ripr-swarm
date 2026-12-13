@@ -221,3 +221,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_parametrize_collection_error (18)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_parametrize_collection_error --reason "..."`
+
+Updated:
+- `expected/human.txt`

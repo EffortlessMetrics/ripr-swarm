@@ -376,3 +376,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_empty_sink_module_comparison (31)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_empty_sink_module_comparison --reason "..."`
+
+Updated:
+- `expected/human.txt`

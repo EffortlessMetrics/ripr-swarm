@@ -222,3 +222,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_same_line_order (19)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_same_line_order --reason "..."`
+
+Updated:
+- `expected/human.txt`

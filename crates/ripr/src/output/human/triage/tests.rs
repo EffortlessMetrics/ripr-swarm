@@ -2572,6 +2572,50 @@ fn preview_safe_action_names_the_unbindable_boundary_operand() {
     );
 }
 
+/// #19532: a finding that prints a Missing check is not told that none is
+/// named; the reason says what the check lacks. The decline and its manual
+/// step are unchanged. Control: with no Missing check text the old line stays
+/// (pinned above and by the helper rows here).
+#[test]
+fn preview_safe_action_does_not_deny_a_named_missing_check() {
+    let mut named = test_finding("finding:named-missing-check");
+    named.class = ExposureClass::WeaklyExposed;
+    named.language = Some(LanguageId::Python);
+    named.language_status = Some(LanguageStatus::Preview);
+    named.missing = vec!["No related Python test calls `_normalize_tabular_data` directly; add a direct pytest or unittest call with an exact-value assertion".to_string()];
+    let named_action = python_preview_safe_action(&named, false);
+    assert!(
+        named_action.contains(
+            "static evidence names the missing check but no exact value for it to assert"
+        ) && !named_action.contains("names no concrete missing check"),
+        "{named_action}"
+    );
+    assert!(
+        named_action.contains("no repair card")
+            && named_action.contains("add or strengthen a test by hand"),
+        "the decline and its manual step are unchanged: {named_action}"
+    );
+    // Control: a propagation-unknown finding prints its `missing` text as
+    // an analyzer limit, not a Missing check, so it keeps the old line.
+    let mut limited = named.clone();
+    limited.class = ExposureClass::PropagationUnknown;
+    let limited_action = python_preview_safe_action(&limited, false);
+    assert!(
+        !limited_action.contains("names the missing check"),
+        "{limited_action}"
+    );
+    let none: Vec<String> = Vec::new();
+    assert_eq!(
+        python_no_card_generic_reason(&none),
+        "static evidence names no concrete missing check"
+    );
+    assert_eq!(
+        python_no_card_generic_reason(&["  ".to_string(), String::new()]),
+        "static evidence names no concrete missing check",
+        "blank Missing lines name nothing"
+    );
+}
+
 fn unreferenced_owner_finding(id: &str) -> Finding {
     let mut finding = finding_at(id, "src/lib.rs", ExposureClass::NoStaticPath);
     finding.ripr.reach = StageEvidence::new(

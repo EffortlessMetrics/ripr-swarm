@@ -1,0 +1,12 @@
+# #19532: a Python finding that prints a Missing check is not told "static
+# evidence names no concrete missing check"; the generic no-repair-card reason
+# says the check has no exact value to assert.
+[[extend]]
+id = "RIPR-SPEC-0311"
+tests = [
+  "crates/ripr/src/output/human/triage/tests.rs::preview_safe_action_does_not_deny_a_named_missing_check",
+]
+code = [
+  "crates/ripr/src/output/human/triage.rs",
+  "crates/ripr/src/output/gap_decision_ledger.rs",
+]

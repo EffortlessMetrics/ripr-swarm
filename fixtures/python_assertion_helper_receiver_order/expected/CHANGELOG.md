@@ -314,3 +314,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_assertion_helper_receiver_order (26)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_receiver_order --reason "..."`
+
+Updated:
+- `expected/human.txt`

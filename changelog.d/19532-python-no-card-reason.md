@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a finding that prints a Missing check no longer says it has no repair card because "static evidence names no concrete missing check". The reason now reads "static evidence names the missing check but no exact value for it to assert", in `ripr check` and in the `ripr agent repair --gap-id` refusal. A finding with no Missing check text keeps the old sentence. Scripts that match the old sentence need the new one (#19532).
