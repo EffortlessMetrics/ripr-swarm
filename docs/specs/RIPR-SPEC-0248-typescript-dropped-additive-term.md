@@ -169,6 +169,12 @@ related test whose owner calls it cannot enumerate (a local shadow, a helper
 or hook that names the owner, an owner reference that is not a call), an
 instance method owner, or no readable call at all. Static methods are read
 through the class name the test imports (`Temperature.fromFahrenheit(212)`).
+The file check also reads a named synchronous callback when the test
+registration and its resolved function declaration each occur exactly
+once and the callback is private to that test (#19339). A shared callback
+keeps the prior credit. Import names and call boundaries use JavaScript
+identifier characters, including non-ASCII letters.
+
 A test registered inside `for (const [a, b] of rows) { ... }` runs once per
 row: when `rows` is a file-local `const` array of arrays of literals that
 nothing else in the file references, and the pattern is a plain array
@@ -181,6 +187,11 @@ after it sit at unknown positions and are not bound to parameters; every
 reader of an owner call's arguments (this rule, rule 1 and the other
 position-binding guards) reads each position from the first spread on as
 unreadable, neither a later argument nor an absent one (#9645).
+The same rule reads a rounding call added or removed around an unchanged
+operand (`return value;` to `return Math.trunc(value);`, or the reverse,
+#17778): the side without the call is the operand's own value, so any
+fractional fold discriminates and a whole fold does not. The missing line
+says the change only wraps the operand in the call (or removes it).
 
 ### Decisions
 

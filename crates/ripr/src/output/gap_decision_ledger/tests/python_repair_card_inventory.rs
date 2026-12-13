@@ -84,6 +84,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_api_json_field_repair_gap", NoStrongOracle, 1),
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),
+    ("python_base_exception_sibling_message", Direct, 1),
     ("python_bool_owner_environment_protocol", NoStrongOracle, 1),
     ("python_bool_owner_escaped_patch_target", NoStrongOracle, 1),
     ("python_bool_owner_fake_environment", NoStrongOracle, 1),

@@ -488,6 +488,10 @@ totals or marks them `unknown`.
 
 ## Test Mapping
 
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_matches_fixture_contract`
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_joins_primary_artifacts`
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_reports_incomplete_without_evidence`
+
 The implementation adds tests for:
 
 - CLI parsing for `ripr pr-ledger record`;

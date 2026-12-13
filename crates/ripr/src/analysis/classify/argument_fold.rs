@@ -367,7 +367,7 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// `LIMIT`, `MAX_ORDER`: an upper-case constant name.
-fn is_const_like(name: &str) -> bool {
+pub(super) fn is_const_like(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name
             .chars()
