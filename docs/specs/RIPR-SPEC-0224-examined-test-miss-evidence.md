@@ -169,7 +169,7 @@ unsupported state as unknown and fabricates no reason conforms.
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
 | `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
-| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row) | yes | yes |
+| `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
@@ -435,8 +435,16 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   navigation retain their own eligibility and ranking. The TypeScript repair
   preview can still identify a place to add the missing assertion when no
   existing assertion supplies a headline.
-  For a modeled Python predicate, the credited assertion must contain the
-  located call at the edited boundary. A name-only or file-only preview
+  For a modeled Python predicate, the credited assertion must observe the
+  located call at the edited boundary directly or through a once-bound
+  result local (#17225). Parameter cases from a
+  single source call share its original statement, even when the boundary
+  value appears in a later case. Multiple calls on one line remain ambiguous.
+  A lone test that discards the located boundary call and asserts on a
+  different input cannot supply the headline. For Python namesakes, qualify
+  an uncertain relation with the file and test start line so it affects only
+  the corresponding row. Legacy name-only evidence remains conservative.
+  A name-only or file-only preview
   relation remains navigational even when the legacy row omits a domain
   relation. Artifact replay preserves a unique observer’s source identity
   and abstains when that identity is ambiguous.
@@ -627,7 +635,15 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape.
+   effects admit every shape, with one exception (#17974): when the owner
+   source is available and nothing from the changed statement to the end of
+   its function can raise (no `raise`, `assert`, call, subscript, division,
+   unpacking target such as `a, b = value`, `yield` or `await` in that text,
+   and the statement is not inside a loop,
+   `try`, `with` or `match`), an exception assertion pins a raise that ended
+   the call before the changed statement ran, and is not kept. A changed
+   line outside a function, or source that does not parse, keeps every
+   shape.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
@@ -701,14 +717,20 @@ identity gates when the candidate is built (#5523):
 2. Unknown: `owner_name_call_unanchored`, `heuristic_only` (proximity or
    name evidence, no owner-name call), and `unresolved_alias_or_reexport` (an
    import or `require` specifier the resolver cannot place).
-3. Affirmative mismatch: `rejected_local_shadow`,
+3. Affirmative mismatch: `rejected_local_shadow` (a declaration of the owner
+   name in the test body or in an enclosing `describe` scope, #6940),
    `rejected_unrelated_import_or_destructure`, `rejected_owner_module_mock`
    and `rejected_spy_fabrication`. An affirmative mismatch wins over an
    unresolved binding in the same test.
 
 `candidate_observes_owner_call` is a projection of the disposition, not a
-second gate run. The disposition is not serialized, promotes no relation, and
-changes no rank, confidence, class, stage, actionability or rendered output.
+second gate run. The disposition is not serialized and promotes no relation.
+Its only effect is that projection: a rejected disposition stops counting the
+test's assertion as owner-call oracle evidence. That can lower the class (for
+example `exposed` to `weakly_exposed`) and the actionability derived from it,
+but it never raises credit or promotes a relation. Since #6940 this covers an
+enclosing `describe`-scope shadow, so that test's assertion is no longer read
+as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 
@@ -779,6 +801,27 @@ stage, missing text, actionability or rendered output: the finding-wide
 witness it reduces to is the RIPR-SPEC-0027 boundary witness, so only a
 change to the witness rules (such as the owner-call spellings in state 2,
 #16452) moves a class.
+
+### Exact discriminator coverage (TypeScript)
+
+Each ordinary TypeScript candidate retains its owner path, complete assertion
+inventory, family selection and predicate activation together (#5504).
+The public row and the changed-sink check read that same selection. A strong
+assertion on a different surface cannot donate its observation to the selected
+one. Aggregate classification continues to consider all eligible assertions.
+
+For a concrete gap, the selected assertion can establish exact coverage of
+a returned literal, the changed field's literal, a built-in error class swap
+or a credited mock call's literal argument (#5529). A direct relational check,
+a broad throw check or an unchanged class check across a message edit can
+observe the surface without pinning its changed value. Only that latter
+coverage state carries a reference to the changed discriminator. A sibling
+field retains its other-sink result. Dynamic operands and unresolved targets
+cannot claim exact coverage. Predicates keep their own boundary activation,
+and TypeScript produces no match-arm discriminator.
+
+This internal evidence leaves the verdict, public miss vocabulary and
+finding-wide missing discriminators unchanged.
 
 ## Required Evidence
 
@@ -904,3 +947,14 @@ change to the witness rules (such as the owner-call spellings in state 2,
 - `trust.self_contradictions` (dx-scoreboard rule R3): target 0.
 - Share of gap findings whose listed tests carry a reason: 141 of 195 on the
   fast tier at this slice.
+
+## Abstaining headline for an exposed finding (#17145)
+
+When an exposed finding's headline abstains because no single row is
+identified as the observer, the report must not say that no discriminating
+test was identified, because the exposed class comes from related-test
+evidence. It states that the exposed verdict rests on related-test evidence
+but that the retained rows do not say which test observes the change, or that
+the retained rows are only name or file matches. Findings of any other class keep the
+`No discriminating test identified` wording. Class and JSON fields are
+unchanged.

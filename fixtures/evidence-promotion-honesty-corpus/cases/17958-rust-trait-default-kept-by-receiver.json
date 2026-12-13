@@ -1,0 +1,19 @@
+{
+  "id": "rust_trait_default_kept_by_receiver",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_trait_default_kept_by_receiver",
+  "vector": "a_receiver_whose_type_keeps_the_trait_default_keeps_credit_beside_an_overriding_type",
+  "probe_family": "predicate",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

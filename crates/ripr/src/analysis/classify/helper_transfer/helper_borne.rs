@@ -41,6 +41,7 @@ pub(in crate::analysis) fn receivers_are_entry_type_for_call(
             entry,
             &call.text,
             super::super::owner_pin::helper_receiver_named_type,
+            false,
         )
     })
 }

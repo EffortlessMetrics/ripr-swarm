@@ -244,14 +244,20 @@ anchor, and it is never folded into a grouped multi-line row; rows for
 different old lines therefore stay separate (#17421). A finding without
 `base_line` keeps `./path:N`.
 
-When `ripr check` runs from a directory strictly below an absolute analysis
-root, the human location rows (the `File:` digest row, the arm-head note,
-owner opt-out and suppression-selector rows, and triage rows) replace the
-leading `./` with one `../` per directory between the invocation directory and
-the root, so a copied path opens from where the command ran (#15473). At the
-root, with a relative root, or for a path outside the root, the text is the
-shared renderer's byte for byte. The finding header line, `--format agent`,
-JSON, MCP, LSP and selector identities keep the shared `./` spelling.
+From a directory below the analysis root, human `File:`, arm-head, condition-only,
+owner opt-out, suppression and triage rows give the path from the invocation
+directory. For example, from `py/`, both an absolute root and `--root ..`
+show `../src/price%tax.rs:2` for the file named `price%tax.rs`. A literal
+percent stays literal in these rows. Non-UTF-8 bytes keep their escapes.
+At the root, and for files outside it, the shared spelling still applies
+(#15473, #15566).
+
+The finding header and JSON keep the encoded finding location
+(`./src/price%25tax.rs` in this example). In `--format agent`, read an
+in-root gap location and its `tN=` test path from the analysis root. Gap
+rows omit JSON's leading `./` and retain its percent encoding, so this gap
+reads `src/price%25tax.rs:2` from either directory. Selector identities,
+test references and gap folding keep their existing keys.
 
 When the hidden identity list exceeds its 20-row window, its remainder
 line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
@@ -638,6 +644,16 @@ as `T`, and `impl AsRef<str>` / `impl AsRef<[u8]>` as `&str` / `&[u8]` (#8361).
 Any other `impl Trait` parameter, including `impl AsRef<Path>` whose `Path`
 could be shadowed, still refuses as `parameter_unsupported`.
 
+A stub for the `fmt` method of a `std::fmt` trait formats the value and
+compares the text. When the changed arm belongs to `match <formatter>.align()`
+and its whole pattern is `Some(..Alignment::Left|Center|Right)`, the format
+spec names that alignment and takes a `width` fill-in
+(`std::format!("{subject:^width$}")`), because `Formatter::align` is `None`
+for a spec with no alignment and the arm would never run (#17744). The arm
+must have no guard or attribute, every earlier arm must be `None` or another
+alignment written the same way, and the formatter parameter must not be `mut`
+or rebound before the match. Any other arm keeps the plain spec.
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl
@@ -893,6 +909,14 @@ completeness, with the shared repair-packet validator as the only authority:
   must resolve the limitation and rerun preview evidence before acting.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
+- When that limit is `dynamic_dispatch`, `metaprogramming`,
+  `missing_import_graph` or `decorator_indirection` on a TypeScript or
+  JavaScript finding, the adapter raised it from the changed production line or
+  the owner's own decorator, so no test change clears it (#17693). The action
+  says so and asks for a hand check instead of a rerun; the `Static limitation`
+  `Next:` line (`StaticLimitKind::next_step_for_language`) and the
+  `no repair start offered` line say the same and never tell the reader to add
+  a test. Rust, Python and Perl wording is unchanged.
 - An `exposed` preview finding says there is no repair to make and must be
   verified independently, in every preview language (#4216).
 - Otherwise, when `preview_actionability_for` projects a packet the shared
@@ -1480,8 +1504,11 @@ already be tested, so reading it as a gap would be a wrong actionable signal.
 most one `limit=` line, `owner=` and `before=` lines when the producer recorded
 them (plus a `seen=` line of observed test inputs when `next=` is omitted), exactly one terminal line, and a scope-bound `next=ripr context ...`
 command. `next=` is omitted only for an `open=` test-side gap that names no
-concrete missing discriminator and has at most one related test, because the
-packet then restates the record (#14298). The terminal states are:
+concrete missing discriminator and has at most four related tests, all
+retained by the producer. Those tests are then all listed as `tK=` rows, so
+the packet restates the record (#14298, #18836). Past four tests, or when the
+producer's display limit cut any, only the headline test is listed and
+`next=` stays. The terminal states are:
 
 - `open=` only for a candidate-current, unsuppressed test-side gap (or a
   reach-only limit that still carries a weak related test), using the same
@@ -1597,6 +1624,8 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_context_pointer_when_the_packet_holds_more`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_lists_every_retained_related_test_in_place_of_the_context_pointer`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_limit`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_prints_observed_inputs_only_when_it_drops_the_context_pointer`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_before_line_is_omitted_when_it_repeats_the_expression`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_exposed_finding_is_done_not_open`

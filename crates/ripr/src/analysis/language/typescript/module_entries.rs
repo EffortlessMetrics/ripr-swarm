@@ -224,6 +224,9 @@ struct CallText<'s> {
 #[derive(Default)]
 struct ModuleValues<'s> {
     names: BTreeSet<&'s str>,
+    /// A computed numeric const is immutable even when passed to other code.
+    /// Its unshadowed references support only closure reach (#11137).
+    arithmetic: BTreeSet<&'s str>,
     /// Parsed offset of each binding identifier.
     decl_starts: BTreeMap<&'s str, usize>,
     /// Values an immediately invoked function builds (#15928).
@@ -289,6 +292,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     );
     let ModuleValues {
         names: mut values,
+        mut arithmetic,
         decl_starts,
         built,
         classes,
@@ -313,6 +317,12 @@ pub(crate) fn module_entries_and_outbound<'a>(
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
+    // As for other value bindings, exported names and ambiguous code stay
+    // outside the graph. The stricter read-only scan below still determines
+    // whether a value deserves a call edge.
+    // An export list or `export default y` records the local name in the
+    // export map without marking its declaration as exported.
+    arithmetic.retain(|name| values.contains(name) && !exports.contains_key(*name));
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
     if !values.is_empty() || !classes.is_empty() {
@@ -322,6 +332,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         // text scan cannot see, so the module follows none of them.
         if runs_dynamic_or_escaped_code(&masked_source) {
             values.clear();
+            arithmetic.clear();
         }
         values.retain(|name| {
             never_mutated_in_module(
@@ -477,7 +488,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && nodes.contains_key(target)
+                        && (nodes.contains_key(target) || arithmetic.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
@@ -609,9 +620,19 @@ fn collect_statement<'a>(
                     }
                     // An exported value may be imported and mutated by another
                     // module, which this file cannot see: never followed.
+                    // A `const` primitive literal holds no state to mutate and
+                    // cannot be reassigned through an import (#12950).
+                    let is_const = decl.kind == oxc_ast::ast::VariableDeclarationKind::Const;
                     for declarator in &decl.declarations {
                         if let Some(name) = binding_identifier_name(&declarator.id) {
-                            exported_values.insert(name);
+                            let primitive = is_const
+                                && declarator
+                                    .init
+                                    .as_ref()
+                                    .is_some_and(|init| is_primitive_literal(init));
+                            if !primitive {
+                                exported_values.insert(name);
+                            }
                         }
                     }
                 }
@@ -668,7 +689,7 @@ fn record_commonjs_exports<'a>(
     exported_values: &mut BTreeSet<&'a str>,
 ) -> BTreeSet<&'a str> {
     use super::commonjs_entries::{InlineWhole, commonjs_exports};
-    let (commonjs, inline) = commonjs_exports(statements, source);
+    let (commonjs, inline, inline_named) = commonjs_exports(statements, source);
     // An inline function whose key a declaration already holds is not a node
     // of its own, so it is no entry either.
     let inline_key = match inline {
@@ -708,6 +729,34 @@ fn record_commonjs_exports<'a>(
                 name,
                 exported_as_default: whole,
                 commonjs_whole: whole,
+                ..export_entry("")
+            });
+    }
+    // #17783: `exports.parse = function parse(s) {...}` is a node keyed by the
+    // property it is written to, and an entry under that name, unless a
+    // declaration already holds the key.
+    for inline in inline_named {
+        let key = inline.property;
+        if nodes.contains_key(key) || reassigned.contains(key) || inline_key == Some(key) {
+            continue;
+        }
+        let collected = match inline.value {
+            InlineWhole::Function(func, _) => collect_function_as(func, key, source, nodes),
+            InlineWhole::Arrow(arrow) => {
+                collect_arrow_as(arrow, key, source, nodes);
+                true
+            }
+        };
+        if !collected {
+            continue;
+        }
+        exported_values.insert(key);
+        locals.insert(key);
+        exports
+            .entry(key.to_string())
+            .or_default()
+            .insert(TypeScriptModuleEntry {
+                name: key.to_string(),
                 ..export_entry("")
             });
     }
@@ -875,6 +924,20 @@ fn add_function_node<'a>(
 
 /// Top-level `const`/`let`/`var` declarators this module can follow; returns
 /// the bound names that became graph nodes.
+/// A string, number, bigint, boolean or `null` literal, or a template without
+/// interpolation (#12950).
+fn is_primitive_literal(init: &Expression<'_>) -> bool {
+    match unwrap_type_wrappers(init) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
 fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     source: &'a str,
@@ -896,10 +959,20 @@ fn collect_variables<'a>(
             BindingPattern::BindingIdentifier(identifier) => identifier.span.start as usize,
             _ => continue,
         };
+        // A `let`/`var` value is followed like a `const` (#17783): the
+        // whole-module scan below drops any binding that some other mention
+        // (an assignment, a second declaration, an update) can rebind.
         let add_value = |values: &mut ModuleValues<'a>| {
-            if is_const {
-                values.names.insert(name);
-                values.decl_starts.insert(name, start);
+            values.names.insert(name);
+            values.decl_starts.insert(name, start);
+            // Unlike addition, these operators cannot concatenate strings.
+            // The result, if evaluation completes, is a number or bigint.
+            if is_const
+                && let Expression::BinaryExpression(binary) = unwrap_type_wrappers(init)
+                && binary.operator.is_arithmetic()
+                && binary.operator != oxc_ast::ast::BinaryOperator::Addition
+            {
+                values.arithmetic.insert(name);
             }
         };
         match unwrap_type_wrappers(init) {
@@ -962,6 +1035,16 @@ impl<'a> Visit<'a> for References<'a> {
     }
 
     fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+}
+
+/// All value references, including those captured by a nested closure.
+/// A shadowed occurrence can only keep a possibly unused binding live.
+pub(super) fn referenced_names<'a>(
+    body: &oxc_ast::ast::FunctionBody<'a>,
+) -> std::collections::HashSet<&'a str> {
+    let mut names = References::default();
+    names.visit_function_body(body);
+    names.referenced.into_iter().collect()
 }
 
 /// Record a function node's references: its own code minus the functions it
@@ -1045,7 +1128,9 @@ fn push_unbound<'a>(
 /// Names the module assigns or updates anywhere (`x = ...`, `x++`, a
 /// destructuring or `for (x of ...)` target), so a closure edge never
 /// follows a binding that may hold some other value.
-fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::HashSet<&'a str> {
+pub(super) fn reassigned_names<'a>(
+    statements: &'a [Statement<'a>],
+) -> std::collections::HashSet<&'a str> {
     #[derive(Default)]
     struct Reassigned<'a> {
         names: std::collections::HashSet<&'a str>,
@@ -1054,7 +1139,13 @@ fn reassigned_names<'a>(statements: &'a [Statement<'a>]) -> std::collections::Ha
     // `obj[key]++` mutate `obj` and read `key`, they rebind neither.
     impl<'a> Visit<'a> for Reassigned<'a> {
         fn visit_simple_assignment_target(&mut self, it: &SimpleAssignmentTarget<'a>) {
+            // Type wrappers disappear at runtime. Only the bare binding
+            // beneath them counts, never a property with the same name.
             if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
+                self.names.insert(id.name.as_str());
+            } else if let Some(Expression::Identifier(id)) =
+                it.get_expression().map(Expression::get_inner_expression)
+            {
                 self.names.insert(id.name.as_str());
             }
             walk::walk_simple_assignment_target(self, it);

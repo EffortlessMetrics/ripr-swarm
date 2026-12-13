@@ -464,6 +464,43 @@ fn shared_method_name_with_an_unresolved_receiver_never_relates() -> Result<(), 
 }
 
 #[test]
+fn helper_parameter_of_a_qualified_foreign_type_never_relates() -> Result<(), String> {
+    // The workspace declares a `Path` whose method name the standard `Path`
+    // shares. A helper parameter spelled `std::path::Path` is the foreign
+    // type: its last path segment alone is not the workspace type.
+    const PATH_LIB: &str = "pub struct Path { pub v: u32 }\nimpl Path {\n    pub fn starts_with(&self, x: &str) -> bool { inner(self, x.len() as u32) }\n}\nfn inner(r: &Path, x: u32) -> bool {\n    if x >= r.v { return true; }\n    false\n}\n";
+    for (label, test) in [
+        (
+            "borrowed qualified parameter",
+            "fn check(p: &std::path::Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(std::path::Path::new(\"abc\")); }\n",
+        ),
+        (
+            "mutably borrowed qualified parameter",
+            "fn check(p: &mut std::path::Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(&mut *std::path::PathBuf::from(\"abc\")); }\n",
+        ),
+        (
+            "by-value parameter qualified by another crate",
+            "fn check(p: camino::Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { check(camino::Path::new(\"abc\")); }\n",
+        ),
+    ] {
+        assert_unrelated(label, &flat(PATH_LIB, 6, &t(test))?);
+    }
+    // Premise: the same crate relates a helper whose parameter is the
+    // workspace type, so the controls above are refused by the qualifier.
+    assert_related(
+        "workspace Path parameter",
+        &flat(
+            PATH_LIB,
+            6,
+            &t(
+                "use hb::Path;\nfn check(p: &Path) { assert!(p.starts_with(\"abc\")); }\n#[test]\nfn test_basic() { let p = Path{v:1}; check(&p); }\n",
+            ),
+        )?,
+    );
+    Ok(())
+}
+
+#[test]
 fn shared_method_name_on_one_type_twice_never_relates() -> Result<(), String> {
     // Two inherent `matches` for the one type: not unique for the type.
     assert_unrelated(
