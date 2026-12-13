@@ -389,9 +389,9 @@ fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
     assert!(!mixed.provably_unpinned("config", "config(0)", "3"));
     assert!(exact.provably_unpinned("config", "config(0)", "3"));
     assert!(!exact.provably_unpinned("config", "config(0)", "2"));
-    // A different line count is not the same owner.
-    let shorter =
-        "pub fn config(n: u32) -> Config {\n    Config {\n        retries: k + 1,\n    }\n}\n";
+    // A different line count is not the same owner, even with a whole old
+    // field line at the changed line.
+    let shorter = "pub fn config(n: u32) -> Config {\n    let k = 1;\n    Config {\n        retries: k + 1,\n    }}\n";
     assert!(
         ClosedChange::read_field_from_old_owner(
             new, shorter, "config", 3, before, "retries", "u32"
