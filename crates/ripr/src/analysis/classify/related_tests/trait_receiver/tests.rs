@@ -850,6 +850,391 @@ fn a_primitive_inherent_method_of_the_name_withholds_the_literal_receiver() -> R
     Ok(())
 }
 
+/// The bytes-shaped adapter: `BufMut::writer` returns `Writer<Self>`, and
+/// `std::io::Write` is implemented for every `Writer<B>` whose `B` is a
+/// `BufMut`. The trait impl of `BufMut` is what proves the receiver type
+/// implements the factory method's trait.
+const WRITER: &str = "pub trait BufMut {\n\
+    fn advance_mut(&mut self, cnt: usize);\n\
+    fn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n\
+}\n\
+pub struct BytesMut { len: usize, cap: usize }\n\
+pub struct Limit { left: usize }\n\
+impl BytesMut {\n\
+    pub fn new() -> BytesMut { BytesMut { len: 0, cap: 8 } }\n\
+}\n\
+impl BufMut for BytesMut {\n\
+    fn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n\
+}\n\
+impl BufMut for Limit {\n\
+    fn advance_mut(&mut self, cnt: usize) { self.left -= cnt; }\n\
+}\n\
+impl<T: BufMut + ?Sized> BufMut for &mut T {\n\
+    fn advance_mut(&mut self, cnt: usize) { (**self).advance_mut(cnt); }\n\
+}\n\
+pub struct Writer<B> { buf: B }\n\
+pub struct Sink;\n\
+pub trait WriteAll {\n    fn write_all(&mut self, src: &[u8]);\n}\n\
+impl WriteAll for Sink {\n    fn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n\
+impl<B: BufMut + Sized> std::io::Write for Writer<B> {\n\
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\n\
+    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n\
+}\n";
+
+const WRITER_WRITE_ALL: &str = "impl std::io::Write for Writer<B>::write_all";
+const CONCRETE_STORE_OWNER: &str = "impl StoreAll for Writer<BytesMut>::store_all";
+
+/// The writer fixture with a local `StoreAll` implementation for exactly
+/// `Writer<BytesMut>`, so substitute-`Self` mistakes cannot hide behind the
+/// fixture's generic writer impl.
+fn concrete_store_all_fixture() -> String {
+    let local_required_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write for Writer<B> {\nfn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\nfn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n}\n",
+        "impl<B: BufMut + Sized> WriteAll for Writer<B> {\nfn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n",
+        1,
+    );
+    assert_ne!(local_required_impl, WRITER);
+    let generic_store = local_required_impl
+        .replace("WriteAll", "StoreAll")
+        .replace("write_all", "store_all");
+    let concrete_store = generic_store.replacen(
+        "impl<B: BufMut + Sized> StoreAll for Writer<B>",
+        "impl StoreAll for Writer<BytesMut>",
+        1,
+    );
+    assert_ne!(concrete_store, generic_store);
+    concrete_store
+}
+
+/// A receiver bound to the return of an indexed method reaches the trait
+/// impl on that return type: both the issue's local-receiver shape and the
+/// inline-constructor shape bytes tests use.
+#[test]
+fn a_receiver_typed_by_a_method_return_reaches_the_trait_impl() -> Result<(), String> {
+    for body in [
+        "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");",
+        "let mut w = BytesMut::new().writer(); w.write_all(b\"hi\");",
+        "BytesMut::new().writer().write_all(b\"hi\");",
+    ] {
+        assert!(direct(WRITER, WRITER_WRITE_ALL, body)?, "{body}");
+    }
+    Ok(())
+}
+
+/// The real crate writes the impl as `io::Write` beneath a `std::io`
+/// import. Fully qualified and bare-`Write` import spellings use the same
+/// standard-trait exception; an unimported `io::Write` does not.
+#[test]
+fn the_standard_write_exception_needs_the_impls_own_import_shape() -> Result<(), String> {
+    let inline = "let mut w = BytesMut::new().writer(); w.write_all(b\"hi\");";
+    let io_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write",
+        "impl<B: BufMut + Sized> io::Write",
+        1,
+    );
+    let grouped_io = format!("use std::{{cmp, io}};\n{io_impl}");
+    assert!(direct(
+        &grouped_io,
+        "impl io::Write for Writer<B>::write_all",
+        inline
+    )?);
+    let bare_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write",
+        "impl<B: BufMut + Sized> Write",
+        1,
+    );
+    let bare_import = format!("use std::io::{{self, Write}};\n{bare_impl}");
+    assert!(direct(
+        &bare_import,
+        "impl Write for Writer<B>::write_all",
+        inline
+    )?);
+    assert!(!direct(
+        &io_impl,
+        "impl io::Write for Writer<B>::write_all",
+        inline
+    )?);
+    let shadowed_std = format!(
+        "pub mod std {{\n\
+            pub mod io {{\n\
+                pub type Result<T> = core::result::Result<T, ()>;\n\
+                pub trait Write {{\n\
+                    fn write(&mut self, src: &[u8]) -> Result<usize>;\n\
+                    fn write_all(&mut self, src: &[u8]) -> Result<()>;\n\
+                }}\n\
+            }}\n\
+        }}\n\
+        {WRITER}"
+    );
+    assert!(!direct(&shadowed_std, WRITER_WRITE_ALL, inline)?);
+    Ok(())
+}
+
+/// Coverage evidence must satisfy the generic impl's own bounds, and an
+/// impl override or a second applicable trait method decides/ambiguously
+/// blocks the factory method before its return is trusted.
+#[test]
+fn method_return_coverage_and_factory_selection_fail_closed() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
+    let unsatisfied_bound = WRITER.replacen(
+        "impl<B: BufMut + Sized>",
+        "impl<B: BufMut + Clone + Sized>",
+        1,
+    );
+    assert_ne!(unsatisfied_bound, WRITER);
+    assert!(!direct(&unsatisfied_bound, WRITER_WRITE_ALL, body)?);
+
+    let local_required_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write for Writer<B> {\nfn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\nfn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n}\n",
+        "impl<B: BufMut + Sized> WriteAll for Writer<B> {\nfn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n",
+        1,
+    );
+    assert_ne!(local_required_impl, WRITER);
+    let local_required = local_required_impl
+        .replace("WriteAll", "StoreAll")
+        .replace("write_all", "store_all");
+    let local_body = body.replace("write_all", "store_all");
+    assert!(direct(
+        &local_required,
+        "impl StoreAll for Writer<B>::store_all",
+        &local_body
+    )?);
+    let unsatisfied_required = local_required.replacen(
+        "impl<B: BufMut + Sized> StoreAll",
+        "impl<B: BufMut + Clone + Sized> StoreAll",
+        1,
+    );
+    assert_ne!(unsatisfied_required, local_required);
+    assert!(!direct(
+        &unsatisfied_required,
+        "impl StoreAll for Writer<B>::store_all",
+        &local_body
+    )?);
+
+    let concrete_required = local_required.replacen(
+        "impl<B: BufMut + Sized> StoreAll for Writer<B>",
+        "impl StoreAll for Writer<BytesMut>",
+        1,
+    );
+    assert_ne!(concrete_required, local_required);
+    assert!(direct(
+        &concrete_required,
+        "impl StoreAll for Writer<BytesMut>::store_all",
+        &local_body
+    )?);
+    let without_blanket = concrete_required.replacen(
+        "impl<T: BufMut + ?Sized> BufMut for &mut T {\nfn advance_mut(&mut self, cnt: usize) { (**self).advance_mut(cnt); }\n}\n",
+        "",
+        1,
+    );
+    assert_ne!(without_blanket, concrete_required);
+    let autoref_factory = without_blanket.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n",
+        "impl BufMut for &mut BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n",
+        1,
+    );
+    assert_ne!(autoref_factory, without_blanket);
+    assert!(!direct(
+        &autoref_factory,
+        "impl StoreAll for Writer<BytesMut>::store_all",
+        &local_body
+    )?);
+
+    let override_writer = WRITER.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut",
+        "impl BufMut for BytesMut {\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\nfn advance_mut",
+        1,
+    );
+    assert_ne!(override_writer, WRITER);
+    assert!(direct(&override_writer, WRITER_WRITE_ALL, body)?);
+    let overriding_wrong_return = override_writer.replacen(
+        "impl BufMut for BytesMut {\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }",
+        "impl BufMut for BytesMut {\nfn writer(self) -> Limit where Self: Sized { Limit { left: 0 } }",
+        1,
+    );
+    assert_ne!(overriding_wrong_return, override_writer);
+    assert!(!direct(&overriding_wrong_return, WRITER_WRITE_ALL, body)?);
+
+    let ambiguous_trait = format!(
+        "{WRITER}pub trait AlsoWriter {{\n\
+            fn mark(&self);\n\
+            fn writer(self) -> Writer<Self> where Self: Sized {{ Writer {{ buf: self }} }}\n\
+        }}\n\
+        impl AlsoWriter for BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
+    );
+    assert!(!direct(&ambiguous_trait, WRITER_WRITE_ALL, body)?);
+
+    let without_actual_impl = WRITER.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n",
+        "",
+        1,
+    );
+    assert_ne!(without_actual_impl, WRITER);
+    let namesake_only = format!(
+        "{without_actual_impl}pub mod other {{\n    pub trait BufMut {{\n        fn mark(&self);\n    }}\n}}\n\
+        impl other::BufMut for BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
+    );
+    assert!(!direct(&namesake_only, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
+/// Factory receiver typing is fixed at the factory call: a later rebinding
+/// of the receiver name cannot change the type the factory ran on.
+#[test]
+fn a_later_rebinding_does_not_change_the_factory_receiver_type() -> Result<(), String> {
+    let concrete_store = concrete_store_all_fixture();
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    assert!(direct(&concrete_store, CONCRETE_STORE_OWNER, body)?);
+
+    let raw_buf = format!(
+        "{concrete_store}pub struct RawBuf {{ len: usize }}\n\
+        impl RawBuf {{\n    pub fn new() -> RawBuf {{ RawBuf {{ len: 0 }} }}\n}}\n\
+        impl BufMut for RawBuf {{\n    fn advance_mut(&mut self, cnt: usize) {{ self.len += cnt; }}\n}}\n"
+    );
+    let rebind_after_factory = "let mut buf = RawBuf::new(); let mut w = buf.writer(); let buf = BytesMut::new(); w.store_all(b\"hi\");";
+    assert!(!direct(
+        &raw_buf,
+        CONCRETE_STORE_OWNER,
+        rebind_after_factory
+    )?);
+    Ok(())
+}
+
+/// An explicit borrow may instantiate the factory at the reference type; it
+/// is not the owned value substituted for `Self` by this slice.
+#[test]
+fn a_borrowed_factory_receiver_is_not_the_owned_value() -> Result<(), String> {
+    let concrete_store = concrete_store_all_fixture();
+    let borrowed_factory =
+        "let mut buf = BytesMut::new(); let mut w = (&mut buf).writer(); w.store_all(b\"hi\");";
+    assert!(!direct(
+        &concrete_store,
+        CONCRETE_STORE_OWNER,
+        borrowed_factory
+    )?);
+    Ok(())
+}
+
+/// Rust probes a by-value receiver before an autorefd one. An inherent
+/// `&self` factory therefore does not displace a `self` trait factory, while
+/// a same-priority inherent factory still wins.
+#[test]
+fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
+    let autoref_inherent = format!(
+        "{WRITER}impl BytesMut {{\n    pub fn writer(&self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
+    );
+    assert!(direct(&autoref_inherent, WRITER_WRITE_ALL, body)?);
+
+    let by_value_inherent = format!(
+        "{WRITER}impl BytesMut {{\n    pub fn writer(self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
+    );
+    assert!(!direct(&by_value_inherent, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
+/// Configuration-gated rows never supply evidence the bounded resolver has
+/// not established: a row removed in every build cannot compete, while an
+/// unresolved feature gate withholds the factory reading.
+#[test]
+fn method_return_factory_resolution_respects_cfg_availability() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
+    let disabled_inherent = format!(
+        "{WRITER}#[cfg(any())]\n\
+        impl BytesMut {{\n    pub fn writer(self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
+    );
+    assert!(direct(&disabled_inherent, WRITER_WRITE_ALL, body)?);
+
+    let conditional_inherent = format!(
+        "{WRITER}#[cfg(feature = \"writer\")]\n\
+        impl BytesMut {{\n    pub fn writer(self) -> Writer<Self> where Self: Sized {{ Writer {{ buf: self }} }}\n}}\n"
+    );
+    assert!(!direct(&conditional_inherent, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
+/// A reference impl is evidence for the reference type, not for the owned
+/// type substituted into a factory return's generic coverage proof.
+#[test]
+fn a_reference_impl_does_not_prove_the_owned_factory_coverage_bound() -> Result<(), String> {
+    let local_required_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write for Writer<B> {\nfn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\nfn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n}\n",
+        "impl<B: BufMut + Sized> WriteAll for Writer<B> {\nfn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n",
+        1,
+    );
+    assert_ne!(local_required_impl, WRITER);
+    let generic_store = local_required_impl
+        .replace("WriteAll", "StoreAll")
+        .replace("write_all", "store_all");
+    let owner = "impl StoreAll for Writer<B>::store_all";
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    let bounded_store = generic_store.replacen(
+        "impl<B: BufMut + Sized> StoreAll",
+        "impl<B: BufMut + Marker + Sized> StoreAll",
+        1,
+    );
+    assert_ne!(bounded_store, generic_store);
+    let marked = format!(
+        "{bounded_store}pub trait Marker {{\n    fn mark(&self);\n}}\n\
+        impl Marker for &mut BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
+    );
+    assert!(!direct(&marked, owner, body)?);
+
+    let concrete_marker =
+        format!("{marked}impl Marker for BytesMut {{\n    fn mark(&self) {{}}\n}}\n");
+    assert!(direct(&concrete_marker, owner, body)?);
+    Ok(())
+}
+
+/// The method-return reading fails closed when the factory method or its
+/// return is not established, and when a same-named inherent method can take
+/// the call instead of the trait default.
+#[test]
+fn a_method_return_receiver_needs_the_one_indexed_method_and_its_return() -> Result<(), String> {
+    for body in [
+        "let mut buf = BytesMut::new(); let mut w = buf.missing(); w.write_all(b\"hi\");",
+        "let mut buf = BytesMut::new(); let mut w = buf.writer().unwrap(); w.write_all(b\"hi\");",
+    ] {
+        assert!(!direct(WRITER, WRITER_WRITE_ALL, body)?, "{body}");
+    }
+    let wrong_return = WRITER.replacen(
+        "fn writer(self) -> Writer<Self>",
+        "fn writer(self) -> Limit",
+        1,
+    );
+    assert!(!direct(
+        &wrong_return,
+        WRITER_WRITE_ALL,
+        "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");"
+    )?);
+    let inherent_rival = format!(
+        "{WRITER}pub struct Rival;\n\
+         impl Rival {{\n    pub fn writer(self) -> Rival {{ Rival }}\n}}\n\
+         impl BufMut for Rival {{\n    fn advance_mut(&mut self, _cnt: usize) {{}}\n}}\n"
+    );
+    assert!(!direct(
+        &inherent_rival,
+        WRITER_WRITE_ALL,
+        "let mut buf = Rival; let mut w = buf.writer(); w.write_all(b\"hi\");"
+    )?);
+    let macro_rival = format!(
+        "{WRITER}macro_rules! inherent_writer {{\n\
+            () => {{\n\
+                impl BytesMut {{\n\
+                    pub fn writer(self) -> Writer<Self> where Self: Sized {{ Writer {{ buf: self }} }}\n\
+                }}\n\
+            }};\n\
+        }}\n\
+        inherent_writer!();\n"
+    );
+    assert!(!direct(
+        &macro_rival,
+        WRITER_WRITE_ALL,
+        "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");"
+    )?);
+    Ok(())
+}
+
 #[test]
 fn the_primitive_inherent_method_list_is_sorted() {
     assert!(

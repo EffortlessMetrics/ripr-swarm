@@ -19,6 +19,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, string_literal_spans, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
+use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
@@ -26,7 +27,7 @@ use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphSta
 use crate::domain::{Probe, RelationConfidence, RelationReason};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
-    ast::{self, HasArgList, HasLoopBody, HasName},
+    ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -7259,6 +7260,74 @@ fn inherent_receiver_call_resolves_with(
     trust_unplaced_standard_root: bool,
     assertion: Option<&OracleFact>,
 ) -> bool {
+    inherent_receiver_call_resolves_with_method_return_proof(
+        test,
+        method,
+        impl_type,
+        index,
+        owner,
+        trust_unplaced_standard_root,
+        assertion,
+        false,
+        None,
+    )
+}
+
+/// Receiver resolution with the bounded method-return initializer reading
+/// enabled. This is deliberately separate from the inherent-method authority:
+/// trait impl methods need the factory evidence their extra impl-resolution
+/// checks consume, while the older callers keep their established behavior.
+pub(super) fn inherent_receiver_call_resolution_with_method_returns(
+    test: &TestSummary,
+    method: &str,
+    impl_type: &str,
+    index: Option<&RustIndex>,
+    owner: Option<&FunctionSummary>,
+    trust_unplaced_standard_root: bool,
+) -> ReceiverCallResolution {
+    let method_return_proof = std::cell::RefCell::new(None);
+    let resolves = inherent_receiver_call_resolves_with_method_return_proof(
+        test,
+        method,
+        impl_type,
+        index,
+        owner,
+        trust_unplaced_standard_root,
+        None,
+        true,
+        Some(&method_return_proof),
+    );
+    ReceiverCallResolution {
+        resolves,
+        method_return: method_return_proof.into_inner(),
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the boolean and proof cell select the one opt-in receiver authority beside the established inputs"
+)]
+fn inherent_receiver_call_resolves_with_method_return_proof(
+    test: &TestSummary,
+    method: &str,
+    impl_type: &str,
+    index: Option<&RustIndex>,
+    owner: Option<&FunctionSummary>,
+    trust_unplaced_standard_root: bool,
+    assertion: Option<&OracleFact>,
+    method_return_types: bool,
+    method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
+) -> bool {
+    let method_return = if method_return_types {
+        index
+            .zip(method_return_proof)
+            .map(|(index, proof)| MethodReturnReceiver {
+                index,
+                proof: Some(proof),
+            })
+    } else {
+        None
+    };
     // The legacy text scan cannot be a deny gate: its last `let` can live in
     // an expired sibling block, and it cannot read a qualified unit variant.
     // The AST below establishes the same bounded type heads in live scope.
@@ -7437,6 +7506,7 @@ fn inherent_receiver_call_resolves_with(
             (&unit_struct, variant),
             &factory,
             (&owner_unrebound, literal_self),
+            method_return,
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -7852,6 +7922,31 @@ pub(super) fn node_executes_in(node: &SyntaxNode, function: &SyntaxNode) -> bool
 /// A bare-spelling probe: whether the name is a value of the owner's type.
 type BareValueProbe<'a> = &'a dyn Fn(&str) -> bool;
 
+/// What a method-return receiver typing established: the factory method's
+/// declared return with every standalone `Self` type token substituted by the
+/// receiver type the factory method was called on.
+pub(super) type MethodReturnReceiverProof = String;
+
+/// Method-return receiver typing context. The proof cell is populated when
+/// the outer receiver's factory read succeeds.
+#[derive(Clone, Copy)]
+struct MethodReturnReceiver<'a> {
+    index: &'a RustIndex,
+    proof: Option<&'a std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
+}
+
+/// The result of the bounded receiver-resolution read. Ordinary callers use
+/// only `resolves`; the trait-impl receiver path also reads how a
+/// method-return receiver was established.
+pub(super) struct ReceiverCallResolution {
+    resolves: bool,
+    method_return: Option<MethodReturnReceiverProof>,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
 fn inherent_call_node_resolves(
     node: SyntaxNode,
     original_scope: Option<&SyntaxNode>,
@@ -7860,6 +7955,7 @@ fn inherent_call_node_resolves(
     (unit_struct, unit_variant): (BareValueProbe<'_>, BareValueProbe<'_>),
     factory: &dyn Fn(&str, &str) -> bool,
     (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
+    method_return: Option<MethodReturnReceiver<'_>>,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -7887,6 +7983,7 @@ fn inherent_call_node_resolves(
                     unit_variant,
                     factory,
                     (owner_unrebound, literal_self),
+                    method_return,
                 )
             });
     }
@@ -7912,6 +8009,7 @@ fn inherent_call_node_resolves(
                     unit_variant,
                     factory,
                     (owner_unrebound, literal_self),
+                    method_return,
                 )
             })
 }
@@ -7948,6 +8046,7 @@ fn deref_wrapper_call_resolves(
             (&refuse, &refuse),
             &constructor,
             (&|| false, false),
+            None,
         )
 }
 
@@ -8141,6 +8240,10 @@ fn literal_receiver_type(literal: &ast::Literal) -> Option<String> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
 fn scoped_receiver_names_type(
     mut receiver: ast::Expr,
     call: &SyntaxNode,
@@ -8149,6 +8252,7 @@ fn scoped_receiver_names_type(
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
+    method_return: Option<MethodReturnReceiver<'_>>,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -8179,8 +8283,11 @@ fn scoped_receiver_names_type(
                     call,
                     impl_type,
                     unit_struct,
+                    unit_variant,
                     factory,
                     owner_unrebound,
+                    literal_self,
+                    method_return,
                 );
             }
         }
@@ -8189,6 +8296,18 @@ fn scoped_receiver_names_type(
         // is a trait impl on that primitive passes `literal_self`.
         ast::Expr::Literal(literal) => {
             return literal_self && literal_receiver_type(literal).as_deref() == Some(impl_type);
+        }
+        ast::Expr::MethodCallExpr(method_call) => {
+            return method_return_initializer_names_type(
+                method_call,
+                call,
+                impl_type,
+                unit_struct,
+                unit_variant,
+                factory,
+                (owner_unrebound, literal_self),
+                method_return,
+            );
         }
         ast::Expr::CallExpr(_) | ast::Expr::RecordExpr(_) => {}
         _ => return false,
@@ -8201,6 +8320,461 @@ fn scoped_receiver_names_type(
                 && (!ty.is_empty()
                     || (!enclosing_fn_binds(call, name) && !enclosing_module_binds(call, name)))
         })
+}
+
+/// Same-leaf workspace trait declarations, keyed by the symbol-id prefix of
+/// the file and enclosing modules plus the spelling each declaration uses.
+/// The prefix is stable across the trait's method rows, so one entry means one
+/// declaration site even when the trait declares several methods.
+fn same_leaf_trait_declarations(
+    owner_trait: &str,
+    index: &RustIndex,
+) -> BTreeSet<(String, String)> {
+    index
+        .functions()
+        .iter()
+        .filter_map(|function| match &function.item.container {
+            FunctionContainer::Trait { trait_name }
+                if impl_trait_name_from_path(trait_name) == owner_trait =>
+            {
+                let prefix = function
+                    .id
+                    .0
+                    .rsplit_once("::")
+                    .map(|(prefix, _)| prefix)
+                    .unwrap_or(&function.id.0);
+                Some((
+                    prefix.to_string(),
+                    trait_name.split_whitespace().collect::<String>(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The compact type a method receiver read can use for this bounded slice.
+/// A generic impl is not evidence that the name alone is covered: `Limit` may
+/// be `Limit<u8>` or `Limit<u16>`, and only some specializations implement the
+/// trait or carry the method. Reference, pointer and composite self types are
+/// not exact receiver evidence either: method lookup can autoref into them,
+/// while substituting the outer receiver into `Self` would name the wrong
+/// factory return. Concrete substitution needs a concrete receiver.
+fn concrete_method_receiver_type(self_ty: &str) -> Option<String> {
+    let ty = self_ty.trim();
+    if ty.contains('<')
+        || ty.starts_with(['&', '*', '[', '(', '<', '!'])
+        || ["dyn ", "impl ", "fn(", "fn ", "unsafe ", "extern "]
+            .iter()
+            .any(|prefix| ty.starts_with(prefix))
+    {
+        None
+    } else {
+        compact_impl_type_name(self_ty)
+    }
+}
+
+/// Receiver types an indexed method can be called on, as compact type names.
+/// A trait default is applicable to the types the index proves implement its
+/// trait. Empty means no positive receiver type is established; `None` means
+/// the container itself is unreadable or too broad for this bounded reading.
+fn indexed_method_receiver_types(
+    function: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<BTreeSet<String>> {
+    match &function.item.container {
+        FunctionContainer::Inherent { self_ty } => {
+            concrete_method_receiver_type(self_ty).map(|ty| BTreeSet::from([ty]))
+        }
+        FunctionContainer::TraitImpl {
+            trait_path,
+            self_ty,
+        } => {
+            let owner_trait = impl_trait_name_from_path(trait_path);
+            let declarations = same_leaf_trait_declarations(owner_trait, index);
+            if declarations.len() > 1 {
+                return None;
+            }
+            if let Some((_, spelling)) = declarations.iter().next()
+                && trait_path.split_whitespace().collect::<String>() != spelling.as_str()
+            {
+                return None;
+            }
+            concrete_method_receiver_type(self_ty).map(|ty| BTreeSet::from([ty]))
+        }
+        FunctionContainer::Trait { trait_name } => {
+            if !function.item.has_body {
+                return Some(BTreeSet::new());
+            }
+            let owner_trait = impl_trait_name_from_path(trait_name);
+            if super::implicit_call::workspace_trait_is_generic(owner_trait, index) {
+                return None;
+            }
+            // Two same-leaf workspace traits cannot share this implementor
+            // set, whether or not both declare this method. When one
+            // declaration site remains, count only impls written with its own
+            // spelling; an alias or other path form stays unresolved rather
+            // than borrowing the wrong implementor set.
+            let declarations = same_leaf_trait_declarations(owner_trait, index);
+            if declarations.len() != 1 {
+                return None;
+            }
+            let (_, spelling) = declarations.iter().next()?;
+            let mut types = BTreeSet::new();
+            for other in index.functions() {
+                if let FunctionContainer::TraitImpl {
+                    trait_path,
+                    self_ty,
+                } = &other.item.container
+                    && trait_path.split_whitespace().collect::<String>() == spelling.as_str()
+                    && let Some(ty) = concrete_method_receiver_type(self_ty)
+                {
+                    types.insert(ty);
+                }
+            }
+            Some(types)
+        }
+        FunctionContainer::Free | FunctionContainer::Local => Some(BTreeSet::new()),
+        FunctionContainer::Unknown => None,
+    }
+}
+
+/// Replace every standalone `Self` type token in an already compact type
+/// spelling. This deliberately handles only the token, not associated `Self::`
+/// paths; those remain unreadable and fail the caller's comparison.
+fn substitute_self_type(ty: &str, self_ty: &str) -> String {
+    let mut substituted = String::with_capacity(ty.len());
+    let mut rest = ty;
+    while let Some(at) = rest.find("Self") {
+        let before = rest[..at].chars().next_back();
+        let after = rest[at + "Self".len()..].chars().next();
+        if before.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            && after.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        {
+            substituted.push_str(&rest[..at]);
+            substituted.push_str(self_ty);
+        } else {
+            substituted.push_str(&rest[..at + "Self".len()]);
+        }
+        rest = &rest[at + "Self".len()..];
+    }
+    substituted.push_str(rest);
+    substituted
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum FactoryReceiverMode {
+    Value,
+    Ref,
+    RefMut,
+    Typed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FactoryAvailability {
+    Available,
+    Unavailable,
+    Unknown,
+}
+
+/// The parsed function item behind an indexed method fact, located by the
+/// fact's start line and checked by name. Nested items make containment
+/// ambiguous, so the innermost matching item wins and anything unreadable
+/// fails closed in its caller.
+fn indexed_function_node(function: &FunctionSummary, index: &RustIndex) -> Option<ast::Fn> {
+    let facts = index.files().get(&function.file)?;
+    let source = &facts.data().source;
+    // The fact line is the `fn` token's line. Leading indentation is outside
+    // the item node, so use the end of that line: every well-formed function
+    // item continues at least that far.
+    let offset = source
+        .split_inclusive('\n')
+        .take(function.start_line)
+        .map(str::len)
+        .sum::<usize>()
+        .saturating_sub(1) as u32;
+    let tree = index.source_syntax.get(index, &function.file)?.tree()?;
+    tree.syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|candidate| {
+            let range = candidate.syntax().text_range();
+            u32::from(range.start()) <= offset && offset <= u32::from(range.end())
+        })
+        .filter(|candidate| {
+            candidate.name().is_some_and(|name| {
+                name.text().trim_start_matches("r#") == function.name.trim_start_matches("r#")
+            })
+        })
+        .max_by_key(|candidate| candidate.syntax().text_range().start())
+}
+
+/// How the factory method takes its receiver. Typed receivers (`self:
+/// Box<Self>` and kin) are outside this bounded method-resolution reading.
+fn indexed_factory_receiver_mode(
+    function: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<FactoryReceiverMode> {
+    let self_param = indexed_function_node(function, index)?
+        .param_list()?
+        .self_param()?;
+    Some(if self_param.ty().is_some() {
+        FactoryReceiverMode::Typed
+    } else if self_param.amp_token().is_none() {
+        FactoryReceiverMode::Value
+    } else if self_param.mut_token().is_some() {
+        FactoryReceiverMode::RefMut
+    } else {
+        FactoryReceiverMode::Ref
+    })
+}
+
+/// Whether a method row is compiled in both ordinary and test builds. A row
+/// removed in every build (`cfg(any())`) cannot compete; a feature, target,
+/// test-only or otherwise conditional row may compete in some builds, so the
+/// bounded resolver must refuse rather than invent feature resolution.
+fn indexed_factory_availability(
+    function: &FunctionSummary,
+    index: &RustIndex,
+) -> FactoryAvailability {
+    let Some(node) = indexed_function_node(function, index) else {
+        return FactoryAvailability::Unknown;
+    };
+    let mut unknown = false;
+    for ancestor in node.syntax().ancestors() {
+        let Some(owner) = ast::AnyHasAttrs::cast(ancestor) else {
+            continue;
+        };
+        for attr in ast::HasAttrs::attrs(&owner) {
+            let text = attr.syntax().text().to_string();
+            match (
+                attribute_build_availability(&text, true),
+                attribute_build_availability(&text, false),
+            ) {
+                (Some(false), Some(false)) => return FactoryAvailability::Unavailable,
+                (Some(true), Some(true)) => {}
+                _ => unknown = true,
+            }
+        }
+    }
+    if unknown {
+        FactoryAvailability::Unknown
+    } else {
+        FactoryAvailability::Available
+    }
+}
+
+/// Whether the receiver expression is the owned value this slice can type.
+/// An explicit borrow or dereference may invoke a different impl or return
+/// `Writer<&mut T>`; ordinary method-call autoref evidence cannot substitute
+/// the owned type for `Self` there.
+fn factory_receiver_is_owned_value(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .as_ref()
+            .is_some_and(factory_receiver_is_owned_value),
+        ast::Expr::RefExpr(_) => false,
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Deref) => false,
+        _ => true,
+    }
+}
+
+/// Whether a method-call initializer types a binding/receiver as `impl_type`
+/// through the indexed declaration of the one applicable method. The factory
+/// method itself is resolved conservatively: exactly one receiver type is
+/// established, inherent methods outrank trait methods only at the same
+/// receiver priority, an impl override replaces its trait default, and
+/// ambiguity or an unreadable container fails closed. The factory method's
+/// own receiver uses the established constructor/binding evidence; this first
+/// slice does not follow a factory chain.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
+fn method_return_initializer_names_type(
+    initializer: &ast::MethodCallExpr,
+    _call: &SyntaxNode,
+    impl_type: &str,
+    unit_struct: &dyn Fn(&str) -> bool,
+    unit_variant: &dyn Fn(&str) -> bool,
+    factory: &dyn Fn(&str, &str) -> bool,
+    (owner_unrebound, literal_self): (&dyn Fn() -> bool, bool),
+    method_return: Option<MethodReturnReceiver<'_>>,
+) -> bool {
+    let Some(context) = method_return else {
+        return false;
+    };
+    let Some(name) = initializer.name_ref() else {
+        return false;
+    };
+    let name = name.text().to_string();
+    // Explicit method type arguments select overloads and trait instantiations
+    // this name-only reading does not model.
+    if initializer.generic_arg_list().is_some() {
+        return false;
+    }
+    let Some(receiver) = initializer.receiver() else {
+        return false;
+    };
+    if !factory_receiver_is_owned_value(&receiver) {
+        return false;
+    }
+    let plain_name = name.strip_prefix("r#").unwrap_or(&name);
+    let functions = context.index.functions();
+    let positions = context
+        .index
+        .call_identity_memos
+        .function_positions_named(context.index, plain_name);
+    let mut methods = Vec::new();
+    for &position in positions {
+        let Some(function) = functions.get(position) else {
+            return false;
+        };
+        if !function.item.has_self_param {
+            continue;
+        }
+        match indexed_factory_availability(function, context.index) {
+            FactoryAvailability::Available => {}
+            FactoryAvailability::Unavailable => continue,
+            FactoryAvailability::Unknown => return false,
+        }
+        if matches!(function.item.container, FunctionContainer::Unknown) {
+            return false;
+        }
+        let Some(types) = indexed_method_receiver_types(function, context.index) else {
+            return false;
+        };
+        methods.push((function, types));
+    }
+    if methods.is_empty() {
+        return false;
+    }
+    // This first bounded read does not follow a factory chain: the receiver
+    // of the factory method itself needs the established constructor/binding
+    // evidence, so `buf.limit(8).writer()` stays unresolved for a later slice.
+    let nested = None;
+    let mut matched_types = BTreeSet::new();
+    for (_, types) in &methods {
+        for ty in types {
+            if scoped_receiver_names_type(
+                receiver.clone(),
+                receiver.syntax(),
+                ty,
+                unit_struct,
+                unit_variant,
+                factory,
+                (owner_unrebound, literal_self),
+                nested,
+            ) {
+                matched_types.insert(ty.clone());
+            }
+        }
+    }
+    if matched_types.len() != 1 {
+        return false;
+    }
+    let Some(receiver_type) = matched_types.into_iter().next() else {
+        return false;
+    };
+    // The method rows above are only the written ones. A derive or macro
+    // expansion the index cannot list may write a same-named method on this
+    // receiver, in which case the selected row is not the established
+    // factory method.
+    if super::implicit_call::unindexed_method_may_take_call(
+        &receiver_type,
+        plain_name,
+        context.index,
+    ) {
+        return false;
+    }
+    let applicable: Vec<&FunctionSummary> = methods
+        .iter()
+        .filter(|(_, types)| types.contains(&receiver_type))
+        .map(|(function, _)| *function)
+        .collect();
+    let mut receiver_ranked = Vec::new();
+    for function in applicable {
+        let Some(mode) = indexed_factory_receiver_mode(function, context.index) else {
+            return false;
+        };
+        if mode == FactoryReceiverMode::Typed {
+            return false;
+        }
+        receiver_ranked.push((function, mode));
+    }
+    // Method probing considers a by-value receiver before either autoref
+    // form. Inherent methods win only inside the same receiver-priority
+    // step; a `&self` inherent method does not displace a `self` trait
+    // factory that is available one step earlier.
+    let by_value = receiver_ranked
+        .iter()
+        .any(|(_, mode)| *mode == FactoryReceiverMode::Value);
+    let mut applicable: Vec<&FunctionSummary> = if by_value {
+        receiver_ranked
+            .iter()
+            .filter(|(_, mode)| *mode == FactoryReceiverMode::Value)
+            .map(|(function, _)| *function)
+            .collect()
+    } else {
+        let modes: BTreeSet<_> = receiver_ranked.iter().map(|(_, mode)| *mode).collect();
+        if modes.len() != 1 {
+            return false;
+        }
+        receiver_ranked
+            .iter()
+            .map(|(function, _)| *function)
+            .collect()
+    };
+    if applicable
+        .iter()
+        .any(|function| matches!(function.item.container, FunctionContainer::Inherent { .. }))
+    {
+        applicable.retain(|function| {
+            matches!(function.item.container, FunctionContainer::Inherent { .. })
+        });
+    }
+    // An impl's override, not the trait's default body, is the method that
+    // runs. Drop a default only when the same receiver type and same
+    // name-resolved trait supply that override.
+    let without_defaults: Vec<&FunctionSummary> = applicable
+        .iter()
+        .copied()
+        .filter(|function| {
+            let FunctionContainer::Trait { trait_name } = &function.item.container else {
+                return true;
+            };
+            let owner_trait = impl_trait_name_from_path(trait_name);
+            !applicable.iter().any(|other| {
+                other.id != function.id
+                    && matches!(&other.item.container,
+                        FunctionContainer::TraitImpl { trait_path, self_ty }
+                            if impl_trait_name_from_path(trait_path) == owner_trait
+                                && compact_impl_type_name(self_ty).as_deref()
+                                    == Some(receiver_type.as_str()))
+            })
+        })
+        .collect();
+    let [selected] = without_defaults.as_slice() else {
+        return false;
+    };
+    let Some(returned) = declared_return_type(selected, context.index, impl_type) else {
+        return false;
+    };
+    let compact: String = returned
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect();
+    let returned_type = substitute_self_type(&compact, &receiver_type);
+    if base_type_name(&returned_type) != impl_type {
+        return false;
+    }
+    if let Some(proof) = context.proof {
+        *proof.borrow_mut() = Some(returned_type);
+    }
+    true
 }
 
 /// Whether a `use` imports `name` or a glob, which may shadow a same-spelled
@@ -8294,13 +8868,20 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
 fn visible_receiver_binding_names_type(
     name: &str,
     call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
+    unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
     owner_unrebound: &dyn Fn() -> bool,
+    literal_self: bool,
+    method_return: Option<MethodReturnReceiver<'_>>,
 ) -> bool {
     for ancestor in call.ancestors().skip(1) {
         // These patterns may bind the receiver. This small admission does not
@@ -8401,6 +8982,20 @@ fn visible_receiver_binding_names_type(
                         == Some(impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
+                    if let ast::Expr::MethodCallExpr(method_call) = &initializer
+                        && method_return_initializer_names_type(
+                            method_call,
+                            call,
+                            impl_type,
+                            unit_struct,
+                            unit_variant,
+                            factory,
+                            (owner_unrebound, literal_self),
+                            method_return,
+                        )
+                    {
+                        return true;
+                    }
                     let text = mask_comments_and_strings(&initializer.syntax().text().to_string());
                     initializer_is_one_head_expr(&text)
                         && (initializer_names_impl_type(&text, impl_type, &|ty, name| {
