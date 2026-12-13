@@ -630,8 +630,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/package.json",
                 "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -23262,6 +23264,14 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         seed_successful_snapshot(backend)?;
+        // #18179: both commands name the server's workspace root, never the
+        // portable `--root .` an editor terminal elsewhere would misread.
+        let root_arg = crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::bound_root(&root.path().to_string_lossy()),
+            cfg!(windows),
+        );
+        let check_route = format!("`ripr check --root {root_arg}`");
+        let repair_route = format!("`ripr repair <id> --root {root_arg}` for Rust");
         for (arguments, subject) in [
             (vec![], "no repair packet:"),
             (
@@ -23284,10 +23294,11 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             assert!(
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
-                    && reason.contains("`ripr check --root .`")
+                    && reason.contains(&check_route)
                     && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
-                    && reason.contains("`ripr repair <id> --root .` for Rust")
+                    && reason.contains(&repair_route)
+                    && !reason.contains("--root .")
                     && !reason.contains("ripr pilot")
                     && !reason.contains("gap-ledger"),
                 "reason must name the sources and the check-then-repair route: {reason}"
