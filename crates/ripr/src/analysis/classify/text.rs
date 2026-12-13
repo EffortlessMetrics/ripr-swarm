@@ -10,8 +10,9 @@ pub(in crate::analysis) use constructor::{
 };
 pub(in crate::analysis) use delimiter::delimited_contents_at;
 pub(in crate::analysis) use error_variant::{
-    changed_error_variant, exact_error_variant, question_mark_error_variant, spells_result_err,
-    unboxed_error_expression, variant_carries_payload,
+    changed_error_variant, enclosing_err_construction, exact_error_variant, one_line_call_text,
+    question_mark_error_variant, spells_result_err, unboxed_error_expression,
+    variant_carries_payload,
 };
 pub(in crate::analysis) use variants::{enum_variant_values, path_value_is_constant};
 pub(super) use wildcard::is_rust_whitespace;

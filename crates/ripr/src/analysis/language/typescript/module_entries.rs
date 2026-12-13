@@ -609,9 +609,19 @@ fn collect_statement<'a>(
                     }
                     // An exported value may be imported and mutated by another
                     // module, which this file cannot see: never followed.
+                    // A `const` primitive literal holds no state to mutate and
+                    // cannot be reassigned through an import (#12950).
+                    let is_const = decl.kind == oxc_ast::ast::VariableDeclarationKind::Const;
                     for declarator in &decl.declarations {
                         if let Some(name) = binding_identifier_name(&declarator.id) {
-                            exported_values.insert(name);
+                            let primitive = is_const
+                                && declarator
+                                    .init
+                                    .as_ref()
+                                    .is_some_and(|init| is_primitive_literal(init));
+                            if !primitive {
+                                exported_values.insert(name);
+                            }
                         }
                     }
                 }
@@ -903,6 +913,20 @@ fn add_function_node<'a>(
 
 /// Top-level `const`/`let`/`var` declarators this module can follow; returns
 /// the bound names that became graph nodes.
+/// A string, number, bigint, boolean or `null` literal, or a template without
+/// interpolation (#12950).
+fn is_primitive_literal(init: &Expression<'_>) -> bool {
+    match unwrap_type_wrappers(init) {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        _ => false,
+    }
+}
+
 fn collect_variables<'a>(
     decl: &'a VariableDeclaration<'a>,
     source: &'a str,
