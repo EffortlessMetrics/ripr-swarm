@@ -355,7 +355,7 @@ fn a_tsconfig_paths_key_takes_precedence_over_imports() -> Result<(), String> {
         "tsconfig.json",
         "{\"compilerOptions\":{\"paths\":{\"#pricing\":[\"./src/decoy.ts\"]}}}",
     )?;
-    expect_alias_gap_unknown(&subject.json()?, "paths key names the decoy")
+    expect_no_static_path(&subject.json()?, "paths key names the decoy")
 }
 
 #[test]

@@ -22278,6 +22278,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         |_| false,
         Some(&map),
         None,
+        None,
     ) else {
         return Err("expected a workspace package import gap".into());
     };
@@ -22298,6 +22299,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         std::slice::from_ref(&other),
         |_| false,
         Some(&map),
+        None,
         None,
     ) else {
         return Err("expected an unrelated bare specifier gap".into());

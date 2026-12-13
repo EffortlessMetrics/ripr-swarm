@@ -5717,10 +5717,9 @@ pub(super) fn observed_is_one_owner_call_spelling(
 
 /// Test-runner modules whose imports cannot reach the owner.
 pub(crate) fn is_test_framework_source(source: &str) -> bool {
-    matches!(
-        source,
-        "vitest" | "@jest/globals" | "jest" | "bun:test" | "node:test" | "node:assert" | "assert"
-    ) || source.starts_with("node:assert/")
+    super::admission::is_runner_module_source(source)
+        || matches!(source, "jest" | "node:assert" | "assert")
+        || source.starts_with("node:assert/")
 }
 
 /// `true` when the word-bounded owner name occurs exactly once in the
@@ -11003,6 +11002,7 @@ fn classify_resolved_owner_once(
             |test| credited_test_files.contains(&test.file),
             alias_map,
             alias_unavailable,
+            workspace_root,
         )
     };
     // Ghost relative import disclosure (#4104-C): when an uncredited test
@@ -11573,6 +11573,7 @@ fn classify_resolved_owner_once(
         None
     };
 
+    let mut alias_gap_ladder_arm = false;
     let (class, reach_state, observe_state, discriminate_state, missing) = if related.is_empty()
         && is_private_member_owner(owner)
     {
@@ -11641,6 +11642,7 @@ fn classify_resolved_owner_once(
         )
     } else if related.is_empty() {
         if let Some(gap) = alias_gap.as_ref() {
+            alias_gap_ladder_arm = true;
             // #16971: a named `typescript_path_alias_unresolved` gap already
             // says the import plausibly targets the owner but could not be
             // resolved; that is unmodeled reach, not a confident absence of tests.
@@ -11883,11 +11885,11 @@ fn classify_resolved_owner_once(
     // before the post-ladder rules; any later one is the rule 8 mock cause.
     let ladder_entry_unknown =
         matches!(verdict.class, ExposureClass::StaticUnknown) && reach_only_through_module_entry;
-    // #16971: empty reach with a named alias gap is unmodeled import reach, not
-    // an unresolved assertion callback inside a related test.
-    let alias_gap_unknown = matches!(verdict.class, ExposureClass::StaticUnknown)
-        && alias_gap.is_some()
-        && related.is_empty();
+    // #16971: only the dedicated empty-reach alias-gap ladder arm may name the
+    // alias advisory; other `static_unknown` arms (named-object, fan-in, …)
+    // keep their own causes.
+    let alias_gap_unknown =
+        matches!(verdict.class, ExposureClass::StaticUnknown) && alias_gap_ladder_arm;
     let ladder_unresolved_unknown = matches!(verdict.class, ExposureClass::StaticUnknown)
         && !ladder_entry_unknown
         && !alias_gap_unknown;

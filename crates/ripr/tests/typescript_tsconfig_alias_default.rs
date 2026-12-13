@@ -412,9 +412,11 @@ fn nested_config_template_with_parent_segment_relates_the_test() -> Result<(), S
         "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"../../src/*\"]}}}",
     )?;
     let json = escaping.json()?;
-    if !json.contains("\"classification\": \"no_static_path\"") {
+    if !json.contains("\"classification\": \"static_unknown\"")
+        || !json.contains("typescript_path_alias_unresolved")
+    {
         return Err(format!(
-            "a template above the root must stay unresolved: {json}"
+            "a template above the root must disclose the unresolved alias without claiming no test: {json}"
         ));
     }
     Ok(())

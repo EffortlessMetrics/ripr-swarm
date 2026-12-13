@@ -478,6 +478,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     owner_was_credited: impl Fn(&TypeScriptTest) -> bool,
     alias_map: Option<&TsAliasMap>,
     alias_unavailable: Option<&TsAliasMapLoadGap>,
+    workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
     for test in all_tests {
         if owner_was_credited(test) {
@@ -489,10 +490,10 @@ pub(crate) fn alias_gap_for_unresolved_import(
             if is_relative_specifier(&import.source) {
                 continue;
             }
-            // Vitest/Jest imports are never workspace path aliases to a production owner
+            // Runner imports are never workspace path aliases to a production owner
             // (#16971; token coincidence such as `describe` from `vitest` vs a method
             // named `describe` is not owner-plausible).
-            if super::classifier::is_test_framework_source(&import.source) {
+            if super::admission::is_runner_module_source(&import.source) {
                 continue;
             }
             // Name-matched: the imported symbol must match the owner's name.
@@ -555,6 +556,21 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A tsconfig/import map that resolves the specifier to a concrete workspace
+            // module (including a same-named decoy) is not an unresolved alias gap.
+            if package_dir.is_none() {
+                match super::related_tests::import_source_resolution(
+                    &test.file,
+                    &import.source,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    super::related_tests::ImportSourceResolution::OwnerModule
+                    | super::related_tests::ImportSourceResolution::OtherModule => continue,
+                    super::related_tests::ImportSourceResolution::Unresolved => {}
+                }
+            }
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if nested_unavailable => (
