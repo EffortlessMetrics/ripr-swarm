@@ -112,6 +112,13 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
   alias's name withholds wherever it sits in the body; an external alias of
   a `#[path]`-redirected module credits the owner in the redirected file;
   a same-line qualified call withholds the line.
+- An alias of another function drops the same-named owner's direct row only
+  where the macro around the call is settled. In a test file a sibling root
+  also mounts, that root may redefine the assertion macro and call the owner
+  itself, so the earlier relation stands, as the nested-block rename reading
+  keeps it (#16277). The corpus control
+  `rust_repo_exposure_integration_test_nested_block_renamed_other_function_sibling_mount_control`
+  pins this.
 
 ## Non-Goals
 
