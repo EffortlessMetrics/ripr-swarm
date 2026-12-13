@@ -586,10 +586,11 @@ range is never read as off the boundary. A negative, non-decimal or
 non-numeric ordering constant names no boundary. A `.length` member of an
 array parameter reads an array-literal argument's element count; a spread, a
 hole, a comment or a slash (a regular expression may hold a comma) reads no
-count. The boundary is withheld, never named from the other constant, when the
-comparison is not the whole condition of an `if`, `while` or `return` line
-(`x > 4 && enabled`, or a condition split over lines: another clause can keep
-both versions' answers equal), when another line of the file was also edited
+count. In a line with a logical operator (`x > 4 && enabled`) the clause's
+boundary is named but no call input witnesses it and no module fact is kept:
+another clause can keep both versions' answers equal, and a call's other
+arguments are not read (#19510). The boundary is withheld, never named from
+the other constant, when another line of the file was also edited
 (a changed branch result can make both versions return alike), and for a loose
 `==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
 and `x == false` decide alike).

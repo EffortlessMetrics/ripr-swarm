@@ -115,36 +115,32 @@ pub(crate) fn typescript_changed_constant(
     // The rest of the line must be unchanged: `if (x > 5) return true;` to
     // `if (x > 4) return false;` also changes the arm, so the input between
     // the constants need not discriminate. Withhold rather than name it.
-    // The comparison must also be the whole condition: in `x > 4 && enabled`
-    // an input between the constants changes no answer while `enabled` is
-    // false, and one line cannot tell the other clauses' values.
-    if only_constant_differs(old_line, new_line, &old_constant, &new_constant)
-        && comparison_is_whole_condition(new_line)
-    {
-        Some(change)
+    if only_constant_differs(old_line, new_line, &old_constant, &new_constant) {
+        Some(without_clause_witnesses(change, new_line))
     } else {
         Some(TsChangedConstant::Underived)
     }
 }
 
-/// `true` when the line is one statement whose condition is the changed
-/// comparison alone: an `if`/`while` head or a `return` with no logical
-/// operator, and balanced parentheses (a condition split over lines is
-/// never whole on one of them).
-fn comparison_is_whole_condition(line: &str) -> bool {
-    let text = line.trim();
-    let text = text.strip_prefix('}').map_or(text, str::trim_start);
-    let text = text.strip_prefix("else").map_or(text, str::trim_start);
-    let statement = ["if", "while", "return"].iter().any(|keyword| {
-        text.strip_prefix(keyword)
-            .is_some_and(|rest| rest.starts_with([' ', '(']))
-    });
-    let opens = text.matches('(').count();
-    statement
-        && opens == text.matches(')').count()
-        && !["&&", "||", "??"]
-            .iter()
-            .any(|operator| text.contains(operator))
+/// In a larger condition (`x > 4 && enabled`) another clause can keep both
+/// versions' answers equal at the input between the constants, and a call's
+/// other arguments are not read here (#19510). The clause's boundary is still
+/// named, but no call input witnesses it and no module fact is kept.
+fn without_clause_witnesses(change: TsChangedConstant, line: &str) -> TsChangedConstant {
+    match change {
+        TsChangedConstant::Discriminated { boundary_text, .. }
+            if ["&&", "||", "??"]
+                .iter()
+                .any(|operator| line.contains(operator)) =>
+        {
+            TsChangedConstant::Discriminated {
+                boundary_text,
+                witness_literals: Vec::new(),
+                fact_value: None,
+            }
+        }
+        change => change,
+    }
 }
 
 /// `true` when replacing one occurrence of `old_constant` in `old_line` by

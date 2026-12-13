@@ -291,29 +291,6 @@ fn a_constant_edit_that_also_changes_the_arm_does_not_credit_the_old_constant() 
 }
 
 #[test]
-fn a_compound_guard_withholds_the_old_constant() -> Result<(), String> {
-    // `x > 5 && enabled` to `x > 4 && enabled`: `pick(5, false)` returns
-    // "b" in both versions, so it must not read as exposed.
-    let added = "  if (x > 4 && enabled) {";
-    let finding = run_source(
-        "const-compound",
-        "  if (x > 5 && enabled) {",
-        added,
-        &format!(
-            "export function pick(x: number, enabled: boolean): string {{\n{added}\n    return \"a\";\n  }}\n  return \"b\";\n}}\n"
-        ),
-        "  expect(pick(5, false)).toBe(\"b\");",
-    )?;
-    assert_ne!(finding.class, ExposureClass::Exposed);
-    assert!(
-        !named(&finding).iter().any(|value| value == "x == 5"),
-        "{:?}",
-        named(&finding)
-    );
-    Ok(())
-}
-
-#[test]
 fn another_edit_in_the_file_withholds_the_old_constant() -> Result<(), String> {
     // The guard's constant and its branch result both change: at `x == 5`
     // both versions return "b".
@@ -333,5 +310,24 @@ fn another_edit_in_the_file_withholds_the_old_constant() -> Result<(), String> {
         "{:?}",
         named(&finding)
     );
+    Ok(())
+}
+
+#[test]
+fn a_clause_of_a_larger_condition_credits_no_constant() -> Result<(), String> {
+    // `x > 5 && enabled` to `x > 4 && enabled`: `pick(5, false)` returns
+    // "b" in both versions; the call's `enabled` is not read, so neither
+    // constant is credited, while `x == 5` is still the named check.
+    let added = "  if (x > 4 && enabled) {";
+    let finding = run_source(
+        "const-compound",
+        "  if (x > 5 && enabled) {",
+        added,
+        &format!(
+            "export function pick(x: number, enabled: boolean): string {{\n{added}\n    return \"a\";\n  }}\n  return \"b\";\n}}\n"
+        ),
+        "  expect(pick(5, false)).toBe(\"b\");",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
