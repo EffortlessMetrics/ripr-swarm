@@ -20,9 +20,10 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
   Changed behavior: <button>{loading ? 'busy' : 'go'}</button>
-  Missing check: The change to `Btn` sits inside `loading`, and no related test call enters it:
-    observed `Btn` renders: `<Btn />`. The changed line never runs under the tests, so no assertion
-    can observe it. Add a test input that enters the guard
+  Missing check: The change to `Btn` sits in the arm rendered only when `loading` holds, and no
+    related test renders it that way: observed `Btn` renders: `<Btn />`. The changed arm never
+    renders under the tests, so no assertion can observe it. Add a test that renders `Btn` with that
+    prop
   Related test: app/src/btn.test.tsx:5 renders the idle label
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted

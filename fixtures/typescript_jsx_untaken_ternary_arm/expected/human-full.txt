@@ -58,7 +58,7 @@ Evidence
   - related test app/src/btn.test.tsx:5 renders the idle label uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `Btn` sits inside `loading`, and no related test call enters it: observed `Btn` renders: `<Btn />`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
+  - The change to `Btn` sits in the arm rendered only when `loading` holds, and no related test renders it that way: observed `Btn` renders: `<Btn />`. The changed arm never renders under the tests, so no assertion can observe it. Add a test that renders `Btn` with that prop
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
