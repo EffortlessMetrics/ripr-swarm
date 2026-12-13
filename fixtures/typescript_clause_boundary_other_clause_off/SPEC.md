@@ -36,5 +36,5 @@ The expected class is pinned per finding (`expected/check.json`, checked by
 `check-fixture-contracts`):
 
 ```expected-classes
-PROBE_OFF -> weakly_exposed
+probe:src_pick.ts:typescript_preview:2091610d -> weakly_exposed
 ```

@@ -2306,6 +2306,8 @@ golden fixtures/typescript_call_removal_throwing_method/expected human-full.txt 
 golden fixtures/typescript_call_removal_unbound_argument/expected human-full.txt human.txt
 golden fixtures/typescript_caught_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_changed_boundary_dead_expected/expected human-full.txt human.txt
+golden fixtures/typescript_clause_boundary_other_clause_off/expected human-full.txt human.txt
+golden fixtures/typescript_clause_boundary_other_clause_on/expected human-full.txt human.txt
 golden fixtures/typescript_commonjs_require/expected human.txt
 golden fixtures/typescript_conditional_assertion_credit/expected human.txt
 golden fixtures/typescript_constructor_callback_no_path/expected human.txt
