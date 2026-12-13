@@ -11076,7 +11076,13 @@ fn classify_resolved_owner_once(
         )
     });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
-    let changed_return = ts_changed_return_literal(owner, old_line_text, line_text);
+    // #17980 reads the old and the new literal as the whole change, which
+    // holds only when the diff replaces this one line: a second changed line
+    // (an earlier `return` the same edit removes) can be what the test read.
+    let changed_return = context
+        .single_line_replacement
+        .then(|| ts_changed_return_literal(owner, old_line_text, line_text))
+        .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()

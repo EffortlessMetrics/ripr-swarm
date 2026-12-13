@@ -111,8 +111,16 @@ impl Workspace {
         let findings = report["findings"]
             .as_array()
             .ok_or_else(|| format!("missing findings: {report}"))?;
-        assert_eq!(findings.len(), 1, "one changed line: {report}");
-        let finding = findings.first().ok_or("missing finding")?.clone();
+        let returns: Vec<&Value> = findings
+            .iter()
+            .filter(|finding| {
+                finding["probe"]["expression"]
+                    .as_str()
+                    .is_some_and(|expression| expression.trim_start().starts_with("return "))
+            })
+            .collect();
+        assert_eq!(returns.len(), 1, "one changed return line: {report}");
+        let finding = (*returns.first().ok_or("missing finding")?).clone();
         // Fixture construction: the probe is the changed `return` line of
         // the owner, and the one test relates to it with an exact assertion.
         assert_eq!(finding["probe"]["file"], "src/m.ts", "{finding}");
@@ -240,11 +248,8 @@ fn whole_value_and_uncomputed_projections_keep_their_credit() -> Result<(), Stri
             "\"mate\"",
             "  expect(f(\"bo\").length).toBe(4);\n  expect(f(\"bo\")).toBe(\"user\");",
         ),
-        (
-            "\"user\"",
-            "\"member\"",
-            "  expect(String(f(\"bo\")).length).toBe(4);",
-        ),
+        // The length of a stringified value is not in this list: rule
+        // #18185 reads it (`typescript_exact_lossy_actual`).
     ] {
         assert_eq!(
             class_for(old, new, body)?,
@@ -280,7 +285,9 @@ fn a_name_that_starts_with_return_is_not_the_return_statement() -> Result<(), St
         "exposed"
     );
     // A local named `returnCode` stands directly in the body; the `return`
-    // is inside a block, which this rule does not compute.
+    // is inside a block, which this rule does not compute. The read is an
+    // index (equal for both literals) because rule #18185 reads `.length`
+    // of a changed string literal on its own.
     let owner = |literal: &str| {
         format!(
             "export function f(name: string): any {{\n  const returnCode = 1;\n  if (name) {{\n    return {literal};\n  }}\n}}\n"
@@ -289,8 +296,8 @@ fn a_name_that_starts_with_return_is_not_the_return_statement() -> Result<(), St
     assert_eq!(
         class_for_owners(
             &owner("\"user\""),
-            &owner("\"mate\""),
-            "  expect(f(\"bo\").length).toBe(4);"
+            &owner("\"uber\""),
+            "  expect(f(\"bo\")[0]).toBe(\"u\");"
         )?,
         "exposed"
     );
@@ -316,6 +323,29 @@ fn a_return_without_its_closing_semicolon_keeps_its_credit() -> Result<(), Strin
     assert_eq!(
         class_for(ARRAY_OLD, ARRAY_NEW, "  expect(f(\"x\")[0]).toBe(\"a\");")?,
         "weakly_exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_second_changed_line_in_the_owner_keeps_the_credit() -> Result<(), String> {
+    // The same edit removes an earlier `return` and changes the fallback
+    // literal. The old answer for "bo" came from the removed line, so the
+    // fallback pair (equal first elements) says nothing about what the test
+    // read: `[0]` was "admin" before and is "user" after. The read is an
+    // index because rule #18185 reads `.length` of a changed array literal
+    // on its own.
+    let old = "export function f(name: string): any {\n  if (name === \"bo\") return [\"admin\", \"staff\"];\n  return [\"user\", \"a\"];\n}\n";
+    let new = "export function f(name: string): any {\n  if (!name) throw new Error(\"missing name\");\n  return [\"user\", \"b\"];\n}\n";
+    assert_eq!(
+        class_for_owners(old, new, "  expect(f(\"bo\")[0]).toBe(\"admin\");")?,
+        "exposed"
+    );
+    // Control: the fallback alone changes, so the equal element is no witness.
+    let old = "export function f(name: string): any {\n  if (!name) throw new Error(\"missing name\");\n  return [\"user\", \"a\"];\n}\n";
+    assert_ne!(
+        class_for_owners(old, new, "  expect(f(\"bo\")[0]).toBe(\"user\");")?,
+        "exposed"
     );
     Ok(())
 }

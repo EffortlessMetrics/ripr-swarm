@@ -2747,7 +2747,9 @@ before and after, closing `;` included so that no later line continues the
 expression (an ASCII quoted string without escapes, a finite decimal
 number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
 and it is the only `return` of a function or arrow owner, written directly
-in the owner's body, a strong assertion whose subject is exactly one owner
+in the owner's body, and that line is the only line the diff changes in the
+file (a second changed line, such as an earlier `return` the same edit
+removes, can be what the test read), a strong assertion whose subject is exactly one owner
 call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
 for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
 `false` is not a strong assertion at all (rule 9b) and is not read here.
