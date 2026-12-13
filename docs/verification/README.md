@@ -33,6 +33,7 @@ Machine-readable schemas live under `schemas/`:
 | [`schemas/ripr/muse-plugin-eval.schema.json`](../../schemas/ripr/muse-plugin-eval.schema.json) | Canonical Muse evaluation record; synthetic consumer fixture, not measured plugin proof. |
 | [`schemas/badges/shields-endpoint.schema.json`](../../schemas/badges/shields-endpoint.schema.json) | Public committed badge endpoint JSON. |
 | [`schemas/config/ripr-toml.schema.json`](../../schemas/config/ripr-toml.schema.json) | Repository `ripr.toml` input, for editor validation and completion (not a ripr output). |
+| [`schemas/ripr/pr-evidence-ledger.schema.json`](../../schemas/ripr/pr-evidence-ledger.schema.json) | `ripr pr-ledger record` record (`--out` and each `--out-jsonl` line): PR identity, input paths, gap movement and its count source, gate summary, waivers, suppressions, repair receipts, the coverage/grip frontier, the top repair route and history. |
 | [`schemas/ripr/pr-evidence.schema.json`](../../schemas/ripr/pr-evidence.schema.json) | Canonical PR evidence summary packet. |
 | [`schemas/ripr/review-comments.schema.json`](../../schemas/ripr/review-comments.schema.json) | `ripr review-comments` guidance output. |
 | [`schemas/ripr/agent-receipt.schema.json`](../../schemas/ripr/agent-receipt.schema.json) | `ripr agent receipt --json` and the receipt the after phase of `ripr agent repair` writes: the producer outcome state, the selected seam and its static movement, before/after provenance, the static-only verification axis, and the optional repair-attempt and bound-gap members. |
