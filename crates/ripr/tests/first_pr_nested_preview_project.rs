@@ -13,6 +13,11 @@
 //!
 //! Every case first asserts the fixture: `ripr check` sees the one changed
 //! Python predicate (positives) or the layout holds no root markers.
+//!
+//! The positives need a Python-enabled binary: a Rust-only build refuses the
+//! root's Python `ripr.toml` as `config_invalid`, so they are gated on
+//! `lang-python`. The negatives check root admission and project detection,
+//! which a Rust-only build still performs, and run in every lane.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -25,6 +30,7 @@ const PRICE_NEW: &str = "def discount(amount, threshold):\n    if amount >= thre
 const TEST_PRICE: &str =
     "from pkg.price import discount\n\n\ndef test_discount():\n    assert discount(200, 100) > 0\n";
 const PYTHON_CONFIG: &str = "[languages]\nenabled = [\"python\"]\n";
+#[cfg(feature = "lang-python")]
 const GAP: &str =
     "gap:python:py/pkg/price.py:discount:predicate_boundary:predicate:amount>=threshold";
 const OLD_WRONG_ROOT: &str = "no Python or TypeScript project markers were found";
@@ -108,11 +114,13 @@ impl Repo {
 
     /// `ripr check` JSON against the base commit, written to `check.json`,
     /// after asserting it found the one changed Python predicate.
+    #[cfg(feature = "lang-python")]
     fn check_output(&self) -> Result<PathBuf, String> {
         self.check_output_at(&self.0)
     }
 
     /// [`Repo::check_output`] with `--root` set to `root`.
+    #[cfg(feature = "lang-python")]
     fn check_output_at(&self, root: &Path) -> Result<PathBuf, String> {
         let root = root.display().to_string();
         let output = self.ripr(&[
@@ -189,6 +197,7 @@ fn preflight_status(packet: &Value, id: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(feature = "lang-python")]
 fn assert_top_gap(packet: &Value, screen: &str) -> Result<(), String> {
     if packet["selected"]["state"] != "top_gap" || packet["selected"]["canonical_gap_id"] != GAP {
         return Err(format!(
@@ -218,6 +227,7 @@ fn assert_wrong_root_naming_py(packet: &Value, screen: &str) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn the_supplied_check_output_selects_the_nested_python_gap() -> Result<(), String> {
     let repo = Repo::nested_python(&[("ripr.toml", PYTHON_CONFIG)])?;
@@ -238,6 +248,7 @@ fn the_supplied_check_output_selects_the_nested_python_gap() -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn run_chain_builds_the_ledger_from_check_output_not_repo_exposure() -> Result<(), String> {
     let repo = Repo::nested_python(&[("ripr.toml", PYTHON_CONFIG)])?;
@@ -316,6 +327,7 @@ fn a_tooling_only_pyproject_below_an_enabled_root_is_not_a_project() -> Result<(
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn an_inherited_ancestor_config_admits_a_member_root_as_check_does() -> Result<(), String> {
     // The repository root's `ripr.toml` enables Python; both commands are

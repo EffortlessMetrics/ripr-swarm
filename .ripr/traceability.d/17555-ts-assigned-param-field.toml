@@ -1,0 +1,21 @@
+# Registers the parameter field write tests and fixtures (#17555) under RIPR-SPEC-0098 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0098"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/assigned_field_return_tests.rs::a_parameter_field_the_return_does_not_carry_is_read",
+  "crates/ripr/src/analysis/language/typescript/tests/assigned_field_return_tests.rs::a_return_or_later_read_that_can_carry_the_write_is_not_read",
+  "crates/ripr/src/analysis/language/typescript/tests/assigned_field_return_tests.rs::an_alias_taken_before_the_write_is_not_read",
+  "crates/ripr/src/analysis/language/typescript/tests/assigned_field_return_tests.rs::an_owner_without_a_return_is_not_read",
+  "crates/ripr/src/analysis/language/typescript/tests/assigned_field_return_tests.rs::only_plain_writes_to_a_recorded_parameter_are_read",
+]
+fixtures = [
+  "fixtures/typescript_assigned_param_field_unreturned",
+  "fixtures/typescript_assigned_param_field_read_by_test",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_assigned_param_field_unreturned",
+  "fixtures/typescript_assigned_param_field_read_by_test",
+]

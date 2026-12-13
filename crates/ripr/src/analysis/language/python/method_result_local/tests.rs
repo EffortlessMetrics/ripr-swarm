@@ -143,8 +143,13 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    assert helpers.len(response) == 1\n",
         "    assert normalize_result(\n        response\n    )\n",
         "    if normalize_result(response):\n        pass\n",
+        // #18706: a change made through an alias is not traced.
+        "    alias = response\n    normalize(alias)\n",
+        "    alias, other = response, 1\n    normalize(alias)\n",
+        "    alias: dict = response\n",
+        "    assert (alias := response)\n",
     ] {
-        assert!(result_local_mutated(body, "response"), "{body}");
+        assert!(result_local_mutated(body, "response", &|_| false), "{body}");
     }
     for body in [
         "    response = View().m()\n",
@@ -163,8 +168,21 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    self.assertEqual(first=response, second={})\n",
         "    assert response[\"code\"] == normalize(other)\n",
     ] {
-        assert!(!result_local_mutated(body, "response"), "{body}");
+        assert!(
+            !result_local_mutated(body, "response", &|_| false),
+            "{body}"
+        );
     }
+}
+
+/// #18706: a read-only builtin name the test or its module rebinds is a user
+/// helper that may change its argument.
+#[test]
+fn shadowed_read_only_builtin_is_a_mutation() {
+    let body = "    assert len(response) == 1\n";
+    assert!(!result_local_mutated(body, "response", &|_| false));
+    assert!(result_local_mutated(body, "response", &|name| name == "len"));
+    assert!(!result_local_mutated(body, "response", &|name| name == "sorted"));
 }
 
 fn runs_after_bind(body: &str) -> Result<bool, String> {

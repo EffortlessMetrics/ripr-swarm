@@ -1,0 +1,1 @@
+crates/ripr/src/lsp/diagnostics/saved_line_tests.rs|Command::new|1|lsp-saved-line-fifo-19029|#19029: unit test runs `mkfifo` (Unix-only) in a unique temp dir to prove the saved-line re-read refuses a FIFO without opening it. No shell or network.

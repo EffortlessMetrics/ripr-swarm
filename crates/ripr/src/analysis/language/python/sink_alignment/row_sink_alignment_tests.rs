@@ -117,7 +117,7 @@ fn mixed_rows_do_not_donate_changed_sink_observation() {
         None,
         &related,
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     assert_eq!(rows.len(), 2);
@@ -151,7 +151,7 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[a.clone(), b.clone()],
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     let reverse = row_sink_alignments_prepared(
@@ -160,7 +160,7 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[b.clone(), a.clone()],
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     assert_eq!(forward[0].state, reverse[1].state);
@@ -209,7 +209,7 @@ fn unresolved_helper_row_is_not_affirmatively_other() -> Result<(), String> {
         None,
         &related,
         &prep,
-        false,
+        Default::default(),
         super::AlignmentSite::default(),
     );
     assert_eq!(rows.len(), 1);
