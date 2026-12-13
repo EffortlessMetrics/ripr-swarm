@@ -2542,7 +2542,8 @@ fn scan_signature_open_line(
 /// another added body line carries the behavior. A signature has no runtime
 /// behavior of its own (Rust has no default arguments), so probing it, once
 /// per physical line for a wrapped one, only repeats the body findings. One-line
-/// bodies keep their probes.
+/// bodies keep their probes. Type-bound lines keep theirs (#8999) unless base
+/// source holds no function of that name at all (#17431).
 fn opens_new_function_with_added_body(
     index: &RustIndex,
     changed: &ChangedFile,
@@ -2564,7 +2565,10 @@ fn opens_new_function_with_added_body(
     };
     line <= open_line
         && function.end_line > open_line
-        && !is_signature_type_bound(index, changed, added_index, cx)
+        // #17431: a bound keeps its probe so a changed bound is disclosed
+        // (#8999). A function base source does not hold has no bound to
+        // change; its behavior is carried by its body probes.
+        && (absent_at_base || !is_signature_type_bound(index, changed, added_index, cx))
         && changed
             .added_lines
             .iter()
@@ -2730,6 +2734,121 @@ fn changed_line_is_test_evidence(
         return true;
     }
     file_is_composed_test_evidence(index, path)
+}
+
+/// #18055: the number of changed lines in a production-role file when every
+/// changed line that could seed a probe sits in test code: inside a `#[test]`
+/// (or other evidence-role) function, or inside an inline `#[cfg(test)]`
+/// module, counting that module's own opening, closing and attribute lines.
+/// `None` when any such line is outside test code or no line was read, so the
+/// caller can say "only inline test code changed" without guessing. It reads
+/// the same per-line authority the probe loop uses to skip test lines.
+pub(crate) fn changed_lines_only_in_test_code(
+    index: &RustIndex,
+    changed: &ChangedFile,
+) -> Option<usize> {
+    let facts = find_file_facts(index, &changed.path)?;
+    if facts.used_lexical_fallback {
+        return None;
+    }
+    let ranges = inline_test_module_ranges(&facts.source);
+    let source_lines: Vec<&str> = facts.source.lines().collect();
+    // Lines that frame a test module the diff added whole: `mod tests {`,
+    // its closing brace, and the attribute lines directly above the `mod`
+    // line. A gate or `mod` line edited on a module that already existed is
+    // not framing: adding `#[cfg(test)]` to a production module removes it
+    // from non-test builds, which is a production change.
+    let added: BTreeSet<usize> = changed
+        .added_lines
+        .iter()
+        .map(|line| line.new_side_line)
+        .collect();
+    let mut framing = BTreeSet::new();
+    for range in ranges
+        .iter()
+        .filter(|range| range.requires_test && range.close_line != usize::MAX)
+    {
+        let mut first = range.open_line;
+        for _ in 0..MAX_ATTRIBUTE_LOOKBEHIND_LINES {
+            let above = first.saturating_sub(1);
+            let Some(text) = above.checked_sub(1).and_then(|at| source_lines.get(at)) else {
+                break;
+            };
+            if !text.trim_start().starts_with("#[") {
+                break;
+            }
+            first = above;
+        }
+        if (first..=range.close_line).all(|line| added.contains(&line)) {
+            framing.extend(first..range.open_line);
+            framing.insert(range.open_line);
+            framing.insert(range.close_line);
+        }
+    }
+    let in_test = |line: usize| changed_line_is_test_evidence(index, &changed.path, line, &ranges);
+    // An unclosed module (unbalanced braces) runs to the end of the file in
+    // `line_in_module_ranges`; a removed line is never vouched for by one.
+    let in_test_module = |line: usize| {
+        ranges.iter().any(|range| {
+            range.requires_test
+                && range.close_line != usize::MAX
+                && range.open_line < line
+                && line < range.close_line
+        })
+    };
+    let same_evidence_owner = |line: usize, before: usize| match (
+        find_owner_function(index, &changed.path, line),
+        find_owner_function(index, &changed.path, before),
+    ) {
+        (Some(owner), Some(other)) => {
+            owner.start_line == other.start_line && owner.end_line == other.end_line
+        }
+        _ => false,
+    };
+    let opens_test_module = |line: usize| {
+        ranges
+            .iter()
+            .any(|range| range.requires_test && range.open_line == line)
+    };
+    let mut counted = 0usize;
+    for added in &changed.added_lines {
+        let text = added.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = added.new_side_line;
+        if !framing.contains(&line) && !in_test(line) {
+            return None;
+        }
+        counted += 1;
+    }
+    // A removed line has no new-side home of its own: it sat between new
+    // lines `line - 1` and `line`. It was test code only when both neighbours
+    // sit inside one inline test module (or open and close it), or inside one
+    // test function, so a production item deleted just above a test module,
+    // or between two flat `#[test]` fns, is never read as test code.
+    for removed in &changed.removed_lines {
+        let text = removed.text.trim();
+        if text.is_empty() || text.starts_with("//") {
+            continue;
+        }
+        let line = removed.new_side_line;
+        let before = line.saturating_sub(1);
+        let closes_test_module = ranges
+            .iter()
+            .any(|range| range.requires_test && range.close_line == line);
+        if before == 0 {
+            return None;
+        }
+        let inside_module = (in_test_module(line) || closes_test_module)
+            && (in_test_module(before) || opens_test_module(before));
+        let inside_test_fn = in_test(line) && in_test(before) && same_evidence_owner(line, before);
+        if !(inside_module || inside_test_fn) {
+            return None;
+        }
+        counted += 1;
+    }
+    (counted > 0).then_some(counted)
 }
 
 fn file_is_composed_test_evidence(index: &RustIndex, path: &Path) -> bool {
@@ -3039,13 +3158,20 @@ fn build_probe(
     // #9080: no value or effect assertion observes a memory-ordering swap, so
     // a call whose only edit is an atomic `Ordering` variant has no honest
     // value/effect family; it stays an explicit unknown.
-    let family = if matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
-        && before
+    // A value family (a returned `x.compare_exchange(..).is_ok()`) is demoted
+    // only when each changed variant is an argument of an atomic operation:
+    // an `Ordering` that is itself the value can be asserted exactly.
+    let ordering_only = |rule: fn(&str, &str) -> bool| {
+        before
             .as_deref()
             .zip(after.as_deref())
-            .is_some_and(|(before, after)| {
-                super::path_only_argument::only_atomic_ordering_differs(before, after)
-            }) {
+            .is_some_and(|(before, after)| rule(before, after))
+    };
+    let family = if (matches!(family, ProbeFamily::CallDeletion | ProbeFamily::SideEffect)
+        && ordering_only(super::path_only_argument::only_atomic_ordering_differs))
+        || (family != ProbeFamily::StaticUnknown
+            && ordering_only(super::path_only_argument::only_atomic_operation_ordering_differs))
+    {
         ProbeFamily::StaticUnknown
     } else {
         family
@@ -3137,19 +3263,41 @@ pub(crate) fn resolve_probe_source_currentness(
 /// location, and every line of one removed run shares that coordinate. The
 /// old line is read back from the diff: the removed line at the probe's
 /// coordinate whose trimmed text is the probe's `before`. Two removed lines
-/// with the same text in one run cannot be told apart from the probe, so
-/// that case, a candidate-side probe and a probe with no match all return
-/// `None` instead of guessing.
-pub(crate) fn resolve_probe_base_line(changed: &ChangedFile, probe: &Probe) -> Option<usize> {
+/// with the same text in one run cannot be told apart from the probe alone,
+/// so a probe with no twins, a candidate-side probe and a probe with no match
+/// return `None` instead of guessing.
+///
+/// #18014: a probe that has `twins` removed-only probes of the same file,
+/// family, coordinate and text, `rank` of them (zero-based) before it in
+/// production order, names its identical removed line by position.
+///
+/// Probes are produced in removed-line order, so the `rank`th twin belongs to
+/// the `rank`th identical removed line, but only when the count of identical
+/// removed lines equals the count of twins. A family that skipped one of the
+/// identical lines leaves the pairing undetermined and the answer `None`.
+pub(crate) fn resolve_probe_base_line(
+    changed: &ChangedFile,
+    probe: &Probe,
+    rank: usize,
+    twins: usize,
+) -> Option<usize> {
     if probe.after.is_some() {
         return None;
     }
     let before = probe.before.as_deref()?.trim();
-    let mut matches = changed.removed_lines.iter().filter(|removed| {
-        removed.new_side_line == probe.location.line && removed.text.trim() == before
-    });
-    let first = matches.next()?;
-    matches.next().is_none().then_some(first.line)
+    let matches: Vec<usize> = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            removed.new_side_line == probe.location.line && removed.text.trim() == before
+        })
+        .map(|removed| removed.line)
+        .collect();
+    match matches.as_slice() {
+        [only] => Some(*only),
+        many if many.len() == twins => many.get(rank).copied(),
+        _ => None,
+    }
 }
 
 // A removed line and an added line are considered a plausible pairing only

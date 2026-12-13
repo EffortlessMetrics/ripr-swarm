@@ -290,10 +290,14 @@ origin witnesses.
 ## Limited-finding journey (#10192)
 
 The next step for a transitive/public-API path limitation with retained edge
-evidence must explain that tests cannot close the static-analysis limitation,
-name that edge, and retain its analyzer route. Tests through the public entry
-may already observe the change; do not prescribe a direct private-helper call
-or promise that repeating the public assertion resolves the path. Exact indexed
+evidence must explain that tests through the public API cannot close the
+static-analysis limitation, name that edge, and retain its analyzer route. The
+qualifier is load-bearing (#17789): a test that can name the changed owner and
+calls it directly gives ripr a traceable path (the limitation's own recovery
+says so), so the next step must not claim that no test can close it. Tests
+through the public entry may already observe the change; do not prescribe a
+direct private-helper call or promise that repeating the public assertion
+resolves the path. Exact indexed
 function identity and declaration visibility may name the private-helper/public
 entry boundary without promoting the candidate path to confirmed reach.
 The annotation requires exactly one indexed owner identity and one indexed
