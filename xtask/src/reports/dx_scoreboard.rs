@@ -320,6 +320,83 @@ pub(crate) enum SampleOutcome {
     Failed,
 }
 
+/// Whether this object is a dimensioned case contribution. Those records are
+/// generated evidence and carry several tuple fields, so they use one JSON
+/// line per case instead of one line per scalar; legacy undimensioned
+/// contributions keep the established pretty layout byte for byte.
+fn compact_population_contribution(value: &Value) -> bool {
+    value.get("case_id").is_some()
+        && value.get("definition_sha256").is_some()
+        && value.get("numerator").is_some()
+        && value.get("denominator").is_some()
+        && value.get("stop_reasons").is_some()
+}
+
+fn write_scoreboard_json(value: &Value, indent: usize, out: &mut String) -> Result<(), String> {
+    let padding = "  ".repeat(indent);
+    match value {
+        Value::Array(values) if values.is_empty() => out.push_str("[]"),
+        Value::Array(values) => {
+            out.push('[');
+            for (index, item) in values.iter().enumerate() {
+                out.push('\n');
+                out.push_str(&padding);
+                out.push_str("  ");
+                write_scoreboard_json(item, indent + 1, out)?;
+                if index + 1 != values.len() {
+                    out.push(',');
+                }
+            }
+            out.push('\n');
+            out.push_str(&padding);
+            out.push(']');
+        }
+        Value::Object(map) if map.is_empty() => out.push_str("{}"),
+        Value::Object(map) => {
+            if compact_population_contribution(value) {
+                out.push_str(
+                    &serde_json::to_string(value)
+                        .map_err(|err| format!("serialize case population contribution: {err}"))?,
+                );
+                return Ok(());
+            }
+            out.push('{');
+            let len = map.len();
+            for (index, (key, item)) in map.iter().enumerate() {
+                out.push('\n');
+                out.push_str(&padding);
+                out.push_str("  ");
+                out.push_str(
+                    &serde_json::to_string(key)
+                        .map_err(|err| format!("serialize object key: {err}"))?,
+                );
+                out.push_str(": ");
+                write_scoreboard_json(item, indent + 1, out)?;
+                if index + 1 != len {
+                    out.push(',');
+                }
+            }
+            out.push('\n');
+            out.push_str(&padding);
+            out.push('}');
+        }
+        scalar => out.push_str(
+            &serde_json::to_string(scalar)
+                .map_err(|err| format!("serialize scalar scoreboard value: {err}"))?,
+        ),
+    }
+    Ok(())
+}
+
+/// Pretty report JSON, except dimensioned generated population contributions
+/// are one object per line. This keeps corpus evidence reviewable without
+/// multiplying every added metadata field by hundreds or thousands of rows.
+fn scoreboard_json_text(value: &Value) -> Result<String, String> {
+    let mut out = String::new();
+    write_scoreboard_json(value, 0, &mut out)?;
+    Ok(out)
+}
+
 pub(crate) fn dx_scoreboard(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}");
@@ -353,8 +430,7 @@ pub(crate) fn dx_scoreboard(args: &[String]) -> Result<(), String> {
         options.gate,
         options.strict_completeness,
     );
-    let json_text = serde_json::to_string_pretty(&report)
-        .map_err(|err| format!("serialize dx scoreboard: {err}"))?;
+    let json_text = scoreboard_json_text(&report)?;
     crate::write_report("dx-scoreboard.json", &format!("{json_text}\n"))?;
     let markdown = render_markdown(&report);
     crate::write_report("dx-scoreboard.md", &markdown)?;
@@ -3862,6 +3938,7 @@ fn segment_lines(baseline: &Value) -> Vec<String> {
     let mut lines = Vec::new();
     for dimension in [
         "origin",
+        "classification_cluster",
         "stop_reason_cluster",
         "origin_stop_reason_cluster",
     ] {
@@ -4208,7 +4285,11 @@ mod eval_guard_tests {
                         numerator: 1,
                         denominator: 1,
                         origin: None,
-                        observed_classifications: Vec::new(),
+                        truth: None,
+                        outcome: None,
+                        abstention_expected: None,
+                        classification_cluster: None,
+                        stop_reasons: None,
                     }],
                 }),
                 detail: "ok".to_string(),
@@ -4236,7 +4317,11 @@ mod eval_guard_tests {
                         numerator: 1,
                         denominator: 1,
                         origin: None,
-                        observed_classifications: Vec::new(),
+                        truth: None,
+                        outcome: None,
+                        abstention_expected: None,
+                        classification_cluster: None,
+                        stop_reasons: None,
                     }],
                 }),
                 detail: "ok".to_string(),

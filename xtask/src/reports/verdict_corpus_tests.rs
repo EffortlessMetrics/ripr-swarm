@@ -901,6 +901,48 @@ fn checkout_module_path_oracle_is_described_as_same_file() -> Result<(), String>
 }
 
 #[test]
+fn case_row_carries_sorted_unique_stop_reasons_from_anchored_findings() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let corpus = load_corpus(&dir)?;
+    let case = corpus
+        .cases
+        .iter()
+        .find(|case| case.case_id == "checkout-daily-limit-imported-const")
+        .ok_or("missing checkout module-path boundary case")?;
+    let file = &case.anchor.file;
+    let finding = |line, reasons: &[&str]| {
+        json!({
+            "probe": {"file": file, "line": line},
+            "source_currentness": "candidate_current",
+            "classification": "static_unknown",
+            "stop_reasons": reasons,
+            "evidence": [],
+        })
+    };
+    let check = json!({"findings": [
+        finding(case.anchor.line, &["transitive_reach_unresolved", "static_probe_unknown", "transitive_reach_unresolved"]),
+        finding(case.anchor.line, &["fixture_opaque"]),
+        finding(case.anchor.line + 1, &["proc_macro_opaque"]),
+    ]});
+    let row = case_row(
+        case,
+        SubjectOrigin::Authored,
+        &check,
+        None,
+        &BTreeSet::new(),
+    )?;
+    assert_eq!(
+        row.stop_reasons,
+        [
+            "fixture_opaque",
+            "static_probe_unknown",
+            "transitive_reach_unresolved"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn expected_report_rows_agree_with_corpus_labels() -> Result<(), String> {
     let dir = repo_corpus_dir();
     let corpus = load_corpus(&dir)?;
@@ -3191,7 +3233,7 @@ fn abstention_row(
         "behavior_family": "f", "test_shape": "t", "hard_case": false,
         "truth": truth, "ideal_verdict": ideal, "observed_verdict": observed,
         "followed_retarget": false, "changed_since_labeling": false,
-        "observed_classifications": class, "outcome": outcome,
+        "observed_classifications": class, "stop_reasons": [], "outcome": outcome,
         "contradictions": [], "findings_scored": 1, "findings_contradicted": 0,
         "contradiction_counts": {},
     }))

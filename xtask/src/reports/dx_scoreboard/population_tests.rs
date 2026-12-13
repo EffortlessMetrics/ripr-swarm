@@ -32,7 +32,11 @@ fn cases(count: usize, abstentions: usize) -> Population {
                 numerator: u64::from(i < abstentions),
                 denominator: 1,
                 origin: None,
-                observed_classifications: Vec::new(),
+                truth: None,
+                outcome: None,
+                abstention_expected: None,
+                classification_cluster: None,
+                stop_reasons: None,
             })
             .collect(),
     }
@@ -282,11 +286,26 @@ fn additions_removals_and_changed_definitions_are_separate() -> Result<(), Strin
 fn with_dimensions(mut population: Population) -> Population {
     for (i, case) in population.cases.iter_mut().enumerate() {
         case.origin = Some(if i % 2 == 0 { "upstream" } else { "authored" }.to_string());
-        case.observed_classifications = if case.numerator == 1 {
+        case.classification_cluster = Some(if case.numerator == 1 {
             vec!["no_static_path".to_string()]
         } else {
             Vec::new()
-        };
+        });
+        case.truth = Some("discriminated".to_string());
+        case.outcome = Some(
+            if case.numerator == 1 {
+                "abstained"
+            } else {
+                "ideal"
+            }
+            .to_string(),
+        );
+        case.abstention_expected = Some(false);
+        case.stop_reasons = Some(if case.numerator == 1 {
+            vec!["static_probe_unknown".to_string()]
+        } else {
+            Vec::new()
+        });
     }
     population
 }
@@ -301,7 +320,11 @@ fn slice_segments_keep_fixed_cohorts_separate_from_added_cases() -> Result<(), S
         numerator: 1,
         denominator: 1,
         origin: Some("authored".to_string()),
-        observed_classifications: vec!["no_static_path".to_string()],
+        truth: Some("discriminated".to_string()),
+        outcome: Some("abstained".to_string()),
+        abstention_expected: Some(false),
+        classification_cluster: Some(vec!["no_static_path".to_string()]),
+        stop_reasons: Some(vec!["static_probe_unknown".to_string()]),
     });
     let report = report(baseline, current)?;
     let comparison = &report["metrics"][0]["baseline"];
@@ -320,24 +343,68 @@ fn slice_segments_keep_fixed_cohorts_separate_from_added_cases() -> Result<(), S
     assert_eq!(segments["origin"]["authored"]["added"]["numerator"], 1);
     assert_eq!(segments["origin"]["authored"]["added"]["denominator"], 1);
     assert_eq!(
-        segments["stop_reason_cluster"]["no_static_path"]["common"]["baseline"]["numerator"],
+        segments["stop_reason_cluster"]["static_probe_unknown"]["common"]["baseline"]["numerator"],
         2
     );
     assert_eq!(
-        segments["stop_reason_cluster"]["none"]["common"]["baseline"]["numerator"],
+        segments["stop_reason_cluster"]["no_stop_reasons"]["common"]["baseline"]["numerator"],
         0
     );
     assert_eq!(
-        segments["origin_stop_reason_cluster"]["upstream:no_static_path"]["common"]["baseline"]["numerator"],
+        segments["origin_stop_reason_cluster"]["upstream:static_probe_unknown"]["common"]["baseline"]
+            ["numerator"],
         1
     );
     let markdown = render_markdown(&report);
     assert!(markdown.contains("origin authored: common 1/2 → 1/2; added 1/1; removed 0/0"));
-    assert!(
-        markdown.contains(
-            "stop_reason_cluster no_static_path: common 2/2 → 2/2; added 1/1; removed 0/0"
-        )
+    assert!(markdown.contains(
+        "stop_reason_cluster static_probe_unknown: common 2/2 → 2/2; added 1/1; removed 0/0"
+    ));
+    Ok(())
+}
+
+#[test]
+fn fixed_cohort_slice_stays_anchored_when_a_case_leaves_its_stop_cluster() -> Result<(), String> {
+    let baseline = with_dimensions(cases(2, 2));
+    let mut current = with_dimensions(cases(2, 2));
+    current.cases[0].numerator = 0;
+    current.cases[0].outcome = Some("ideal".to_string());
+    current.cases[0].classification_cluster = Some(Vec::new());
+    current.cases[0].stop_reasons = Some(Vec::new());
+
+    let report = report(baseline, current)?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["common"]["baseline"]["numerator"], 2);
+    assert_eq!(comparison["common"]["current"]["numerator"], 1);
+    let cohort = &comparison["segments"]["stop_reason_cluster"]["static_probe_unknown"]["common"];
+    assert_eq!(cohort["baseline"]["numerator"], 2);
+    assert_eq!(cohort["baseline"]["denominator"], 2);
+    assert_eq!(cohort["current"]["numerator"], 1);
+    assert_eq!(
+        cohort["current"]["denominator"], 2,
+        "the improved case must remain in its baseline fixed-cohort slice"
     );
+    assert!(
+        comparison["segments"]["stop_reason_cluster"]
+            .get("no_stop_reasons")
+            .is_none(),
+        "current cluster movement must not become a second fixed-cohort slice"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_empty_slice_tuples_are_not_missing_metadata() -> Result<(), String> {
+    let population = with_dimensions(cases(2, 1));
+    let encoded = serde_json::to_value(&population).map_err(|err| err.to_string())?;
+    assert_eq!(
+        encoded["cases"][0]["stop_reasons"],
+        json!(["static_probe_unknown"])
+    );
+    assert_eq!(encoded["cases"][1]["stop_reasons"], json!([]));
+    assert_eq!(encoded["cases"][1]["classification_cluster"], json!([]));
+    let decoded: Population = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
+    assert_eq!(decoded.totals()?, (1, 2));
     Ok(())
 }
 
@@ -359,7 +426,7 @@ fn legacy_undimensioned_populations_compare_without_fabricated_slices() -> Resul
 #[test]
 fn incomplete_slice_dimensions_are_rejected() {
     let mut population = cases(1, 0);
-    population.cases[0].observed_classifications = vec!["no_static_path".to_string()];
+    population.cases[0].classification_cluster = Some(vec!["no_static_path".to_string()]);
     let err = population
         .totals()
         .expect_err("partial dimensions must fail");
@@ -1866,7 +1933,7 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
             "trust.verdict_corpus_python_abstention",
             "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate",
             "abstention_rate",
-            73,
+            71,
             413,
             "meets_target",
         ),
@@ -1912,8 +1979,8 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
             "{id} totals"
         );
         assert!(
-            population.cases.iter().all(|case| case.origin.is_some()),
-            "{id} missing origin dimensions"
+            population.cases.iter().all(Contribution::has_dimensions),
+            "{id} missing complete slice dimensions"
         );
     }
     // #16641 restored the hosted workload identity of the measured corpus rows

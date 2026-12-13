@@ -756,6 +756,10 @@ pub(crate) struct CaseRow {
     /// against the full pinned checkout before accepting the new verdict.
     pub(crate) changed_since_labeling: bool,
     pub(crate) observed_classifications: Vec<String>,
+    /// Sorted unique machine-readable stop reasons on the anchored findings
+    /// (RIPR-SPEC-0411). An explicit empty array means the anchored findings
+    /// carried no stop reasons; it is not missing metadata.
+    pub(crate) stop_reasons: Vec<String>,
     pub(crate) outcome: Outcome,
     /// The tests catch the change, every spec example the case cites requires
     /// an abstention and the case accepts `limited`: its spec withholds the
@@ -967,6 +971,20 @@ pub(crate) fn case_row(
         .collect();
     classes.sort();
     classes.dedup();
+    let mut stop_reasons: Vec<String> = anchored
+        .iter()
+        .flat_map(|finding| {
+            finding
+                .get("stop_reasons")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+        })
+        .map(str::to_string)
+        .collect();
+    stop_reasons.sort();
+    stop_reasons.dedup();
     let mut contradictions = BTreeSet::new();
     let mut scored = 0;
     let mut contradicted = 0;
@@ -1012,6 +1030,7 @@ pub(crate) fn case_row(
         changed_since_labeling: observed != case.labeling_observation.full_checkout_verdict
             || classes != case.labeling_observation.full_checkout_classifications,
         observed_classifications: classes,
+        stop_reasons,
         outcome: score(case.truth.state, observed),
         abstention_expected: abstention_expected(case, reject_examples),
         contradictions: contradictions.into_iter().collect(),

@@ -93,28 +93,62 @@ pub(super) struct Contribution {
     pub(super) denominator: u64,
     /// Case dimensions used only to report fixed-cohort and added-case slices.
     /// They are additive evidence: older baselines predate them, and comparison
-    /// never fabricates a slice when they are absent.
+    /// never fabricates a slice when they are absent. `None` means the evidence
+    /// is missing; an explicit empty classification or stop-reason vector is an
+    /// observed empty tuple.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) origin: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) observed_classifications: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) truth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) abstention_expected: Option<bool>,
+    /// The sorted exposure-classification tuple.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) classification_cluster: Option<Vec<String>>,
+    /// The sorted RIPR-SPEC-0411 stop-reason tuple on the anchored findings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) stop_reasons: Option<Vec<String>>,
+}
+
+fn cluster_key(values: &[String], empty: &str) -> String {
+    if values.is_empty() {
+        empty.to_string()
+    } else {
+        values.join("+")
+    }
 }
 
 impl Contribution {
-    fn has_dimensions(&self) -> bool {
+    pub(super) fn has_dimensions(&self) -> bool {
         self.origin.is_some()
+            && self.truth.is_some()
+            && self.outcome.is_some()
+            && self.abstention_expected.is_some()
+            && self.classification_cluster.is_some()
+            && self.stop_reasons.is_some()
     }
 
     fn has_any_dimension(&self) -> bool {
-        self.origin.is_some() || !self.observed_classifications.is_empty()
+        self.origin.is_some()
+            || self.truth.is_some()
+            || self.outcome.is_some()
+            || self.abstention_expected.is_some()
+            || self.classification_cluster.is_some()
+            || self.stop_reasons.is_some()
     }
 
-    fn stop_reason_cluster(&self) -> String {
-        if self.observed_classifications.is_empty() {
-            "none".to_string()
-        } else {
-            self.observed_classifications.join("+")
-        }
+    fn classification_cluster_key(&self) -> Option<String> {
+        self.classification_cluster
+            .as_deref()
+            .map(|values| cluster_key(values, "no_classifications"))
+    }
+
+    fn stop_reason_cluster_key(&self) -> Option<String> {
+        self.stop_reasons
+            .as_deref()
+            .map(|values| cluster_key(values, "no_stop_reasons"))
     }
 }
 
@@ -165,8 +199,25 @@ impl Population {
                     case.case_id
                 ));
             }
-            if case.has_dimensions() && case.origin.as_deref().unwrap_or_default().is_empty() {
-                return Err(format!("empty slice dimension for `{}`", case.case_id));
+            if case.has_dimensions() {
+                let valid_token = |token: &str| {
+                    !token.is_empty()
+                        && token.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
+                        })
+                };
+                let valid_cluster = |values: &[String]| {
+                    values.iter().all(|value| valid_token(value))
+                        && values.windows(2).all(|pair| pair[0] < pair[1])
+                };
+                let valid = valid_token(case.origin.as_deref().unwrap_or_default())
+                    && valid_token(case.truth.as_deref().unwrap_or_default())
+                    && valid_token(case.outcome.as_deref().unwrap_or_default())
+                    && valid_cluster(case.classification_cluster.as_deref().unwrap_or_default())
+                    && valid_cluster(case.stop_reasons.as_deref().unwrap_or_default());
+                if !valid {
+                    return Err(format!("invalid slice dimension for `{}`", case.case_id));
+                }
             }
             numerator = numerator
                 .checked_add(case.numerator)
@@ -401,7 +452,11 @@ impl Records {
                 numerator: n,
                 denominator: d,
                 origin: Some(row.origin.as_str().to_string()),
-                observed_classifications: row.observed_classifications.clone(),
+                truth: Some(row.truth.as_str().to_string()),
+                outcome: Some(row.outcome.as_str().to_string()),
+                abstention_expected: Some(row.abstention_expected),
+                classification_cluster: Some(row.observed_classifications.clone()),
+                stop_reasons: Some(row.stop_reasons.clone()),
             });
         }
         let population = Population {
@@ -477,38 +532,43 @@ fn dimension_key(case: &Contribution, dimension: &str) -> Option<String> {
         return None;
     }
     let origin = case.origin.as_deref()?;
-    let cluster = case.stop_reason_cluster();
     match dimension {
         "origin" => Some(origin.to_string()),
-        "stop_reason_cluster" => Some(cluster),
-        "origin_stop_reason_cluster" => Some(format!("{origin}:{cluster}")),
+        "classification_cluster" => case.classification_cluster_key(),
+        "stop_reason_cluster" => case.stop_reason_cluster_key(),
+        "origin_stop_reason_cluster" => case
+            .stop_reason_cluster_key()
+            .map(|cluster| format!("{origin}:{cluster}")),
         _ => None,
     }
 }
 
-/// Fixed-cohort slice rates. Baseline cluster membership comes from baseline
-/// evidence and current membership from current evidence, so a case that moves
-/// clusters is visible in both distributions; added and removed cases never
-/// enter the fixed-cohort comparison.
+/// Fixed-cohort slice rates. A common case stays anchored to the slice its
+/// baseline evidence assigned it, so movement out of a stop-reason cluster
+/// improves that cohort instead of shrinking its denominator. Added cases use
+/// their current slice and removed cases their baseline slice; neither enters
+/// the fixed-cohort comparison.
 fn slice_segments(
-    common_before: &[&Contribution],
-    common_now: &[&Contribution],
+    common_pairs: &[(&Contribution, &Contribution)],
     additions: &[&Contribution],
     removals: &[&Contribution],
 ) -> Value {
     let mut dimensions = json!({});
     for dimension in [
         "origin",
+        "classification_cluster",
         "stop_reason_cluster",
         "origin_stop_reason_cluster",
     ] {
-        let mut baseline_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
-        let mut current_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
+        let mut cohort_keys = BTreeMap::new();
+        for (index, (baseline, _)) in common_pairs.iter().enumerate() {
+            if let Some(key) = dimension_key(baseline, dimension) {
+                cohort_keys.entry(key).or_insert_with(Vec::new).push(index);
+            }
+        }
         let mut added_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
         let mut removed_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
         for (cases, groups) in [
-            (common_before, &mut baseline_groups),
-            (common_now, &mut current_groups),
             (additions, &mut added_groups),
             (removals, &mut removed_groups),
         ] {
@@ -518,18 +578,21 @@ fn slice_segments(
                 }
             }
         }
-        let keys: BTreeSet<String> = baseline_groups
+        let keys: BTreeSet<String> = cohort_keys
             .keys()
-            .chain(current_groups.keys())
             .chain(added_groups.keys())
             .chain(removed_groups.keys())
             .cloned()
             .collect();
         let mut segments = json!({});
         for key in keys {
+            let empty_indexes = Vec::new();
+            let indexes = cohort_keys.get(&key).unwrap_or(&empty_indexes);
+            let baseline: Vec<&Contribution> =
+                indexes.iter().map(|index| common_pairs[*index].0).collect();
+            let current: Vec<&Contribution> =
+                indexes.iter().map(|index| common_pairs[*index].1).collect();
             let empty = Vec::new();
-            let baseline = baseline_groups.get(&key).unwrap_or(&empty);
-            let current = current_groups.get(&key).unwrap_or(&empty);
             let added = added_groups.get(&key).unwrap_or(&empty);
             let removed = removed_groups.get(&key).unwrap_or(&empty);
             let empty_slice = |cases: &Vec<&Contribution>| {
@@ -537,7 +600,7 @@ fn slice_segments(
                     .iter()
                     .all(|case| case.numerator == 0 && case.denominator == 0)
             };
-            if [baseline, current, added, removed]
+            if [&baseline, &current, added, removed]
                 .into_iter()
                 .all(empty_slice)
             {
@@ -545,8 +608,8 @@ fn slice_segments(
             }
             segments[key] = json!({
                 "common": {
-                    "baseline": slice_totals(baseline),
-                    "current": slice_totals(current),
+                    "baseline": slice_totals(&baseline),
+                    "current": slice_totals(&current),
                 },
                 "added": slice_totals(added),
                 "removed": slice_totals(removed),
@@ -581,8 +644,7 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
         .iter()
         .map(|case| (case.case_id.as_str(), case))
         .collect();
-    let mut common_before = Vec::new();
-    let mut common_now = Vec::new();
+    let mut common_pairs = Vec::new();
     let mut changed = Vec::new();
     for (id, case) in &before {
         if let Some(current) = now.get(id) {
@@ -595,13 +657,14 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
                         "eligible denominator changed for unchanged case `{id}`"
                     ));
                 }
-                common_before.push(*case);
-                common_now.push(*current);
+                common_pairs.push((*case, *current));
             } else {
                 changed.push(*id);
             }
         }
     }
+    let common_before: Vec<&Contribution> = common_pairs.iter().map(|(case, _)| *case).collect();
+    let common_now: Vec<&Contribution> = common_pairs.iter().map(|(_, case)| *case).collect();
     let additions: Vec<_> = now
         .values()
         .filter(|case| !before.contains_key(case.case_id.as_str()))
@@ -628,7 +691,7 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
         .chain(removals.iter())
         .all(|case| case.has_dimensions());
     if dimensioned {
-        result["segments"] = slice_segments(&common_before, &common_now, &additions, &removals);
+        result["segments"] = slice_segments(&common_pairs, &additions, &removals);
     } else {
         result["segments_unavailable"] = json!(
             "case slice dimensions are absent from at least one population; no origin or stop-reason comparison is fabricated"

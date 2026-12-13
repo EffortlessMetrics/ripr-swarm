@@ -576,7 +576,13 @@ static and do not claim runtime mutation outcomes.
 
 Verdict and oracle-rate samples carry `population` (`ripr-verdict-case-population-v1`):
 `rate` and one entry per case with `case_id`, `definition_sha256`, `numerator`
-and `denominator`. Zero-eligible contributions remain in the evidence. The
+and `denominator`. Dimensioned entries also carry the case's origin, truth,
+outcome, abstention expectation, sorted classification tuple and sorted
+RIPR-SPEC-0411 stop-reason tuple. Empty tuples are explicit observations;
+a missing field is incomplete metadata, not an empty observation. Dimensioned
+entries are written as one JSON object per line because they are generated
+evidence; legacy undimensioned entries keep the original pretty layout.
+Zero-eligible contributions remain in the evidence. The
 corpus owner supplies the contributions; findings, rather than cases, supply
 the contradiction-rate denominator. The producer validates corpus definitions,
 actual retained-file pins, complete expected-row coverage and row/definition
@@ -597,7 +603,12 @@ and the parsed margins' shortest round-tripping decimal values,
 so floating subtraction does not turn an exactly allowed change into regression. JSON
 `baseline.common` records both fractions and case count; `new_cases`,
 `removed_cases`, `changed_definitions`, `added` and `removed` report composition
-separately. Markdown names both the common-case comparison and the additions.
+separately. Slice comparisons are available only when every compared case has
+complete dimension metadata. Origin, classification-cluster and stop-reason
+cluster cohorts are anchored to baseline membership, so a case that improves
+out of a cluster still counts in that fixed cohort's current denominator;
+added and removed cases are reported in their own current or baseline slices.
+Markdown names both the common-case comparison and the additions.
 Missing, duplicate, inconsistent or incomparable population evidence enters
 `gate.failed_comparisons` and fails `--gate`. It is not an unmeasured pass.
 Spec-example coverage has its separate existing producer and floor contract.

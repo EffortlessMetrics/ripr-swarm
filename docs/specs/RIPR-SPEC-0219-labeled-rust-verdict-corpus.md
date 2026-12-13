@@ -288,8 +288,9 @@ The report states false-verdict, false-actionable (over discriminated
 cases), false-exposed and false-silent (over the rest), ideal, abstention,
 avoidable-abstention, missed-credit (discriminated rows that abstain, over
 discriminated rows), and contradiction rates as exact fractions, the verdict
-rates again per subject origin, and one row per case with its origin and a
-`changed_since_labeling` flag.
+rates again per subject origin, and one row per case with its origin, sorted
+anchored-finding stop reasons (an explicit empty array when there are none),
+and a `changed_since_labeling` flag.
 
 Every consumer deriving a report from committed rows first checks each row's
 subject, truth, origin, anchor, ideal verdict, packet provenance and scored
@@ -298,15 +299,22 @@ missing subjects fail; inconsistent rows are rejected, never silently corrected
 or excluded from denominators. Public-proof receipts and scoreboard populations
 use this same corpus-owned check.
 
-Scoreboard case populations carry the case's origin, truth, outcome,
-abstention-expectation, and classification cluster as additive slice metadata.
-Baseline comparison reports origin and classification-cluster rates separately
-for unchanged fixed-cohort cases and for added or removed cases. Added cases
-must never replace or dilute the fixed cohort; when either side lacks complete
-slice metadata, the comparison says so rather than fabricating a slice. It establishes record consistency, not fresh
-analyzer execution, retained-byte validation or independent re-adjudication of
-jointly changed definitions and observations. The scoreboard retains its
-additional source-byte, oracle and comparison-identity validation.
+Scoreboard case populations carry the case's `origin`, `truth`, `outcome`,
+`abstention_expected`, sorted `classification_cluster`, and sorted
+RIPR-SPEC-0411 `stop_reasons` tuple as additive slice metadata. An explicit
+empty classification or stop-reason tuple is observed evidence; a missing field
+is incomplete metadata.
+Baseline comparison reports origin, classification-cluster and stop-reason
+cluster rates separately for unchanged fixed-cohort cases and for added or
+removed cases. The unchanged cohort stays anchored to its baseline slice: when
+an analyzer improvement moves a case out of a cluster, its current contribution
+still counts in the baseline cohort rather than shrinking that cohort's
+denominator. Added cases must never replace or dilute the fixed cohort; when
+either side lacks complete slice metadata, the comparison says so rather than
+fabricating a slice. It establishes record consistency, not fresh analyzer
+execution, retained-byte validation or independent re-adjudication of jointly
+changed definitions and observations. The scoreboard retains its additional
+source-byte, oracle and comparison-identity validation.
 
 The report splits abstentions into abstention-expected and avoidable
 (#12766). A case expects its abstention when its tests catch the change
