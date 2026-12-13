@@ -1874,8 +1874,11 @@ StaticUnknown families always pass it.
   resolve to exactly one body (an import, a method inherited from an imported
   base class, a name declared twice, a bare `super(...)`, an unreadable
   file), a spy or mock call record (`spy.mock.calls`, a local made by
-  `vi.spyOn`, `mock.method` and the like) and any observed expression that is
-  not a plain state read keep the existing side-channel reading. Only credit is withdrawn:
+  `vi.spyOn`, `mock.method` and the like), a changed line that is only part
+  of a statement (unbalanced brackets, or a line that starts or ends with a
+  continuation such as a call argument followed by `,`), and any observed
+  expression that is not a plain state read keep the existing side-channel
+  reading. Only credit is withdrawn:
   an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
   touches `log`, so the finding reads `weakly_exposed`.
 

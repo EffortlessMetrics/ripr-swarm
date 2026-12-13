@@ -553,3 +553,15 @@ fn a_private_receiver_the_file_hands_out_keeps_the_side_channel_reading() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn a_line_inside_a_longer_statement_keeps_the_side_channel_reading() -> Result<(), String> {
+    // A changed call argument on its own line is written by the call around
+    // it (`log.push(` on the line above), which a one-line reading does not
+    // see, so main's reading stands (queue clash with #18612's query rows).
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  log.push(\n    n > 1 ? 'big' : 'small',\n  );\n  return n * 2;\n}\n";
+    let new = old.replace("n > 1 ? 'big' : 'small',", "true ? 'big' : 'small',");
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['big']);\n});";
+    assert_eq!(class(old, &new, test)?, "exposed");
+    Ok(())
+}
