@@ -85,6 +85,11 @@ pub(super) struct PythonTermFacts {
     /// function may recurse. Textual and over-approximate (#5491 `missing_input`
     /// withholds on it).
     calls_own_name: bool,
+    /// Another function of the owner's file that the owner reaches mentions
+    /// the owner (`owner_reentry.rs`, #19548). Found per classification from
+    /// the run's owners, so it is never stored: a cached fact reads false.
+    #[serde(skip)]
+    reentered_through_file: bool,
     /// The function's text holds no `return` and no `yield` as code, so a
     /// call's result is never a value the body computed (the implicit `None`,
     /// or a coroutine/wrapper the call returns before the body runs). Textual
@@ -119,6 +124,19 @@ impl PythonTermFacts {
     pub(super) fn with_calls_own_name(mut self, calls: bool) -> Self {
         self.calls_own_name = calls;
         self
+    }
+
+    pub(super) fn with_file_reentry(mut self) -> Self {
+        self.reentered_through_file = true;
+        self
+    }
+
+    /// The owner can run again inside one test call, by recursion or through
+    /// a function of its file, with arguments no test call spells. The
+    /// strong test calls are then not every input its changed line sees
+    /// (#19548).
+    pub(super) fn runs_beyond_test_calls(&self) -> bool {
+        self.calls_own_name || self.reentered_through_file
     }
 
     /// Count statement bindings in the parsed body, including repeated names
@@ -241,6 +259,7 @@ pub(super) fn term_facts(
         bound_names,
         returned_parameter,
         calls_own_name: false,
+        reentered_through_file: false,
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,

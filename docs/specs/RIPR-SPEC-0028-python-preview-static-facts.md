@@ -2694,6 +2694,70 @@ remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
 
+## Calls Back Into the Owner Amendment (#19548)
+
+The activation rules read the strong related test calls as the inputs the
+changed line sees: the predicate boundary, a guarded arm, a `match` arm, a
+conditional-expression arm, a nested call under a parent guard, membership
+members, a single-operand test swap, an `and`/`or` swap, a removed term and a
+local closure argument. That reading holds only while every run of the owner
+starts at a test call. An owner that runs again inside one test call sees an
+argument no test spells:
+
+```python
+def fee(n):
+    if n == 0:
+        return fallback()
+    if n > 100:
+        return 2
+    return 1
+
+def fallback():
+    return fee(100)
+```
+
+`fee(0)` evaluates `n > 100` at `n == 100`, so tests that call `fee(0)`,
+`fee(5)` and `fee(500)` tell `>` from `>=`. A function that calls itself is
+the same case: `count(5)` over `1 + count(n + 1)` meets every value up to the
+stop condition.
+
+Two facts mark such an owner. The owner's own text calls its name (the stored
+`calls_own_name` fact), or a function of the same file that the owner reaches
+mentions the owner (`owner_reentry.rs`). The reach is textual: an edge is a
+whole-word mention of a function's name, or of a class or enclosing function
+in its qualified name, anywhere in the mentioning function's lines, comments
+and strings included. The walk visits at most 64 functions and answers "yes"
+past that. A function that only calls the owner, with no way back from the
+owner to it, is not a cycle and changes nothing.
+
+For a marked owner:
+
+- the shared reader of strong test calls reports a gap, so each rule that
+  needs every strong input declines and the finding keeps the verdict the
+  other rules give;
+- the predicate boundary rule reports the miss as unresolved, with the reason
+  that the owner runs again inside a test call, and names no test to add. A
+  call read on the boundary still credits, and a test input the reader could
+  not see still fails closed;
+- the membership rule, which otherwise tolerates an unread test call and says
+  so, declines;
+- the nested-call rule declines when the enclosing function is marked.
+
+The changed range header rule (#12948) and the changed `match` alternatives
+rule credit on one witnessing test call and withhold without it. They read the
+test calls as written and keep withholding: a call back into the owner is not
+a witness they can read.
+
+Limits: a cycle through another module, and one through a lambda or an alias
+bound at module scope, are not seen.
+
+Tests:
+`owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,
+`owner_reentry_tests.rs::a_caller_that_closes_no_cycle_leaves_the_gap`,
+`owner_reentry_tests.rs::rules_that_wait_for_a_witness_keep_withholding`,
+`owner_reentry_tests.rs::the_boundary_reason_names_the_second_run` and
+`owner_reentry_tests.rs::a_walk_past_its_budget_counts_as_a_call_back`.
+
 ## Nested Route-Client Fixture Amendment (#14141)
 
 A route client built by a fixture over one of its parameters
