@@ -34,9 +34,11 @@
 //! later write may set an attribute to any type.
 //!
 //! Rewrites from outside the class body refuse, in the owner module, in the
-//! whole test file and in every package `__init__.py` above the owner file: an
+//! whole test file and in every `__init__.py` in a directory above the owner
+//! file (a namespace subpackage without one does not end the walk): an
 //! attribute write whose name is the method or any dunder (`P.is_dir = ..`,
-//! `P.__new__ = ..`, `P.__init__ = ..`, `del P.is_dir`), an attribute write
+//! `P.__new__ = ..`, `P.__init__ = ..`, `del P.is_dir`), a write that rebinds
+//! the class on its module (`impl.P = Replacement`), an attribute write
 //! spelled through the class name or an alias of it (`P.at = ..`, `Q2.at = ..`
 //! after `from rules import P as Q2`, `pkg.P.at = ..`), and the text
 //! `__class__`, `setattr(`, `__setattr__` or `__dict__`. A dotted constructor
@@ -68,8 +70,9 @@ const CLASS_REWRITE_MARKERS: [&str; 4] = ["__class__", "setattr(", "__dict__", "
 
 /// Whether `source` (parsed as `body`) can rewrite a class or its method from
 /// outside the class body: a rewrite marker anywhere in the file, or an
-/// attribute write whose name is the method or any dunder (`P.__new__ = ..`,
-/// `P.__init__ = ..`), or whose target path starts at or passes through the
+/// attribute write whose name is the method, any dunder (`P.__new__ = ..`,
+/// `P.__init__ = ..`) or the class itself (`impl.P = ..`, which rebinds the
+/// module's export), or whose target path starts at or passes through the
 /// class or an alias of it (`P.at = ..`, `P.x.y = ..`, `pkg.P.at = ..`: a
 /// class attribute can be a data descriptor that shadows the instance
 /// attribute). A class's own `def __init__` is not an attribute write.
@@ -83,7 +86,12 @@ fn rewrites_class(source: &str, body: &[Stmt], method: &str, classes: &[&str]) -
     let names = class_names_with_aliases(body, classes);
     writes_attribute(body, &|attribute| {
         let name = attribute.attr.as_str();
-        name == method || is_dunder(name) || path_names_class(&attribute.value, &names)
+        name == method
+            || is_dunder(name)
+            // `impl.P = Replacement`, `del impl.P`: the module's export is
+            // rebound, so an import of it no longer reaches the class.
+            || names.iter().any(|class| class == name)
+            || path_names_class(&attribute.value, &names)
     })
 }
 
@@ -159,33 +167,30 @@ fn is_dunder(name: &str) -> bool {
     name.len() > 4 && name.starts_with("__") && name.ends_with("__")
 }
 
-/// Whether every package `__init__.py` above the owner file (up to the first
-/// directory without one) is readable and free of class rewrites. Such a file
-/// may patch the class after importing it.
+/// Whether every `__init__.py` in a directory above the owner file is readable
+/// as Python and free of class rewrites. Such a file may patch the class after
+/// importing it. A directory without one does not end the walk: a namespace
+/// subpackage has no initializer, and the regular package above it still runs
+/// its own on import.
 fn package_inits_keep_class<'a>(
     owner_file: &Path,
     method: &str,
     class_name: &str,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
 ) -> bool {
-    let mut dir = owner_file.parent();
-    while let Some(current) = dir {
-        let init = current.join("__init__.py");
-        if init != owner_file
-            && let Some(source) = read_source(&init)
-        {
-            let Ok(Mod::Module(module)) = parse_module_result(&init, source) else {
-                return false;
-            };
-            if rewrites_class(source, &module.body, method, &[class_name]) {
-                return false;
-            }
-        } else if init != owner_file {
-            break;
+    owner_file.ancestors().skip(1).all(|dir| {
+        let init = dir.join("__init__.py");
+        if init == owner_file {
+            return true;
         }
-        dir = current.parent();
-    }
-    true
+        let Some(source) = read_source(&init) else {
+            return true;
+        };
+        let Ok(Mod::Module(module)) = parse_module_result(&init, source) else {
+            return false;
+        };
+        !rewrites_class(source, &module.body, method, &[class_name])
+    })
 }
 
 /// Fill the constructor class of each `assert local.m(..)` whose local is bound
@@ -331,7 +336,7 @@ pub(super) struct MethodChecks {
     test_keeps: BTreeMap<(PathBuf, String, String), bool>,
     /// Whether the owner module is free of class rewrites.
     owner_rewrites: BTreeMap<(PathBuf, String, String), bool>,
-    /// Whether every package `__init__.py` above the owner file is.
+    /// Whether every `__init__.py` in a directory above the owner file is.
     package_inits: BTreeMap<(PathBuf, String, String), bool>,
 }
 
@@ -500,7 +505,7 @@ fn method_returns_bool(
         function,
         source,
         bool_arguments,
-        builtins_kept(module),
+        builtins_kept(module, source),
         true,
     )
 }

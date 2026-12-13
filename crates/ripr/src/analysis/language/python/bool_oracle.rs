@@ -291,16 +291,20 @@ fn owner_returns_bool(
     {
         return false;
     }
-    let builtins_kept = builtins_kept(module);
+    let builtins_kept = builtins_kept(module, source);
     function_returns_bool(function, source, bool_arguments, builtins_kept, false)
 }
 
 /// Whether no binding in `module` shadows a builtin predicate the `bool` reading
-/// trusts (`isinstance`, `callable`, ..).
-fn builtins_kept(module: &[Stmt]) -> bool {
-    BOOL_BUILTINS
-        .iter()
-        .all(|name| count_bindings(module, name) == 0)
+/// trusts (`isinstance`, `callable`, ..). `count_bindings` reads statement
+/// targets only, so any `:=` in the file refuses: a named expression binds in
+/// its enclosing scope (`if (callable := fake):`), and the operator's target
+/// may sit behind a comment or a backslash continuation.
+fn builtins_kept(module: &[Stmt], source: &str) -> bool {
+    !source.contains(":=")
+        && BOOL_BUILTINS
+            .iter()
+            .all(|name| count_bindings(module, name) == 0)
 }
 
 /// Whether one function definition provably returns a `bool`. `bound_receiver`

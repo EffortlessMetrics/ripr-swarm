@@ -1374,11 +1374,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     attribute write named like the method or a dunder (`X.__new__ = ..`,
     `X.__init__ = ..`), any attribute write whose target path starts at the
     class or an alias of it (`X.at = ..`, `X.a.b = ..`; an alias is a plain
-    or annotated `A = X` or an import `as A` of it), and the text
+    or annotated `A = X` or an import `as A` of it), an attribute write
+    named like the class (`impl.X = Replacement` rebinds the module's
+    export), and the text
     `__class__`, `setattr(`, `__setattr__` or `__dict__` refuse when found
-    anywhere in the owner module, the whole test file or a package
-    `__init__.py` above the owner file. A
-    known-bool builtin is a `bool` operand, and so is a string-predicate call
+    anywhere in the owner module, the whole test file or an
+    `__init__.py` in any directory above the owner file (a namespace
+    subpackage without one does not end the walk). A
+    known-bool builtin is a `bool` operand unless the owner module binds its
+    name or contains any `:=`, and so is a string-predicate call
     on a `str` or `bytes` literal. A string predicate on a name or attribute
     is not read: a parameter holds whatever the assertion passes, so
     `suffix.startswith("/")` asserted with `123` raises. For the same reason

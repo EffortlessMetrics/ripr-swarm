@@ -310,6 +310,33 @@ fn given_a_rebound_builtin_predicate_then_the_assert_stays_smoke() {
 }
 
 #[test]
+fn given_a_builtin_predicate_rebound_by_a_named_expression_then_the_assert_stays_smoke() {
+    let class = "class P():\n    def is_dir(self):\n        return isinstance(self.at, str)\n";
+    let tests = tests_in(&["assert P(\"\").is_dir()"]);
+    // Positive control: the unshadowed builtin reads as a bool.
+    assert_eq!(
+        credited_strengths(class, &tests),
+        vec![OracleStrength::Strong]
+    );
+    // `:=` binds in the module scope from an `if` condition, a `while`
+    // condition or a plain expression statement, and may sit behind a
+    // backslash continuation.
+    for prefix in [
+        "if (isinstance := lambda a, b: \"ready\"):\n    pass\n",
+        "while (isinstance := None):\n    pass\n",
+        "(isinstance := lambda a, b: \"ready\")\n",
+        "if (isinstance \\\n        := lambda a, b: \"ready\"):\n    pass\n",
+    ] {
+        let owner = format!("{prefix}\n\n{class}");
+        assert_eq!(
+            credited_strengths(&owner, &tests),
+            vec![OracleStrength::Smoke],
+            "{owner}"
+        );
+    }
+}
+
+#[test]
 fn given_an_ambiguous_or_foreign_class_then_the_assert_stays_smoke() {
     // Two classes define the method, only one is imported: the import decides.
     let two =
@@ -472,9 +499,61 @@ fn given_a_package_init_that_rewrites_the_class_then_the_assert_stays_smoke() {
         "from .rules import P\nP.is_dir = lambda self: False\n",
         "from .rules import P\nP.__new__ = None\n",
         "from .rules import P\nsetattr(P, \"is_dir\", None)\n",
+        // The module's export is rebound: `from src.rules import P` then
+        // reaches the replacement, not the class the owner defines.
+        "from . import rules\n\n\nclass R:\n    def is_dir(self):\n        return True\n\n\nrules.P = R\n",
+        "from . import rules as impl\nimpl.P = object\n",
+        "import src.rules\nsrc.rules.P = object\n",
+        "from . import rules\ndel rules.P\n",
     ] {
         assert_eq!(strength_with(Some(init)), OracleStrength::Smoke, "{init}");
     }
+}
+
+#[test]
+fn given_a_namespace_subpackage_then_the_enclosing_package_init_is_still_read() {
+    const OWNER_FILE: &str = "src/ns/rules.py";
+    let tests_source =
+        "from src.ns.rules import P\n\n\ndef test_dir():\n    assert P(\"\").is_dir()\n";
+    let owners = extract_owners(Path::new(OWNER_FILE), PATH_OWNER);
+    // `src/ns/` has no `__init__.py`; `src/` and the root may have one.
+    let strength_with = |init_path: &str, package_init: Option<&str>| {
+        let mut tests = extract_tests(Path::new(TESTS_PATH), tests_source);
+        bool_oracle::credit_bare_bool_asserts(&mut tests, &owners, |path| {
+            if path == Path::new(TESTS_PATH) {
+                Some(tests_source)
+            } else if path == Path::new(OWNER_FILE) {
+                Some(PATH_OWNER)
+            } else if path == Path::new(init_path) {
+                package_init
+            } else {
+                None
+            }
+        });
+        tests[0].assertions[0].oracle_strength.clone()
+    };
+    // A gap without a rewrite keeps the credit.
+    assert_eq!(
+        strength_with("src/__init__.py", None),
+        OracleStrength::Strong
+    );
+    assert_eq!(
+        strength_with("src/__init__.py", Some("from .ns.rules import P\n")),
+        OracleStrength::Strong
+    );
+    let rewrite = "from .ns.rules import P\nP.is_dir = lambda self: True\n";
+    for init_path in ["src/__init__.py", "__init__.py"] {
+        assert_eq!(
+            strength_with(init_path, Some(rewrite)),
+            OracleStrength::Smoke,
+            "{init_path}"
+        );
+    }
+    // An initializer that does not parse is not trusted.
+    assert_eq!(
+        strength_with("src/__init__.py", Some("def (:\n")),
+        OracleStrength::Smoke
+    );
 }
 
 #[test]
