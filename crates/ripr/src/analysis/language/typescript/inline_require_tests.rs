@@ -115,6 +115,49 @@ fn shapes_that_are_not_a_plain_inline_member_read_are_left_alone() {
 }
 
 #[test]
+fn wrapper_arguments_can_replace_the_inline_loader() -> Result<(), String> {
+    let test = jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)");
+    for setup in [
+        "arguments[1] = fake;",
+        "arguments['1'] = fake;",
+        "Object.assign(arguments, { 1: fake });",
+        "const params = arguments; params[1] = fake;",
+        "(() => { arguments[1] = fake; })();",
+        "beforeEach(() => { arguments[1] = fake; });",
+    ] {
+        let source = format!("const fake = () => ({{}});\n{setup}\n{test}");
+        let tests = extract_tests(Path::new(FILE), &source);
+        let extracted = tests
+            .iter()
+            .find(|test| test.local_name == "reads config")
+            .ok_or_else(|| format!("test missing for {setup}"))?;
+        assert_eq!(hoisted(&source), None, "{setup}");
+        assert!(
+            !extracted
+                .imports_in_file
+                .iter()
+                .any(|import| import.source == "../utils"),
+            "{setup}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_functions_have_their_own_arguments() {
+    let test = jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)");
+    for setup in [
+        "function f() { arguments[1] = fake; }",
+        "function f() { return () => { arguments[1] = fake; }; }",
+        "const obj = { f() { Object.assign(arguments, { 1: fake }); } };",
+        "const obj = { arguments: [] }; obj.arguments[1] = fake;",
+    ] {
+        let source = format!("const fake = () => ({{}});\n{setup}\n{test}");
+        assert!(hoisted(&source).is_some(), "{setup}");
+    }
+}
+
+#[test]
 fn a_file_that_binds_require_or_is_opaque_is_left_alone() {
     let own_require = format!(
         "const require = (p) => ({{}});\n{}",
@@ -147,4 +190,26 @@ fn a_file_that_binds_require_or_is_opaque_is_left_alone() {
         jest_file("expect(require('../utils').hasLocalConfig(null)).toBe(false)")
     );
     assert_eq!(hoisted(&shebang), None);
+}
+
+/// #17719: a `require(` call spread over several lines is left as written,
+/// so no later line moves; a one-line call in the same file is still read.
+#[test]
+fn a_multi_line_require_call_is_left_as_written() -> Result<(), String> {
+    let multi = jest_file("expect(require(\n    '../utils'\n  ).hasLocalConfig(null)).toBe(false)");
+    assert_eq!(hoisted(&multi), None);
+    let mixed = format!(
+        "{}test('later', () => {{\n  expect(require('../utils').hasLocalConfig(1)).toBe(true)\n}})\n",
+        multi
+    );
+    let rewritten = hoisted(&mixed).ok_or("the one-line call was not hoisted")?;
+    assert!(rewritten.contains("require(\n    '../utils'\n  ).hasLocalConfig(null)"));
+    assert!(rewritten.contains("expect(required_utils.hasLocalConfig(1))"));
+    let tests = extract_tests(Path::new(FILE), &mixed);
+    let later = tests
+        .iter()
+        .find(|test| test.local_name == "later")
+        .ok_or("later test not extracted")?;
+    assert_eq!(later.line, 10, "the later test keeps its line");
+    Ok(())
 }

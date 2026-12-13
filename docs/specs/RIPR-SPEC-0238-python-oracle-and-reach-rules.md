@@ -770,7 +770,13 @@ Relations, first match wins (rank, oracle-eligible):
   `alias.name(`, or a submodule receiver by full dotted path;
 - R3: `api_client_route_call` (4, eligible): `client.<verb>(` whose first
   argument is a string literal equal to one of the owner's static route
-  paths, ignoring any query string. A whole-segment path parameter
+  paths, ignoring any query string. A route on a Flask blueprint bound
+  once at module level as `NAME = Blueprint(..., url_prefix="...")` (or
+  `flask.Blueprint`, with `Blueprint` or `flask` imported by an absolute
+  flask import and bound nowhere else in the module) with a plain string
+  prefix is read at the prefixed path, joined as Flask joins it (#17647);
+  any other blueprint keeps the decorator's path. A
+  whole-segment path parameter
   (braces or angle brackets, with or without a converter) matches one
   concrete segment the router accepts for its converter: untyped and
   `str` take any non-empty segment, `int`, `float` and `uuid` validate
@@ -1186,6 +1192,19 @@ is `orthogonal`; without an admitted strong oracle alignment stays `unknown`.
 This reverses the legacy no-token observing exception (#7526), which could
 credit an unrelated strong assertion. Ordinary module-import links retain their
 heuristic relation and do not gain oracle eligibility from this change.
+
+The two owner-name branches and the `alias` branch read the name only in
+code (#19178). The contents of a plain string literal are data: a key or
+value that merely spells the name (`labels["render"] == "string"`,
+`name == "render"`) is not a reference to the owner. An f-string keeps its
+contents, because its replacement fields are code. A keyword argument name
+(`dict(render=...)`) names a parameter of the called function and is not a
+reference. For the bound-receiver branch the method name must also stand as
+an attribute (`.render`) or a call (`render(`); a same-named local
+(`render == "string"`) is neither. An attribute read of that name is
+judged like a call (#8247, #19180): `other.render == "string"` on a receiver
+not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
+read (#14267) is unchanged.
 
 A name, alias or changed-sink credit also requires that the asserted value can
 depend on the owner's result (#6585). When every call of the owner in the
@@ -1794,8 +1813,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     name bound to anything else, and a mark whose literal condition never
     triggers control nothing. Not read: a mark imported from another module
     or a conftest, a `pytest.param(..., marks=...)` row mark, a subclass of a
-    marked class, a module-level `pytest.skip` inside `try`/`except`, and a
-    project decorator that replaces the test function.
+    marked class, or a module-level `pytest.skip` inside `try`/`except`.
+    A local decorator that returns a no-op function also controls the
+    decorated test (#17963). A top-level synchronous test has just one
+    bare decorator, defined earlier in the same module. Both names must
+    have one stable binding. The plain decorator takes one argument,
+    defines a zero-argument function whose sole statement is `pass`,
+    `return` or `return None`, and returns that function. Neither definition
+    may carry decorators, annotations or defaults. Pytest can run the
+    replacement, so the original assertion earns no credit and the finding
+    keeps `static_unknown` with `decorator_indirection`. A separate active
+    test can still supply its own evidence. Imported decorators, methods,
+    identity decorators and wrappers that call the test keep their prior
+    readings.
     A pytest mark (skip, empty or refused parametrize) on a test that also
     carries a decorator other than a pytest mark or unittest decorator is not
     counted: that wrapper may return a fresh callable without the mark, which
