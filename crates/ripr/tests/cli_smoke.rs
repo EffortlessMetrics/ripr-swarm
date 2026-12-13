@@ -24566,7 +24566,10 @@ fn pilot_ranks_the_current_change_past_the_inventory_seam_limit() -> Result<(), 
     // own and count as analyzed.
     assert!(md.contains("- Seam limit reached: analyzed "), "{md}");
     assert!(!md.contains("ranked 1 of "), "{md}");
-    assert!(md.contains("analyzed 4 of 6 seams"), "{md}");
+    // The changed line `byte >= b'0' && byte < b'9'` holds three seams: one
+    // per comparison and one for the whole condition, which shares the first
+    // comparison's origin (#16996). With the kept seam that is 5 of 7.
+    assert!(md.contains("analyzed 5 of 7 seams"), "{md}");
     // `ripr check` never classifies the added seams, so the snapshot is not
     // its population and carries no comparable identity.
     let snapshot: serde_json::Value = serde_json::from_str(
