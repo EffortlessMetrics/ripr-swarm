@@ -12360,14 +12360,6 @@ fn classify_resolved_owner_once(
             Some(gap) => gap.no_static_path_recommendation(),
             None => no_static_path_recommendation(owner),
         },
-        _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
-            "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.".to_string()
-        }
-        // Owner-call evidence with a named missing discriminator takes
-        // precedence over the relation note: the oracle classification is
-        // independent of relation credit, so the next step names the proof
-        // the related test still lacks. The relation uncertainty stays
-        // disclosed in `missing` and the related-test evidence lines.
         // #17571: a component's returned JSX is checked through the text it
         // renders, never by equality on the element.
         _ if let Some(advice) = super::rtl_screen_query::ts_component_text_recommendation(
@@ -12379,6 +12371,14 @@ fn classify_resolved_owner_once(
         {
             advice
         }
+        _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
+            "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.".to_string()
+        }
+        // Owner-call evidence with a named missing discriminator takes
+        // precedence over the relation note: the oracle classification is
+        // independent of relation credit, so the next step names the proof
+        // the related test still lacks. The relation uncertainty stays
+        // disclosed in `missing` and the related-test evidence lines.
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,
