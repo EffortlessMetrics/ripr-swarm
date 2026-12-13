@@ -218,40 +218,59 @@ mod tests {
     }
 
     #[test]
-    fn origin_only_root_cannot_report_success_or_execute_the_subject() -> Result<(), String> {
-        let path = crate::test_support::workspace_root()?.join(QUALIFICATION_ROOT);
-        let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let docs = yaml_rust2::YamlLoader::load_from_str(&source).map_err(|e| e.to_string())?;
-        let [doc] = docs.as_slice() else {
-            return Err("expected one workflow".into());
+    fn dormant_qualification_requires_origin_and_each_selected_outcome() -> Result<(), String> {
+        let root = crate::test_support::workspace_root()?;
+        let load = |path: &str| -> Result<yaml_rust2::Yaml, String> {
+            let source = std::fs::read_to_string(root.join(path)).map_err(|e| e.to_string())?;
+            let mut docs =
+                yaml_rust2::YamlLoader::load_from_str(&source).map_err(|e| e.to_string())?;
+            if docs.len() != 1 {
+                return Err("expected one workflow".into());
+            }
+            Ok(docs.remove(0))
         };
-        assert_eq!(doc["permissions"].as_hash().map(|map| map.len()), Some(0));
-        assert_eq!(doc["jobs"].as_hash().map(|map| map.len()), Some(1));
-        let job = &doc["jobs"]["origin"];
-        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"));
-        assert!(job["if"].is_badvalue());
-        assert!(job["continue-on-error"].is_badvalue());
-        assert!(job["uses"].is_badvalue());
-        assert_eq!(job["permissions"].as_hash().map(|map| map.len()), Some(1));
-        assert_eq!(job["permissions"]["contents"].as_str(), Some("read"));
-        let steps = job["steps"].as_vec().ok_or("missing origin steps")?;
-        let [authority, hold] = steps.as_slice() else {
-            return Err("expected only an origin check and a settlement refusal".into());
-        };
-        for step in steps {
-            assert!(step["uses"].is_badvalue());
-            assert!(step["if"].is_badvalue());
-            assert!(step["continue-on-error"].is_badvalue());
-            assert_eq!(step["shell"].as_str(), Some("bash"));
+        let doc = load(QUALIFICATION_ROOT)?;
+        let legacy = load(CALLER)?;
+        let jobs = &doc["jobs"];
+        assert_eq!(doc["permissions"].as_hash().map(|m| m.len()), Some(0));
+        assert_eq!(jobs["origin"]["steps"][0], jobs["result"]["steps"][0]);
+        assert_eq!(jobs["origin"]["steps"].as_vec().map(Vec::len), Some(1));
+        assert_eq!(jobs["result"]["if"].as_str(), Some("always()"));
+        let dependencies: Vec<_> = jobs["result"]["needs"]
+            .as_vec()
+            .ok_or("missing dependencies")?
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(
+            dependencies,
+            [
+                "origin",
+                "admission",
+                "head-policy",
+                "rust",
+                "docs-gate",
+                "vscode-select",
+                "vscode-e2e"
+            ]
+        );
+        for key in ["docs-gate", "vscode-select"] {
+            assert_eq!(jobs[key]["steps"], legacy["jobs"][key]["steps"], "{key}");
         }
         assert_eq!(
-            authority["working-directory"].as_str(),
-            Some("${{ runner.temp }}")
+            jobs["vscode-e2e"]["uses"],
+            legacy["jobs"]["vscode-e2e"]["uses"]
         );
         assert_eq!(
-            hold["run"].as_str().and_then(|body| body.lines().last()),
-            Some("exit 1")
+            jobs["rust"]["uses"].as_str(),
+            Some("./.github/workflows/rust-gates-dag.yml")
         );
+        for job in jobs.as_hash().ok_or("missing jobs")?.values() {
+            assert!(job["continue-on-error"].is_badvalue());
+            if let Some(scopes) = job["permissions"].as_hash() {
+                assert!(scopes.values().all(|value| value.as_str() == Some("read")));
+            }
+        }
         Ok(())
     }
 

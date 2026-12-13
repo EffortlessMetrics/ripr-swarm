@@ -63,7 +63,7 @@ fn full_rust_portfolio_is_exact_once_with_real_producer_dependencies() {
         ProductGateId::WildcardRetention.predecessors(),
         &[ProductGateId::Goldens]
     );
-    assert_eq!(reconcile(&plan, &results(&plan)), Ok(()));
+    assert_eq!(reconcile(&plan, &results(&plan), Execution::Direct), Ok(()));
 }
 
 #[test]
@@ -72,23 +72,23 @@ fn every_branch_and_every_row_must_finish_successfully() {
     for branch_index in 0..Branch::ALL.len() {
         let mut actual = results(&plan);
         actual.remove(branch_index);
-        assert!(reconcile(&plan, &actual).is_err());
+        assert!(reconcile(&plan, &actual, Execution::Direct).is_err());
         let mut actual = results(&plan);
         actual.push(actual[branch_index].clone());
-        assert!(reconcile(&plan, &actual).is_err());
+        assert!(reconcile(&plan, &actual, Execution::Direct).is_err());
         for index in 0..results(&plan)[branch_index].rows.len() {
             for outcome in ["failure", "cancelled", "skipped", "missing", "pending", ""] {
                 let mut actual = results(&plan);
                 actual[branch_index].rows[index].outcome = outcome.into();
-                assert!(reconcile(&plan, &actual).is_err());
+                assert!(reconcile(&plan, &actual, Execution::Direct).is_err());
             }
             let mut actual = results(&plan);
             actual[branch_index].rows.remove(index);
-            assert!(reconcile(&plan, &actual).is_err());
+            assert!(reconcile(&plan, &actual, Execution::Direct).is_err());
             let mut actual = results(&plan);
             let duplicate = actual[branch_index].rows[index].clone();
             actual[branch_index].rows.push(duplicate);
-            assert!(reconcile(&plan, &actual).is_err());
+            assert!(reconcile(&plan, &actual, Execution::Direct).is_err());
         }
     }
 }
@@ -110,11 +110,11 @@ fn stale_subject_configuration_denominator_or_producer_never_reconciles() {
     for mutate in mutations {
         let mut actual = results(&expected);
         mutate(&mut actual[0].plan);
-        assert!(reconcile(&expected, &actual).is_err());
+        assert!(reconcile(&expected, &actual, Execution::Direct).is_err());
     }
     let mut malformed = expected;
     malformed.rows.pop();
-    assert!(reconcile(&malformed, &results(&malformed)).is_err());
+    assert!(reconcile(&malformed, &results(&malformed), Execution::Direct).is_err());
 }
 
 #[test]
@@ -134,5 +134,87 @@ fn native_inventory_follows_workspace_preparation_in_the_same_job() {
     }
     for id in [WorkspacePreparation, Precommit, WorkspaceTests] {
         assert_eq!(id.branch(), Branch::Tests);
+    }
+}
+
+#[test]
+fn packed_verifier_is_bound_to_this_generation_attempt_subject_and_two_native_artifacts()
+-> Result<(), String> {
+    let mut expected = plan();
+    expected.subject = serde_json::json!({"repository":"EffortlessMetrics/ripr-swarm","workflow_generation":"a".repeat(40),"merge":"b".repeat(40),"tree":"c".repeat(40),"run_id":"123","run_attempt":"2"});
+    let identity = "e".repeat(64);
+    let original = serde_json::json!({
+        "schema":"ripr-packed-qualification-v1","repository":expected.subject["repository"],
+        "generation":expected.subject["workflow_generation"],"group":expected.subject["merge"],
+        "tree":expected.subject["tree"],"run_id":"123","run_attempt":"2",
+        "subject_identity":identity,"artifact_ids":[17,19],"job_id":23,"producer_sha256":"d".repeat(64),
+        "workspace_nextest":"success","rust_only_clippy":"success","perl_library_tests":"success","covered_by":"success"
+    });
+    let verify = |raw: &serde_json::Value| {
+        serde_json::from_value::<PackedReceipt>(raw.clone())
+            .map_err(|e| e.to_string())?
+            .verify(&expected, &identity)
+    };
+    verify(&original)?;
+    for (key, substitute) in [
+        ("schema", "other".into()),
+        ("repository", "other".into()),
+        ("generation", "f".repeat(40).into()),
+        ("group", "f".repeat(40).into()),
+        ("tree", "f".repeat(40).into()),
+        ("run_id", "122".into()),
+        ("run_attempt", "1".into()),
+        ("subject_identity", "f".repeat(64).into()),
+        ("producer_sha256", "bad".into()),
+        ("artifact_ids", serde_json::json!([17, 17])),
+        ("artifact_ids", serde_json::json!([0, 19])),
+        ("artifact_ids", serde_json::json!([17])),
+        ("job_id", 0.into()),
+        ("unexpected", true.into()),
+    ] {
+        let mut changed = original.clone();
+        changed[key] = substitute;
+        assert!(verify(&changed).is_err(), "{key}");
+    }
+    for key in [
+        "workspace_nextest",
+        "rust_only_clippy",
+        "perl_library_tests",
+        "covered_by",
+    ] {
+        for outcome in ["failure", "cancelled", "skipped", "pending"] {
+            let mut changed = original.clone();
+            changed[key] = outcome.into();
+            assert!(verify(&changed).is_err(), "{key}={outcome}");
+        }
+        let mut missing = original.clone();
+        missing.as_object_mut().ok_or("object")?.remove(key);
+        assert!(verify(&missing).is_err(), "missing {key}");
+    }
+    Ok(())
+}
+
+#[test]
+fn packed_execution_preserves_the_other_twenty_three_rows() {
+    let plan = plan();
+    let full = results(&plan);
+    let mut local = full.clone();
+    local.retain(|branch| branch.branch != Branch::RustOnly);
+    for branch in &mut local {
+        branch.rows.retain(|row| Execution::Packed.local(&row.id));
+    }
+    assert_eq!(local.iter().map(|b| b.rows.len()).sum::<usize>(), 23);
+    assert_eq!(reconcile(&plan, &local, Execution::Packed), Ok(()));
+    assert!(reconcile(&plan, &local, Execution::Direct).is_err());
+    assert!(reconcile(&plan, &full, Execution::Packed).is_err());
+    for (i, branch) in local.iter().enumerate() {
+        for j in 0..branch.rows.len() {
+            let mut missing = local.clone();
+            missing[i].rows.remove(j);
+            assert!(reconcile(&plan, &missing, Execution::Packed).is_err());
+            let mut failed = local.clone();
+            failed[i].rows[j].outcome = "failure".into();
+            assert!(reconcile(&plan, &failed, Execution::Packed).is_err());
+        }
     }
 }

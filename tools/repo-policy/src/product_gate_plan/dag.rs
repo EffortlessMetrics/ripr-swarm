@@ -297,7 +297,98 @@ pub(crate) struct BranchResult {
     elapsed_seconds: u64,
 }
 
-fn reconcile(plan: &Plan, results: &[BranchResult]) -> Result<(), String> {
+/// Exactly two canonical obligations have an independent native producer in the
+/// packed topology. Every other row keeps its original command and predecessor.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Execution {
+    Direct,
+    Packed,
+}
+
+impl Execution {
+    fn local(self, id: &str) -> bool {
+        self == Self::Direct
+            || (id != ProductGateId::WorkspaceTests.as_str()
+                && id != ProductGateId::RustOnlyClippy.as_str())
+    }
+
+    fn branches(self, plan: &Plan) -> BTreeSet<Branch> {
+        plan.rows
+            .iter()
+            .filter(|row| self.local(&row.id))
+            .map(|row| row.branch)
+            .collect()
+    }
+}
+
+// Only the isolated packed-proof job supplies this value via needs.<job>.outputs.
+// A branch artifact, candidate environment or earlier attempt is not a source.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackedReceipt {
+    schema: String,
+    repository: String,
+    generation: String,
+    group: String,
+    tree: String,
+    subject_identity: String,
+    run_id: String,
+    run_attempt: String,
+    producer_sha256: String,
+    artifact_ids: [u64; 2],
+    job_id: u64,
+    workspace_nextest: String,
+    rust_only_clippy: String,
+    perl_library_tests: String,
+    covered_by: String,
+}
+
+impl PackedReceipt {
+    fn verify(&self, plan: &Plan, subject_identity: &str) -> Result<(), String> {
+        let digest = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        };
+        if self.schema != "ripr-packed-qualification-v1"
+            || self.repository != "EffortlessMetrics/ripr-swarm"
+            || !digest(subject_identity)
+            || self.subject_identity != subject_identity
+            || !digest(&self.producer_sha256)
+            || self.job_id == 0
+            || self.artifact_ids.contains(&0)
+            || self.artifact_ids[0] == self.artifact_ids[1]
+        {
+            return Err("invalid packed proof identity or artifact IDs".into());
+        }
+        for (key, actual) in [
+            ("repository", &self.repository),
+            ("workflow_generation", &self.generation),
+            ("merge", &self.group),
+            ("tree", &self.tree),
+            ("run_id", &self.run_id),
+            ("run_attempt", &self.run_attempt),
+        ] {
+            if plan.subject[key].as_str() != Some(actual.as_str()) {
+                return Err(format!("packed proof differs from admitted subject: {key}"));
+            }
+        }
+        if [
+            &self.workspace_nextest,
+            &self.rust_only_clippy,
+            &self.perl_library_tests,
+            &self.covered_by,
+        ]
+        .into_iter()
+        .any(|outcome| outcome != "success")
+        {
+            return Err("incomplete packed native outcomes".into());
+        }
+        Ok(())
+    }
+}
+
+fn reconcile(plan: &Plan, results: &[BranchResult], execution: Execution) -> Result<(), String> {
     if plan.version != 2 || plan.rows != rows() {
         return Err("noncanonical/empty expected denominator".into());
     }
@@ -306,29 +397,33 @@ fn reconcile(plan: &Plan, results: &[BranchResult]) -> Result<(), String> {
         if &result.plan != plan || !seen.insert(result.branch) {
             return Err("stale/substituted/duplicate branch".into());
         }
-        reconcile_branch(plan, result)?;
+        reconcile_branch(plan, result, execution)?;
     }
-    if seen != Branch::ALL.into_iter().collect() {
+    if seen != execution.branches(plan) {
         return Err("missing required branch".into());
     }
     Ok(())
 }
 
-fn reconcile_branch(plan: &Plan, result: &BranchResult) -> Result<(), String> {
+fn reconcile_branch(
+    plan: &Plan,
+    result: &BranchResult,
+    execution: Execution,
+) -> Result<(), String> {
     if &result.plan != plan || plan.rows != rows() || plan.version != 2 {
         return Err("stale or noncanonical branch receipt".into());
     }
     let expected: Vec<_> = plan
         .rows
         .iter()
-        .filter(|row| row.branch == result.branch)
+        .filter(|row| row.branch == result.branch && execution.local(&row.id))
         .map(|row| ResultRow {
             id: row.id.clone(),
             step: row.step.clone(),
             outcome: "success".into(),
         })
         .collect();
-    if result.rows != expected {
+    if expected.is_empty() || result.rows != expected {
         return Err(format!(
             "missing/duplicate/failed/incompatible rows in {}",
             result.branch.name()

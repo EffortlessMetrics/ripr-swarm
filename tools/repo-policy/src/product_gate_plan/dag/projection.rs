@@ -465,7 +465,9 @@ jobs:
           ADMISSION_REASON: ${{ inputs.admission-reason }}
         run: |
           set -euo pipefail
-          test "$SCRATCH" = false && test "$SHARDS" = 1 && test -z "$ADMISSION_REASON"
+          test "$SCRATCH" = false
+          [[ "$SHARDS" = 1 || "$SHARDS" = 2 ]]
+          test -z "$ADMISSION_REASON"
           git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -480,7 +482,16 @@ const BRANCH_END: &str = r#"
           RIPR_DAG_STEPS: ${{ toJSON(steps) }}
           BRANCH: ${{ inputs.branch }}
           START: ${{ steps.clock.outputs.start }}
-        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag record "$RIPR_DAG_STATE/plan/plan.json" "$BRANCH" "$RIPR_DAG_STATE/result-$BRANCH.json" "$START"'
+          SHARDS: ${{ inputs.test-shards }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$SHARDS" in
+            1) command=record ;;
+            2) command=record-packed ;;
+            *) exit 1 ;;
+          esac
+          "$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag "$command" "$RIPR_DAG_STATE/plan/plan.json" "$BRANCH" "$RIPR_DAG_STATE/result-$BRANCH.json" "$START"
       - name: Retain branch receipt
         if: always() && steps.verify_plan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -566,7 +577,7 @@ mod tests {
         }
         assert!(
             caller.contains(
-                "product-gate-dag allocate \"$RIPR_DAG_STATE/plan.json\" \"$RIPR_DAG_STATE/result-preflight.json\" > \"$RIPR_DAG_STATE/matrix.json\"\n"
+                "product-gate-dag allocate-packed \"$RIPR_DAG_STATE/plan.json\" \"$RIPR_DAG_STATE/result-preflight.json\" > \"$RIPR_DAG_STATE/matrix.json\"\n"
             )
         );
         assert!(!caller.contains("continue-on-error:"));

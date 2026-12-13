@@ -336,14 +336,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             write(path, &observed_plan()?)?;
             Ok(())
         }
-        ["allocate", path, receipt] => {
+        [command @ ("allocate" | "allocate-packed"), path, receipt] => {
             let plan = verify(path)?;
             let result = read::<BranchResult>(receipt)?;
             if result.branch != Branch::Preflight {
                 return Err("allocation requires the exact preflight receipt".into());
             }
-            super::reconcile_branch(&plan, &result)?;
-            let branches: Vec<_> = Branch::ALL.into_iter().filter(|branch| *branch != Branch::Preflight).map(|branch| serde_json::json!({"branch":branch.name()})).collect();
+            super::reconcile_branch(&plan, &result, Execution::Direct)?;
+            let execution = if *command == "allocate-packed" { Execution::Packed } else { Execution::Direct };
+            let branches: Vec<_> = execution.branches(&plan).into_iter().filter(|branch| *branch != Branch::Preflight).map(|branch| serde_json::json!({"branch":branch.name()})).collect();
             println!("{}", serde_json::json!({"include": branches}));
             Ok(())
         }
@@ -353,36 +354,58 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let facts: serde_json::Value = read(facts)?;
             let seconds = facts["elapsed_seconds"].as_u64().ok_or("invalid native job duration")?;
             let result = record(plan.clone(), Branch::Preflight, &facts, seconds)?;
-            super::reconcile_branch(&plan, &result)?;
+            super::reconcile_branch(&plan, &result, Execution::Direct)?;
             write(output, &result)
         }
-        ["record", path, branch, output, start] => {
+        [command @ ("record" | "record-packed"), path, branch, output, start] => {
             let plan = verify(path)?;
             let steps = serde_json::from_str(&env("RIPR_DAG_STEPS")?).map_err(|e| e.to_string())?;
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
             let start: u64 = start.parse().map_err(|e| format!("invalid start: {e}"))?;
             let elapsed = now.checked_sub(start).ok_or("future branch start")?;
-            write(output, &record(plan, Branch::parse(branch)?, &steps, elapsed)?)
+            let mut result = record(plan, Branch::parse(branch)?, &steps, elapsed)?;
+            if *command == "record-packed" {
+                for row in &result.rows {
+                    if !Execution::Packed.local(&row.id) && row.outcome != "skipped" {
+                        return Err(format!("packed obligation was not skipped locally: {}", row.id));
+                    }
+                }
+                result.rows.retain(|row| Execution::Packed.local(&row.id));
+                super::reconcile_branch(&result.plan, &result, Execution::Packed)?;
+            }
+            write(output, &result)
         }
-        ["finalize", path, directory] => {
+        [command @ ("finalize" | "finalize-packed"), path, directory] => {
             let plan = verify(path)?;
+            let proof = if *command == "finalize-packed" {
+                let receipt: PackedReceipt = serde_json::from_str(&env("RIPR_DAG_PACKED_RECEIPT")?)
+                    .map_err(|e| format!("invalid packed-proof output: {e}"))?;
+                let subject_identity = env("RIPR_DAG_SUBJECT_IDENTITY")?;
+                if format!("{:x}", Sha256::digest(env("RIPR_DAG_SUBJECT")?.as_bytes())) != subject_identity {
+                    return Err("subject identity differs from exact admitted subject bytes".into());
+                }
+                receipt.verify(&plan, &subject_identity)?;
+                Some(receipt)
+            } else { None };
+            let execution = if proof.is_some() { Execution::Packed } else { Execution::Direct };
+            let branches = execution.branches(&plan);
             let entries = fs::read_dir(directory).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
-            if entries.len() != Branch::ALL.len() { return Err("missing or unexpected branch artifacts".into()); }
+            if entries.len() != branches.len() { return Err("missing or unexpected branch artifacts".into()); }
             let mut results = Vec::new();
-            for branch in Branch::ALL {
+            for branch in branches {
                 let artifact = Path::new(directory).join(format!("rust-dag-result-{}-{}-{}", branch.name(), env("GITHUB_RUN_ID")?, env("GITHUB_RUN_ATTEMPT")?));
                 let files = fs::read_dir(&artifact).map_err(|e| e.to_string())?.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
                 if files.len() != 1 { return Err("missing or extra files in branch artifact".into()); }
                 let path = artifact.join(format!("result-{}.json", branch.name()));
                 results.push(read::<BranchResult>(path.to_str().ok_or("invalid result path")?)?);
             }
-            reconcile(&plan, &results)?;
+            reconcile(&plan, &results, execution)?;
             let occupancy = results.iter().try_fold(0u64, |sum, result| sum.checked_add(result.elapsed_seconds).ok_or("branch timing overflow"))?;
             let longest = results.iter().map(|result| result.elapsed_seconds).max().ok_or("empty timing denominator")?;
-            println!("{}", serde_json::json!({"version":1,"status":"passed","subject":plan.subject,"obligations":plan.rows.len(),"branches":results.len(),"summed_branch_seconds":occupancy,"longest_branch_seconds":longest,"claim":"branch durations include local setup; admission, finalization, queue delays and complete hosted latency require separate run timing"}));
+            println!("{}", serde_json::json!({"version":1,"status":"passed","subject":plan.subject,"obligations":plan.rows.len(),"branches":results.len(),"packed_proof_job_id":proof.map(|r| r.job_id),"summed_branch_seconds":occupancy,"longest_branch_seconds":longest,"claim":"branch durations include local setup; packed work, admission, finalization, queue delays and complete hosted latency require separate run timing"}));
             Ok(())
         }
-        _ => Err("usage: cargo xtask product-gate-dag project [--check] | plan <file> | verify <file> | allocate <plan> <preflight-receipt> | record <plan> <branch> <output> <start-epoch> | record-native-preflight <plan> <output> <native-facts> | finalize <plan> <result-directory>".into()),
+        _ => Err("usage: cargo xtask product-gate-dag project [--check] | plan <file> | verify <file> | allocate[-packed] <plan> <preflight-receipt> | record[-packed] <plan> <branch> <output> <start-epoch> | record-native-preflight <plan> <output> <native-facts> | finalize[-packed] <plan> <result-directory>".into()),
     }
 }
 
@@ -436,7 +459,7 @@ mod tests {
             "user_text_matcher": {"outcome":"success"}
         });
         let result = record(plan.clone(), Branch::BaseMatcher, &steps, 1)?;
-        reconcile_branch(&plan, &result)?;
+        reconcile_branch(&plan, &result, Execution::Direct)?;
         for id in [
             "user_text_base",
             "user_text_recovery",
@@ -448,7 +471,8 @@ mod tests {
             assert!(
                 reconcile_branch(
                     &plan,
-                    &record(plan.clone(), Branch::BaseMatcher, &failed, 1)?
+                    &record(plan.clone(), Branch::BaseMatcher, &failed, 1)?,
+                    Execution::Direct
                 )
                 .is_err(),
                 "{id}"
@@ -460,7 +484,8 @@ mod tests {
             assert!(
                 reconcile_branch(
                     &plan,
-                    &record(plan.clone(), Branch::BaseMatcher, &failed, 1)?
+                    &record(plan.clone(), Branch::BaseMatcher, &failed, 1)?,
+                    Execution::Direct
                 )
                 .is_err(),
                 "missing {id}"
@@ -470,7 +495,8 @@ mod tests {
         assert!(
             reconcile_branch(
                 &plan,
-                &record(plan.clone(), Branch::BaseMatcher, &stale, 1)?
+                &record(plan.clone(), Branch::BaseMatcher, &stale, 1)?,
+                Execution::Direct
             )
             .is_err()
         );

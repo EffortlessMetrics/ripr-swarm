@@ -110,6 +110,18 @@ impl Fixture {
         fixture.subject = serde_json::json!({"version":3,"pr_number":7,"kind":"merge-group","repository":"EffortlessMetrics/ripr-swarm","request_id":"42-1","run_id":"42","run_attempt":"1","base":base,"head":head,"merge":fixture.git(&["rev-parse","HEAD"])?,"tree":fixture.git(&["rev-parse","HEAD^{tree}"])?,"parents":fixture.git(&["show","-s","--format=%P","HEAD"])?.split_whitespace().collect::<Vec<_>>(),"workflow_generation":base});
         Ok(fixture)
     }
+    fn packed_receipt(&self) -> (String, serde_json::Value) {
+        use sha2::{Digest, Sha256};
+        let identity = format!("{:x}", Sha256::digest(self.subject.to_string()));
+        let proof = serde_json::json!({
+            "schema":"ripr-packed-qualification-v1","repository":self.subject["repository"],
+            "generation":self.subject["workflow_generation"],"group":self.subject["merge"],"tree":self.subject["tree"],
+            "subject_identity":identity,"run_id":"42","run_attempt":"1","producer_sha256":"d".repeat(64),
+            "artifact_ids":[11,12],"job_id":13,"workspace_nextest":"success","rust_only_clippy":"success",
+            "perl_library_tests":"success","covered_by":"success"
+        });
+        (identity, proof)
+    }
     fn call(&self, args: &[&str], overrides: &[(&str, &str)]) -> Result<Output, String> {
         let mut cmd = Command::new(&self.binary);
         cmd.arg("product-gate-dag")
@@ -605,7 +617,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
     let steps_for = |branch: &str| -> Result<String, String> {
         let steps: serde_json::Map<String, serde_json::Value> = rows.iter().map(|row| {
             Ok((row["step"].as_str().ok_or("step")?.to_owned(),
-                serde_json::json!({"outcome": if row["branch"] == branch { "success" } else { "skipped" }})))
+                serde_json::json!({"outcome": if row["branch"] == branch && row["step"] != "rust-tests" && row["step"] != "rust_only_clippy" { "success" } else { "skipped" }})))
         }).collect::<Result<_, String>>()?;
         Ok(serde_json::Value::Object(steps).to_string())
     };
@@ -639,7 +651,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         &fs::read(PathBuf::from(state).join("matrix.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    assert_eq!(allocation["include"].as_array().ok_or("matrix")?.len(), 8);
+    assert_eq!(allocation["include"].as_array().ok_or("matrix")?.len(), 7);
     // A second runner restores into a different absolute directory. Move the
     // original producer state away so a stale path cannot satisfy the consumer.
     let private_consumer = PathBuf::from(runner_temp).join("restored consumer");
@@ -681,7 +693,6 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
     let results = private_consumer.join("results");
     for branch_id in [
         "preflight",
-        "rust_only",
         "base_matcher",
         "all_features",
         "clippy",
@@ -699,7 +710,11 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         } else {
             let steps = steps_for(branch_id)?;
             let mut branch_environment = environment.clone();
-            branch_environment.extend([("BRANCH", branch_id), ("RIPR_DAG_STEPS", &steps)]);
+            branch_environment.extend([
+                ("BRANCH", branch_id),
+                ("RIPR_DAG_STEPS", &steps),
+                ("SHARDS", "2"),
+            ]);
             success(fixture.shell(
                 &required_step_run(branch, "Record native outcomes against expected rows")?,
                 &branch_environment,
@@ -708,6 +723,12 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
                 .map_err(|e| e.to_string())?;
         }
     }
+    let (subject_identity, proof) = fixture.packed_receipt();
+    let receipt = proof.to_string();
+    environment.extend([
+        ("RIPR_DAG_PACKED_RECEIPT", receipt.as_str()),
+        ("RIPR_DAG_SUBJECT_IDENTITY", subject_identity.as_str()),
+    ]);
     let finalized = fixture.shell(
         &required_step_run(caller, "Reconcile every exact-subject obligation")?,
         &environment,
@@ -716,7 +737,8 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         serde_json::from_slice(&finalized.stdout).map_err(|e| e.to_string())?;
     success(finalized)?;
     assert_eq!(final_json["obligations"], 25);
-    assert_eq!(final_json["branches"], 9);
+    assert_eq!(final_json["branches"], 8);
+    assert_eq!(final_json["packed_proof_job_id"], 13);
     assert_eq!(governed_fixture_files(&fixture.root)?, before);
     fs::remove_dir_all(owner).map_err(|e| e.to_string())?;
     Ok(())
@@ -1037,5 +1059,113 @@ fn admission_requires_one_exact_native_member() -> Result<(), String> {
             "{text}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn packed_controller_requires_one_bound_native_receipt_and_all_nonpacked_rows() -> Result<(), String>
+{
+    let f = Fixture::new()?;
+    success(f.call(&["plan", "plan.json"], &[])?)?;
+    let plan: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.root.join("plan.json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let rows = plan["rows"].as_array().ok_or("plan rows")?;
+    let directory = |branch: &str| format!("packed-results/rust-dag-result-{branch}-42-1");
+    let path = |branch: &str| format!("{}/result-{branch}.json", directory(branch));
+    fs::create_dir_all(f.root.join(directory("preflight"))).map_err(|e| e.to_string())?;
+    fs::write(f.root.join("preflight.json"), serde_json::json!({
+        "formatting":{"outcome":"success"},"agent_skills":{"outcome":"success"},"elapsed_seconds":2
+    }).to_string()).map_err(|e| e.to_string())?;
+    success(f.call(
+        &[
+            "record-native-preflight",
+            "plan.json",
+            &path("preflight"),
+            "preflight.json",
+        ],
+        &[],
+    )?)?;
+    let allocation = f.call(&["allocate-packed", "plan.json", &path("preflight")], &[])?;
+    let matrix: serde_json::Value =
+        serde_json::from_slice(&allocation.stdout).map_err(|e| e.to_string())?;
+    success(allocation)?;
+    let branches = matrix["include"].as_array().ok_or("matrix")?;
+    assert_eq!(branches.len(), 7);
+    for item in branches {
+        let branch = item["branch"].as_str().ok_or("branch")?;
+        assert_ne!(branch, "rust_only");
+        fs::create_dir_all(f.root.join(directory(branch))).map_err(|e| e.to_string())?;
+        let mut steps = serde_json::Map::new();
+        for row in rows {
+            let step = row["step"].as_str().ok_or("step")?;
+            let executed =
+                row["branch"] == branch && step != "rust-tests" && step != "rust_only_clippy";
+            steps.insert(
+                step.to_string(),
+                serde_json::json!({"outcome":if executed {"success"} else {"skipped"}}),
+            );
+        }
+        let record = |state: &serde_json::Map<String, serde_json::Value>| {
+            f.call(
+                &["record-packed", "plan.json", branch, &path(branch), "0"],
+                &[(
+                    "RIPR_DAG_STEPS",
+                    &serde_json::Value::Object(state.clone()).to_string(),
+                )],
+            )
+        };
+        if branch == "tests" {
+            for (step, outcome) in [
+                ("precommit", "failure"),
+                ("workspace_preparation", "skipped"),
+                ("rust-tests", "success"),
+            ] {
+                let mut invalid = steps.clone();
+                invalid.insert(step.into(), serde_json::json!({"outcome":outcome}));
+                assert!(!record(&invalid)?.status.success(), "{step}={outcome}");
+            }
+            let mut missing = steps.clone();
+            missing.remove("rust-tests");
+            assert!(!record(&missing)?.status.success());
+        }
+        success(record(&steps)?)?;
+    }
+
+    let (identity, mut proof) = f.packed_receipt();
+    let finalize = |p: &serde_json::Value| {
+        f.call(
+            &["finalize-packed", "plan.json", "packed-results"],
+            &[
+                ("RIPR_DAG_PACKED_RECEIPT", &p.to_string()),
+                ("RIPR_DAG_SUBJECT_IDENTITY", &identity),
+            ],
+        )
+    };
+    let complete = finalize(&proof)?;
+    let result: serde_json::Value =
+        serde_json::from_slice(&complete.stdout).map_err(|e| e.to_string())?;
+    success(complete)?;
+    assert_eq!(result["obligations"], 25);
+    assert_eq!(result["packed_proof_job_id"], 13);
+    assert!(
+        !f.call(&["finalize", "plan.json", "packed-results"], &[])?
+            .status
+            .success()
+    );
+    assert!(
+        !f.call(&["finalize-packed", "plan.json", "packed-results"], &[])?
+            .status
+            .success()
+    );
+    proof["run_attempt"] = "2".into();
+    assert!(!finalize(&proof)?.status.success());
+    proof["run_attempt"] = "1".into();
+    proof["workspace_nextest"] = "failure".into();
+    assert!(!finalize(&proof)?.status.success());
+    proof["workspace_nextest"] = "success".into();
+    fs::remove_file(f.root.join(path("doctests"))).map_err(|e| e.to_string())?;
+    assert!(!finalize(&proof)?.status.success());
+    fs::remove_dir_all(f.root.parent().ok_or("fixture owner")?).map_err(|e| e.to_string())?;
     Ok(())
 }

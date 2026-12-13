@@ -41,6 +41,8 @@ on:
         required: true
 permissions:
   contents: read
+  actions: read
+  checks: read
 jobs:
   plan:
     runs-on: ubuntu-latest
@@ -361,7 +363,7 @@ jobs:
         id: allocate
         run: |
           set -euo pipefail
-          "$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag allocate "$RIPR_DAG_STATE/plan.json" "$RIPR_DAG_STATE/result-preflight.json" > "$RIPR_DAG_STATE/matrix.json"
+          "$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag allocate-packed "$RIPR_DAG_STATE/plan.json" "$RIPR_DAG_STATE/result-preflight.json" > "$RIPR_DAG_STATE/matrix.json"
           echo "matrix=$(cat "$RIPR_DAG_STATE/matrix.json")" >> "$GITHUB_OUTPUT"
       - name: Retain cheap preflight receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -380,7 +382,7 @@ jobs:
       branch: ${{ matrix.branch }}
       runner-config: '"ubuntu-latest"'
       use-scratch: false
-      test-shards: 1
+      test-shards: 2
       group-members: ${{ inputs.group-members }}
       artifact-name: rust-dag-${{ matrix.branch }}-${{ github.run_id }}-${{ github.run_attempt }}
       proof-profile: qualification
@@ -395,9 +397,93 @@ jobs:
       constituent-pr-number: ${{ inputs.constituent-pr-number }}
       constituent-pr-node-id: ${{ inputs.constituent-pr-node-id }}
       constituent-head-sha: ${{ inputs.head-sha }}
+  packed:
+    name: Packed qualification
+    needs: [plan, allocate, execute]
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/ripr-qualification-packed.yml
+    with:
+      artifact-name: ripr-qualification-packed
+      generation: ${{ needs.plan.outputs.generation }}
+
+  packed-proof:
+    name: Verify native packed outcomes
+    needs: [plan, packed]
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
+    outputs:
+      receipt: ${{ steps.verdict.outputs.receipt }}
+    steps:
+      - *controller-authority
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ steps.authority.outputs.generation }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ inputs.subject-sha }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+      - name: Collect same-attempt native metadata and exact upload bytes
+        id: evidence
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ONE: ${{ needs.packed.outputs.shard-1-id }}
+          TWO: ${{ needs.packed.outputs.shard-2-id }}
+        run: |
+          set -euo pipefail
+          [[ "$ONE" =~ ^[1-9][0-9]*$ && "$TWO" =~ ^[1-9][0-9]*$ && "$ONE" != "$TWO" ]]
+          evidence=$(mktemp -d)
+          printf 'directory=%s\n' "$evidence" >> "$GITHUB_OUTPUT"
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run="$api/runs/$GITHUB_RUN_ID"
+          attempt="$run/attempts/$GITHUB_RUN_ATTEMPT"
+          gh api "$attempt" > "$evidence/run.json"
+          gh api --paginate --slurp "$attempt/jobs?per_page=100" > "$evidence/jobs.json"
+          gh api --paginate --slurp "$run/artifacts?per_page=100" > "$evidence/artifacts.json"
+          for id in "$ONE" "$TWO"; do
+            jq -es --arg id "$id" '[.[][] | .artifacts[] | select((.id | tostring) == $id)] |
+              length == 1 and .[0].expired == false and (.[0].size_in_bytes | type == "number" and . > 0 and . <= 268435456)' "$evidence/artifacts.json" >/dev/null
+            (ulimit -f 262144; gh api "$api/artifacts/$id/zip" > "$evidence/$id.zip")
+          done
+      - name: Verify both native partitions and product obligations
+        id: verdict
+        working-directory: control
+        env:
+          EVIDENCE: ${{ steps.evidence.outputs.directory }}
+          PRODUCER: ${{ needs.packed.outputs.producer }}
+          ONE: ${{ needs.packed.outputs.shard-1-id }}
+          TWO: ${{ needs.packed.outputs.shard-2-id }}
+          TREE: ${{ inputs.subject-tree }}
+          IDENTITY: ${{ inputs.subject-identity }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/ci/qualification_product.py --control "$PWD" --subject-repo "$GITHUB_WORKSPACE/subject" \
+            --generation "$PLANNED_GENERATION" --group "$GITHUB_SHA" --tree "$TREE" --subject-identity "$IDENTITY" \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --prefix ripr-qualification-packed --producer "$PRODUCER" --shard-1-id "$ONE" --shard-2-id "$TWO" \
+            --run-json "$EVIDENCE/run.json" --jobs-json "$EVIDENCE/jobs.json" --artifacts-json "$EVIDENCE/artifacts.json" \
+            --evidence-dir "$EVIDENCE" --out "$EVIDENCE/verdict.json"
+          printf 'receipt=%s\n' "$(cat "$EVIDENCE/verdict.json")" >> "$GITHUB_OUTPUT"
+
   result:
     if: always()
-    needs: [plan, preflight, allocate, execute]
+    needs: [plan, preflight, allocate, execute, packed-proof]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -413,7 +499,8 @@ jobs:
           PREFLIGHT_RESULT: ${{ needs.preflight.result }}
           ALLOCATION_RESULT: ${{ needs.allocate.result }}
           EXECUTION_RESULT: ${{ needs.execute.result }}
-        run: test "$PLAN_RESULT" = success && test "$PREFLIGHT_RESULT" = success && test "$ALLOCATION_RESULT" = success && test "$EXECUTION_RESULT" = success
+          PACKED_RESULT: ${{ needs.packed-proof.result }}
+        run: test "$PLAN_RESULT" = success && test "$PREFLIGHT_RESULT" = success && test "$ALLOCATION_RESULT" = success && test "$EXECUTION_RESULT" = success && test "$PACKED_RESULT" = success
       - name: Refuse partial retries across producing attempts
         env:
           PRODUCER_ATTEMPT: ${{ needs.plan.outputs.attempt }}
@@ -477,4 +564,7 @@ jobs:
           pattern: rust-dag-result-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.RIPR_DAG_STATE }}/results
       - name: Reconcile every exact-subject obligation
-        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag finalize "$RIPR_DAG_STATE/plan/plan.json" "$RIPR_DAG_STATE/results"'
+        env:
+          RIPR_DAG_PACKED_RECEIPT: ${{ needs.packed-proof.outputs.receipt }}
+          RIPR_DAG_SUBJECT_IDENTITY: ${{ inputs.subject-identity }}
+        run: '"$RIPR_DAG_STATE/controller-target/debug/repo-policy" product-gate-dag finalize-packed "$RIPR_DAG_STATE/plan/plan.json" "$RIPR_DAG_STATE/results"'
