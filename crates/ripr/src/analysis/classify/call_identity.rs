@@ -3860,16 +3860,26 @@ fn own_crate_names_of(
     test: &TestSummary,
     index: &RustIndex,
 ) -> BTreeSet<String> {
+    // rustdoc compiles a doc example as its own crate that depends on the
+    // library, so it names the library through its import names, though its
+    // file is under `src/` (#19478). They are read from the manifest
+    // snapshot that admitted the example, as its reach does
+    // (`doctest_calls_free_owner`), not from the checkout's package names.
+    if index.doctest_source(test).is_some() {
+        return super::owner_pin::target_root(owner_file, index, &BTreeSet::new())
+            .map(|owner_root| {
+                index
+                    .member_crates
+                    .test_import_names(&test.file, &owner_root, true)
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     let test_package = package_key_in(index, &test.file);
     let same_package = test_package.as_deref() == owner_package;
     let mut names = BTreeSet::new();
-    // rustdoc compiles a doc example as its own crate that depends on the
-    // library, so it names the library through its import names, as an
-    // integration test does, though its file is under `src/` (#19478).
-    if same_package
-        && !integration_test_root(index, &test.file)
-        && index.doctest_source(test).is_none()
-    {
+    if same_package && !integration_test_root(index, &test.file) {
         return names;
     }
     // An integration test of the owner's own package names that package's
