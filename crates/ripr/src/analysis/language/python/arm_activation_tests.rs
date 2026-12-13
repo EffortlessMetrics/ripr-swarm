@@ -363,13 +363,30 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
         );
     }
     // A parametrized test's rows are read, so the mark alone changes nothing.
-    let parametrized = "@pytest.mark.parametrize(\"tier\", [\"gold\", \"silver\"])\ndef test_lookup(tier):\n    assert lookup(tier) > 1\n";
+    let pytest_import = "import pytest\nfrom src.shop import lookup";
+    let parametrized = "@pytest.mark.parametrize(\"tier\", [\"gold\"])\ndef test_lookup(tier):\n    assert lookup(tier) == 10\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, pytest_import, parametrized)?,
+        ExposureClass::WeaklyExposed
+    );
+    // A parameter beside the parametrized name is a requested fixture, and
+    // so is one routed to a fixture by `indirect=` (its value is then not a
+    // readable row, so the finding is not settled either way).
     assert_eq!(
         classify(
             RATES,
             RATES_OLD,
-            "import pytest\nfrom src.shop import lookup",
-            parametrized
+            pytest_import,
+            &parametrized.replace("test_lookup(tier)", "test_lookup(tier, capsys)")
+        )?,
+        ExposureClass::Exposed
+    );
+    assert_ne!(
+        classify(
+            RATES,
+            RATES_OLD,
+            pytest_import,
+            &parametrized.replace("[\"gold\"])", "[\"gold\"], indirect=True)")
         )?,
         ExposureClass::WeaklyExposed
     );

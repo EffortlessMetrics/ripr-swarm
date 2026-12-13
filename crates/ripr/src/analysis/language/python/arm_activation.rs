@@ -869,7 +869,12 @@ fn default_site(
             // test (a wrapper, `usefixtures`) also run before its lines, and
             // either can reach the table through another module. Only
             // `pytest.mark.parametrize`, whose rows are read, is let through.
-            || !test.fixtures.is_empty()
+            // A parameter a parametrize mark fills directly is a row value,
+            // not a fixture; one whose `indirect=` cannot be settled may be.
+            || test.fixtures.iter().any(|name| {
+                !test.direct_parametrized.contains(name)
+                    || test.unsettled_indirect.contains(name)
+            })
             // A decorator with no dotted name is a module header effect.
             || test.constant_rebinding.header_reach
             || test

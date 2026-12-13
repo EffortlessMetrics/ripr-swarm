@@ -222,10 +222,12 @@ The same all-rows-excluded rule covers two more branch shapes, in
   executes around the test without the test body naming it; a function with
   an assertion-like name (`check_label`) or an ordinary method of a test
   class runs only when a test calls it, so its presence alone leaves the
-  rule in place (#19567). A fixture the test requests by parameter, a
-  decorator on the test other than `pytest.mark.parametrize`, and a module
-  whose `def` or `class` headers can run code do run before the test's
-  lines, so the rule does not read the table for such a test. An alias of the table, its name in a
+  rule in place (#19567). A fixture the test requests by parameter (a
+  parameter a parametrize mark fills directly is not one; an `indirect=`
+  one is), a decorator on the test other than `pytest.mark.parametrize`,
+  and a module whose `def` or `class` headers can run code do run before
+  the test's lines, so the rule does not read the table for such a test.
+  An alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).
 
