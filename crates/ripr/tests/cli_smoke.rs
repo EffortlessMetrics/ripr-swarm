@@ -53,6 +53,9 @@ mod check_artifact_stdin;
 #[path = "cli_smoke/check_budget_refusals.rs"]
 mod check_budget_refusals;
 #[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/check_output_paths.rs"]
+mod check_output_paths;
+#[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/check_work_budget.rs"]
 mod check_work_budget;
 #[path = "cli_smoke/cli_value_contracts.rs"]
@@ -17014,6 +17017,26 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
              [workspace]\nmembers = [\".\"]\n",
             "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
         ),
+        // Cargo builds `src/bin/tool.rs` without a `[[bin]]` entry, so the
+        // package has production code although its only explicit target is
+        // a test: it keeps the credit.
+        (
+            "auto-discovered-bin",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+        // With `autobins = false` Cargo does not build `src/bin/tool.rs`, so
+        // only the test remains and the crate beside it is credited.
+        (
+            "autobins-off",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             autobins = false\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
     ];
     let mut failures = Vec::new();
     for (label, nested, expected) in cases {
@@ -17022,7 +17045,8 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
             for dir in [
                 "core/src",
                 "core/fuzz/fuzz_targets",
-                "core/fuzz/src",
+                "core/fuzz/src/bin",
+                "core/fuzz/tests",
                 "scripts",
             ] {
                 std::fs::create_dir_all(workspace.join(dir))
@@ -17037,13 +17061,24 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
                 ("core/fuzz/Cargo.toml", nested),
                 ("scripts/tool.py", "def f():\n    return 1\n"),
             ];
-            if label == "cargo-fuzz-harness" {
-                files.push((
+            match label {
+                "cargo-fuzz-harness" => files.push((
                     "core/fuzz/fuzz_targets/fuzz_target_1.rs",
                     "#![no_main]\nfn main() {}\n",
-                ));
-            } else {
-                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                )),
+                "production-workspace-named-fuzz" => {
+                    files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                }
+                _ => {
+                    files.push((
+                        "core/fuzz/src/bin/tool.rs",
+                        "fn main() {\n    println!(\"{}\", 2);\n}\n",
+                    ));
+                    files.push((
+                        "core/fuzz/tests/smoke.rs",
+                        "#[test]\nfn smoke() {\n    assert_eq!(2, 2);\n}\n",
+                    ));
+                }
             }
             for (path, body) in files {
                 std::fs::write(workspace.join(path), body)
@@ -22052,14 +22087,27 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
         }
         std::fs::copy(source.join(relative), &target).map_err(|e| format!("copy {path}: {e}"))?;
     }
-    run_git(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    commit_clean_fixture(&root, None)?;
+    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+}
+
+/// Commit the copied inputs so repair checks have a fixture-owned Git root.
+/// With `until`, every Git launch is held to that batch deadline and no
+/// launch is attempted after it; without it each launch gets the usual
+/// fixture allowance.
+fn commit_clean_fixture(root: &Path, until: Option<std::time::Instant>) -> Result<(), String> {
+    let run_git = |root: &Path, args: &[&str]| match until {
+        Some(until) => common::fixture_git::fixture_git_ok_until(root, args, until),
+        None => run_git(root, args),
+    };
+    run_git(root, &["-c", "init.templateDir=", "init", "-q"])?;
     std::fs::create_dir_all(root.join(".git/info"))
         .map_err(|e| format!("create .git/info: {e}"))?;
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")
         .map_err(|e| format!("write exclude: {e}"))?;
-    run_git(&root, &["add", "-A"])?;
+    run_git(root, &["add", "-A"])?;
     run_git(
-        &root,
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -22072,8 +22120,7 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
             "-m",
             "fixture",
         ],
-    )?;
-    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+    )
 }
 
 #[test]

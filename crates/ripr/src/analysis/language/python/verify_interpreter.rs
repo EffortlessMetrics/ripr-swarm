@@ -309,7 +309,7 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
         SrcImportNeed::None => return false,
         // A module pytest loads that cannot be read or tokenized can fail
         // collection whatever the path setup is: no evidence clears it.
-        SrcImportNeed::Unreadable => return true,
+        SrcImportNeed::Unreadable | SrcImportNeed::HelperBound => return true,
         SrcImportNeed::Import => {}
     }
     !(pytest_pythonpath_names_src(project)
@@ -324,12 +324,14 @@ fn src_import_unestablished(project: &Path, test_file: Option<&Path>) -> bool {
 /// `python -m pytest` puts the project directory on `sys.path`, so
 /// `from src.pricing import ...` resolves `src` as a namespace package, and a
 /// standard-library or installed module needs nothing. Any of these counts as
-/// a need: a bare import of one of `packages`; an import of a module that
-/// lives beside the project or test, or a relative import (a helper whose own
-/// imports are not read); `importlib.import_module` or `__import__` of such a
-/// module or of anything but a complete plain string literal; the name
-/// `pytest_plugins` in code or as a literal key written on the current module;
-/// and a module that cannot be read or tokenized.
+/// a need: a bare import of one of `packages`; an import of a local helper
+/// module that cannot be read, cannot be resolved, cycles, or exceeds the bound,
+/// or whose own imports still need `src` on the path; `importlib.import_module`
+/// or `__import__` of such a module or of anything but a complete plain string
+/// literal; a relative import; the name `pytest_plugins` in code or as a literal
+/// key written on the current module; and a module that cannot be read or
+/// tokenized. Local helpers beside the project or test are followed one or
+/// more levels with the same rules (#17317).
 fn src_import_need(
     project: &Path,
     test_file: Option<&Path>,
@@ -353,27 +355,135 @@ fn src_import_need(
             Err(_) => return SrcImportNeed::Unreadable,
         }
     }
-    let needs = |head: &str| {
-        packages.iter().any(|package| package == head)
-            || (head != "src" && local_module(&dirs, head))
-    };
     let mut need = SrcImportNeed::None;
-    for text in &texts {
-        let Some(facts) = import_scan::scan(text) else {
-            return SrcImportNeed::Unreadable;
-        };
-        if facts.relative
-            || facts.pytest_plugins
-            || facts.heads.iter().any(|head| needs(head))
-            || facts
-                .dynamic
-                .iter()
-                .any(|head| head.as_deref().is_none_or(&needs))
-        {
-            need = SrcImportNeed::Import;
+    let mut chain = std::collections::HashSet::<std::path::PathBuf>::new();
+    for text in texts {
+        match absorb_src_import_module(&text, 0, &dirs, packages, &mut chain, &mut need) {
+            SrcImportNeed::Unreadable => return SrcImportNeed::Unreadable,
+            SrcImportNeed::HelperBound => return SrcImportNeed::HelperBound,
+            SrcImportNeed::None | SrcImportNeed::Import => {}
         }
     }
     need
+}
+
+/// Read one module's import facts, following local helpers up to
+/// [`LOCAL_HELPER_IMPORT_DEPTH`]. `chain` holds helper paths on the current
+/// follow chain for cycle detection.
+fn absorb_src_import_module(
+    text: &str,
+    depth: usize,
+    dirs: &[std::path::PathBuf],
+    packages: &[String],
+    chain: &mut std::collections::HashSet<std::path::PathBuf>,
+    need: &mut SrcImportNeed,
+) -> SrcImportNeed {
+    let Some(facts) = import_scan::scan(text) else {
+        return SrcImportNeed::Unreadable;
+    };
+    if facts.relative || facts.pytest_plugins {
+        *need = SrcImportNeed::Import;
+    }
+    if facts.dynamic.iter().any(|head| {
+        head.as_deref()
+            .is_none_or(|head| import_counts_as_need(head, dirs, packages))
+    }) {
+        *need = SrcImportNeed::Import;
+    }
+    for head in &facts.heads {
+        if bare_package_import(head, packages) {
+            if depth == 0 {
+                *need = SrcImportNeed::Import;
+            } else {
+                return SrcImportNeed::HelperBound;
+            }
+        }
+    }
+    let mut modules = facts.module_paths.clone();
+    for head in &facts.heads {
+        if !modules
+            .iter()
+            .any(|module| module == head || module.starts_with(&format!("{head}.")))
+        {
+            modules.push(head.clone());
+        }
+    }
+    for module in modules {
+        if module == "src" || module.starts_with("src.") {
+            continue;
+        }
+        if bare_package_import(module.split('.').next().unwrap_or(&module), packages) {
+            if depth == 0 {
+                *need = SrcImportNeed::Import;
+            } else {
+                return SrcImportNeed::HelperBound;
+            }
+            continue;
+        }
+        let Some(path) = resolve_local_helper_module(dirs, &module) else {
+            if local_module_head_present(dirs, &module) {
+                *need = SrcImportNeed::Import;
+            }
+            continue;
+        };
+        if depth >= LOCAL_HELPER_IMPORT_DEPTH || chain.contains(&path) {
+            return SrcImportNeed::HelperBound;
+        }
+        let helper_text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(_) => return SrcImportNeed::Unreadable,
+        };
+        chain.insert(path.clone());
+        let status = absorb_src_import_module(&helper_text, depth + 1, dirs, packages, chain, need);
+        chain.remove(&path);
+        if matches!(
+            status,
+            SrcImportNeed::Unreadable | SrcImportNeed::HelperBound
+        ) {
+            return status;
+        }
+    }
+    SrcImportNeed::None
+}
+
+/// How many helper modules the src-layout import scan may follow (#17317).
+const LOCAL_HELPER_IMPORT_DEPTH: usize = 5;
+
+/// Whether `head` names a `src/` package member that needs the layout on the path.
+fn bare_package_import(head: &str, packages: &[String]) -> bool {
+    packages.iter().any(|package| package == head)
+}
+
+/// Whether an absolute import head names a module file or package beside the project or test.
+fn local_module_head_present(dirs: &[std::path::PathBuf], module: &str) -> bool {
+    let head = module.split('.').next().unwrap_or(module);
+    head != "src" && local_module(dirs, head)
+}
+
+/// Resolve a dotted module name to a workspace helper file pytest may load.
+fn resolve_local_helper_module(
+    dirs: &[std::path::PathBuf],
+    module: &str,
+) -> Option<std::path::PathBuf> {
+    let rel = module.replace('.', "/");
+    for dir in dirs {
+        // Match Python import machinery: a package directory wins over a sibling
+        // `name.py` when both exist beside the same parent.
+        let init = dir.join(&rel).join("__init__.py");
+        if init.is_file() {
+            return Some(init);
+        }
+        let py = dir.join(format!("{rel}.py"));
+        if py.is_file() {
+            return Some(py);
+        }
+    }
+    None
+}
+
+/// Whether a dynamic-import argument counts as a need before following helpers.
+fn import_counts_as_need(head: &str, dirs: &[std::path::PathBuf], packages: &[String]) -> bool {
+    bare_package_import(head, packages) || local_module_head_present(dirs, head)
 }
 
 /// What the modules pytest loads for a test need from the import path.
@@ -382,6 +492,10 @@ enum SrcImportNeed {
     None,
     /// Something may need `src` on `sys.path`; path evidence can establish it.
     Import,
+    /// A followed helper hits a bare package import, a cycle or the depth
+    /// bound: fail closed even when path evidence would clear a direct import
+    /// (#17317).
+    HelperBound,
     /// A module cannot be read or tokenized; no path evidence clears it.
     Unreadable,
 }

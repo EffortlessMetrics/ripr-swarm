@@ -269,6 +269,8 @@ pub(crate) use next_action::{
 #[cfg(feature = "lang-python")]
 pub(crate) use python_owner_result_field::python_owner_result_field_unread_line;
 pub(crate) use python_owner_result_field::python_unread_owner_result_field;
+#[cfg(test)]
+pub(crate) use repair_card::REPAIR_CARD_NO_CONTENT_DIGEST;
 pub use repair_card::{
     AgentCardRefusalKind, CardCurrentnessGoal, DEFAULT_REPAIR_CARD_MAX_DETAIL_ITEMS,
     DEFAULT_REPAIR_CARD_MAX_INLINE_DETAIL_BYTES, DEFAULT_REPAIR_CARD_MAX_SERIALIZED_BYTES,

@@ -82,6 +82,16 @@ bound keeps the earlier behavior: the earliest paths fill the cap and
 every refusal is disclosed. The byte budgets still apply to changed files and
 disclose their own refusals.
 
+Diff mode reads Python source as UTF-8. When decoding fails, a PEP 263
+declaration in a first-line comment, or in a second-line comment following a
+blank or comment line, supplies the encoding name in the limitation. This
+applies to changed modules and unchanged tests, including committed source.
+A Latin-1 declaration over non-ASCII bytes also withholds evidence when the
+bytes happen to form valid UTF-8 with a different meaning. The recovery
+names the UTF-8 conversion and declaration update. The adapter samples up to
+eight unchanged files with named declarations and counts the remaining
+decode and I/O failures separately (#18141).
+
 ## Owner Facts
 
 Owners the adapter must recognise:
@@ -271,7 +281,7 @@ Test discovery:
   or computed keys. A string mention alone supplies no plugin evidence.
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is
-  rebuilt only from plain literals, a `__file__` base with `dirname`,
+  rebuilt only from plain literals, the f-string form below, a `__file__` base with `dirname`,
   `parent` or exactly `parents[<integer>]` steps, known path helpers in
   their own role (a function called, an attribute after `.`, a module before
   `.`), and module-level names bound to such a path by one top-level
@@ -284,10 +294,16 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A local module import between the binding and use of a path name
-  can replace that binding in the conftest module. Such a use does not
-  establish the path, while a completed edit or a later binding can still
-  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal other than a docstring statement of plain literals or an f-string's
+  bare-name field. A local module import between the binding and use of a
+  path name can replace that binding in the conftest module. Such a use does
+  not establish the path, while a completed edit or a later binding can
+  still establish it (#17424).
+  An f-string path is read only as `f'{NAME}/rest'` for such a name. For an
+  edit that runs once at the top level (no `def`, `lambda`, `class`, `for`,
+  `while`, `if`, `async` or `:=` anywhere on its logical line), only the module text
+  before the edit is read, so a later assignment or reflection does not
+  untrust the name; any other edit reads the whole module. A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
@@ -303,17 +319,33 @@ Test discovery:
   under the printed command unless something names the settings module for
   the run (#17400). When nothing statically does, the pytest or unittest
   route drops to `low` and gains
-  `suggested_verify_django_settings: unconfigured`. For `python -m unittest`,
-  established means the test module or a package `__init__.py` between the
-  project directory and the test whose code holds the string literal
-  `"DJANGO_SETTINGS_MODULE"` (an `os.environ` write or `setdefault`) or
-  calls `settings.configure(`. For `python -m pytest` the `conftest.py`
-  files pytest loads for the test count the same way, and so does a
-  pytest section (`[pytest]`, `[tool:pytest]`,
-  `[tool.pytest.ini_options]`) of `pytest.ini`, `pyproject.toml`,
-  `setup.cfg` or `tox.ini` that sets pytest-django's
-  `DJANGO_SETTINGS_MODULE` or passes `--ds`; a tox `setenv` or a comment
-  does not. Files are read with the Python lexer; nothing is imported or
+  `suggested_verify_django_settings: unconfigured`. A module names the
+  settings when its code writes the string literal
+  `"DJANGO_SETTINGS_MODULE"` into the environment
+  (`os.environ["DJANGO_SETTINGS_MODULE"] = ...`,
+  `os.environ.setdefault(...)` or a key of the dict passed to
+  `os.environ.update(...)`) or calls `settings.configure(`; a read
+  (`os.environ[...]`, `.get(...)`, `os.getenv(...)`, `in os.environ`), a
+  message, an aliased environment receiver, or `os.putenv(...)` (which
+  leaves `os.environ`, the mapping Django reads, unchanged) does not
+  (#17837). For
+  `python -m unittest`, established means the test module and the package
+  `__init__.py` files between the project directory and the test both name
+  the settings and call `django.setup()`: setting the variable alone does
+  not load the installed apps, so a test that imports models fails with
+  `AppRegistryNotReady`. For `python -m pytest`, pytest-django sets Django
+  up, so naming the settings in the test module or a `conftest.py` pytest
+  loads for the test is enough, and so is the one configuration file pytest
+  selects. pytest never merges configuration files: from the test's
+  directory up to the project directory, the first directory with a
+  matching file decides, and within it `pytest.toml`, `.pytest.toml`,
+  `pytest.ini` or `.pytest.ini` always match, then `pyproject.toml` with
+  `[tool.pytest]` or `[tool.pytest.ini_options]`, `tox.ini` with
+  `[pytest]` and `setup.cfg` with `[tool:pytest]`. That file's pytest
+  section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
+  `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
+  comment does not count, and a file above the project directory is not
+  read. Files are read with the Python lexer; nothing is imported or
   run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
@@ -322,9 +354,11 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
-  command becomes `python manage.py test <label>` with the same
-  shell-quoted label, as do the per-test lines for the same module. The
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  the command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. A test
+  module that already runs under unittest (its modules name the settings
+  and call `django.setup()`) keeps its route. The
   route is `medium`, never `high`, and gains
   `suggested_verify_django_settings: manage_py`: the settings module's
   imports and database are not established statically, and a project that
@@ -1123,6 +1157,16 @@ nested `def`/`class`/`lambda`, tuple unpack or augmented assignment, or if the
 body contains a `match`. A refused name stays unresolved, so the verdict is
 the weak one.
 
+A predicate that compares a local resolves through the local when the owner
+binds it exactly once, as a statement of the owner body above the predicate,
+to one parameter or to that parameter under `abs`, `float` and `int` in any
+nesting (`n = abs(float(value))`, #17746). The local must not share a
+parameter's name, the parameter must not be rebound, and the module must not
+bind a name the chain calls. The value is computed only where the literal's
+text makes it certain: a plain decimal integer for `int`, a plain decimal
+integer or `d.d` float for `float` and `abs`. Any other derivation or literal
+leaves the operand unresolved for every call, so the verdict is the weak one.
+
 The same input also resolves when the name is a scalar-literal constant of the
 test's own module (`THRESHOLD = 50` above the tests, #10707). The module must
 bind it exactly once at top level, with no `global` rebind, no attribute
@@ -1398,7 +1442,12 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`)
+  `functools`). A deleted decorator line of a function or method that lives
+  on is a base-side (`base_deleted`) record on that owner and always takes
+  this limit, whatever decorators the owner keeps and whatever its tests
+  assert; it earns no exposure credit. Its multi-line continuation lines are
+  not records of their own, and a decorator deleted together with its `def`
+  belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site)
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed

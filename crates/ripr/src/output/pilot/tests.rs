@@ -2734,6 +2734,132 @@ fn has_repair_route_agrees_with_repair_start_command_for() -> Result<(), String>
     Ok(())
 }
 
+/// #11977: every `top_actionable_seams` row states whether pilot offers a
+/// repair start for it and, when it does not, the failing gate. Three rows,
+/// one per answer: a routable seam, a seam that passes the repair-packet flip
+/// but has no edit target the cage can route, and a seam whose route is not
+/// ready. The row answer must match `has_repair_route` and
+/// `next.repair_command` for the top row, so a consumer never reads a ready
+/// row beside a withheld command.
+#[test]
+fn pilot_json_rows_state_repair_eligibility_and_the_failing_gate() -> Result<(), String> {
+    use super::commands::has_repair_route;
+    use crate::analysis::repair_route::repair_packet_eligibility;
+
+    let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
+    let no_target = route_ready_entry(&["src/pricing.rs"]);
+    let not_ready = classified_in_owner(SeamGripClass::WeaklyGripped, "src/a.rs", "f", 1);
+    if !has_repair_route(&routable)
+        || !repair_packet_eligibility(&no_target).eligible()
+        || has_repair_route(&no_target)
+        || repair_packet_eligibility(&not_ready).eligible()
+    {
+        return Err(
+            "fixture: one routable seam, one eligible seam with no edit target, one not-ready seam"
+                .to_string(),
+        );
+    }
+    let expected_missing = repair_packet_eligibility(&not_ready)
+        .readiness
+        .missing_evidence;
+    if expected_missing.is_empty() {
+        return Err("fixture: the not-ready seam must name missing evidence".to_string());
+    }
+    let entries = [routable, no_target, not_ready];
+    let artifacts = pilot_artifacts();
+    let mut context = pilot_context(&artifacts);
+    context.max_seams = entries.len();
+    let json = render_pilot_summary_json(&entries, context);
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    let rows = document["top_actionable_seams"]
+        .as_array()
+        .ok_or("top_actionable_seams must be an array")?;
+    assert_eq!(rows.len(), entries.len(), "{json}");
+    let row = |file: &str| {
+        rows.iter()
+            .find(|row| row["file"] == file)
+            .ok_or_else(|| format!("no row for {file}\n{json}"))
+    };
+
+    let ready = row("src/zeta.rs")?;
+    assert_eq!(ready["repair_eligible"], true, "{json}");
+    assert!(ready["repair_ineligibility"].is_null(), "{json}");
+    // The routable seam ranks first, so the command the summary offers is
+    // the start of the row that reads eligible.
+    assert_eq!(rows[0]["file"], "src/zeta.rs", "{json}");
+    assert!(document["next"]["repair_command"].is_string(), "{json}");
+
+    let held = row("src/pricing.rs")?;
+    assert_eq!(held["repair_eligible"], false, "{json}");
+    assert_eq!(
+        held["repair_ineligibility"],
+        serde_json::json!({"reason": "no_editable_test_target", "missing_evidence": []}),
+        "{json}"
+    );
+
+    let weak = row("src/a.rs")?;
+    assert_eq!(weak["repair_eligible"], false, "{json}");
+    assert_eq!(
+        weak["repair_ineligibility"],
+        serde_json::json!({"reason": "route_not_ready", "missing_evidence": expected_missing}),
+        "{json}"
+    );
+    Ok(())
+}
+
+/// #11977: the reason tokens are part of the JSON contract
+/// (`docs/OUTPUT_SCHEMA.md`), so a renamed token fails here.
+#[test]
+fn repair_ineligibility_reason_tokens_are_pinned() {
+    use crate::analysis::repair_route::RepairPacketIneligibility as Reason;
+
+    let tokens = [
+        Reason::ClassNotHeadlineEligible,
+        Reason::CrossLanguageOracleVisibilityUnresolved,
+        Reason::CrossLanguageTestTargetUnresolved,
+        Reason::RouteNotReady,
+        Reason::NamedStaticLimitation,
+    ]
+    .map(Reason::as_str);
+    assert_eq!(
+        tokens,
+        [
+            "class_not_headline_eligible",
+            "cross_language_oracle_visibility_unresolved",
+            "cross_language_test_target_unresolved",
+            "route_not_ready",
+            "named_static_limitation",
+        ]
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::NoEditableTestTarget.as_str(),
+        "no_editable_test_target"
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::Packet(Reason::RouteNotReady).as_str(),
+        "route_not_ready"
+    );
+}
+
+/// #11977: a summary whose top row has no repair start offers no
+/// `next.repair_command`, and that row reads ineligible with the same gate.
+#[test]
+fn pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command() -> Result<(), String>
+{
+    let entries = [route_ready_entry(&["src/pricing.rs"])];
+    let artifacts = pilot_artifacts();
+    let json = render_pilot_summary_json(&entries, pilot_context(&artifacts));
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    let top = &document["top_actionable_seams"][0];
+    assert_eq!(top["repair_eligible"], false, "{json}");
+    assert_eq!(
+        top["repair_ineligibility"]["reason"], "no_editable_test_target",
+        "{json}"
+    );
+    assert!(document["next"]["repair_command"].is_null(), "{json}");
+    Ok(())
+}
+
 /// #11292: a gap with a repair route outranks one without, even at a weaker
 /// class, because a headline the repair loop cannot start from reads as a
 /// broken loop. The unroutable seam is `weakly_gripped` (the better class) and
