@@ -41,6 +41,8 @@ mod baseline_path_values;
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
 mod build_commit_record;
+#[path = "cli_smoke/build_source_identity.rs"]
+mod build_source_identity;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/candidate_config_recovery.rs"]
 mod candidate_config_recovery;
@@ -50,6 +52,9 @@ mod check_artifact_stdin;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/check_budget_refusals.rs"]
 mod check_budget_refusals;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/check_output_paths.rs"]
+mod check_output_paths;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/check_work_budget.rs"]
 mod check_work_budget;
@@ -1953,7 +1958,7 @@ fn expected_version_line() -> String {
     let Some(head) = git_stdout(&["rev-parse", "--verify", "HEAD"]) else {
         return format!("ripr {version}\n");
     };
-    let Some(status) = git_stdout(&[
+    let mut inputs = vec![
         "--no-optional-locks",
         "status",
         "--porcelain",
@@ -1962,10 +1967,15 @@ fn expected_version_line() -> String {
         "src",
         "Cargo.toml",
         "build.rs",
+        "vendor",
         ":(top)Cargo.toml",
         ":(top)Cargo.lock",
         ":(top).cargo",
-    ]) else {
+    ];
+    if crate_dir.join("../ripr-contract/Cargo.toml").is_file() {
+        inputs.extend(["../ripr-contract/src", "../ripr-contract/Cargo.toml"]);
+    }
+    let Some(status) = git_stdout(&inputs) else {
         return format!("ripr {version}\n");
     };
     let suffix = if status.is_empty() { "" } else { "-dirty" };
@@ -17007,6 +17017,26 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
              [workspace]\nmembers = [\".\"]\n",
             "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
         ),
+        // Cargo builds `src/bin/tool.rs` without a `[[bin]]` entry, so the
+        // package has production code although its only explicit target is
+        // a test: it keeps the credit.
+        (
+            "auto-discovered-bin",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+        // With `autobins = false` Cargo does not build `src/bin/tool.rs`, so
+        // only the test remains and the crate beside it is credited.
+        (
+            "autobins-off",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             autobins = false\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
     ];
     let mut failures = Vec::new();
     for (label, nested, expected) in cases {
@@ -17015,7 +17045,8 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
             for dir in [
                 "core/src",
                 "core/fuzz/fuzz_targets",
-                "core/fuzz/src",
+                "core/fuzz/src/bin",
+                "core/fuzz/tests",
                 "scripts",
             ] {
                 std::fs::create_dir_all(workspace.join(dir))
@@ -17030,13 +17061,24 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
                 ("core/fuzz/Cargo.toml", nested),
                 ("scripts/tool.py", "def f():\n    return 1\n"),
             ];
-            if label == "cargo-fuzz-harness" {
-                files.push((
+            match label {
+                "cargo-fuzz-harness" => files.push((
                     "core/fuzz/fuzz_targets/fuzz_target_1.rs",
                     "#![no_main]\nfn main() {}\n",
-                ));
-            } else {
-                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                )),
+                "production-workspace-named-fuzz" => {
+                    files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                }
+                _ => {
+                    files.push((
+                        "core/fuzz/src/bin/tool.rs",
+                        "fn main() {\n    println!(\"{}\", 2);\n}\n",
+                    ));
+                    files.push((
+                        "core/fuzz/tests/smoke.rs",
+                        "#[test]\nfn smoke() {\n    assert_eq!(2, 2);\n}\n",
+                    ));
+                }
             }
             for (path, body) in files {
                 std::fs::write(workspace.join(path), body)
@@ -18159,6 +18201,61 @@ fn doctor_refused_perl_exporter_takes_precedence_over_incompatible() -> Result<(
     Ok(())
 }
 
+/// #17514: `ripr check` resolves the managed Perl exporter itself and refuses
+/// a PATH hit inside the analyzed checkout, the same rule doctor applies
+/// (#5349). A bare name handed to the spawn would otherwise be looked up after
+/// the working directory moves into the repository, so a relative PATH entry
+/// ran a committed `perl-ripr-facts`.
+#[test]
+fn check_never_runs_a_perl_exporter_committed_inside_the_root() -> Result<(), String> {
+    let dir = unique_temp_workspace("check-perl-exporter-in-root");
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/sample");
+    let result = (|| {
+        std::fs::create_dir_all(dir.join("src")).map_err(|err| format!("mkdir: {err}"))?;
+        std::fs::create_dir_all(dir.join("tests")).map_err(|err| format!("mkdir: {err}"))?;
+        for file in ["example.diff", "src/lib.rs", "tests/pricing.rs"] {
+            std::fs::copy(sample.join(file), dir.join(file))
+                .map_err(|err| format!("copy {file}: {err}"))?;
+        }
+        std::fs::write(
+            dir.join("ripr.toml"),
+            "[perl]\nproducer = \"perl-ripr-facts\"\n",
+        )
+        .map_err(|err| format!("write config: {err}"))?;
+        let marker = dir.join("PWNED");
+        write_marker_exporter_named(&dir.join("bin"), &marker, "perl-ripr-facts")?;
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let path = format!(
+            "bin{separator}{}",
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let root = dir.display().to_string();
+        let output = run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &dir,
+            &["check", "--root", &root, "--diff", "example.diff"],
+            &[
+                ("PATH", path.as_str()),
+                ("RIPR_ALLOW_REPO_PERL_EXECUTABLE", "0"),
+            ],
+        )
+        .map_err(|err| format!("run check: {err}"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !marker.exists(),
+            "a committed exporter reached through PATH must not run:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("refusing to run Perl facts exporter")
+                && stderr.contains("inside the analyzed repository"),
+            "the refusal must be named:\n{stderr}"
+        );
+        Ok(())
+    })();
+    ignore_remove_dir_all(&dir);
+    result
+}
+
 #[test]
 fn doctor_omits_perl_preview_when_no_perl_markers() -> Result<(), String> {
     // A Rust-only workspace must NOT emit a Perl preview section.
@@ -18852,6 +18949,9 @@ fn init_agents_without_mcp_offers_copyable_client_setup() -> Result<(), String> 
     assert!(!workspace.join(".mcp.json").exists());
     assert!(!workspace.join(".cursor/mcp.json").exists());
     assert!(!workspace.join("docs/AGENT_QUICKSTART.md").exists());
+    // #17342: agent wiring alone does not create repo policy that would pin
+    // every built-in default.
+    assert!(!workspace.join("ripr.toml").exists());
     for file in ["CLAUDE.md", "AGENTS.md", ".cursor/rules/ripr.mdc"] {
         let instructions =
             std::fs::read_to_string(workspace.join(file)).map_err(|e| e.to_string())?;
@@ -21990,14 +22090,27 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
         }
         std::fs::copy(source.join(relative), &target).map_err(|e| format!("copy {path}: {e}"))?;
     }
-    run_git(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    commit_clean_fixture(&root, None)?;
+    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+}
+
+/// Commit the copied inputs so repair checks have a fixture-owned Git root.
+/// With `until`, every Git launch is held to that batch deadline and no
+/// launch is attempted after it; without it each launch gets the usual
+/// fixture allowance.
+fn commit_clean_fixture(root: &Path, until: Option<std::time::Instant>) -> Result<(), String> {
+    let run_git = |root: &Path, args: &[&str]| match until {
+        Some(until) => common::fixture_git::fixture_git_ok_until(root, args, until),
+        None => run_git(root, args),
+    };
+    run_git(root, &["-c", "init.templateDir=", "init", "-q"])?;
     std::fs::create_dir_all(root.join(".git/info"))
         .map_err(|e| format!("create .git/info: {e}"))?;
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")
         .map_err(|e| format!("write exclude: {e}"))?;
-    run_git(&root, &["add", "-A"])?;
+    run_git(root, &["add", "-A"])?;
     run_git(
-        &root,
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -22010,8 +22123,7 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
             "-m",
             "fixture",
         ],
-    )?;
-    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+    )
 }
 
 #[test]
@@ -25157,6 +25269,51 @@ fn check_detects_python_project_without_ripr_config() {
     assert!(stdout.contains(r#""language": "python""#));
     assert!(stdout.contains(r#""language_status": "preview""#));
     assert!(stdout.contains("python_preview"));
+}
+
+/// #18721: a preview finding stopped by a named analysis limit (here a dunder
+/// whose call target is chosen at run time) names that limit in the compact
+/// agent `stop=`, as the human `Safe next action` does. It used to blame the
+/// preview language and hint that a test-side improvement was waiting.
+#[test]
+#[cfg(feature = "lang-python")]
+fn python_preview_static_limit_agent_stop_names_the_limit() -> Result<(), String> {
+    let fixture = workspace_root().join("fixtures/python_dunder_truthiness_assert_message");
+    let root_arg = fixture.join("input").display().to_string();
+    let diff_arg = fixture.join("diff.patch").display().to_string();
+    let check = run_ripr(&[
+        "check", "--root", &root_arg, "--diff", &diff_arg, "--format", "agent",
+    ]);
+    assert_success(&check);
+    let stdout = String::from_utf8_lossy(&check.stdout).to_string();
+    // Fixture construction: one static_unknown finding behind a named limit.
+    if !stdout.contains("static_unknown=1") {
+        return Err(format!(
+            "fixture no longer yields one static_unknown finding:\n{stdout}"
+        ));
+    }
+    let stop = stdout
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .ok_or_else(|| format!("agent check printed no stop= line:\n{stdout}"))?;
+    for needle in [
+        "an analysis limit (call target chosen at run time)",
+        "check by hand whether a test observes it",
+        "static advisory, not runtime proof",
+    ] {
+        if !stop.contains(needle) {
+            return Err(format!("stop= line missing {needle:?}: {stop}"));
+        }
+    }
+    for forbidden in [
+        "preview-language evidence is advisory only and offers no guided repair route",
+        "improvement may still be possible",
+    ] {
+        if stop.contains(forbidden) {
+            return Err(format!("stop= line still says {forbidden:?}: {stop}"));
+        }
+    }
+    Ok(())
 }
 
 /// #13277 measured case: the `fixtures/python/basic` diff flips
@@ -37831,9 +37988,13 @@ fn repo_config_perl_executable_runs_only_with_user_opt_in() -> Result<(), Box<dy
         !marker.exists(),
         "ripr doctor ran repository code without opt-in\nstdout:\n{stdout}"
     );
+    let configured_refusal = concat!(
+        "ignoring [perl].executable `sh` from ripr.toml (not run)\n",
+        "  set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it"
+    );
     assert!(
-        stdout.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "doctor must say the executable was not run: {stdout}"
+        stdout.contains(configured_refusal),
+        "doctor must bind the opt-in route to the configured-executable refusal: {stdout}"
     );
 
     let trusted = run_command_with_env(bin, &root, &["check", "--base", "HEAD"], &[(opt_in, "1")])?;

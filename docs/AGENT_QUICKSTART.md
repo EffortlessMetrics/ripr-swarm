@@ -37,7 +37,8 @@ The seam-based `ripr repair` and `--seam-id` routes are Rust only.
 A repo with Rust plus another language keeps the Rust block and adds a short
 note. The Cursor rule's `globs` and description follow the detected languages.
 Detection looks at the root and its immediate children only. A detected language
-counts only when `[languages].enabled` in `ripr.toml` turns it on; otherwise the block
+counts only when `ripr check` enables it (`[languages].enabled` in `ripr.toml`,
+or project-marker detection when there is no `ripr.toml`); otherwise the block
 says those files are not analyzed and points at `ripr doctor` instead of
 promising a loop. `--force` also refreshes the Cursor front matter, but only
 when it is exactly the one ripr wrote; your own front matter is kept.
@@ -58,8 +59,10 @@ variant requires a full JSON report for ordinary completion.
   text.
 - A symlinked file, a file that is not valid UTF-8 text, or a start marker with
   no end marker is refused and nothing is written.
-- `ripr.toml` is created only if it is missing, as with `--mcp`; an existing one
-  is kept.
+- `--agents` on its own does not create `ripr.toml`, so `ripr check` keeps its
+  built-in defaults; run plain `ripr init` when you want a policy file. With
+  `--ci` or `--mcp`, a missing `ripr.toml` is created. An existing one is
+  always kept.
 
 ## The block
 
@@ -71,7 +74,7 @@ loop, so you can paste it by hand into any agent instruction file.
 ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
-Before you start: save the source change in the worktree; do not commit it just for this loop.
+Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
 Only edit tests; never change production code to make a gap go away. Resolve the intended base
 to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
 to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
@@ -101,7 +104,7 @@ STOP and report instead of looping when:
 - verify is refused with no gap row: only `limits=` remain (analyzer limits); report them and any `stop=` advice as unproven;
 - the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
-Optional guided repair (Rust seams ripr can bind to one test file; it needs committed production code, so commit that change first — tests stay editable):
+Optional guided repair (Rust seams ripr can bind to one test file; commit the production change first, as above — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
