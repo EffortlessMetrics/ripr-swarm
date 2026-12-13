@@ -299,7 +299,7 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    match (\"text\",):\n        case (x,):\n            pass\n",
         "    match [1, 2]:\n        case [_, *x]:\n            pass\n",
         "    match {\"k\": 1}:\n        case {\"k\": x}:\n            pass\n",
-        "    match 1:\n        case int() as x if x:\n            pass\n",
+        "    match 1:\n        case int() as x if x > 0:\n            pass\n",
         "    async for x in rows():\n        pass\n",
         "    async for _, x in rows():\n        pass\n",
         // Bracketed `as` targets and function-local imports.
