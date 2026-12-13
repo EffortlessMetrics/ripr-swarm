@@ -35,6 +35,11 @@ under this repository's license, grouped by test runner:
   `try`/`catch` and `rejects`, enums, `export *` and `export * as` barrels,
   `as const` tables, nullish chains, default parameters, private helpers,
   generators, arrow-function exports and `reduce`).
+- `authored-ts-vitest-origin` checks a getter by its literal key with
+  `toMatchObject` (RIPR-SPEC-0250 example 8). Removing lowercase
+  normalization preserves the tested hostname. Replacing the input with
+  uppercase text makes the same test detect the edit. Both versions ran
+  with Node 24.22.1 and Vitest 4.0.8.
 - vitest hostile inputs: `authored-ts-vitest-hostile` (a CRLF source, a
   tab-indented source with no final newline, non-ASCII identifiers and
   literals, a single minified line, `it.skip` and `describe.skip` pins,
@@ -76,6 +81,11 @@ TypeScript rules were renumbered; they refer to today's RIPR-SPEC-0243.
 Where the spec says "(today X)", the case keeps today's verdict in its
 labeling observation; where the mutant run contradicts it, the case scores
 it as false and its reasoning names the spec example.
+
+For RIPR-SPEC-0250 example 7, `jest-mined-tomatchobject-name-only`
+covers the valid object control. Jest rejects the scalar alternative
+before comparing any fields. The adapter tests in the spec's test
+mapping check that diagnostic separately.
 
 Each case that labels an acceptance example (hand-numbered or slug-keyed,
 RIPR-SPEC-0245) cites it in
