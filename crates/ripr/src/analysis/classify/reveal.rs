@@ -756,20 +756,23 @@ fn effect_observer_confirms(assertion: &OracleFact) -> bool {
     ) && !compares_block_expression(&assertion.text)
 }
 
-/// #18413: whether a compared side holds a block, `if`, `match` or similar
+/// #18413: whether the assertion holds a block, `if`, `match` or similar
 /// control-flow expression anywhere (`assert_eq!(c.items, { make_bag(20).items })`,
 /// `(if .. { .. } else { .. })`, `Vec::from({ .. })`). The extractor reads such
 /// a side as a whole-object operand, but ripr does not follow the values a
 /// block builds, so it may run the owner out of sight and the equality cannot
-/// confirm an effect. A brace that follows an identifier or path
-/// (`Bag { items: .. }`, a struct literal) is not a block; a brace-delimited
-/// macro (`vec!{ .. }`) counts as one, since its body is not followed either.
-/// A braced closure body (`map(|x| { *x })`) also counts: an over-narrowing
-/// that never credits.
+/// confirm an effect. The scan covers the whole masked assertion, not only the
+/// split sides, so a macro the side splitter does not know
+/// (`debug_assert_eq!`, `pretty_assertions::assert_eq!`) or a generic comma
+/// (`collect::<HashMap<_, _>>()`) cannot hide a block. A brace that follows an
+/// identifier or path (`Bag { items: .. }`, a struct literal) is not a block;
+/// a brace-delimited macro (`vec!{ .. }`) counts as one, since its body is not
+/// followed either. Strings and comments are masked first. A braced closure
+/// body (`map(|x| { *x })`), a block in a custom message argument and a
+/// generic struct literal (`W::<u8> { .. }`) also count: a syntactic
+/// over-narrowing that never credits.
 fn compares_block_expression(assertion_text: &str) -> bool {
-    super::propagation_witness::compared_sides(&mask_comments_and_strings(assertion_text))
-        .iter()
-        .any(|side| side_holds_block_expression(side))
+    side_holds_block_expression(&mask_comments_and_strings(assertion_text))
 }
 
 fn side_holds_block_expression(side: &str) -> bool {
@@ -785,7 +788,7 @@ fn side_holds_block_expression(side: &str) -> bool {
         || twin_tokens(side).iter().any(|&(from, to)| {
             matches!(
                 &side[from..to],
-                "if" | "match" | "unsafe" | "loop" | "while" | "for" | "move" | "async"
+                "if" | "match" | "unsafe" | "loop" | "while" | "for" | "move" | "async" | "const"
             )
         })
 }

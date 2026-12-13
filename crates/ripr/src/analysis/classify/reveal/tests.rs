@@ -9018,6 +9018,26 @@ fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
     assert!(!compares_block_expression(
         "assert_eq!(c, Bag { items: vec![21] });"
     ));
+    // Macros the side splitter does not know, generic commas and `const`
+    // blocks still refuse.
+    for text in [
+        "debug_assert_eq!(c.items, { make_bag(20).items });",
+        "pretty_assertions::assert_eq!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items.iter().copied().collect::<HashMap<_, _>>(), { make_bag(20).items });",
+        "assert_ne!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items, const { make_bag(20).items });",
+        "assert_eq!(c.items, 'a: { make_bag(20).items });",
+    ] {
+        assert!(compares_block_expression(text), "{text}");
+    }
+    // Braces inside strings, comments and format messages are not blocks.
+    for text in [
+        r#"assert_eq!(c.items, vec![20], "{x} {}", "{");"#,
+        "assert_eq!(c.items, vec![20]); // { make_bag(20).items }",
+        r#"assert_eq!(c.items, vec![20], "if { match }");"#,
+    ] {
+        assert!(!compares_block_expression(text), "{text}");
+    }
 }
 
 #[test]
