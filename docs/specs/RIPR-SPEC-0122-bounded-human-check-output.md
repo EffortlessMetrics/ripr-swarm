@@ -431,9 +431,11 @@ the corpus and 24-25% for weak readings that name a missing input or have no
 strong assertion. The shared effective severity shows a configured `warning`
 for them as `note` (human digest and full render, `ripr explain`, GitHub
 annotations, SARIF), `Start here` ranks them behind every other gap and
-unknown and ahead of `exposed`, and the check-JSON budget and the `Hidden:`
-window use the same order. Class, counts, the JSON `severity` field and gate
-decisions are unchanged.
+unknown of the same file role and preview tier (those keys still lead) and
+ahead of `exposed`, and the check-JSON budget and the `Hidden:` window use the
+same order. Class, counts, the JSON `severity` field and gate decisions are
+unchanged; the JSON `evidence` array gains the fact, and the canonical next
+action follows the new `Start here` choice.
 
 The digest states each fact once (#14308). A stage detail whose prose equals
 the digest's `Missing check` / `Analyzer limit` value (after collapsing

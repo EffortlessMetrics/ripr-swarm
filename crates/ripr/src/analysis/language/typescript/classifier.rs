@@ -12741,6 +12741,7 @@ fn classify_resolved_owner_once(
         && static_limit.is_none()
         && generic_boundary_limitation.is_some()
         && missing.first() == generic_boundary_limitation.as_ref()
+        && boundary_arm_operand.is_none()
     {
         evidence.push(format!(
             "{}{reason}",
