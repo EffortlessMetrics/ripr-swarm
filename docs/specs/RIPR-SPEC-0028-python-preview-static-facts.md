@@ -2773,8 +2773,14 @@ owner back is not seen, nor is a call through a module fetched at run time
 (`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),
 through a variable bound to the module (`lib = src.lib`), or through an alias
 the module imports for its own function (`from src.lib import owner as
-other`). A function passed as a value (`map(fallback, xs)`) and a `def` nested
-in a block other than a class body are not read as call-graph edges.
+other`). A function passed as a value (`map(fallback, xs)`), a class whose
+constructor or property calls the owner, and a `def` nested in a block other
+than a class body are not read as call-graph edges. An owner whose own `def`
+is not among the module's top-level functions and top-level class methods (a
+`def` inside an `if` or another function) keeps the other rules' verdict,
+since its calls cannot be walked. For a method owner, `recv.name(` on any
+receiver counts, so a reached function that calls a same-named method of
+another object also keeps that verdict.
 
 Tests:
 `constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`,
