@@ -31,17 +31,18 @@ pub(super) enum JsValue {
     Str(String),
     Bool(bool),
     Null,
-    Undefined,
 }
 
 impl JsValue {
-    /// A number, boolean, `null`, `undefined` or plain string literal.
+    /// A number, boolean, `null` or plain string literal. `undefined` is an
+    /// identifier, not a literal: a module or local binding
+    /// (`const undefined = true`) can give it any value, so it decides no
+    /// condition and no prop (CodeRabbit on #18729).
     pub(super) fn literal(text: &str) -> Option<Self> {
         match text {
             "true" => return Some(Self::Bool(true)),
             "false" => return Some(Self::Bool(false)),
             "null" => return Some(Self::Null),
-            "undefined" => return Some(Self::Undefined),
             _ => {}
         }
         if let Some((value, rest)) = string_literal_prefix(text) {
@@ -63,7 +64,7 @@ impl JsValue {
             Self::Num(value) => *value != 0.0,
             Self::Str(value) => !value.is_empty(),
             Self::Bool(value) => *value,
-            Self::Null | Self::Undefined => false,
+            Self::Null => false,
         }
     }
 }
@@ -321,17 +322,16 @@ fn operand(text: &str, props: &Props, owner: &Owner<'_>) -> Option<JsValue> {
 }
 
 fn compare(left: &JsValue, op: &str, right: &JsValue) -> Option<bool> {
-    use JsValue::{Null, Num, Undefined};
-    let loose_nullish = matches!((left, right), (Null, Undefined) | (Undefined, Null));
+    use JsValue::Num;
     match op {
         "===" => Some(left == right),
         "!==" => Some(left != right),
         "==" | "!=" => {
             let same_kind = std::mem::discriminant(left) == std::mem::discriminant(right);
-            if !same_kind && !loose_nullish {
+            if !same_kind {
                 return None;
             }
-            Some((left == right || loose_nullish) == (op == "=="))
+            Some((left == right) == (op == "=="))
         }
         _ => {
             let (Num(left), Num(right)) = (left, right) else {

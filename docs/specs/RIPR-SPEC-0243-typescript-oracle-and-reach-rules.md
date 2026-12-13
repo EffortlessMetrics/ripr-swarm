@@ -1798,8 +1798,9 @@ the old source, the new source and a mutant of the changed line):
   of the literal on each line is rendered text: `aria-label="Save"` names a
   `ByRole` element without rendering text;
 - every `render(` or `rerender(` call in the test body renders one JSX tree
-  of the owner element (props only string, number, boolean, `null` or
-  `undefined` literals; a trailing comma is formatting) and attribute-free
+  of the owner element (props only string, number, boolean or `null`
+  literals; a trailing comma is formatting; a quoted prop holding a character
+  reference such as `n="&#49;0"` is refused, since JSX decodes it) and attribute-free
   lowercase DOM wrappers with no text or expression children. A sibling
   component, a `wrapper` option, any other render-like call
   (`renderWithProviders(`) and any render-like call outside the file's test
@@ -1817,7 +1818,9 @@ the old source, the new source and a mutant of the changed line):
   only for comparisons (`===`, `!==`, `==`, `!=`, `<`, `<=`, `>`, `>=`), `!`
   and truthiness of literals and shorthand-destructured props the owner never
   reassigns; a missing prop, a default, `&&`/`||`/`??` inside a condition,
-  or `0 && x` leaves it undecided and withholds the credit. Any use of the
+  or `0 && x` leaves it undecided and withholds the credit. `undefined` is an
+  identifier a module or local binding can set (`const undefined = true`), so
+  it decides no condition and is no literal prop. Any use of the
   prop outside the parameter list and the returned line (a shift assignment
   such as `n >>= 1`, a destructuring assignment `[n] = [9]`, a statement
   before the return) counts as a reassignment.
@@ -1837,9 +1840,17 @@ the old source, the new source and a mutant of the changed line):
   expression (`data-status={"9+"}`) is never rendered text. A character
   reference (`&#32;`, `&amp;`) on either line or in the owner withholds the
   credit, since JSX decodes it in text and attribute strings.
+- no owner element joins text from several pieces: Testing Library matches
+  an element's own text nodes joined, so `<span>9{"+"}</span>` renders `9+`
+  unspelled; a text run or `{...}` container counts only as the sole child
+  of its element. The changed line is the owner's only `return`, a `ByRole`
+  name never comes from `aria-labelledby`, and the assertion's line starts
+  with `expect(` at the top level of the test callback (no block, braceless
+  control keyword, `&&`/`?`, or earlier top-level `return`/`throw`). A bare
+  query destructured from `render(...)` is only ever called, and a template
+  substitution naming `screen` or `render` withholds (CodeRabbit on #18729).
 
-An owner expression on another line that computes the literal from inert
-props (`<>{n}+</>`) is a known residual limit of this rule. A regex or function matcher, `{ exact: false }`, `queryBy*`
+A regex or function matcher, `{ exact: false }`, `queryBy*`
 (whose meaning depends on a negation the assertion record does not carry),
 `getAllBy*`, and a literal another arm renders keep their reading. A weak
 finding on a component's returned JSX names a rendered-text query as its
@@ -3558,8 +3569,9 @@ keys); do not take the next number.
   `typescript_rtl_screen_query_aria_label_name`,
   `typescript_rtl_screen_query_sibling_component`,
   `typescript_rtl_screen_query_helper_arm`,
-  `typescript_rtl_screen_query_prop_write` and
-  `typescript_rtl_screen_query_character_reference` (each `weakly_exposed`,
+  `typescript_rtl_screen_query_prop_write`,
+  `typescript_rtl_screen_query_character_reference` and
+  `typescript_rtl_screen_query_joined_text` (each `weakly_exposed`,
   honesty corpus `must_not_promote`).
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or

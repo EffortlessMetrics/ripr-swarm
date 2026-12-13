@@ -718,7 +718,7 @@ fn a_render_that_is_not_testing_librarys_does_not_read_exposed() -> Result<(), S
         ),
         (
             tl,
-            "  render(<Badge n={3} />);\n  rerender(<Badge n={10} />);",
+            "  render(<Badge n={11} />);\n  rerender(<Badge n={10} />);",
         ),
     ] {
         let source = format!(
@@ -776,6 +776,235 @@ fn a_character_reference_on_the_line_does_not_read_exposed() -> Result<(), Strin
         "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
     let badge = "export function Badge({ n }: { n: number }) {\n  return <b>9&#43;</b>;\n}\n";
     let finding = badge_finding_for(badge, "  return <b>9+</b>;", "&#43;", &rtl_test(body))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+const BUMPED: &str = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n}\n";
+const BUMPED_OLD: &str = "  return <span>{n > 9 ? \"9+\" : String(n)}</span>;";
+
+/// CodeRabbit on #18729 (8b9db9b9): an assertion the test can skip
+/// observes nothing on that run, so only a top-level, unconditional
+/// assertion of the test callback earns the credit.
+#[test]
+fn an_assertion_the_test_can_skip_does_not_read_exposed() -> Result<(), String> {
+    let query = "expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    for body in [
+        format!(
+            "  render(<Badge n={{10}} />);\n  if (process.env.RIPR_ASSERT === \"1\") {{\n    {query}\n  }}"
+        ),
+        format!("  render(<Badge n={{10}} />);\n  if (flag)\n    {query}"),
+        format!("  render(<Badge n={{10}} />);\n  flag &&\n    {query}"),
+        format!("  render(<Badge n={{10}} />);\n  flag && {query}"),
+        format!("  render(<Badge n={{10}} />);\n  if (!flag) return;\n  {query}"),
+        format!("  render(<Badge n={{10}} />);\n  for (const _ of items) {{\n    {query}\n  }}"),
+        format!("  render(<Badge n={{10}} />);\n  try {{\n    {query}\n  }} catch {{}}"),
+        format!("  render(<Badge n={{10}} />);\n  items.forEach(() => {{\n    {query}\n  }});"),
+        format!("  render(<Badge n={{10}} />);\n  return;\n  {query}"),
+    ] {
+        let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{body}: {finding:?}"
+        );
+    }
+    // The same assertion at the top level, after an unrelated `if` block
+    // and a returning arrow, still reads exposed.
+    for body in [
+        format!("  render(<Badge n={{10}} />);\n  {query}"),
+        format!(
+            "  if (flag) {{\n    log(\"x\");\n  }}\n  const f = () => {{ return 1; }};\n  render(<Badge n={{10}} />);\n  {query}"
+        ),
+    ] {
+        let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (8b9db9b9): `undefined` is an identifier a module
+/// or local binding can set, and a quoted JSX prop is decoded before the
+/// owner sees it, so neither decides an arm.
+#[test]
+fn an_undefined_binding_or_an_encoded_prop_does_not_read_exposed() -> Result<(), String> {
+    let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    assert_eq!(arm::JsValue::literal("undefined"), None);
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <span>{undefined ? 9 + \"+\" : \"9+\"}</span>;",
+        "\"10+\"",
+        &rtl_test(&format!("  render(<Badge n={{10}} />);\n{query}")),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let badge = "export function Badge({ n }: { n?: number }) {\n  return <span>{n === undefined ? 9 + \"+\" : \"10+\"}</span>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <span>{n === undefined ? 9 + \"+\" : \"9+\"}</span>;",
+        "\"10+\"",
+        &rtl_test(&format!("  render(<Badge n={{undefined}} />);\n{query}")),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let badge = "export function Badge({ n }: { n: string }) {\n  return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>;\n}\n";
+    let old_line = "  return <span>{n === \"10\" ? 9 + \"+\" : \"9+\"}</span>;";
+    let finding = badge_finding_for(
+        badge,
+        old_line,
+        "\"10+\"",
+        &rtl_test(&format!("  render(<Badge n=\"&#49;0\" />);\n{query}")),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    // A plain quoted prop that skips the arithmetic arm still reads exposed.
+    let finding = badge_finding_for(
+        badge,
+        old_line,
+        "\"10+\"",
+        &rtl_test(&format!("  render(<Badge n=\"11\" />);\n{query}")),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (8b9db9b9): a `let` destructure of a query can be
+/// reassigned before the assertion calls it.
+#[test]
+fn a_reassigned_destructured_query_does_not_read_exposed() -> Result<(), String> {
+    let call = "  expect(getByText(\"9+\")).toBeInTheDocument();";
+    for (binding, exposed) in [
+        (
+            "  let { getByText } = render(<Badge n={10} />);\n  getByText = (() => document.body) as any;",
+            false,
+        ),
+        (
+            "  const { getByText } = render(<Badge n={10} />);\n  {\n    const getByText = (_t: string) => document.body;\n  }",
+            false,
+        ),
+        ("  const { getByText } = render(<Badge n={10} />);", true),
+    ] {
+        let finding = badge_finding_for(
+            BUMPED,
+            BUMPED_OLD,
+            "\"10+\"",
+            &rtl_test(&format!("{binding}\n{call}")),
+        )?;
+        let expected = if exposed {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(finding.class, expected, "{binding}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (8b9db9b9): Testing Library matches an element's
+/// own text nodes joined, so text split across pieces renders the literal
+/// without spelling it, and `aria-labelledby` assembles a name from other
+/// elements.
+#[test]
+fn joined_text_or_a_labelledby_name_does_not_read_exposed() -> Result<(), String> {
+    assert!(owner_text_is_fragmented(
+        "  return <><span>9+{\" items\"}</span><span>9{\"+\"}</span></>;"
+    ));
+    assert!(owner_text_is_fragmented("  return <p>9<b>x</b>+</p>;"));
+    assert!(owner_text_is_fragmented("  return <span>{a} {b}</span>;"));
+    assert!(owner_text_is_fragmented(
+        "  return <p><b>Name:</b> {name}</p>;"
+    ));
+    assert!(owner_text_is_fragmented(
+        "  return <p><b>x</b>{n > 9 ? \"9\" : \"8\"}{\"+\"}</p>;"
+    ));
+    assert!(owner_text_is_fragmented("  return <p><b>x</b>9<i />+</p>;"));
+    assert!(!owner_text_is_fragmented(BUMPED));
+    assert!(!owner_text_is_fragmented(
+        "function B({ n }) {\n  if (!n) return <i />;\n  return (\n    <div className=\"x\">\n      <b>Sold out</b>\n      <em>{n > 9 ? \"many\" : \"few\"}</em>\n    </div>\n  );\n}"
+    ));
+    let query = "  expect(screen.getByText(\"9+\")).toBeInTheDocument();";
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <><span>9+{\" items\"}</span><span>9{\"+\"}</span></>;",
+        "10+",
+        &rtl_test(&format!("  render(<Badge n={{10}} />);\n{query}")),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        "  return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Save now</button></>;",
+        "Continue",
+        &rtl_test(
+            "  render(<Badge n={10} />);\n  expect(screen.getByRole(\"button\", { name: \"Save now\" })).toBeInTheDocument();",
+        ),
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (8b9db9b9): a template substitution runs as code,
+/// so one that writes `screen` cannot hide behind the string blanking.
+#[test]
+fn a_template_substitution_that_names_screen_does_not_read_exposed() -> Result<(), String> {
+    assert!(substitution_names_testing_library(
+        "const s = `${(screen as any).getByText = () => document.body}`;"
+    ));
+    assert!(substitution_names_testing_library("`${render(<B />)}`"));
+    assert!(!substitution_names_testing_library(
+        "test(`badge ${n}`, () => {});"
+    ));
+    assert!(!substitution_names_testing_library("`${screenshot}`"));
+    let source = rtl_test(
+        "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
+    )
+    .replace(
+        "\ntest(",
+        "\nconst note = `${(screen as any).getByText = () => document.body}`;\ntest(",
+    );
+    let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &source)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+/// CodeRabbit on #18729 (8b9db9b9): the advisory names a text only when
+/// its side renders it once; `getByText` throws on two matches.
+#[test]
+fn the_advisory_never_names_a_duplicated_text() {
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <><b>Ready</b><b>Ready</b></>;\n}\n";
+    let owners = extract_owners(Path::new("src/Badge.tsx"), badge);
+    assert_eq!(owners.len(), 1, "fixture must contain the Badge component");
+    let owner = &owners[0];
+    let advice = ts_component_text_recommendation(
+        owner,
+        &ProbeFamily::ReturnValue,
+        "  return <><b>Ready</b><b>Ready</b></>;",
+        Some("  return <><b>Ready</b><b>Waiting</b></>;"),
+    )
+    .unwrap_or_default();
+    assert!(!advice.contains("getByText(\"Ready\")"), "{advice}");
+}
+
+/// Sweep on #18729 (8b9db9b9): an earlier `return` can render the literal
+/// (`if (FLAG) return <b>{"9" + "+"}</b>;`) while the changed line never
+/// runs, so the changed line must be the owner's only `return`.
+#[test]
+fn another_return_in_the_owner_does_not_read_exposed() -> Result<(), String> {
+    assert!(returns_once(BUMPED));
+    assert!(!returns_once(
+        "function B({ n }) {\n  if (FLAG) return <b>{\"9\" + \"+\"}</b>;\n  return <span>{n}</span>;\n}"
+    ));
+    assert!(returns_once(
+        "function B() {\n  const returned = 1;\n  return <b>x</b>;\n}"
+    ));
+    let badge = "export function Badge({ n }: { n: number }) {\n  return <span>{n > 9 ? \"10+\" : String(n)}</span>;\n  return <b>{\"9\" + \"+\"}</b>;\n}\n";
+    let finding = badge_finding_for(
+        badge,
+        BUMPED_OLD,
+        "\"10+\"",
+        &rtl_test(
+            "  render(<Badge n={10} />);\n  expect(screen.getByText(\"9+\")).toBeInTheDocument();",
+        ),
+    )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }

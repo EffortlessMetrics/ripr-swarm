@@ -10,6 +10,9 @@
   `wrapper` or custom render helper, a setup-hook render, or a prop that is not
   a plain literal, a prop the component writes before returning, a
   `screen` or `render` that is not Testing Library's own, or props that skip
-  the changed branch when another branch could render the same text. A weak finding
+  the changed branch when another branch could render the same text. The
+  assertion must also run unconditionally, and an element that joins text
+  from several pieces, a name from `aria-labelledby` or another `return`
+  in the component keeps the finding weak. A weak finding
   on a component's returned JSX now suggests a text query instead of comparing
   the returned element with `toBe` (#17571).

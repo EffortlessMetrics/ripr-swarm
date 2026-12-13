@@ -35,8 +35,8 @@
 //!   text;
 //! - nothing but the owner can render text into the queried document: every
 //!   `render(`/`rerender(` call in the test body renders one JSX tree made of
-//!   the owner element (props only string, number, boolean, `null` or
-//!   `undefined` literals) and attribute-free lowercase DOM wrappers with no
+//!   the owner element (props only string, number, boolean or `null`
+//!   literals, never decoded) and attribute-free lowercase DOM wrappers with no
 //!   text or expression children; any other render-like call in the body
 //!   (`renderWithProviders(`, a `wrapper` option) and any render outside the
 //!   file's test bodies (a setup hook, a helper) withholds the credit;
@@ -48,10 +48,11 @@
 //!   changed arm;
 //! - the owner source opens no JSX element of another component (`<Legend />`,
 //!   `<motion.div>`): a child can render the literal while the test's props
-//!   skip the changed arm.
-//!
-//! Residual limit: an owner expression that computes the literal from inert
-//! props on another line (`<>{n}+</>`) is not modelled.
+//!   skip the changed arm;
+//! - the assertion runs unconditionally, the changed line is the owner's
+//!   only `return`, no owner element joins text from several pieces
+//!   (`<span>9{"+"}</span>`), and no `aria-labelledby` names a `ByRole`
+//!   element (CodeRabbit on #18729; RIPR-SPEC-0243 rule 7a).
 //!
 //! `toHaveTextContent` alone, a regex query and every other shape keep their
 //! existing reading.
@@ -93,6 +94,17 @@ pub(crate) fn ts_rtl_screen_query_facts(
         .iter()
         .any(|text| has_character_reference(text))
     {
+        return facts;
+    }
+    // Testing Library joins an element's own text nodes, so text split
+    // across pieces (`<span>9{"+"}</span>`) renders the literal without
+    // spelling it (CodeRabbit on #18729).
+    if owner_text_is_fragmented(owner_source) {
+        return facts;
+    }
+    // Another `return` (`if (FLAG) return <b>{"9" + "+"}</b>;`) can render
+    // the literal while the changed line never runs (sweep on #18729).
+    if !returns_once(owner_source) {
         return facts;
     }
     // An unreadable literal on either line leaves its texts unknown, and an
@@ -150,9 +162,27 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 // (comments and strings aside) already set
                 // `screen_query_unsafe_in_file`.
                 QueryReceiver::Screen => screen_imported,
-                QueryReceiver::Bare => destructured_from_render(&test.body_text, query.name),
+                // A `let` destructure can be reassigned before the
+                // assertion (`getByText = () => document.body`).
+                QueryReceiver::Bare => {
+                    destructured_from_render(&test.body_text, query.name)
+                        && bare_query_bound_once(&test.body_text, query.name)
+                }
             };
             if !receiver_ok {
+                continue;
+            }
+            // `aria-labelledby` names an element from other elements' text,
+            // so the queried name need not be spelled anywhere.
+            if THROWING_ROLE_QUERIES.contains(&query.name)
+                && (owner_source.contains("aria-labelledby")
+                    || test.body_text.contains("aria-labelledby"))
+            {
+                continue;
+            }
+            // An assertion the test can skip (`if (flag) { expect(..) }`)
+            // observes nothing on the run that skips it.
+            if !assertion_runs_unconditionally(test, assertion.line) {
                 continue;
             }
             let old_count = count_of(&old_texts, &query.text);
@@ -232,13 +262,16 @@ pub(crate) fn ts_component_text_recommendation(
     }
     let new_texts = rendered_texts(line_text).unwrap_or_default();
     let old_texts = old_line_text.and_then(rendered_texts).unwrap_or_default();
+    // Name a text the edit wholly adds or removes and whose side renders
+    // it once: `getByText` throws when two elements match (CodeRabbit on
+    // #18729).
     let changed = new_texts
         .iter()
-        .find(|text| count_of(&new_texts, text) != count_of(&old_texts, text))
+        .find(|text| count_of(&new_texts, text) == 1 && count_of(&old_texts, text) == 0)
         .or_else(|| {
             old_texts
                 .iter()
-                .find(|text| count_of(&new_texts, text) != count_of(&old_texts, text))
+                .find(|text| count_of(&old_texts, text) == 1 && count_of(&new_texts, text) == 0)
         });
     let name = &owner.name;
     Some(match changed {
@@ -335,9 +368,325 @@ pub(crate) fn testing_library_names_rebound(source: &str) -> bool {
     // A module mock (`vi.mock("@testing-library/react", ..)`) replaces the
     // imports themselves; its specifier is a string, so read it raw.
     mocks_testing_library(source)
+        || substitution_names_testing_library(source)
         || rebound_in_body(&code, "screen", '.')
         || rebound_in_body(&code, "render", '(')
         || member_written(&code, "screen")
+}
+
+/// Whether a template substitution (`${screen.getByText = f}`) names
+/// `screen` or `render`: the string blanking hides substitutions, which run
+/// as code, so any that names either withholds the credit.
+fn substitution_names_testing_library(source: &str) -> bool {
+    source.match_indices("${").any(|(idx, _)| {
+        let end = container_close(source, idx + 1).unwrap_or(source.len());
+        let expression = &source[idx + 2..end];
+        names_word(expression, "screen") || names_word(expression, "render")
+    })
+}
+
+/// How often `text` holds `name` as a whole identifier.
+fn word_count(text: &str, name: &str) -> usize {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    text.match_indices(name)
+        .filter(|(idx, _)| {
+            !text[..*idx].chars().next_back().is_some_and(is_ident)
+                && !text[idx + name.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_ident)
+        })
+        .count()
+}
+
+fn names_word(text: &str, name: &str) -> bool {
+    word_count(text, name) > 0
+}
+
+/// Whether `source` holds exactly one whole-word `return`: the changed
+/// line's. A string or comment naming it can only withhold more.
+fn returns_once(source: &str) -> bool {
+    word_count(source, "return") == 1
+}
+
+/// Whether the destructured query `name` is bound once and never written:
+/// every whole-word use in the body other than the one destructure is a
+/// call (`getByText(`). A reassignment, a second declaration or a
+/// parameter of that name can replace the query.
+fn bare_query_bound_once(body: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let code: String = body
+        .lines()
+        .map(|line| blank_line_strings(line) + "\n")
+        .collect();
+    let non_calls = code
+        .match_indices(name)
+        .filter(|(idx, _)| {
+            let before = code[..*idx].chars().next_back();
+            let after = code[idx + name.len()..].chars().next();
+            !before.is_some_and(|ch| is_ident(ch) || ch == '.')
+                && !after.is_some_and(is_ident)
+                && !code[idx + name.len()..].trim_start().starts_with('(')
+        })
+        .count();
+    non_calls == 1
+}
+
+/// Whether the assertion on file line `line` runs whenever the test body
+/// does: its line starts with `expect(` (or `await expect(`) at the top
+/// level of the test callback (one `(` of the registration call and one
+/// `{` of the callback open), the statement before it is not a braceless
+/// control keyword or an open operator, and no top-level `return` or
+/// `throw` precedes it. `false` when the line cannot be located in the
+/// body (a named callback joins its text after the call).
+fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
+    let Some(offset) = line.checked_sub(test.line) else {
+        return false;
+    };
+    let lines: Vec<String> = test
+        .body_text
+        .lines()
+        .map(|line| {
+            let blanked = blank_line_strings(line);
+            blanked
+                .split_once("//")
+                .map_or(blanked.as_str(), |(code, _)| code)
+                .to_string()
+        })
+        .collect();
+    let Some(target) = lines.get(offset) else {
+        return false;
+    };
+    let trimmed = target.trim_start();
+    let starts_with_expect = trimmed.starts_with("expect(")
+        || trimmed
+            .strip_prefix("await")
+            .is_some_and(|rest| rest.trim_start().starts_with("expect("));
+    if !starts_with_expect {
+        return false;
+    }
+    let before = strip_block_comments(&lines[..offset].join("\n"));
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let (mut parens, mut braces) = (0isize, 0isize);
+    let mut top_level_exit = false;
+    for (idx, ch) in before.char_indices() {
+        match ch {
+            '(' | '[' => parens += 1,
+            ')' | ']' => parens -= 1,
+            '{' => braces += 1,
+            '}' => braces -= 1,
+            _ => {}
+        }
+        let at_word = !before[..idx].chars().next_back().is_some_and(is_ident);
+        if parens == 1 && braces == 1 && at_word {
+            top_level_exit |= ["return", "throw"].iter().any(|word| {
+                before[idx..].starts_with(word)
+                    && !before[idx + word.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(is_ident)
+            });
+        }
+    }
+    if parens != 1 || braces != 1 || top_level_exit {
+        return false;
+    }
+    // The statement before the assertion: text after the last `;`, `{` or
+    // `}`. A braceless control keyword (`if (flag)`) or an open operator
+    // (`flag &&`) makes the assertion conditional.
+    let previous = before
+        .rsplit([';', '{', '}'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let control = [
+        "if", "else", "for", "while", "do", "switch", "case", "default", "try", "catch", "finally",
+        "with",
+    ]
+    .iter()
+    .any(|word| {
+        previous.starts_with(word)
+            && !previous[word.len()..]
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+    });
+    let open_operator = previous.ends_with(['&', '|', '?', ':', ',', '=', '(', '!', '+', '-']);
+    !control && !open_operator
+}
+
+/// Whether some element in `source` can join text from more than one
+/// piece: a JSX text run or `{...}` container that is not the sole child
+/// between an opening tag and a closing tag (`<span>9{"+"}</span>`,
+/// `<p>9<b>x</b>+</p>`). Whitespace between pieces is ignored; a run after
+/// a closing or self-closing tag that reads as code (`;`, `)`, `?`, `:`,
+/// `,`, `return`) is not a child.
+fn owner_text_is_fragmented(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    // Inside a children run any `<` opens a tag (`Submit</button>`); in
+    // code it must not follow an identifier, so a generic (`useState<T>`)
+    // is not read as an element.
+    let opens_tag = |idx: usize| {
+        bytes[idx] == b'<'
+            && bytes
+                .get(idx + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, b'/' | b'>'))
+    };
+    let tag_start_at = |idx: usize| opens_tag(idx) && (idx == 0 || !is_ident(bytes[idx - 1]));
+    let mut run_ends = std::collections::BTreeSet::new();
+    // Strings are not skipped here: a JSX text apostrophe (`Don't`) would
+    // open one, and a tag read inside a string can only withhold more.
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if !tag_start_at(idx) && !run_ends.contains(&idx) {
+            idx += 1;
+            continue;
+        }
+        let Some(tag_end) = tag_close(source, idx) else {
+            return true;
+        };
+        let tag = &source[idx..=tag_end];
+        let opening = !tag.starts_with("</") && !tag.ends_with("/>");
+        // The children run up to the next tag start, `{...}` containers
+        // skipped whole.
+        let mut cursor = tag_end + 1;
+        while cursor < bytes.len() && !opens_tag(cursor) {
+            cursor = if bytes[cursor] == b'{' {
+                match container_close(source, cursor) {
+                    Some(close) => close + 1,
+                    None => return true,
+                }
+            } else {
+                cursor + 1
+            };
+        }
+        run_ends.insert(cursor);
+        let run = &source[tag_end + 1..cursor];
+        let next_closing = bytes.get(cursor + 1) == Some(&b'/');
+        if opening {
+            let pieces = merged_pieces(run);
+            if pieces > 1 || (pieces == 1 && !next_closing) {
+                return true;
+            }
+        } else {
+            // Judge code against the text outside `{...}` containers: a
+            // container's own `?`/`:` says nothing about its surroundings.
+            let outside = without_containers(run);
+            let code_like = outside.contains([';', ')', '(', '?', ':', ',', '='])
+                || names_word(&outside, "return");
+            if merged_pieces(run) > 0 && !code_like {
+                return true;
+            }
+        }
+        idx = tag_end + 1;
+    }
+    false
+}
+
+/// `run` with each `{...}` container removed (an unclosed one ends it).
+fn without_containers(run: &str) -> String {
+    let mut out = String::with_capacity(run.len());
+    let mut idx = 0;
+    while idx < run.len() {
+        let Some(ch) = run[idx..].chars().next() else {
+            break;
+        };
+        if ch == '{' {
+            idx = container_close(run, idx).map_or(run.len(), |close| close + 1);
+            out.push(' ');
+            continue;
+        }
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+    out
+}
+
+/// The pieces of a JSX children run: each `{...}` container, and each
+/// stretch of non-whitespace text between containers (words of one text
+/// node count once).
+fn merged_pieces(run: &str) -> usize {
+    let mut pieces = 0usize;
+    let mut text = false;
+    let mut idx = 0;
+    while idx < run.len() {
+        let ch = run.as_bytes()[idx];
+        if ch == b'{' {
+            if text {
+                pieces += 1;
+                text = false;
+            }
+            pieces += 1;
+            idx = container_close(run, idx).map_or(run.len(), |close| close + 1);
+            continue;
+        }
+        if !ch.is_ascii_whitespace() {
+            text = true;
+        }
+        idx += 1;
+    }
+    pieces + usize::from(text)
+}
+
+/// The index just past the string literal opening at `start` (or the end
+/// of `source` when it never closes).
+fn skip_string(source: &str, start: usize) -> usize {
+    let quote = source.as_bytes()[start];
+    let mut idx = start + 1;
+    while idx < source.len() {
+        match source.as_bytes()[idx] {
+            b'\\' => idx += 2,
+            byte if byte == quote => return idx + 1,
+            _ => idx += 1,
+        }
+    }
+    source.len()
+}
+
+/// The index of the `>` that ends the tag opening at `start`, skipping
+/// attribute strings and `{...}` expressions.
+fn tag_close(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut idx = start + 1;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'"' | b'\'' | b'`' => {
+                idx = skip_string(source, idx);
+                continue;
+            }
+            b'{' => idx = container_close(source, idx)?,
+            b'>' => return Some(idx),
+            _ => {}
+        }
+        idx += 1;
+    }
+    None
+}
+
+/// The index of the `}` that closes the `{` at `open`, skipping strings.
+fn container_close(source: &str, open: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut idx = open;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'"' | b'\'' | b'`' => {
+                idx = skip_string(source, idx);
+                continue;
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+        idx += 1;
+    }
+    None
 }
 
 /// Whether a module-mock call names a Testing Library module.
@@ -863,6 +1212,11 @@ fn owner_only_tag<'a>(
             let value = value.trim_start();
             if value.starts_with(['"', '\'', '`']) {
                 let (text, after) = string_literal_prefix(value)?;
+                // JSX decodes a quoted prop (`n="&#49;0"` passes "10"), so
+                // its spelling is not the value the owner receives.
+                if has_character_reference(&text) {
+                    return None;
+                }
                 rest = after;
                 arm::JsValue::Str(text)
             } else {
