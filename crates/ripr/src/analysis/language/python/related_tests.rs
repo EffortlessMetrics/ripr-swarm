@@ -213,6 +213,7 @@ pub(super) struct RelatedCandidateMemo<'a> {
     caller_chain_cut: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
+    table_readers: super::table_readers::TableReaderMemo,
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
@@ -230,6 +231,11 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// The run's table-reader memo (#16975).
+    pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
+        &mut self.table_readers
+    }
+
     pub(super) fn candidates(
         &mut self,
         owner: &PythonOwner,
@@ -1158,7 +1164,10 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
 
 /// The owner is a top-level function, the only one of its name in its file,
 /// and still the binding that name resolves to there.
-fn helper_owner_is_unique_top_level_function(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+pub(super) fn helper_owner_is_unique_top_level_function(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
     top_level_function(owner)
         // A later module-level binding (`is_adult = lambda ...`) replaces the
         // definition, so a route that calls the name runs the replacement,
@@ -3160,7 +3169,9 @@ pub(super) fn owner_method_result_locals(
             && bracket_depth_at(body, start) == 0
             && assignment_count(body, target) == 1
             && !binds_other_than_assignment(test, target)
-            && !super::method_result_local::result_local_mutated(body, target)
+            && !super::method_result_local::result_local_mutated(body, target, &|name| {
+                builtin_is_shadowed(test, name)
+            })
             && !test.fixtures.iter().any(|fixture| fixture == target)
             && !locals.iter().any(|local| local == target)
         {
