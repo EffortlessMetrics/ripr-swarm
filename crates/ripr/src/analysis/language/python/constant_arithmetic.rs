@@ -37,8 +37,8 @@ use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
-    helper_caller_chain_cut, helper_owner_call_candidates, import_source_module_matches_owner,
-    owner_module_callees,
+    helper_caller_walk_incomplete, helper_owner_call_candidates,
+    import_source_module_matches_owner, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -322,10 +322,10 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 ///   function of the run (`outside_test_names`).
 /// - No test that can run anywhere in the run calls a source caller of the
 ///   owner, same module or one cross-module hop
-///   (`helper_owner_call_candidates`; a test `never_runs` proves inactive
-///   passes no input and is not counted), and
+///   (`helper_owner_call_candidates`; a test that `never_runs` shows cannot
+///   run passes no input and is not counted), and
 ///   that walk followed every caller: one a bound left unfollowed may have a
-///   test of its own (`helper_caller_chain_cut`,
+///   test of its own (`helper_caller_walk_incomplete`,
 ///   `cross_module_callers_exceed_cap`, #18927).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
@@ -445,7 +445,7 @@ pub(super) fn owner_paths_enumerated(
         && helper_owner_call_candidates(owner, owners, all_tests)
             .iter()
             .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
-        && !helper_caller_chain_cut(owner, owners)
+        && !helper_caller_walk_incomplete(owner, owners)
         && !cross_module_callers_exceed_cap(owner, owners)
 }
 

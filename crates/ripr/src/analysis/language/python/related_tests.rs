@@ -699,6 +699,10 @@ fn module_function_callers<'o>(
 struct CallerChain<'o> {
     callers: Vec<HelperCaller<'o>>,
     cut: bool,
+    /// A caller the walk did not follow because its name is bound more than
+    /// once in its module. Which binding a caller of that name runs is not
+    /// read, so a test further up may still reach the owner.
+    rebound_unfollowed: bool,
 }
 
 /// Whether the caller walk for `owner` stopped at [`MAX_HELPER_CALLER_DEPTH`]
@@ -708,6 +712,20 @@ struct CallerChain<'o> {
 pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     helper_owner_is_unique_top_level_function(owner, owners)
         && module_function_caller_chain(owner, owners).cut
+}
+
+/// Whether the caller walk for `owner` left any caller unfollowed: at a bound
+/// ([`helper_caller_chain_cut`]) or at a function whose name its module binds
+/// more than once. The second is no named limit, since the usual reading is
+/// that the replacement runs, but it is not shown either, so a rule that
+/// needs every path to the owner enumerated must not treat the walk as
+/// complete (review of #19080).
+pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+    if !helper_owner_is_unique_top_level_function(owner, owners) {
+        return false;
+    }
+    let chain = module_function_caller_chain(owner, owners);
+    chain.cut || chain.rebound_unfollowed
 }
 
 fn module_function_caller_chain<'o>(
@@ -751,6 +769,7 @@ fn module_function_caller_chain<'o>(
     let mut callers: Vec<HelperCaller<'o>> = Vec::new();
     let mut followed: HashSet<usize> = HashSet::new();
     let mut cut = false;
+    let mut rebound_unfollowed = false;
     // One hop past the bound is read only to learn whether the bound cut a
     // caller off; nothing it finds is followed.
     for hop in 0..=MAX_HELPER_CALLER_DEPTH {
@@ -845,7 +864,9 @@ fn module_function_caller_chain<'o>(
             // only while its name still resolves to it: a second `def` of
             // that name or a later module-level binding replaces it, so a
             // caller of the name runs the replacement, which need not reach
-            // the owner (Devin review of #19080).
+            // the owner (Devin review of #19080). The caller itself stays
+            // recorded, as on main: a test that calls it by name is still
+            // related.
             let bound_once = !caller
                 .class_facts
                 .module_rebound_names
@@ -859,6 +880,9 @@ fn module_function_caller_chain<'o>(
                     .filter(|other| top_level_function(other) && other.name == caller.name)
                     .count()
                     == 1;
+            if top_level_function(caller) && !bound_once {
+                rebound_unfollowed = true;
+            }
             if top_level_function(caller) && bound_once {
                 next.push((
                     caller.file.as_path(),
@@ -878,7 +902,11 @@ fn module_function_caller_chain<'o>(
     // path that crossed a module boundary, so a test both reach keeps the
     // same-module reading (the fold credits the first caller).
     callers.sort_by_key(|(_, crossed, _)| *crossed);
-    CallerChain { callers, cut }
+    CallerChain {
+        callers,
+        cut,
+        rebound_unfollowed,
+    }
 }
 
 /// Whether `caller` may be followed through the bare call of `name` that its

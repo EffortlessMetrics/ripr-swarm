@@ -678,7 +678,11 @@ stays `no_static_path`. A test the deeper walk relates also counts as a
 path to the owner for the call-variant and constant-arithmetic rules, which
 then leave an `exposed` reading earned by a direct test's oracle in place
 rather than withdrawing it; a walk a bound stopped, or more cross-module
-callers than are followed, counts the same way. The 64-caller bound takes callers in hop order and,
+callers than are followed, counts the same way, while a related test that
+provably never runs (an unconditional skip) does not. A caller whose name its
+module binds more than once (a second `def`, a later assignment) is not
+followed further, since a call of that name may run the replacement; that
+names no limit, and it also counts as a path for those two rules. The 64-caller bound takes callers in hop order and,
 within a hop, in file order, so a helper with more direct callers than that
 loses the tests of the rest. Of the edges, a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or

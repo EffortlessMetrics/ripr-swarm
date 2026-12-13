@@ -380,6 +380,38 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
         assert_eq!(finding.class, class, "{mark}");
     }
 
+    // A function on the way up is defined twice, so the walk stops at it
+    // (review of #19080). Both definitions call on, the far test still
+    // reaches the owner with the separating input, and the verdict is kept.
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    let mut callee = "months".to_string();
+    for hop in 1..=4 {
+        source.push_str(&format!("\n\ndef f{hop}(d):\n    return {callee}(d)\n"));
+        callee = format!("f{hop}");
+    }
+    source.push_str("\n\ndef f1(d):\n    return months(d)\n");
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_deep.py"),
+        "from src.lib import f4\n\n\ndef test_deep():\n    assert f4(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
     // More functions of other modules call the owner than the walk follows,
     // and a test of one passes the separating input.
     let new_source = MONTHS.replacen("30.5", "30.4", 1);
