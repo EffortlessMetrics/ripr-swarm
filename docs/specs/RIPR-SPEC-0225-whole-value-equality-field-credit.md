@@ -730,15 +730,17 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (seven
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (eight
   public-path tests: old-value credit, refused unpinned values, the
   equal-valued rewrite's class, unshown old owners including an old-only
-  `let`, and a line inserted after the field keeping the exact reading;
+  `let` and a pure deletion above the field, and a line inserted after the
+  field keeping the exact reading;
   disabling the unshown refusal or the prefix limit makes its own test
   fail), `an_old_field_line_reads_through_the_old_let` in
   `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
-  `fixtures/whole_value_earlier_let_mixed_pin` and
-  `fixtures/whole_value_earlier_let_unshown_old_pin` (must not promote) and
+  `fixtures/whole_value_earlier_let_mixed_pin`,
+  `fixtures/whole_value_earlier_let_unshown_old_pin` and
+  `fixtures/whole_value_earlier_let_old_only_let` (must not promote) and
   `fixtures/whole_value_earlier_let_old_pin` (stays `exposed`), with their
   honesty-corpus rows.
 - Planned: oracle classifier unit tests for braces outside struct-literal

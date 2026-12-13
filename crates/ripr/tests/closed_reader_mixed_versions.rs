@@ -350,3 +350,39 @@ fn a_line_inserted_after_the_field_keeps_the_exact_reading() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// Review of #19190 (round 3): a pure deletion above the field line. The
+/// parser places the removed `let k = k + 4;` at the next new line, inside
+/// the prefix, where nothing pairs it, so the old owner is not shown. Real
+/// values: old `(1 + 4)` = 5, new `1 + 2` = 3. The mixed reading (old field
+/// line through the new owner) gives 1, a value neither version computes;
+/// no pin may be credited, the honest 5 and 3 included (safe over-refusal).
+#[test]
+fn a_deleted_let_above_the_field_refuses_every_pin() -> Result<(), String> {
+    for pinned in [1, 5, 3] {
+        let lib = source("let k = 1;", "k + 2", &pin(pinned));
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,7 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+     let k = 1;
+-    let k = k + 4;
+     Version {
+         major,
+-        minor: k,
++        minor: k + 2,
+         patch,
+     }
+";
+        let repo = TempRepo::create(&lib, patch)?;
+        let field = repo.field()?;
+        assert_eq!(
+            field.probe.expression, "minor: k + 2",
+            "premise: the subject is the changed field line: {field:?}"
+        );
+        assert_eq!(field.class, ExposureClass::WeaklyExposed, "pin {pinned}");
+    }
+    Ok(())
+}
