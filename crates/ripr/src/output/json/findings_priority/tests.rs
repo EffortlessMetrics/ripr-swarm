@@ -17,16 +17,17 @@ fn finding(id: &str, class: ExposureClass, untied: bool) -> Result<Finding, Stri
 }
 
 /// #19531: the budget and the human `Hidden:` window keep a marked weak
-/// finding behind the unknowns and ahead of `exposed`; unmarked weak keeps
-/// its gap rank.
+/// finding behind the unmarked weak ones and ahead of `no_static_path`, the
+/// unknowns and `exposed`; a marker on any other class changes nothing.
 #[test]
-fn untied_strong_oracle_ranks_between_unknowns_and_exposed() -> Result<(), String> {
+fn untied_strong_oracle_ranks_behind_other_weak_findings() -> Result<(), String> {
     let findings = vec![
         finding("untied", ExposureClass::WeaklyExposed, true)?,
         finding("exposed", ExposureClass::Exposed, false)?,
         finding("unknown", ExposureClass::StaticUnknown, false)?,
         finding("weak", ExposureClass::WeaklyExposed, false)?,
         finding("exposed-marked", ExposureClass::Exposed, true)?,
+        finding("no-path", ExposureClass::NoStaticPath, false)?,
     ];
     let order: Vec<&str> = priority_order(&findings)
         .into_iter()
@@ -34,7 +35,7 @@ fn untied_strong_oracle_ranks_between_unknowns_and_exposed() -> Result<(), Strin
         .collect();
     assert_eq!(
         order,
-        ["weak", "unknown", "untied", "exposed", "exposed-marked"]
+        ["weak", "untied", "no-path", "unknown", "exposed", "exposed-marked"]
     );
     Ok(())
 }

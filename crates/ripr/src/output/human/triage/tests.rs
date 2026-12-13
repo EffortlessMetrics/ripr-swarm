@@ -2693,10 +2693,10 @@ fn untied_weak_finding(id: &str, file: &str) -> Finding {
 }
 
 /// #19531: a strong-but-untied weak finding is listed first (and sorts first
-/// by path) yet leads `Start here` only over `exposed`: an unmarked weak gap
-/// and a static unknown both rank ahead of it.
+/// by path) yet an unmarked weak gap leads `Start here` over it; it still
+/// leads `no_static_path`, a static unknown and `exposed`.
 #[test]
-fn start_here_ranks_untied_strong_oracle_behind_other_gaps_and_unknowns() {
+fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
     let selected = |findings: Vec<Finding>| {
         let output = test_output(findings);
         let triage = select_human_triage(&output, &RiprConfig::default());
@@ -2718,10 +2718,16 @@ fn start_here_ranks_untied_strong_oracle_behind_other_gaps_and_unknowns() {
     assert_eq!(id.as_deref(), Some("finding:weak"));
 
     let (id, _) = selected(vec![
+        finding_at("finding:unknown", "src/0.rs", ExposureClass::StaticUnknown),
         untied(),
-        finding_at("finding:unknown", "src/b.rs", ExposureClass::StaticUnknown),
     ]);
-    assert_eq!(id.as_deref(), Some("finding:unknown"));
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+
+    let (id, _) = selected(vec![
+        finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
 
     let (id, state) = selected(vec![
         finding_at("finding:exposed", "src/0.rs", ExposureClass::Exposed),

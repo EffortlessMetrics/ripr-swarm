@@ -434,10 +434,14 @@ were missed 8.4% and 14.2% of the time, against 7.2% for `exposed`, 17.1% for
 the corpus and 24-25% for weak readings that name a missing input or have no
 strong assertion. The shared effective severity shows a configured `warning`
 for them as `note` (human digest and full render, `ripr explain`, GitHub
-annotations, SARIF, LSP finding diagnostics), `Start here` ranks them behind every other gap and
-unknown of the same file role and preview tier (those keys still lead) and
-ahead of `exposed`, and the check-JSON budget and the `Hidden:` window use the
-same order. Class, counts, the JSON `severity` field and gate decisions are
+annotations, SARIF, LSP finding diagnostics), `Start here` ranks them behind every other `weakly_exposed` or
+`reachable_unrevealed` gap of the same file role and preview tier (those keys
+still lead, and a marked finding's own repair route does not lift it) and
+ahead of `no_static_path`, the unknown classes and `exposed`, and the
+check-JSON budget and the `Hidden:` window use the same order. They stay ahead
+of `no_static_path` and the unknowns because a TypeScript `no_static_path`
+reading often named a gap the tests did cover on the Stryker corpus, and an
+unknown names an analyzer limitation with no repair route. Class, counts, the JSON `severity` field and gate decisions are
 unchanged; the JSON `evidence` array gains the fact, and the canonical next
 action follows the new `Start here` choice.
 
@@ -1644,8 +1648,8 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
 - `crates/ripr/src/output/human.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
-- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_gaps_and_unknowns` — an unmarked weak gap and a static unknown lead a marked one; it still leads `exposed`; without the marker path order returns (#19531).
-- `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_between_unknowns_and_exposed` — budget and `Hidden:` order (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
 - `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
 - `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
 

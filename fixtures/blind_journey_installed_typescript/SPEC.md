@@ -29,7 +29,11 @@ Ten bound snapshots are retained:
   `variant-nonliteral-arithmetic` and `variant-reach-barrier` — the same
   changed comparison expressed through each rebindable, imported, shadowed,
   computed, nonliteral or control-flow-barrier shape the accepted #4429
-  implementation contract leaves unresolved.
+  implementation contract leaves unresolved. `variant-reach-barrier` also
+  tests a zero subtotal: its diff adds the `subtotal > 0` guard that sets the
+  threshold, and without that test the guard is itself an untested boundary
+  gap with a complete repair packet, which `Start here` can lead with instead
+  of the refused threshold comparison this variant exists to pin (#19531).
 
 Every snapshot file is bound by SHA-256 in `manifest.json`; the manifest also
 records the exact, reproducible git commit/tree identities (pinned author,

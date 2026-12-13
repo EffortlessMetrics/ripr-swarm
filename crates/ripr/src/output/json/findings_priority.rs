@@ -17,33 +17,22 @@ use std::path::Path;
 /// Most files named by name in the omitted-set disclosure; the rest are counted.
 const OMITTED_FILES_NAMED: usize = 5;
 
-/// `(non-current, class gap strength, no repair route)`: lower renders first.
+/// `(non-current, class gap strength, untied strong oracle, no repair route)`: lower renders first.
 /// Candidate-current findings are edit targets, base-side and unresolved ones
 /// are not. Within a currentness band the gap classes lead (`reachable_unrevealed`
 /// and `weakly_exposed` name a missing discriminator), `exposed` goes last, and a
 /// recommended next step breaks ties. Equal keys keep the sort order. A
-/// strong-but-untied weak finding ranks behind the unknowns (#19531).
-fn priority_key(finding: &Finding) -> (u8, u8, u8) {
+/// strong-but-untied TypeScript weak finding (`domain::is_untied_strong_oracle`,
+/// #19531) ranks behind the other weak findings and still ahead of
+/// `no_static_path` and the unknowns.
+fn priority_key(finding: &Finding) -> (u8, u8, u8, u8) {
     (
         u8::from(finding.source_currentness != SourceCurrentness::CandidateCurrent),
-        priority_class_rank(finding),
+        class_rank(&finding.class),
+        u8::from(crate::domain::is_untied_strong_oracle(finding)),
         u8::from(finding.recommended_next_step.is_none()),
     )
 }
-
-/// The class rank, with a strong-but-untied TypeScript weak finding
-/// (`domain::is_untied_strong_oracle`, #19531) placed behind the unknowns and
-/// ahead of `exposed`: its misses track the `exposed` rate on the Stryker corpus.
-fn priority_class_rank(finding: &Finding) -> u8 {
-    if crate::domain::is_untied_strong_oracle(finding) {
-        UNTIED_STRONG_ORACLE_RANK
-    } else {
-        class_rank(&finding.class)
-    }
-}
-
-/// Between the unknown classes (3) and `exposed` (5 here, see `class_rank`).
-const UNTIED_STRONG_ORACLE_RANK: u8 = 4;
 
 fn class_rank(class: &ExposureClass) -> u8 {
     match class {
@@ -53,7 +42,7 @@ fn class_rank(class: &ExposureClass) -> u8 {
         ExposureClass::InfectionUnknown
         | ExposureClass::PropagationUnknown
         | ExposureClass::StaticUnknown => 3,
-        ExposureClass::Exposed => 5,
+        ExposureClass::Exposed => 4,
     }
 }
 
