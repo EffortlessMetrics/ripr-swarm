@@ -76,7 +76,7 @@ pub(crate) const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 /// A tool-only configuration file (a lint-only `setup.cfg`, a `tox.ini` or
 /// `pytest.ini` inside a test directory) is not ownership evidence: moving
 /// the verify cwd there would drop the enclosing project from the import path.
-fn owns_python_project(dir: &Path) -> bool {
+pub(super) fn owns_python_project(dir: &Path) -> bool {
     let declares = |file: &str, sections: &[&str]| {
         std::fs::read_to_string(dir.join(file)).is_ok_and(|text| {
             text.lines().any(|line| {
