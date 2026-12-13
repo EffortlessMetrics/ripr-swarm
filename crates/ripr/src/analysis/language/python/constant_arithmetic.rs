@@ -36,7 +36,8 @@ use super::call_variant::{PythonCallVariantEvidence, spellings};
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
+    PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
+    helper_caller_walk_incomplete, helper_owner_call_candidates,
     import_source_module_matches_owner, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
@@ -332,8 +333,13 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The code of those files outside their test functions (module scope,
 ///   class bodies, `setUp`, helpers) names neither the owner nor any other
 ///   function of the run (`outside_test_names`).
-/// - No test anywhere in the run calls a source caller of the owner, same
-///   module or one cross-module hop (`helper_owner_call_candidates`).
+/// - No test that can run anywhere in the run calls a source caller of the
+///   owner, same module or one cross-module hop
+///   (`helper_owner_call_candidates`; a test that `never_runs` shows cannot
+///   run passes no input and is not counted), and
+///   that walk followed every caller: one a bound left unfollowed may have a
+///   test of its own (`helper_caller_walk_incomplete`,
+///   `cross_module_callers_exceed_cap`, #18927).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
 /// helper defined in a test-support module beyond those hops.
@@ -446,7 +452,14 @@ pub(super) fn owner_paths_enumerated(
                     .any(|candidate| candidate.test.file == test.file)
             })
             .all(plain)
-        && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+        // A test that provably never runs passes no input at all, so it is
+        // not another path (Devin review of #19080); a conditionally active
+        // one may run and keeps the verdict.
+        && helper_owner_call_candidates(owner, owners, all_tests)
+            .iter()
+            .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
+        && !helper_caller_walk_incomplete(owner, owners)
+        && !cross_module_callers_exceed_cap(owner, owners)
 }
 
 /// Every name a test file spells outside its test functions and import
