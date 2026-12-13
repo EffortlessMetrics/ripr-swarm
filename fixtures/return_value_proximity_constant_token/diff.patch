@@ -1,0 +1,15 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,6 +6,10 @@
+     pub const fn mib(n: u64) -> Size {
+         Size(n * MIB)
+     }
++
++    pub const fn is_at_least_mib(&self) -> bool {
++        self.0 >= MIB
++    }
+ }
+ 
+ #[cfg(test)]

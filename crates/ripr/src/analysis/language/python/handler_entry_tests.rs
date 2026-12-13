@@ -152,6 +152,39 @@ fn a_table_that_may_change_keeps_credit() -> Result<(), String> {
         let class = classify_at(owner, line, "        return 0", &test_of("look", assertion))?;
         assert_eq!(class, ExposureClass::Exposed, "{owner}");
     }
+    // A store the `else` clause depends on: `add("b")` makes `look("b")`
+    // reach it, whether the store is plain, in a target list or annotated.
+    for store in [
+        "TABLE[k] = 2",
+        "TABLE[k], other = 2, 3",
+        "TABLE[k]: int = 2",
+        "(TABLE[k]) = 2",
+        "[TABLE[k], other] = 2, 3",
+    ] {
+        let owner = format!(
+            "TABLE = {{\"a\": 1}}\n\n\ndef add(k):\n    {store}\n\n\ndef look(k):\n    try:\n        TABLE[k]\n    except KeyError:\n        return -1\n    else:\n        return 1\n"
+        );
+        let class = classify_at(
+            &owner,
+            14,
+            "        return 0",
+            &test_of("look", "assert look(\"b\") == 1"),
+        )?;
+        assert_eq!(class, ExposureClass::Exposed, "{store}");
+    }
+    // Reads beside a comparison or in a call keep the table readable.
+    for read in ["return TABLE[k] == 2", "return pick(TABLE[k], k)"] {
+        let owner = format!(
+            "TABLE = {{\"a\": 1}}\n\n\ndef peek(k):\n    {read}\n\n\ndef look(k):\n    try:\n        TABLE[k]\n    except KeyError:\n        return -1\n    else:\n        return 1\n"
+        );
+        let class = classify_at(
+            &owner,
+            14,
+            "        return 0",
+            &test_of("look", "assert look(\"b\") == -1"),
+        )?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{read}");
+    }
     // A test that names the table may change it.
     let test = "from src import m\nfrom src.m import look\n\n\ndef test_k():\n    m.TABLE.clear()\n    assert look(\"a\") == 0\n";
     let class = classify_at(LOOK, 8, "        return 0", test)?;
