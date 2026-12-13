@@ -163,21 +163,25 @@ shard. Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
-lists the first-parent commits between `merge_group.base_sha` and the group
-head, each of which is the head of one group ahead, and reads one page of the
-newest `merge_group` runs. It keeps the newest run of each of those commits,
+reads the tip of `main` and lists the first-parent commits between it and the
+group head, each of which is the head of one group ahead, and reads one page of
+the newest `merge_group` runs. `merge_group.base_sha` is only the parent of the
+group (the head of the group directly ahead), so the first version, which
+walked from that base, always reported `no_group_ahead` and stopped nothing
+(read on 60 gate and shard jobs on December 13, 2026). It keeps the newest run of each of those commits,
 and for at most two of them that finished failed or cancelled it reads the
 commit's check runs. It withholds the next phase only
 when the one `Ripr Rust Small Result` check run of that exact commit, produced
 by that exact run, completed with `failure`. A failed or cancelled run whose
 required result is green, cancelled, absent, still running, duplicated or from
-another run does not count, because such a group can still land. A non-linear
-chain, missing history, a failed or partial read and malformed metadata report
-`unknown` and retain the existing proof. The step adds at most one GET per
+another run does not count, because such a group can still land. A base
+that is not the parent, a `main` that is not among the 65 commits behind the
+head, a failed or partial read and malformed metadata report
+`unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 21 reads; the first group of a window and a run whose
-ref check already failed add none. It reads only, and like the ref check it
+qualification adds up to 28 reads; the first group of a window adds one per
+checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 fails its own job and cancels nothing. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
 failed group behind a green one, remove the `predecessors` inputs first. And a

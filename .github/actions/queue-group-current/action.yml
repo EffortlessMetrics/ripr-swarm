@@ -148,16 +148,11 @@ runs:
         [[ "${QUEUE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ && "${QUEUE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || unknown native_subject
         checkout=$(git rev-parse --verify HEAD 2>/dev/null) || unknown checkout_unavailable
         [ "$checkout" = "$QUEUE_HEAD_SHA" ] || unknown checkout_subject
-        # Each first-parent commit between the base and this head is the head of
-        # one group ahead; admission already required that chain to be linear.
-        chain=$(git rev-list --first-parent "$QUEUE_BASE_SHA..$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
-        [ "$(printf '%s\n' "$chain" | head -n 1)" = "$QUEUE_HEAD_SHA" ] || unknown history_subject
-        oldest=$(printf '%s\n' "$chain" | tail -n 1)
-        [ "$(git rev-parse --verify "$oldest^" 2>/dev/null)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
-        ahead=$(printf '%s\n' "$chain" | tail -n +2)
-        [ -n "$ahead" ] || { report clear no_group_ahead; exit 0; }
-        [ "$(printf '%s\n' "$ahead" | wc -l)" -le 64 ] || unknown chain_too_long
-        ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
+        # The native base is this group's parent: the head of the group directly
+        # ahead, or main for the first group. Every first-parent commit between
+        # this head and main is the head of one group ahead.
+        chain=$(git rev-list --first-parent -n 66 "$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        [ "$(printf '%s\n' "$chain" | sed -n 2p)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
         frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-queue-ahead.XXXXXX") || unknown capture_unavailable
         trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
         read_api() {
@@ -166,6 +161,13 @@ runs:
           [ "$(wc -c < "$frame")" -le 4194304 ] || return 1
           jq -e 'type == "object"' "$frame" >/dev/null 2>&1
         }
+        read_api "repos/$QUEUE_REPOSITORY/git/ref/heads/main" || unknown main_read_failed
+        main=$(jq -r 'if .ref == "refs/heads/main" and .object.type == "commit" then .object.sha else error("ref") end' "$frame" 2>/dev/null) || unknown invalid_main_ref
+        [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
+        # Main further back than 64 groups, or not on this chain, is not judged.
+        ahead=$(printf '%s\n' "$chain" | awk -v main="$main" 'NR == 1 || found { next } $0 == main { found = 1; next } { print } END { exit !found }') || unknown main_not_in_chain
+        [ -n "$ahead" ] || { report clear no_group_ahead; exit 0; }
+        ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
         # One page of the newest queue runs covers the live window; an older
         # failed run is simply not seen and the existing proof continues.
         read_api "repos/$QUEUE_REPOSITORY/actions/workflows/routed-rust.yml/runs?event=merge_group&per_page=100" || unknown runs_read_failed

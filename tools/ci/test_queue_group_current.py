@@ -515,7 +515,11 @@ RESULT = "Ripr Rust Small Result"
 
 
 class AheadFixture(Fixture):
-    """A base commit plus three queue groups; HEAD is the third group."""
+    """Main plus three queue groups; HEAD is the third group.
+
+    As GitHub reports it, the native base of a group is its parent: the head of
+    the group directly ahead, not main (read on merge_group runs, 2026-12-13).
+    """
 
     def __init__(self):
         super().__init__()
@@ -527,11 +531,13 @@ class AheadFixture(Fixture):
         self.sha = self.groups[-1]
         self.runs = self.root / "runs"
         self.checks = self.root / "checks"
+        self.main = self.root / "main"
         stub = self.bin / "gh"
         stub.write_text(
             "#!/usr/bin/env bash\nset -u\n"
             "printf '%s\\0' \"$@\" >> \"$FIXTURE_CALLS\"\n"
             "case \"$*\" in\n"
+            "  *git/ref/heads/main*) cat \"$FIXTURE_MAIN\"; exit \"${FIXTURE_MAIN_EXIT:-0}\" ;;\n"
             "  *actions/workflows/routed-rust.yml/runs*) cat \"$FIXTURE_RUNS\"; exit \"${FIXTURE_RUNS_EXIT:-0}\" ;;\n"
             "  *check-runs*) cat \"$FIXTURE_CHECKS\"; exit \"${FIXTURE_CHECKS_EXIT:-0}\" ;;\n"
             "esac\nexit 9\n"
@@ -539,12 +545,14 @@ class AheadFixture(Fixture):
         stub.chmod(0o700)
         self.env.update({
             "QUEUE_PREDECESSORS": "true",
-            "QUEUE_BASE_SHA": self.base,
+            "QUEUE_BASE_SHA": self.groups[-2],
             "QUEUE_HEAD_SHA": self.sha,
             "QUEUE_RESULT_NAME": RESULT,
             "FIXTURE_RUNS": str(self.runs),
             "FIXTURE_CHECKS": str(self.checks),
+            "FIXTURE_MAIN": str(self.main),
         })
+        self.set_main(self.base)
         self.set_runs([])
         self.set_checks([])
 
@@ -562,6 +570,10 @@ class AheadFixture(Fixture):
             "details_url": "https://github.com/" + REPOSITORY + "/actions/runs/" + str(run) + "/job/1",
         }
         return row | changes
+
+    def set_main(self, sha, **changes):
+        row = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
+        self.main.write_text(json.dumps(row | changes))
 
     def set_runs(self, rows):
         self.runs.write_text(json.dumps({"total_count": len(rows), "workflow_runs": rows}))
@@ -594,7 +606,7 @@ class QueuePredecessorResult(unittest.TestCase):
                 f.set_runs([f.run_row(f.groups[index])])
                 f.set_checks([f.check_row(f.groups[index]), f.check_row(f.groups[index], name="vscode")])
                 self.assert_withheld(f, f.run_ahead(), f.groups[index])
-                self.assertEqual(f.call_count(), 2)
+                self.assertEqual(f.call_count(), 3)
 
     def test_cancelled_run_with_failed_required_result_withholds(self):
         f = AheadFixture()
@@ -614,8 +626,38 @@ class QueuePredecessorResult(unittest.TestCase):
     def test_first_group_has_nothing_ahead(self):
         f = AheadFixture()
         f.git("checkout", "-q", "--detach", f.groups[0])
-        self.assert_continues(f, f.run_ahead({"QUEUE_HEAD_SHA": f.groups[0]}), "clear", "no_group_ahead")
-        self.assertEqual(f.call_count(), 0)
+        updates = {"QUEUE_HEAD_SHA": f.groups[0], "QUEUE_BASE_SHA": f.base}
+        self.assert_continues(f, f.run_ahead(updates), "clear", "no_group_ahead")
+        self.assertEqual(f.call_count(), 1)
+
+    def test_native_base_is_the_parent_and_every_group_up_to_main_is_read(self):
+        f = AheadFixture()
+        self.assertEqual(f.env["QUEUE_BASE_SHA"], f.git("rev-parse", f.sha + "^").strip())
+        self.assertNotEqual(f.env["QUEUE_BASE_SHA"], f.base)
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_main_further_back_than_the_bound_is_not_judged(self):
+        f = AheadFixture()
+        for _ in range(63):
+            f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
+        head = f.git("rev-parse", "HEAD").strip()
+        updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.git("rev-parse", "HEAD^").strip()}
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
+        f.set_main(f.groups[0])
+        self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+
+    def test_groups_that_main_already_holds_are_not_ahead(self):
+        f = AheadFixture()
+        f.set_main(f.groups[0])
+        f.set_runs([f.run_row(f.groups[0]), f.run_row(f.base)])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+        f.set_main(f.groups[1])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_group_ahead")
 
     def test_failures_that_are_not_ahead_do_not_withhold(self):
         f = AheadFixture()
@@ -631,7 +673,7 @@ class QueuePredecessorResult(unittest.TestCase):
         f.set_runs(rows)
         f.set_checks([f.check_row(f.groups[0])])
         self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
-        self.assertEqual(f.call_count(), 1)
+        self.assertEqual(f.call_count(), 2)
 
     def test_newer_run_on_the_same_group_supersedes_an_older_failure(self):
         for status, conclusion in (("in_progress", None), ("queued", None), ("completed", "success")):
@@ -643,7 +685,7 @@ class QueuePredecessorResult(unittest.TestCase):
                 ])
                 f.set_checks([f.check_row(f.groups[0])])
                 self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
-                self.assertEqual(f.call_count(), 1)
+                self.assertEqual(f.call_count(), 2)
         f = AheadFixture()
         f.set_runs([f.run_row(f.groups[0], run=6999, conclusion="success"), f.run_row(f.groups[0])])
         f.set_checks([f.check_row(f.groups[0])])
@@ -692,7 +734,14 @@ class QueuePredecessorResult(unittest.TestCase):
             ("native_repository", {"QUEUE_REPOSITORY": "other/repo"}, None),
             ("native_subject", {"QUEUE_BASE_SHA": "main"}, None),
             ("checkout_subject", {"QUEUE_HEAD_SHA": "e" * 40}, None),
-            ("history_unavailable", {"QUEUE_BASE_SHA": "f" * 40}, None),
+            ("history_not_linear", {"QUEUE_BASE_SHA": "f" * 40}, None),
+            ("main_read_failed", {"FIXTURE_MAIN_EXIT": "1"}, None),
+            ("main_read_failed", {}, lambda f: f.main.write_text("[]")),
+            ("invalid_main_ref", {}, lambda f: f.set_main(f.base, ref="refs/heads/other")),
+            ("invalid_main_ref", {}, lambda f: f.set_main(f.base, object={"type": "tag", "sha": f.base})),
+            ("invalid_main_ref", {}, lambda f: f.set_main("main")),
+            ("main_not_in_chain", {}, lambda f: f.set_main("a" * 40)),
+            ("main_not_in_chain", {}, lambda f: f.set_main(f.sha)),
         )
         for reason, updates, mutate in cases:
             with self.subTest(reason=reason):
@@ -703,7 +752,7 @@ class QueuePredecessorResult(unittest.TestCase):
                     mutate(f)
                 self.assert_continues(f, f.run_ahead(updates), "unknown", reason)
 
-    def test_a_merge_in_the_chain_is_not_read_as_a_group(self):
+    def test_a_base_or_main_off_the_first_parent_chain_is_not_judged(self):
         f = AheadFixture()
         f.git("checkout", "-q", "--detach", f.base)
         f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "side")
@@ -712,6 +761,9 @@ class QueuePredecessorResult(unittest.TestCase):
         f.set_runs([f.run_row(f.groups[0])])
         f.set_checks([f.check_row(f.groups[0])])
         self.assert_continues(f, f.run_ahead({"QUEUE_BASE_SHA": side}), "unknown", "history_not_linear")
+        self.assert_continues(f, f.run_ahead({"QUEUE_BASE_SHA": f.base}), "unknown", "history_not_linear")
+        f.set_main(side)
+        self.assert_continues(f, f.run_ahead(), "unknown", "main_not_in_chain")
 
     def test_only_requested_phases_read_the_groups_ahead(self):
         requested = {
