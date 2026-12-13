@@ -221,14 +221,24 @@ pub(super) fn read_gap_ledger_impl(
                 // so a baseline consumer never reads them as resolved.
                 *owner_opt_outs = value.get("owner_opt_outs").cloned();
                 match gap_decision_ledger::verified_analysis_coverage(&value, &records) {
-                    Some(verified) => {
-                        let mismatched = ledger_coverage_mismatches(&input.root, &verified);
-                        if mismatched.is_empty() {
+                    Some(mut verified) => match ledger_coverage_admission(&input.root, &verified) {
+                        Ok(in_tree_only) => {
+                            // #10166: the marker is the gate's own finding, never
+                            // the ledger's: drop any copy the file carried.
+                            if let Some(object) = verified.as_object_mut() {
+                                object.remove(crate::output::gap_source_subject::IN_TREE_ONLY_KEY);
+                                if in_tree_only {
+                                    object.insert(
+                                        crate::output::gap_source_subject::IN_TREE_ONLY_KEY
+                                            .to_string(),
+                                        Value::Bool(true),
+                                    );
+                                }
+                            }
                             *coverage = Some(verified);
-                        } else {
-                            *refusal = mismatched;
                         }
-                    }
+                        Err(mismatched) => *refusal = mismatched,
+                    },
                     // A disclosure that no longer describes these records (or is
                     // malformed) is refused as such; no disclosure is no refusal.
                     None if value.get("analysis_coverage").is_some() => {
@@ -285,14 +295,23 @@ fn gap_ledger_source_hint(text: &str) -> String {
 /// inputs must still be the tree being gated. A ledger from an older tree, an
 /// unreadable workspace or a missing/unloadable config keeps the ledger
 /// fail-closed (`gap_ledger_artifact`); the returned classes name why.
-fn ledger_coverage_mismatches(root: &std::path::Path, coverage: &Value) -> Vec<String> {
+/// `Ok(true)` when coverage was admitted only on in-tree inputs (#10166).
+fn ledger_coverage_admission(
+    root: &std::path::Path,
+    coverage: &Value,
+) -> Result<bool, Vec<String>> {
+    use crate::output::gap_source_subject::CoverageAdmission;
     let Ok(config) = crate::config::load_for_root(root) else {
-        return vec!["config_unloadable".to_string()];
+        return Err(vec!["config_unloadable".to_string()]);
     };
-    crate::output::gap_source_subject::rust_workspace_coverage_mismatches(root, coverage, &config)
-        .into_iter()
-        .map(str::to_string)
-        .collect()
+    match crate::output::gap_source_subject::rust_workspace_coverage_admission(
+        root, coverage, &config,
+    ) {
+        CoverageAdmission::Admitted { in_tree_only } => Ok(in_tree_only),
+        CoverageAdmission::Refused(classes) => {
+            Err(classes.into_iter().map(str::to_string).collect())
+        }
+    }
 }
 
 pub(super) fn read_recommendation_calibration_impl(

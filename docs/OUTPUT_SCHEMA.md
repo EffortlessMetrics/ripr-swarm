@@ -6169,7 +6169,17 @@ hashes of the classified config including raw `ripr.toml` bytes, test-intent
 file, suppressions file, `RIPR_CFG_FEATURES`, Cargo workspace manifests and
 configuration (checkout-path bound), `Cargo.lock`, the toolchain label, plus the
 analyzer build identity; all eight required, seam limit not compared because a
-complete run applied none)
+complete run applied none). When the producer could describe the tree by
+itself, `corpus.portable_workspace_identity` (a string, copied from the
+repo-exposure artifact's top-level field of the same name; #10166) hashes only
+in-tree inputs (Cargo manifests and `Cargo.lock`, in-root `.cargo/config*` and
+`rust-toolchain*`, `.snap` listing, linked crate roots, workspace symlinks), so
+a byte-identical copy at another path can match when only the checkout-path and
+toolchain-label classes differ; it is absent for a workspace member outside the
+root and for older ledgers, which keep the refusal. Admission through it adds
+`workspace_inputs_compared: "in_tree_only"` and `workspace_inputs_note` to the
+gate's `rust_workspace_complete` scope, and a `Workspace inputs compared`
+section to the Markdown decision,
 equal the current inventory owner's discovery, role selection and inputs
 for the tree being gated (`--root`, loaded with its `ripr.toml`). Membership
 comes from the actual inventory inputs, including cache hits, independently of
@@ -12857,7 +12867,10 @@ Field contract:
   `suppressions`, `cfg_features`, `workspace_manifests`, `lockfile`,
   `toolchain`, `analyzer_version`, `records_or_disclosure`,
   `config_unloadable`, `unverifiable`); it is absent when no coverage was
-  disclosed. Either `--gap-ledger` scope carries an additive
+  disclosed. A `rust_workspace_complete` scope admitted on in-tree inputs only
+  (#10166) adds `workspace_inputs_compared: "in_tree_only"` and a plain-words
+  `workspace_inputs_note` saying machine-level Cargo setup was not compared; both
+  are absent when the machine-bound inputs matched. Either `--gap-ledger` scope carries an additive
   `owner_opt_outs` object, the ledger's own disclosure copied verbatim, when
   the ledger has one (#14898). Only that path can emit
   `rust_workspace_complete`: a `rust_workspace_complete` scope arriving in a
@@ -21938,7 +21951,10 @@ top-level `source_subject`:
   including raw `ripr.toml` bytes), `test_intent_hash`, `suppressions_hash`,
   `workspace_manifests_hash` (Cargo manifests and configuration, bound to the
   checkout path), `lockfile_hash`, `toolchain_hash` and `analyzer_version`.
-  A gate recomputes them to admit baseline coverage. The seven hash fields use
+  A top-level `portable_workspace_identity` string (#10166) sits beside them
+  when the tree can be described without machine-bound inputs; it is absent for
+  a workspace member outside the root. A gate recomputes them to admit baseline
+  coverage. The seven hash fields use
   64-bit FNV change detection; `analyzer_version` is the build identity string.
   Neither is producer authentication.
   This is the existing

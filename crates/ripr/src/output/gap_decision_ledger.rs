@@ -636,6 +636,15 @@ fn repo_exposure_analysis_coverage(
         "analysis_inputs".to_string(),
         source.get("analysis_inputs")?.clone(),
     );
+    // #10166: the checkout-path independent workspace identity, when the
+    // producer could describe the tree by itself. Absent otherwise.
+    if let Some(identity) = source.get("portable_workspace_identity")
+        && identity.as_str().is_some_and(|text| !text.is_empty())
+    {
+        corpus
+            .as_object_mut()?
+            .insert("portable_workspace_identity".to_string(), identity.clone());
+    }
     let corpus = &corpus;
     if !corpus_identity_is_well_formed(corpus)
         || crate::output::gap_source_subject::analyzed_production_files(corpus).is_none()

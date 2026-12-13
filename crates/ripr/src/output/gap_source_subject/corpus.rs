@@ -164,6 +164,78 @@ pub(crate) fn analyzed_production_files(corpus: &Value) -> Option<BTreeSet<&str>
     (paths.len() == files.len()).then_some(paths)
 }
 
+/// The gate's admission decision (#10166): the machine-bound `workspace_manifests` (absolute checkout path,
+/// ancestor and Cargo-home configuration, `PATH`, `CARGO_*` values) and
+/// `toolchain` (environment label) classes differ on every runner for a
+/// byte-identical tree. When they are the only differences, at least
+/// `workspace_manifests` is among them, and the ledger's checkout-path
+/// independent `portable_workspace_identity` equals the gated tree's, the
+/// coverage is admitted on in-tree inputs and says so
+/// ([`CoverageAdmission::Admitted`] with `in_tree_only`). A ledger without the
+/// identity (older producer, or a workspace member outside the root) and any
+/// other differing class stay refused. A `toolchain` difference alone is never
+/// admitted: the machine-bound identity then matched, so nothing explains it
+/// but a real change of environment.
+pub(crate) enum CoverageAdmission {
+    Admitted { in_tree_only: bool },
+    Refused(Vec<&'static str>),
+}
+
+/// Gate-owned marker on a verified coverage disclosure admitted on in-tree
+/// inputs only; `gap_ledger_analysis_scope_json` turns it into the scope's
+/// plain-words disclosure.
+pub(crate) const IN_TREE_ONLY_KEY: &str = "accepted_on_in_tree_inputs";
+
+/// What the gate says when coverage was admitted on in-tree inputs only.
+pub(crate) const IN_TREE_ONLY_NOTE: &str = "Workspace coverage was accepted on the inputs inside the checkout (source files, Cargo.toml and Cargo.lock files, .cargo/config and rust-toolchain files kept in the repository). The Cargo setup outside the checkout (parent directories, Cargo home, PATH, CARGO_* and RUSTUP_* environment values and the toolchain choice) was not compared with the machine that made the ledger.";
+
+/// Classes whose value depends on the machine rather than the tree.
+const MACHINE_BOUND_CLASSES: [&str; 2] = ["workspace_manifests", "toolchain"];
+
+pub(crate) fn rust_workspace_coverage_admission(
+    root: &Path,
+    coverage: &Value,
+    config: &RiprConfig,
+) -> CoverageAdmission {
+    let mismatched = rust_workspace_coverage_mismatches(root, coverage, config);
+    if mismatched.is_empty() {
+        return CoverageAdmission::Admitted {
+            in_tree_only: false,
+        };
+    }
+    if mismatched.contains(&"workspace_manifests")
+        && mismatched
+            .iter()
+            .all(|class| MACHINE_BOUND_CLASSES.contains(class))
+        && portable_identities_match(root, coverage, config)
+    {
+        return CoverageAdmission::Admitted { in_tree_only: true };
+    }
+    CoverageAdmission::Refused(mismatched)
+}
+
+/// Both sides carry a portable identity and they are equal. Absent on either
+/// side (older producer, out-of-root member, unreadable input) never matches.
+fn portable_identities_match(root: &Path, coverage: &Value, config: &RiprConfig) -> bool {
+    let captured = coverage
+        .pointer("/corpus/portable_workspace_identity")
+        .and_then(Value::as_str)
+        .filter(|identity| !identity.is_empty());
+    let current = portable_workspace_identity_with_config(root, config);
+    matches!((captured, current.as_deref()), (Some(left), Some(right)) if left == right)
+}
+
+/// The checkout-path independent workspace identity of `root`, loading its
+/// configuration the way gate admission does.
+pub(crate) fn portable_workspace_identity(root: &Path) -> Option<String> {
+    let config = crate::config::load_for_root(root).ok()?;
+    portable_workspace_identity_with_config(root, &config)
+}
+
+fn portable_workspace_identity_with_config(root: &Path, config: &RiprConfig) -> Option<String> {
+    crate::analysis::seam_cache::portable_workspace_identity(root, &config.languages().rust)
+}
+
 /// Gate admission uses the same discovery/role owner as the producer. A
 /// matching Rust content hash alone cannot establish production membership or
 /// the non-Rust analysis inputs. Returns the classes that differ from the
@@ -173,7 +245,7 @@ pub(crate) fn analyzed_production_files(corpus: &Value) -> Option<BTreeSet<&str>
 /// disclosure is malformed or the current workspace cannot be read. Empty
 /// means current. The hashes are the cache key's 64-bit FNV digests:
 /// non-adversarial change detection, not authentication.
-pub(crate) fn rust_workspace_coverage_mismatches(
+fn rust_workspace_coverage_mismatches(
     root: &Path,
     coverage: &Value,
     config: &RiprConfig,

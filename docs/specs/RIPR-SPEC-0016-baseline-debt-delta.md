@@ -319,10 +319,11 @@ bucket:
   build identity, as the producer cache key hashes them) equal the gated
   tree's, recomputed with the producer's own helpers; a missing or partial
   input identity fails closed. So a byte-different `ripr.toml` (comments,
-  whitespace, CRLF) refuses coverage, `RIPR_CFG_FEATURES` and the toolchain
-  environment at the gate must match the producer's, and the manifest identity
-  is bound to the checkout path and Cargo environment (gate in the producer's
-  checkout). The seam limit is not compared: a `run_status: complete` run
+  whitespace, CRLF) refuses coverage and `RIPR_CFG_FEATURES` at the gate must
+  match the producer's. The manifest identity and the toolchain label are
+  machine-bound (checkout path, ancestor and Cargo-home configuration, `PATH`,
+  `CARGO_*`/`RUSTUP_*` values), so a gate in the producer's checkout matches them
+  directly; elsewhere the portable route below applies. The seam limit is not compared: a `run_status: complete` run
   asserts no limit applied. The hashes are the cache key's 64-bit FNV digests:
   non-adversarial change detection, not authentication. A refusal is named in
   the fallback scope's additive `coverage_refused` (the differing classes:
@@ -331,7 +332,40 @@ bucket:
   `analyzer_version`, `records_or_disclosure`, `config_unloadable`,
   `unverifiable`), which `baseline diff` quotes in its not-evaluated reason; a
   filtered, edited or stale ledger, or an evaluation with no loadable root,
-  falls back to `gap_ledger_artifact`. A `rust_workspace_complete` scope in a
+  falls back to `gap_ledger_artifact`.
+  Portable route (#10166). A ledger made in one checkout and gated in a
+  byte-identical copy at another path (another runner, or local versus CI)
+  would otherwise always refuse on `workspace_manifests`, because that hash
+  and the toolchain label differ on every machine. The producer therefore also
+  discloses `analysis_coverage.corpus.portable_workspace_identity` (from the
+  repo-exposure artifact's top-level field of the same name), a hash of only
+  what the tree holds, built from the same helpers as the cache key: Cargo
+  manifests and language markers, `Cargo.lock`, the `.snap` listing, linked
+  crate roots, workspace symlinks, and the in-root `.cargo/config*` and
+  `rust-toolchain*` files (root-relative path, presence, bytes). It reads no
+  ancestor directory, Cargo home, `PATH`, environment value or toolchain
+  label, and it is never part of a cache key, so no cache entry changes. Gate
+  admission admits coverage when the machine-bound inputs match (unchanged), or
+  when the identity is present on both sides and equal, `workspace_manifests`
+  differs, and `workspace_manifests` and `toolchain` are the only differing
+  classes. Every other class (`content`, `membership`, `config`,
+  `test_intent`, `suppressions`, `cfg_features`, `lockfile`,
+  `analyzer_version`) must still match exactly, and a `toolchain` difference
+  alone is never excused. The identity is withheld, so the route stays closed
+  and the refusal stays named, for a workspace member outside the root, a
+  symlink that leaves the root, an incomplete symlink listing and an
+  unreadable in-root configuration file; a ledger from an older producer has
+  none. Reasoning: ripr reads the tree statically, and out-of-tree Cargo
+  setup differs on every runner for identical trees, so requiring it made the
+  ledger route unusable across a producer job and a gate job; comparing the
+  in-tree inputs keeps a real in-tree difference fail-closed. What is not
+  compared can change which tests Cargo registers (an ancestor `.cargo/config`,
+  Cargo home, `PATH`, a toolchain override, and the provider metadata probes
+  whose digests embed absolute paths), so admission through this route is
+  disclosed: the gate scope carries `workspace_inputs_compared:
+  "in_tree_only"` and a plain-words `workspace_inputs_note`, and the Markdown
+  decision a `Workspace inputs compared` section. Both are absent on the
+  same-machine route. A `rust_workspace_complete` scope in a
   `--pr-guidance` document is dropped. Under `rust_workspace_complete` an absent
   entry resolves only when its path is a normalized relative `.rs` path (no
   `..`, `.`, empty, absolute, drive-prefixed, backslash or surrounding-space

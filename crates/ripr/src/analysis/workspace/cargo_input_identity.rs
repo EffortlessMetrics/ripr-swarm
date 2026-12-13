@@ -51,9 +51,34 @@ fn cargo_input_identity_with_env(root: &Path, env: &dyn home::env::Env) -> Optio
         append(&mut identity, &value);
     }
     let paths = configuration_paths(&root, Some(&cargo_home));
-    append_configuration_files(&mut identity, paths)?;
+    append_configuration_files(&mut identity, paths, None)?;
     Some(crate::config::bytes_fingerprint(&identity))
 }
+
+/// The Cargo configuration and toolchain files that live inside `root` itself
+/// (#10166): `.cargo/config{,.toml}` and `rust-toolchain{,.toml}`, each by
+/// root-relative path, presence and bytes. Unlike [`cargo_input_identity`] it
+/// reads no ancestor directory, Cargo home or environment value, so two
+/// byte-identical trees at different absolute paths agree. Unreadable,
+/// oversized or non-file inputs answer `None`, the same refusal the
+/// machine-bound identity gives.
+pub(crate) fn in_root_configuration_identity(root: &Path) -> Option<String> {
+    let paths = IN_ROOT_CONFIGURATION_FILES
+        .iter()
+        .map(|name| root.join(name))
+        .collect();
+    let mut identity = Vec::new();
+    append(&mut identity, b"in-root-cargo-configuration-v1");
+    append_configuration_files(&mut identity, paths, Some(root))?;
+    Some(crate::config::bytes_fingerprint(&identity))
+}
+
+const IN_ROOT_CONFIGURATION_FILES: [&str; 4] = [
+    ".cargo/config",
+    ".cargo/config.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+];
 
 /// Whether the Cargo configuration a plain `cargo test` run at `root` reads
 /// may build for a target other than the host (#17399): `CARGO_BUILD_TARGET`
@@ -116,12 +141,7 @@ fn selected_environment_name(name: &[u8], case_insensitive: bool) -> Option<Vec<
 fn configuration_paths(root: &Path, cargo_home: Option<&Path>) -> BTreeSet<PathBuf> {
     let mut paths = BTreeSet::new();
     for directory in root.ancestors() {
-        for name in [
-            ".cargo/config",
-            ".cargo/config.toml",
-            "rust-toolchain",
-            "rust-toolchain.toml",
-        ] {
+        for name in IN_ROOT_CONFIGURATION_FILES {
             paths.insert(directory.join(name));
         }
     }
@@ -136,11 +156,20 @@ fn append(identity: &mut Vec<u8>, bytes: &[u8]) {
     identity.extend_from_slice(bytes);
 }
 
-fn append_configuration_files(identity: &mut Vec<u8>, paths: BTreeSet<PathBuf>) -> Option<()> {
+/// `relative_to` spells each path root-relative and leaves out the canonical
+/// (absolute) path, for the checkout-path independent identity.
+fn append_configuration_files(
+    identity: &mut Vec<u8>,
+    paths: BTreeSet<PathBuf>,
+    relative_to: Option<&Path>,
+) -> Option<()> {
     let mut total = 0usize;
     for path in paths {
         super::super::cancellation::checkpoint().ok()?;
-        append(identity, path.as_os_str().as_encoded_bytes());
+        let spelled = relative_to
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path.as_path());
+        append(identity, spelled.as_os_str().as_encoded_bytes());
         // Metadata handles regular files and symlinks to regular files. Refuse
         // device/FIFO/directory inputs before opening, so key acquisition does
         // not block outside the Cargo subprocess deadline.
@@ -158,10 +187,12 @@ fn append_configuration_files(identity: &mut Vec<u8>, paths: BTreeSet<PathBuf>) 
             Err(_) => return None,
         };
         append(identity, b"present");
-        append(
-            identity,
-            path.canonicalize().ok()?.as_os_str().as_encoded_bytes(),
-        );
+        if relative_to.is_none() {
+            append(
+                identity,
+                path.canonicalize().ok()?.as_os_str().as_encoded_bytes(),
+            );
+        }
         let mut bytes = Vec::new();
         file.take((MAX_CONFIG_BYTES + 1) as u64)
             .read_to_end(&mut bytes)

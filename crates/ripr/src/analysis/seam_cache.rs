@@ -5210,6 +5210,47 @@ fn declared_root_identity(
     (!lines.is_empty()).then(|| hash_str(&lines.into_iter().collect::<Vec<_>>().join("\n")))
 }
 
+/// The checkout-path independent workspace identity (#10166), disclosed
+/// beside the machine-bound `workspace_manifests_hash` and never part of any
+/// cache key. It folds only what the tree itself holds, from the same helpers
+/// the cache key uses: the Cargo manifests and language markers, `Cargo.lock`,
+/// the `.snap` listing, linked crate roots, workspace symlinks, and the
+/// in-root `.cargo/config*` and `rust-toolchain*` files. It reads no ancestor
+/// directory, Cargo home, `PATH`, `CARGO_*`/`RUSTUP_*` value or toolchain
+/// label, so byte-identical trees at different paths agree.
+///
+/// `None` (the route stays closed) when the tree cannot be described by
+/// itself: a workspace member outside the root (its directory spelling and
+/// files are machine-bound), a symlink that leaves the root or an incomplete
+/// symlink listing, or an unreadable in-root configuration file.
+pub(crate) fn portable_workspace_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
+    if !super::facts::out_of_root_member_dirs(root).is_empty() {
+        return None;
+    }
+    let symlinks = if workspace_manifest_dir_prefixes(root).is_empty() {
+        "none".to_string()
+    } else {
+        match super::workspace::workspace_symlink_identity(root) {
+            None => "none".to_string(),
+            Some(identity) if identity == "incomplete" || identity.contains("\0out\0") => {
+                return None;
+            }
+            Some(identity) => identity,
+        }
+    };
+    let configuration = super::workspace::in_root_configuration_identity(root)?;
+    Some(hash_str(&format!(
+        "portable-workspace-v1\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
+        hash_workspace_manifests(root),
+        hash_named_workspace_files(root, "Cargo.lock"),
+        super::rust_snapshot_files::SnapshotListing::read(root).identity(),
+        declared_root_identity(root, rust_config).unwrap_or_default(),
+    )))
+}
+
 fn hash_named_workspace_files(root: &Path, file_name: &str) -> String {
     workspace_named_file_identity(root, file_name)
         .unwrap_or_else(|| hash_str("<no matching workspace files>"))
@@ -5586,6 +5627,9 @@ fn provider_cache_identity(
 
 #[cfg(test)]
 mod failure_merge_tests;
+
+#[cfg(test)]
+mod portable_workspace_identity_tests;
 
 #[cfg(test)]
 mod tests;

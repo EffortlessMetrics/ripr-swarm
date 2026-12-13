@@ -766,6 +766,7 @@ fn write_repo_exposure_json<W: io::Write>(
             python_guidance,
             generated_skip,
             analysis_inputs: None,
+            portable_workspace_identity: None,
             byte_bound,
             evidence_limitations,
             owner_opt_outs: &RepoOwnerOptOuts::default(),
@@ -820,11 +821,15 @@ pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
         .corpus_key
         .as_ref()
         .map(crate::output::gap_source_subject::analysis_inputs_subject);
+    let portable_workspace_identity = context.corpus_key.as_ref().and_then(|_| {
+        crate::output::gap_source_subject::portable_workspace_identity(&context.root)
+    });
     let disclosures = RepoExposureJsonDisclosures {
         ts_guidance,
         python_guidance,
         generated_skip,
         analysis_inputs: analysis_inputs.as_ref(),
+        portable_workspace_identity: portable_workspace_identity.as_deref(),
         byte_bound: None,
         evidence_limitations,
         owner_opt_outs: &owner_opt_outs,
@@ -1083,6 +1088,10 @@ struct RepoExposureJsonDisclosures<'a> {
     /// Non-Rust analysis input identity (#9599). Top-level, not inside
     /// `source_subject`, whose corpus identity stays checkout-path independent.
     analysis_inputs: Option<&'a serde_json::Value>,
+    /// Checkout-path independent workspace identity (#10166), top-level beside
+    /// `analysis_inputs` for the same reason. Absent when the tree cannot be
+    /// described by itself (a workspace member outside the root, ...).
+    portable_workspace_identity: Option<&'a str>,
     /// The byte-budget cut of `seams[]` (#12108); `None` when nothing was cut.
     byte_bound: Option<&'a RepoExposureByteBound>,
     /// The seam-evidence pass's own limitations (#13340); empty for a healthy
@@ -1106,6 +1115,7 @@ fn write_repo_exposure_json_document<W: io::Write>(
         python_guidance,
         generated_skip,
         analysis_inputs,
+        portable_workspace_identity,
         byte_bound,
         evidence_limitations,
         owner_opt_outs,
@@ -1127,6 +1137,13 @@ fn write_repo_exposure_json_document<W: io::Write>(
     }
     if let Some(analysis_inputs) = analysis_inputs {
         writeln!(out, "  \"analysis_inputs\": {},", analysis_inputs)?;
+    }
+    if let Some(identity) = portable_workspace_identity {
+        writeln!(
+            out,
+            "  \"portable_workspace_identity\": {},",
+            serde_json::Value::String(identity.to_string())
+        )?;
     }
     writeln!(out, "  \"scope\": \"repo\",")?;
 

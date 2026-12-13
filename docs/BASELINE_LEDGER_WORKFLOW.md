@@ -346,9 +346,14 @@ the ledger's `analysis_coverage.corpus.analysis_inputs` (copied from the
 repo-exposure artifact's top-level `analysis_inputs`, not from
 `source_subject.corpus`). A ledger produced under different inputs
 stays `not_evaluated`, so run the gate under the same inputs: a byte-different
-`ripr.toml` (comments, whitespace, CRLF) refuses coverage, `RIPR_CFG_FEATURES`
-and the toolchain must match the producer's, and the Cargo manifest identity is
-bound to the checkout path, so gate in the checkout that produced the ledger.
+`ripr.toml` (comments, whitespace, CRLF) refuses coverage, and `RIPR_CFG_FEATURES`
+must match the producer's. The Cargo manifest identity and the toolchain label
+are machine-bound, so a gate in a byte-identical copy at another path (another
+runner, or a local ledger gated in CI) is admitted on the in-tree inputs instead
+(`portable_workspace_identity`, #10166): the gate output then says
+`workspace_inputs_compared: in_tree_only` and that Cargo setup outside the
+checkout was not compared. A workspace member outside the checkout, a ledger
+from an older ripr, or any in-tree difference keeps the refusal.
 The hashes are 64-bit FNV digests (non-adversarial change detection). The
 differing classes are named in the gate scope's `coverage_refused` and quoted by
 `baseline diff`. A writer who deletes
