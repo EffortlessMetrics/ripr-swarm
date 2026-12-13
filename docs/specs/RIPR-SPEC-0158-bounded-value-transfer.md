@@ -699,23 +699,23 @@ the #3295 family fixtures.
 
 ## Implementation Mapping
 
-- `analysis/classify/value_transfer.rs` — the typed evaluator.
-- `analysis/classify/argument_fold.rs` — the test-side argument fold and its
+- `crates/ripr/src/analysis/classify/value_transfer.rs` — the typed evaluator.
+- `crates/ripr/src/analysis/classify/argument_fold.rs` — the test-side argument fold and its
   `FoldScope` (the test's own file, for `const` operands and nullary
   helpers); the row reader (`owner_row_argument_values`) and same-test
   pairing consume it.
-- `analysis/classify/argument_fold/parse_helper.rs` — the string-parse fold of
+- `crates/ripr/src/analysis/classify/argument_fold/parse_helper.rs` — the string-parse fold of
   one whole `helper("DIGITS")` argument; the row reader reads it before the
   call-result reading, so a folded call is a row and an unfolded one stays a call.
-- `analysis/classify/activation.rs` — exact operand resolution and the
+- `crates/ripr/src/analysis/classify/activation.rs` — exact operand resolution and the
   boundary/missing-discriminator wiring; char-literal extraction in
   `scalar_values`; the method hop's receiver cell and `self.<index>`
   binding in `helper_transferred_rows` / `bind_helper_argument`.
-- `analysis/classify/helper_transfer.rs` — the method-hop resolution
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the method-hop resolution
   (`method_hop`), the free-callee caller filter (`chain_callers`, which drops a
   caller that only makes `x.name()` receiver calls, since a method call cannot
   resolve to a free fn) and the multi-caller rule (`resolve_multi_caller`).
-- `analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
+- `crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
   a receiver argument and of a `self.<index>` projection.
 
 ## Metrics
