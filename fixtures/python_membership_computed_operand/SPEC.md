@@ -32,6 +32,7 @@ owner and `must_not_promote`, even if generated goldens are re-blessed.
 ## Repair Card
 
 The weak finding carries one `direct` Python repair card: the strong
-exact-value rows observe `ordinal` by name, and the drafted case
-`ordinal(13) == "13th"` is the missing discriminator. The repair-card
+exact-value rows observe `ordinal` by name, and the card names the missing
+discriminator `value%100 == 13`, which a case such as
+`ordinal(13) == "13th"` would exercise. The repair-card
 inventory pins it as `("python_membership_computed_operand", Direct, 1)`.
