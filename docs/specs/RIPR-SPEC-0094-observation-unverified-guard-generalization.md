@@ -217,6 +217,22 @@ subject** to be that same receiver, and to end there:
 - `assert_eq!(items, expected)` observes the collection passed to the owner.
   If the test rebinds or reassigns `items` between the call and the assertion,
   the assertion reads the replacement and the push stays unverified (#18410).
+  The same holds when the test keeps the name but may discard or overwrite the
+  owner's write first: a later `&mut items` lent to a std, type-associated or
+  method-call callee (`mem::take`, `mem::swap`, `Vec::clear`, `w.append`), a
+  borrow of part of it, a method other than a read, `reserve` or a sort
+  (`clear`, `truncate`, `retain`, `fill`, `pop`, `iter_mut`, a push), an index
+  write, or an unknown macro naming `items` (#18524). This is fail closed: a
+  harmless push or `dedup` also withholds credit. A later whole `&mut items`
+  loan keeps credit only when the callee is shown to call the owner: an
+  import of the owner under another name, a free function every same-named
+  definition of which calls the owner, an associated function
+  (`Bag::f(&mut items)`) every impl definition of which calls it, or a
+  tuple-struct constructor (`Bag(&mut items)`) every impl method of which
+  calls it. Any other callee, including a local helper that
+  overwrites the vector or a name the index cannot resolve, withholds credit
+  (#18565). Forwarding is matched by call name, so a helper that calls the
+  owner and then also clears the vector still keeps credit.
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
@@ -446,6 +462,20 @@ after an independent receipt was computed, supplies no evidence for that
 receipt. A generic helper hand-off alone does not establish an external file
 write. The separate rule for a resolved reader method that publishes state
 still applies.
+
+For a cloned receiver (#18000), the same by-value helper may receive
+`inv.clone()` when the indexed workspace establishes the standard derived
+Clone and Default of a non-generic record with built-in scalar fields. The
+initial owner call on that default receiver supplies a literal amount. The
+refresh must set its initially false flag by comparing that actual scalar
+with a literal threshold, enabling the helper only in the changed program. The
+helper must return its parameter after the changed state guards a call that
+adjusts a scalar by a nonzero amount. The immediately following receipt must
+return that very scalar, directly or after a zero offset, in the single
+field of a record with derived equality. The next comparison must assert the
+captured receipt against the resulting literal value of that field. A custom clone, an
+unrelated receipt field and a receipt computed before the helper do not
+establish this path.
 
 When any owner-side gate fails, the Part C reading stands: any whole-object
 equality confirms. Refusing the confirmation would turn `exposed` into an
@@ -1072,7 +1102,7 @@ Known limits:
 Static evidence only.
 
 Proof: `a_kept_field_is_read_only_whole_or_through_that_field` in
-`crates/ripr/src/analysis/classify/owner_value_sink.rs`, and
+`crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`, and
 `crates/ripr/tests/predicate_record_field_masked.rs` through `check_workspace`.
 
 ## A bare `assert!` on the changed bool field (#14701)
@@ -1158,7 +1188,7 @@ record (`Opts { inner: Inner { big: pred }, big: true }`) is credited by
 was. The field rule matches the field by name, not by literal identity.
 
 Proof: `a_bare_assert_on_the_kept_field_is_a_field_pin` in
-`owner_value_sink.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
+`crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
 and `a_bare_assert_on_anything_else_stays_weak` in
 `crates/ripr/tests/predicate_record_field_masked.rs`.
 
@@ -1287,17 +1317,17 @@ Known limits:
   literal.
 
 Proof: `literal_only_assertions_are_recognized_and_reads_are_not` in
-`crates/ripr/src/analysis/extract/oracles/arguments.rs`, and
+`crates/ripr/src/analysis/extract/oracles/arguments/tests.rs`, and
 `crates/ripr/tests/literal_only_assertion_credit.rs` through `check_workspace`
 (bare-call, owner-read, guarded-literal, implicit-observer,
 owner-reading-assertion, scoped-rebinding, unrelated-sibling and same-line
 twin rows), `owner_result_readers_call_the_owner_or_read_its_binding` in
-`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/src/analysis/classify/literal_assertion/tests.rs`, and
 `a_test_generated_by_a_macro_naming_the_owner_names_the_macro_limit` with
 `a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literals`
 in `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs`,
 `wrapper_error_binding_limit_names_map_err_error_and_return_families_only` in
-`crates/ripr/src/analysis/language/rust/oracles.rs`, and
+`crates/ripr/src/analysis/language/rust/oracles/tests.rs`, and
 `wrapper_error_retains_specific_guidance_for_proximity_reach` with
 `unindexed_doc_assertion_prompts_inspection_without_credit_or_gap_claim` in
 `crates/ripr/tests/unindexed_guidance.rs`.
@@ -1377,7 +1407,7 @@ Known limits:
 Static evidence only.
 
 Proof: `closed_call_assertions_are_constants_only_on_literal_arguments` in
-`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/src/analysis/classify/literal_assertion/tests.rs`, and
 `crates/ripr/tests/predicate_constant_assertion.rs` through `check_workspace`
 (the issue's constant rows, an owner assertion beside a constant, and the
 global-state helper and binding-argument controls). The fixture
@@ -1388,7 +1418,8 @@ evidence-promotion honesty corpus as
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/reveal.rs` unit tests for all new families.
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::return_value_whole_object_without_token_still_emits_observation_unverified`
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::side_effect_mock_observer_without_token_clears_observation_unverified`
 - Strongest-oracle confirmation: the two fallible classifier tests named above
   and `fixtures/oracle_confirmation_mixed`, registered in the honesty corpus.
 - Name-only relations: `name_only_test_cannot_supply_the_oracle_for_reach_from_another_test`
@@ -1436,6 +1467,21 @@ evidence-promotion honesty corpus as
 
 No tier change required. Honesty narrowing within the existing `usable alpha` Rust exposure loop.
 
+### Expected-first collection operands (#18369)
+
+`assert_eq!` does not order its operands, so an expected-first spelling observes
+the same collection as the actual-first one. The direct collection observer and
+the exact mutable field reader read the second operand as the observed side when
+the first operand is an identifier-free literal (digits with an optional type
+suffix, `true`/`false`, a `vec![..]` or array literal of such values) and the
+second is not: `assert_eq!(vec![11], items)`, `assert_eq!(1, items.len())` and
+`assert_eq!(vec![11], b.0)` grip like `assert_eq!(items, vec![11])`. Every
+existing rule then applies unchanged to that operand (collection name, count
+read, first-element read, field projection). An expected side that names any
+identifier (`expected`, `EXPECTED`, `vec![items[0]]`, `other`) is not swapped,
+two literals or two identifiers keep the actual-first reading, and `assert_ne!`
+stays uncredited.
+
 ### Assertion-local implicit effect authority (#7794)
 
 A known typed trait dispatch is not a test-wide observation receipt. Kind-only
@@ -1462,3 +1508,79 @@ indexed files conservatively withhold the bounded exception, including when
 they occur outside the receiver file. This is a workspace-wide unknown, not
 general expansion or alias support. Token confirmation retains its independent
 identity gates even when this kind-only exception refuses an assertion.
+
+## A shared constant in a proximity-only test (#18943)
+
+A `return_value` probe is confirmed by a token match (Part A). A crate constant
+the changed expression uses (`MIB` in `self.0 >= MIB`) is not scoped to the
+owner, so any related assertion naming it matched. That included a test related
+only by `same_test_file` or `same_module` with miss `no_call_path`: its
+assertion never calls or reaches the owner. The related-test relation keeps such
+a test crediting strength when it calls any unindexed lowercase function
+(`units.len()`), because that call may reach the owner through dispatch the
+index cannot see. This example read `exposed`:
+
+```rust
+pub const MIB: u64 = 1_048_576;
+pub fn is_at_least_mib(&self) -> bool { self.0 >= MIB }   // changed
+
+#[test] fn mib_constant() {            // same file, calls nothing indexed
+    let units = [1u64, 2];
+    assert_eq!(units.len() as u64 * MIB, 2_097_152);
+}
+#[test] fn is_at_least_mib_smoke() { let _ = Size::mib(2).is_at_least_mib(); }
+```
+
+Rule, for `ProbeFamily::ReturnValue`: when another related test reaches the
+owner by a call, a test related only by file or module cannot confirm
+observation through a shared constant-like token (upper-case name such as
+`MIB`, `MAX_ORDER`). Other shared names keep the same-file credit
+(#4486, #9167): a lower-case token may be the owner's own name or a value a
+same-file entry point carries to it. Its assertion keeps its strength but no
+longer clears `observation_unverified`, so the finding reads `weakly_exposed`
+unless another assertion confirms it. The summary then says the only assertion
+naming the changed expression's items sits in a test that reaches nothing.
+Convention identifies the constant (an upper-case token), not name resolution;
+a constant spelled in lower case keeps today's reading (fail-open limit). The
+rule uses the same opaque-macro allowances as the proximity strength rule
+(#7763, #9167) and leaves shared-variant probes to their own gate (#6297,
+#7063). Owner-call pins are untouched: they need a call of the owner, which a
+proximity-only test does not make. A proximity-only test that names a call
+path to the owner keeps its confirmation: it calls an indexed function with a
+name path to the owner (a same-file helper or wrapper, as in
+`assert_eq!(capped(30), LIMIT)` where `capped` calls the owner). Only that
+positive evidence counts. An unindexed lower-case call (`units.len()`) is not
+such a path, nor is an indexed helper with no name path to the owner, nor a
+name walk that is blind to the path (implicit trait dispatch for an owner such
+as `Default::default` or `Clone::clone`, a `macro_rules!` body naming the
+owner, a chain past the transitive depth): a blind walk would admit every test.
+
+Documented limits. When no related test reaches the owner by a call, the
+established reading is unchanged. The helper allowance is keyed by name and
+by call, not by what the assertion reads: a proximity test that calls a
+reaching helper but asserts only on the constant, or calls a different function
+sharing a reaching helper's name or the owner's own name (`String::new()` for
+an owner `Size::new`), keeps the reading it had before this rule (fail-open,
+unchanged). A test-only helper (declared inside the test module or under
+`#[cfg(test)]`), a helper called through an import alias (`use super::check as
+c`) or a local binding (`let c = check;`), and a helper that reaches the owner
+only through a macro or a chain past the transitive depth are not named paths,
+so such a test loses the constant-token confirmation (conservative:
+`weakly_exposed` even where it asserts on the helper's result). A qualified
+spelling (`Self::MIB`, `Size::MIB`) is the same constant name and is withheld;
+a type name (`Size`) is not constant-like and is not covered.
+
+The `predicate` family shares the confirmation path but is not extended:
+its infection stage needs a test input matching the changed boundary, and a
+constant boundary is never matched, so `self.0 >= MIB` stays `weakly_exposed`
+(weak infection) with boundary inputs, assertions or neither. That is pinned by
+the public-API tests; a future infection change that matches constant
+boundaries must revisit the predicate gate.
+
+Control: the same crate whose smoke test asserts
+`assert!(Size::mib(2).is_at_least_mib()); assert!(!Size(1).is_at_least_mib());`
+still reads `exposed`, as does a changed `mib` whose own test asserts
+`Size::mib(2).0 == 2 * MIB` beside the same proximity-only `mib_constant`.
+
+Static evidence only: a withheld confirmation says the syntax does not tie the
+assertion to the owner, not that the test would pass for a wrong value.

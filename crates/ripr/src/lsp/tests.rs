@@ -234,6 +234,7 @@ fn watched_file_batch_preserves_config_and_workspace_graph_signals() -> Result<(
             config_changed: true,
             workspace_graph_changed: true,
             typescript_input_changed: false,
+            python_doctest_input_changed: false,
             diagnostics_input_changed: false,
         }
     );
@@ -629,8 +630,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/package.json",
                 "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -10911,6 +10914,56 @@ fn diagnostic_severity_tracks_static_exposure_class() {
     }
 }
 
+/// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
+/// `reachable_unrevealed` finding at the same effective level as the human
+/// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
+/// Base-side evidence is lowered the same way. Reach `yes` (from
+/// `sample_finding`) is the control that keeps Warning.
+#[test]
+fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        let mut control = sample_finding();
+        control.class = class.clone();
+        assert_eq!(control.ripr.reach.state, StageState::Yes, "{class:?}");
+        assert_eq!(
+            diagnostic_for_finding(root, &control).severity,
+            Some(DiagnosticSeverity::WARNING),
+            "{class:?}: established reach keeps Warning"
+        );
+
+        let callee_only = format!(
+            "{}: observes_callee_outcome",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        for (state, summary) in [
+            (StageState::Weak, "tests share only a name token"),
+            (StageState::Unknown, "reach not established"),
+            (StageState::Yes, callee_only.as_str()),
+        ] {
+            let mut finding = control.clone();
+            finding.ripr.reach = StageEvidence::new(state, Confidence::Medium, summary);
+            assert_eq!(
+                diagnostic_for_finding(root, &finding).severity,
+                Some(DiagnosticSeverity::INFORMATION),
+                "{class:?}: {summary}"
+            );
+        }
+
+        let mut base_side = control.clone();
+        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        assert_eq!(
+            diagnostic_for_finding(root, &base_side).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{class:?}: base-side evidence"
+        );
+    }
+}
+
 #[test]
 fn diagnostic_refresh_plan_clears_stale_previous_uris() -> Result<(), String> {
     let stale_uri = test_uri("file:///workspace/src/stale.rs")?;
@@ -11076,11 +11129,17 @@ fn stale_refresh_does_not_rollback_after_root_authority_transition() -> Result<(
             cancellation: AnalysisCancellationToken::new(),
         };
 
-        if !backend.refresh_authority_is_unchanged(&request) {
+        if !backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected request authority to match before transition".to_string());
         }
         backend.invalidate_workspace_root_for_test().await;
-        if backend.refresh_authority_is_unchanged(&request) {
+        if backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected root transition to invalidate request authority".to_string());
         }
         Ok(())
@@ -19362,6 +19421,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
                 vec![finding],
             );
             let transaction = backend
+                .refresh_execution_for_test()
                 .prepare_refresh_transaction(workspace)
                 .ok_or_else(|| "expected the preview snapshot to prepare".to_string())?;
             let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -19406,6 +19466,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
             let pending_analyzed = BTreeMap::new();
             let pending_entered = Vec::new();
             if backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_none()
             {
@@ -20352,6 +20413,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         }
 
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(diagnostics)
             .ok_or_else(|| "expected the oversized warning snapshot to prepare".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -20420,6 +20482,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         if backend
+            .refresh_execution_for_test()
             .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
             .is_none()
         {
@@ -20510,11 +20573,13 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(full)
             .ok_or_else(|| "expected full refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -20608,12 +20673,14 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         deferred.snapshot.refresh.snapshot_id = Some("snapshot:deferred".to_string());
         deferred.snapshot.seams_deferred = true;
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(deferred)
             .ok_or_else(|| "expected deferred refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert_eq!(plan.clear_uris, vec![uri]);
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -21789,6 +21856,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
     candidate_finding.id = "probe:pricing:99:predicate".to_string();
     candidate_finding.probe.id = ProbeId(candidate_finding.id.clone());
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(sample_workspace_diagnostics(
             PathBuf::from("/workspace"),
             uri,
@@ -21813,6 +21881,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
         ..
     } = transaction;
     if backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
         .is_none()
     {
@@ -23195,6 +23264,14 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         seed_successful_snapshot(backend)?;
+        // #18179: both commands name the server's workspace root, never the
+        // portable `--root .` an editor terminal elsewhere would misread.
+        let root_arg = crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::bound_root(&root.path().to_string_lossy()),
+            cfg!(windows),
+        );
+        let check_route = format!("`ripr check --root {root_arg}`");
+        let repair_route = format!("`ripr repair <id> --root {root_arg}` for Rust");
         for (arguments, subject) in [
             (vec![], "no repair packet:"),
             (
@@ -23217,10 +23294,11 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             assert!(
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
-                    && reason.contains("`ripr check --root .`")
+                    && reason.contains(&check_route)
                     && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
-                    && reason.contains("`ripr repair <id> --root .` for Rust")
+                    && reason.contains(&repair_route)
+                    && !reason.contains("--root .")
                     && !reason.contains("ripr pilot")
                     && !reason.contains("gap-ledger"),
                 "reason must name the sources and the check-then-repair route: {reason}"
@@ -28219,6 +28297,7 @@ async fn superseded_transaction_leaves_document_state_unadvanced() -> Result<(),
     // superseded: it never becomes latest_analysis. Document identities
     // must not advance with it.
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(quarantine_workspace_diagnostics(
             &fixture,
             QUARANTINE_TEXT_A_DIRTY,
