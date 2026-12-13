@@ -9,8 +9,14 @@ and architecture gates there. Any conflict, unread identity or failed gate
 refuses.
 
 It is a local pre-landing check for the operator, not hosted proof, a merge or
-a lease on main: the receipt names the exact M it judged, and the landing step
-must confirm main is still that commit immediately before it merges.
+a lease on main: the receipt names the exact M it judged.
+
+The check outlasts the interval between landings on a busy main, so `guard`
+is the read made immediately before the merge. It passes when live main is
+still M, or when M is an ancestor of live main, live main is at most
+MAX_AHEAD commits past M and still merges with H without conflict. Those
+later commits were not compiled with H: the bound limits that exposure, it
+does not remove it.
 """
 from __future__ import annotations
 
@@ -28,6 +34,7 @@ GATES: tuple[tuple[str, ...], ...] = (
     ('cargo', 'xtask', 'goldens', 'check'),
     ('cargo', 'xtask', 'check-architecture'),
 )
+MAX_AHEAD = 10
 IDENTITY = ('-c', 'user.name=history-sync-landing', '-c', 'user.email=landing@invalid')
 
 Runner = Callable[[Sequence[str], Path], int]
@@ -84,18 +91,64 @@ def check(repo: Path, main: str, head: str, runner: Runner = run_gate,
     return dict(main=main, head=head, tree=tree, gates=str(len(gates)))
 
 
+def guard(repo: Path, main: str, head: str, tip: str,
+          max_ahead: int = MAX_AHEAD) -> dict[str, str]:
+    """Whether a check that judged [main, head] still covers live main `tip`."""
+    require(all(isinstance(s, str) and OID.fullmatch(s) for s in (main, head, tip)),
+            'main, head and the live tip must be exact 40-hex commits')
+    require(type(max_ahead) is int and 0 <= max_ahead <= MAX_AHEAD,
+            f'the allowed distance must be 0 to {MAX_AHEAD} commits')
+    for name, sha in (('main', main), ('head', head), ('live tip', tip)):
+        code, kind = git(repo, 'cat-file', '-t', sha)
+        require(code == 0 and kind == 'commit', f'{name} {sha} is not a commit in this clone')
+    ahead = 0
+    if tip != main:
+        code, _ = git(repo, 'merge-base', '--is-ancestor', main, tip)
+        require(code == 0, f'judged main {main} is not an ancestor of live main {tip}; '
+                           'run the composition check again on the live tip')
+        code, count = git(repo, 'rev-list', '--count', f'{main}..{tip}')
+        require(code == 0 and count.isdigit(), 'the distance to live main could not be read')
+        ahead = int(count)
+        require(1 <= ahead <= max_ahead,
+                f'live main {tip} is {ahead} commits past judged main {main} '
+                f'(limit {max_ahead}); run the composition check again on the live tip')
+    code, _ = git(repo, 'merge-base', '--is-ancestor', head, tip)
+    require(code == 1, 'head is already in live main (or ancestry is unreadable); nothing to land')
+    code, tree = git(repo, 'merge-tree', '--write-tree', '--no-messages', tip, head)
+    require(code != 1, f'live main {tip} conflicts with head {head}')
+    require(code == 0 and bool(OID.fullmatch(tree)), 'the live composition could not be built')
+    return dict(judged=main, live=tip, ahead=str(ahead), head=head)
+
+
+def live_tip(repo: Path, remote: str) -> str:
+    code, _ = git(repo, 'fetch', '--quiet', '--no-tags', remote, 'refs/heads/main')
+    require(code == 0, f'live main could not be fetched from {remote}')
+    code, tip = git(repo, 'rev-parse', '--verify', '--quiet', 'FETCH_HEAD^{commit}')
+    require(code == 0 and bool(OID.fullmatch(tip)), 'the fetched live main could not be read')
+    return tip
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--main', required=True, help='exact live main commit, already fetched')
+    p.add_argument('mode', nargs='?', choices=('check', 'guard'), default='check',
+                   help='check: run the gates on [main, head]. guard: confirm, right '
+                        'before the merge, that a passed check still covers live main')
+    p.add_argument('--main', required=True, help='exact main commit the check judges or judged')
     p.add_argument('--head', required=True, help='exact qualified PR head, already fetched')
     p.add_argument('--repo', default='.')
+    p.add_argument('--remote', default='origin', help='guard: where live main is fetched from')
     args = p.parse_args(argv)
+    label = 'composition' if args.mode == 'check' else 'guard'
     try:
-        receipt = check(Path(args.repo), args.main, args.head)
+        repo = Path(args.repo)
+        if args.mode == 'check':
+            receipt = check(repo, args.main, args.head)
+        else:
+            receipt = guard(repo, args.main, args.head, live_tip(repo, args.remote))
     except (Refused, OSError) as error:
-        print(f'history-sync landing composition refused: {error}', file=sys.stderr)
+        print(f'history-sync landing {label} refused: {error}', file=sys.stderr)
         return 1
-    print('history-sync landing composition: pass '
+    print(f'history-sync landing {label}: pass '
           + ' '.join(f'{key}={value}' for key, value in receipt.items()))
     return 0
 

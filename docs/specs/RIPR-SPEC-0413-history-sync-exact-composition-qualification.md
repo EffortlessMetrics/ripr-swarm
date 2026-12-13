@@ -50,8 +50,10 @@ product-qualification shortcut.
   the admitted base are outside the tested tree.
 - **M**: the live main commit at landing. Because M may be past the admitted
   base, a landing requires a passing local composition check of [M, H]
-  (compile, goldens, architecture) that names M, and main must still be that
-  M when the merge is made. This is an operator precondition, not hosted proof.
+  (compile, goldens, architecture) that names M. Immediately before the merge
+  a guard requires live main to be that M, or a descendant at most 10 commits
+  past it that still merges with H without conflict. Those later commits are
+  not compiled with H. These are operator preconditions, not hosted proof.
 
 The history-sync exception requires a `pull_request` request, an explicitly
 selected `merge-ready` candidate, a matching `history-sync` label and exactly
@@ -121,7 +123,9 @@ lock; those remain separate protected integration controls.
   scope/result blocks with positive and falsifying negative inputs.
 - `test_history_sync_landing.py` runs the landing composition check against
   real Git repositories with injected gates: judged parents [M, H], every gate
-  required, conflict and unread identities refused, no ref moved. Its Rust
+  required, conflict and unread identities refused, no ref moved; and the
+  guard at 0, 10 and 11 commits, on a conflicting, diverged or behind main,
+  and through the command line against a moved remote. Its Rust
   entry point is `history_sync_landing_composition_controls_pass`.
 - `test_history_sync_live.py` executes the continuity helper against an
   injected API/validator and checks invalidation of event/actor/H/B/G.

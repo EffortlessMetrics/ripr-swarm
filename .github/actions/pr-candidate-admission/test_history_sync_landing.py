@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from history_sync_landing import GATES, Refused, check
+from history_sync_landing import GATES, MAX_AHEAD, Refused, check, guard, live_tip, main
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
            GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@invalid',
@@ -141,6 +141,91 @@ class LandingCompositionTests(unittest.TestCase):
         tip = git(self.repo.path, 'rev-parse', 'main')
         with self.assertRaisesRegex(Refused, 'no gate was selected'):
             check(self.repo.path, tip, self.repo.head, self.runner(), gates=())
+
+
+class LandingGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.repo = Repo(self.scratch.name)
+        self.judged = git(self.repo.path, 'rev-parse', 'main')
+
+    def advance(self, count, name='later.txt'):
+        for index in range(count):
+            tip = self.repo.advance_main(name, f'{index}\n')
+        return tip
+
+    def refuses(self, reason, tip, **kwargs):
+        with self.assertRaisesRegex(Refused, reason):
+            guard(self.repo.path, self.judged, self.repo.head, tip, **kwargs)
+
+    def test_limit_is_ten_commits(self):
+        self.assertEqual(MAX_AHEAD, 10)
+
+    def test_unmoved_main_passes(self):
+        self.assertEqual(guard(self.repo.path, self.judged, self.repo.head, self.judged),
+                         dict(judged=self.judged, live=self.judged, ahead='0', head=self.repo.head))
+
+    def test_clean_move_within_the_limit_passes_and_reports_the_distance(self):
+        tip = self.advance(MAX_AHEAD)
+        receipt = guard(self.repo.path, self.judged, self.repo.head, tip)
+        self.assertEqual((receipt['live'], receipt['ahead']), (tip, '10'))
+
+    def test_one_commit_past_the_limit_refuses(self):
+        self.refuses('is 11 commits past judged main .* \\(limit 10\\)', self.advance(MAX_AHEAD + 1))
+
+    def test_a_lower_limit_binds_and_a_higher_or_invalid_one_is_refused(self):
+        tip = self.advance(2)
+        self.refuses('is 2 commits past', tip, max_ahead=1)
+        self.refuses('is 2 commits past', tip, max_ahead=0)
+        for limit in (MAX_AHEAD + 1, -1, True, '10'):
+            with self.subTest(limit=limit):
+                self.refuses('allowed distance must be 0 to 10', tip, max_ahead=limit)
+
+    def test_conflicting_move_within_the_limit_refuses(self):
+        tip = self.repo.advance_main('reveal.rs', 'fn reveal() -> u8 { 3 }\n')
+        self.refuses(f'live main {tip} conflicts with head', tip)
+
+    def test_main_that_does_not_contain_the_judged_commit_refuses(self):
+        # Diverged: live main was rebuilt from the judged commit's parent.
+        git(self.repo.path, 'checkout', '-q', '-B', 'main', self.judged + '~1')
+        diverged = self.repo.advance_main('other2.txt', 'z\n')
+        self.refuses('is not an ancestor of live main', diverged)
+        # Behind: live main is an ancestor of the judged commit.
+        self.refuses('is not an ancestor of live main', git(self.repo.path, 'rev-parse', self.judged + '~1'))
+
+    def test_head_already_landed_refuses(self):
+        git(self.repo.path, 'merge', '-q', '--no-ff', 'sync', '-m', 'landed')
+        self.refuses('already in live main', git(self.repo.path, 'rev-parse', 'main'))
+
+    def test_unknown_or_inexact_identity_refuses(self):
+        self.refuses('exact 40-hex', 'main')
+        self.refuses('live tip f+ is not a commit', 'f' * 40)
+        with self.assertRaisesRegex(Refused, 'head f+ is not a commit'):
+            guard(self.repo.path, self.judged, 'f' * 40, self.judged)
+
+    def test_cli_guard_reads_live_main_from_the_remote(self):
+        # The operator's clone still has main at the judged commit; the remote moved.
+        remote = Path(self.scratch.name) / 'remote.git'
+        git(self.repo.path, 'clone', '-q', '--bare', str(self.repo.path), str(remote))
+        git(self.repo.path, 'remote', 'add', 'origin', str(remote))
+        work = Path(self.scratch.name) / 'pusher'
+        git(self.repo.path, 'clone', '-q', str(remote), str(work))
+        (work / 'later.txt').write_text('landed\n')
+        git(work, 'add', 'later.txt')
+        git(work, 'commit', '-q', '-m', 'later')
+        git(work, 'push', '-q', 'origin', 'HEAD:main')
+        tip = git(work, 'rev-parse', 'HEAD')
+        self.assertEqual(live_tip(self.repo.path, 'origin'), tip)
+        args = ['guard', '--repo', str(self.repo.path), '--main', self.judged, '--head', self.repo.head]
+        self.assertEqual(main(args), 0)
+        (work / 'reveal.rs').write_text('fn reveal() -> u8 { 3 }\n')
+        git(work, 'add', 'reveal.rs')
+        git(work, 'commit', '-q', '-m', 'conflict')
+        git(work, 'push', '-q', 'origin', 'HEAD:main')
+        self.assertEqual(main(args), 1)
+        self.assertEqual(main(args + ['--remote', 'missing']), 1)
+
 
 
 if __name__ == '__main__':

@@ -793,10 +793,22 @@ It builds the merge `[M, H]` in a scratch worktree, moving no ref, and runs
 `cargo check --workspace --all-targets`, `cargo xtask goldens check` and
 `cargo xtask check-architecture` there. A conflict, an unread commit or any
 failed gate refuses, and nothing may land. A pass names the exact `M` it
-judged. The landing step must read `main` again immediately before the merge
-and stop if it is no longer that `M`; the check is then repeated on the new
-tip. It is a local operator check, not hosted proof and not a lease on `main`:
-a landing in the seconds between that read and the merge is not covered.
+judged. The check takes longer than the interval between landings on a busy
+`main`, so the read made immediately before the merge is the guard:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py guard --main <M> --head <H>
+```
+
+It fetches live `main` and passes when that is still `M`, or when `M` is an
+ancestor of it, it is at most 10 commits past `M`, and it still merges with
+`H` without conflict (a local `git merge-tree`, not GitHub's mergeable flag).
+Otherwise it refuses and the check is repeated on the new tip. Up to 10
+commits can therefore land with `H` without having been compiled against it;
+the first merge-queue group after the landing is the first hosted run of that
+tree. Both commands are local operator checks, not hosted proof and not a
+lease on `main`: a landing in the seconds between the guard and the merge is
+not covered.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved

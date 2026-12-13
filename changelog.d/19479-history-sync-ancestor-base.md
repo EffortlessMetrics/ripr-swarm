@@ -9,3 +9,5 @@
   A new local pre-landing check, `history_sync_landing.py`, builds live `main`
   merged with the qualified head in a scratch worktree and refuses the landing
   unless the workspace compiles and the golden and architecture gates pass.
+  Its `guard` mode is the read made right before the merge: live `main` must
+  be the judged commit, or at most 10 commits past it with no conflict.
