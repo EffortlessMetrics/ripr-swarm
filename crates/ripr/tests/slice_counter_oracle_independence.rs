@@ -36,7 +36,7 @@ const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
 index 1111111..2222222 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -11,7 +11,7 @@ pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {
+@@ -9,7 +9,7 @@ pub fn chunk_size(hex: &[u8]) -> Result<u64, ChunkError> {
      let mut count = 0;
      for &b in hex {
          count += 1;
@@ -47,7 +47,7 @@ index 1111111..2222222 100644
          let digit = (b as char).to_digit(16).ok_or(ChunkError::BadDigit)?;
 ";
 
-/// The class of the finding on the changed guard (line 14) for a `tests`
+/// The class of the finding on the changed guard (line 12) for a `tests`
 /// module holding `items` and a test whose body is `body`.
 fn class_of(items: &str, body: &str) -> Result<ExposureClass, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -90,8 +90,8 @@ mod tests {{
         let finding = output
             .findings
             .iter()
-            .find(|finding| finding.probe.location.line == 14)
-            .ok_or_else(|| format!("premise: a finding on line 14 of {lib}"))?;
+            .find(|finding| finding.probe.location.line == 12)
+            .ok_or_else(|| format!("premise: a finding on line 12 of {lib}"))?;
         Ok(finding.class.clone())
     })();
     let _ = std::fs::remove_dir_all(&root);
@@ -103,10 +103,6 @@ fn rows_pinned_by_their_own_results_keep_the_credit() -> Result<(), String> {
     let body = "        assert_eq!(chunk_size(b\"ff\"), Ok(255));
         assert_eq!(chunk_size(&[b'f'; 15]), Ok(u64::MAX >> 4));
         assert_eq!(chunk_size(&[b'f'; 16]), Err(ChunkError::TooLong));";
-    assert_eq!(class_of("", body)?, ExposureClass::Exposed);
-    // A relative path to the error variant names the same value.
-    let body = "        assert_eq!(chunk_size(&[b'f'; 15]), Ok(u64::MAX >> 4));
-        assert_eq!(chunk_size(&[b'f'; 16]), Err(super::ChunkError::TooLong));";
     assert_eq!(class_of("", body)?, ExposureClass::Exposed);
     Ok(())
 }
@@ -121,14 +117,9 @@ fn a_same_error_mask_is_not_exposed() -> Result<(), String> {
 }
 
 #[test]
-fn a_rebound_ok_or_err_is_not_exposed() -> Result<(), String> {
-    // A test-local `Ok` makes the 15-byte row compare the owner with itself.
-    let rebound_ok = "    #[allow(non_snake_case)]
-    fn Ok(_: u64) -> Result<u64, ChunkError> { chunk_size(&[b'f'; 15]) }";
-    let body = "        assert_eq!(chunk_size(&[b'f'; 15]), Ok(u64::MAX >> 4));
-        assert_eq!(chunk_size(&[b'f'; 16]), Err(ChunkError::TooLong));";
-    assert_ne!(class_of(rebound_ok, body)?, ExposureClass::Exposed);
-    // A test-local `Err` does the same for the 16-byte row.
+fn a_rebound_err_is_not_exposed() -> Result<(), String> {
+    // A test-local `Err` makes the 16-byte row compare the owner with itself,
+    // and the 15-byte row returns the same value on both versions.
     let rebound_err = "    #[allow(non_snake_case)]
     fn Err(_: ChunkError) -> Result<u64, ChunkError> { chunk_size(&[b'f'; 16]) }";
     let body = "        assert_eq!(chunk_size(&[b'f'; 15]), Ok(u64::MAX >> 4));

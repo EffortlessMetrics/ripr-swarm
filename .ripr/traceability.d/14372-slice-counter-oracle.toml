@@ -4,7 +4,7 @@ id = "RIPR-SPEC-0186"
 tests = [
   "crates/ripr/tests/slice_counter_oracle_independence.rs::rows_pinned_by_their_own_results_keep_the_credit",
   "crates/ripr/tests/slice_counter_oracle_independence.rs::a_same_error_mask_is_not_exposed",
-  "crates/ripr/tests/slice_counter_oracle_independence.rs::a_rebound_ok_or_err_is_not_exposed",
+  "crates/ripr/tests/slice_counter_oracle_independence.rs::a_rebound_err_is_not_exposed",
   "crates/ripr/tests/slice_counter_oracle_independence.rs::an_expected_value_built_from_the_owner_is_not_exposed",
   "crates/ripr/src/analysis/classify/slice_counter_boundary/tests.rs::the_expected_operand_is_the_side_without_the_owner_call",
   "crates/ripr/src/analysis/classify/slice_counter_boundary/tests.rs::a_rebound_result_constructor_is_detected",
