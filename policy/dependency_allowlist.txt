@@ -46,6 +46,7 @@ benchmarks/agent-discrimination/**/Cargo.toml|fixture_input|agent-efficiency-ben
 crates/**/Cargo.toml|rust_package_manifest|rust|Cargo package manifests.
 crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.lock|fixture_input|analysis-fixtures|Exact proptest 1.11.0 provider graph for the registered singleton property and native discrimination controls (#10839).
 crates/ripr/tests/fixtures/bolero_singleton/Cargo.lock|fixture_input|analysis-fixtures|Exact bolero 0.13.7 provider graph for the registered runner-to-property fixture (#10758).
+crates/ripr/tests/fixtures/vitest_for_boundary/package.json|fixture_input|analysis-fixtures|Pins Vitest 4.1.11 for the test.for boundary and callback binding controls (#10760).
 crates/ripr/tests/fixtures/proptest_empty_string/input/Cargo.lock|fixture_input|analysis-fixtures|Exact proptest 1.11.0 graph and local generator for the unchanged real empty-property integration fixture (#10843); no product dependency change.
 .github/ovsx/package-lock.json|editor_extension_lockfile|lsp/editor|Pinned npm graph for the ovsx publisher (publish-extension.yml Open VSX job).
 .github/ovsx/package.json|editor_extension_manifest|lsp/editor|Manifest pinning the ovsx publisher.
@@ -59,6 +60,7 @@ benchmarks/stub_quality/cases/**/Cargo.toml|fixture_input|analysis-fixtures|Stub
 fixtures/**/package-lock.json|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: npm lockfile is intentional discovery input.
 fixtures/**/package.json|fixture_input|analysis-fixtures|TypeScript adapter package-discovery fixtures: package.json is intentional discovery input.
 fixtures/**/pnpm-lock.yaml|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: pnpm lockfile is intentional discovery input.
+fixtures/go-judged-corpus/input/*/go.mod|fixture_input|analysis-fixtures|Go judged-corpus case module markers (#6545) are analyzed inputs; never built, no go.sum, and their require lines exist only as test-framework detection input.
 fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis-fixtures|Installed-Python blind journey fixture needs a project marker as analyzed input (#4518).
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
@@ -104,3 +106,5 @@ examples/*/project/package.json|starter_example|docs|Starter TypeScript example 
 evals/Cargo.toml|rust_workspace_manifest|evals|Tier 2 excluded evals workspace manifest (#14643); excluded from root Cargo.toml.
 evals/Cargo.lock|rust_workspace_lockfile|evals|Pinned Cargo dependency graph for the Tier 2 excluded evals workspace (#14643).
 evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace member manifests (#14643).
+fixtures/python_builtin_call_not_module_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
+fixtures/python_builtin_named_function_imported_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).

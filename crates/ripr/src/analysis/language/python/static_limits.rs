@@ -899,7 +899,7 @@ pub(super) fn single_line_fstring_is_ambiguous(literal: impl Iterator<Item = cha
 
 pub(super) fn contains_metaprogramming(text: &str) -> bool {
     text.contains("__getattr__")
-        || contains_call_at_name_boundary(text, "type")
+        || contains_class_creating_type_call(text)
         || contains_call_at_name_boundary(text, "setattr")
         || contains_metaclass_declaration(text)
 }
@@ -917,6 +917,70 @@ fn contains_call_at_name_boundary(text: &str, name: &str) -> bool {
             .is_some_and(is_python_identifier_char)
             && text[idx + name.len()..].trim_start().starts_with('(')
     })
+}
+
+/// A `type(...)` call that may create a class (#18824). Only the
+/// one-argument form is ruled out: `type(x)` reads the class of `x`, as in
+/// `f"... not {type(x).__name__}"` or `type(x) is int`, and creates nothing.
+/// The limit stays for every other spelling: two or more arguments
+/// (`type(name, bases, ns)`), a starred argument (`type(*args)`), no
+/// argument, a call left open on the line, and a call of the result
+/// (`type(x)(...)`, which constructs an object of a class the line does not
+/// name).
+fn contains_class_creating_type_call(text: &str) -> bool {
+    text.match_indices("type").any(|(idx, name)| {
+        if text[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(is_python_identifier_char)
+        {
+            return false;
+        }
+        let Some(arguments) = text[idx + name.len()..].trim_start().strip_prefix('(') else {
+            return false;
+        };
+        !is_single_plain_argument_call(arguments)
+    })
+}
+
+/// Whether `arguments` (the text after a call's opening paren) closes on
+/// this line around exactly one positional, unstarred argument, and the call
+/// result is not called again. Quotes and nested brackets are skipped; an
+/// unclosed quote or bracket is not a closed call.
+fn is_single_plain_argument_call(arguments: &str) -> bool {
+    if arguments.trim_start().starts_with('*') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut chars = arguments.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '"' | '\'' => {
+                let mut closed = false;
+                while let Some((_, inner)) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == ch {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' => {
+                return !arguments[..idx].trim().is_empty()
+                    && !arguments[idx + 1..].trim_start().starts_with('(');
+            }
+            ']' | '}' => return false,
+            ',' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn contains_metaclass_declaration(text: &str) -> bool {
@@ -1067,6 +1131,35 @@ pub(super) fn is_imported_functools_memoization_decorator(
         .iter()
         .any(|import| import.alias == decorator && import.source_module != "functools");
     from_functools && !competing_alias
+}
+
+/// A deleted decorator line of a function owner (#18097). Removing a
+/// decorator changes how every call reaches the owner (a permission check, a
+/// retry, a cache), which syntax-first evidence does not resolve, so the
+/// record abstains whatever decorators the owner keeps and whatever its
+/// related tests assert. No exposure credit is read for it.
+pub(super) fn removed_decorator_limit(
+    removed_decorator: bool,
+    line_text: &str,
+    owner: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    if !removed_decorator {
+        return None;
+    }
+    let name = line_text
+        .trim()
+        .strip_prefix('@')?
+        .trim_start()
+        .split(|ch: char| ch == '(' || ch == '#' || ch.is_whitespace())
+        .next()?;
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::DecoratorIndirection,
+        evidence: format!("static_limit decorator_indirection: removed `{name}`"),
+        missing: format!(
+            "Static limit `decorator_indirection`: the deleted line removed decorator `{name}` from `{}`; syntax-first preview evidence does not resolve how calls reach the owner without it.",
+            owner.qualified_name
+        ),
+    })
 }
 
 /// A changed line that is itself a static route decorator (`@app.get("/a")`).
@@ -2165,7 +2258,12 @@ pub(super) fn heuristic_only_relation_limit(
             ),
         });
     }
+    // A test that reaches a function reading the changed table (#16975) is
+    // reach evidence, so the name-proximity abstention does not apply.
     if owner.qualified_name == "<module>"
+        && !related_candidates
+            .iter()
+            .any(|candidate| candidate.relation == PythonRelationKind::HelperOwnerCall)
         && related_candidates
             .iter()
             .any(|candidate| test_imports_owner_module(candidate.test, owner))

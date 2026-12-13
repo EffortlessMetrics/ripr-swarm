@@ -1,0 +1,8 @@
+--- a/src/aiolib/__init__.py
++++ b/src/aiolib/__init__.py
+@@ -6,4 +6,4 @@ def sum(iterable, start=0):
+     total = start
+     for item in iterable:
+         total += item
+-    return total
++    return total + 1
