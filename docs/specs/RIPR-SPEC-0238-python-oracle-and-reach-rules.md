@@ -2188,14 +2188,28 @@ mutant calibrates the rule; ripr reports only the static shape.
     other way (`return inner`, `register(inner)` and `x = inner` let a caller
     run it later) anywhere in the enclosing body, deferred lambda and
     sibling-def bodies included, the nested function's result reaches
-    nothing the enclosing function returns. The downgrade also needs the
-    changed `return` line, and the line it replaced, to be free of calls,
-    `await`, `yield` and `lambda`, since a call in
-    the returned expression can have an effect a test observes. So a strong assertion on the
-    enclosing function's result gives a changed `return` in the nested body no
-    direct return-value credit: the finding is `weakly_exposed` with the
-    missing discriminator "an assertion on a value computed from the result of
-    `outer.inner`". A call whose value may be returned, bound, passed or
+    nothing the enclosing function returns. An overloaded operator or a
+    caught division error can still affect the enclosing result. For a
+    plain return with no calls, binding, suspension or yield, the finding
+    is `weakly_exposed` when both sides are literal results or the single
+    return expression evaluates on every observed scalar binding before
+    and after the edit. The missing discriminator asks for an assertion
+    on a value computed from the result of `outer.inner`.
+
+    When the source is available, the guarded-arm reader also checks the
+    nested call sites against the **enclosing** function's observed inputs
+    (#19169). If every call site is excluded, the gap names the input
+    condition. An entering call that passes its result on keeps its credit.
+    Calls that only discard their result or bind it to an unread local
+    can also leave predicate and assignment edits unobserved. This check
+    accepts simple local assignments, conditionals and returns, including
+    `isinstance` checks against intact scalar builtins. It declines unknown
+    calls and possible writes through shared objects on either side of the
+    edit. For these additional cases it requires scalar arguments and
+    declines arithmetic and unresolved names. User-defined comparisons
+    can mutate shared objects and the parent can catch evaluation errors.
+    The call-site reader requires direct references and handles up to
+    sixteen calls. A live call whose result is returned, passed on or
     asserted keeps the credit, and so does a related test that calls the
     nested name itself.
 32. **An assertion helper called as a module attribute reads like an
@@ -2364,6 +2378,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     over the closure's own argument, a longer closure body, a module-level
     callee, or an owner that rebinds `Z` keeps the existing verdict, so a test
     whose `user` object tells the two arguments apart still reads `exposed`.
+    The call must resolve to that closure at the edited position (#19111).
+    A comprehension target or lambda parameter that binds the same name
+    inside its scope prevents this downgrade. A comprehension's first
+    iterable and a lambda's defaults run in the surrounding scope.
+
+    A single-line `return` edit that only changes a scalar argument of
+    `name(<literal>)` in the element of a list or set comprehension, or the
+    key or value of a dict comprehension, emits no finding when neither
+    version can evaluate the call. The proof requires a literal `if False`
+    filter or a literal empty tuple or list iterable. It does not suppress
+    changes in the iterable, a filter or a sibling expression.
 
 ### Verdict ladder
 
@@ -2383,6 +2408,16 @@ the first matching row wins (reach / observe / discriminate):
 | 6 | strong, credited, boundary or changed term (rule 20) not activated | `weakly_exposed` | yes / yes / weak |
 | 7 | strong otherwise (orthogonal or error-path gate) | `weakly_exposed` | yes / weak / weak |
 | 8 | weaker than strong | `weakly_exposed` | yes / weak / weak |
+
+A changed signature default can be a fallback for an indexed lookup
+(#5573). For a single return of `items[i] if i < len(items) else default`
+or `next(islice(items, i, None), default)`, a strong check on an in-range
+call that omits the default cannot combine with a second call that passes
+an explicit fallback. To credit the change, a direct equality check must
+observe a call that both omits the default and reaches the end of the
+sequence. If the analyzer cannot confirm this on an otherwise credited
+lookup, row 1 applies with `unsupported_syntax`. When every call provides
+an explicit fallback, row 5 still applies.
 
 Confidence is 0.6 for `exposed`, 0.2 for `static_unknown` and 0.4
 otherwise. Python emits `reachable_unrevealed` only for row 2a, where every
