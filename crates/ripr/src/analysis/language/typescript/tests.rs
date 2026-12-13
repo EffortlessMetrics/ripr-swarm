@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for the TypeScript preview adapter.
 
 mod classification_property_tests;
@@ -19966,7 +19967,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         single.path.as_deref(),
         Some("tests/tmpltitle_many_1.test.ts")
     );
-    assert_eq!(single.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        single.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         single.bounded_detail.as_deref(),
         Some(
@@ -19978,7 +19982,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         .ok_or("five gaps must collapse into one summary")?;
     assert_eq!(summary.affected_items, Some(5));
     assert_eq!(summary.path, None);
-    assert_eq!(summary.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        summary.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         summary.bounded_detail.as_deref(),
         Some(
@@ -22202,6 +22209,7 @@ mod object_row_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
+mod passed_closure_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;

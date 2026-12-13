@@ -258,7 +258,7 @@ The brief should use schema version `0.2`:
         "discriminate": "weak"
       },
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs",
         "reason": "place the new targeted test next to the nearest strong related test"
       },
@@ -292,7 +292,7 @@ The brief should use schema version `0.2`:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
@@ -408,7 +408,7 @@ high-confidence `changed_line_intersects_seam` reason:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],

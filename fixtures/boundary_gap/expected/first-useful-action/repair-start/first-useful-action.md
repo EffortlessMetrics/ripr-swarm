@@ -35,7 +35,7 @@ Start the focused-test repair for this seam.
 
 - File: `tests/pricing.rs`
 - Related test: `above_threshold_gets_discount`
-- Suggested test: `discounted_total_boundary_discriminator`
+- Suggested test: `discounted_total_boundary_test`
 
 ## Start Repair
 

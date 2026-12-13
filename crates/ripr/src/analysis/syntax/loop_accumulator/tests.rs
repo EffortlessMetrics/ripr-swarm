@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 use crate::analysis::syntax::parse_clean_source_file;
 

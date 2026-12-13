@@ -368,6 +368,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
@@ -767,6 +768,11 @@ struct PythonOwner {
     /// workspace pass fills it, which leaves such clients unidentified.
     #[serde(default)]
     route_app_aliases: Vec<route_apps::RouteAppAlias>,
+    /// Registered generated Hypothesis state machines whose class calls this
+    /// owner (`generated_machine.rs`, #10761). Empty until the workspace pass
+    /// fills it, which keeps every consumer on today's reading.
+    #[serde(default)]
+    generated_machine_reach: Vec<generated_machine::PythonGeneratedMachineReach>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -1749,6 +1755,10 @@ impl PythonAdapter {
             PathBuf,
             Vec<module_constants::PythonModuleAttributeWrite>,
         )> = Vec::new();
+        let mut generated_machines_by_file: BTreeMap<
+            PathBuf,
+            Vec<generated_machine::PythonGeneratedMachine>,
+        > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
         // The diff-scoped limitation set describes the changed scope (the
@@ -1859,6 +1869,10 @@ impl PythonAdapter {
                 }
                 module_attribute_writes.push((relative.clone(), facts.module_attribute_writes));
                 if is_test_file(relative) {
+                    if !facts.generated_machines.is_empty() {
+                        generated_machines_by_file
+                            .insert(relative.clone(), facts.generated_machines);
+                    }
                     all_tests.extend(facts.tests);
                 } else {
                     all_owners.extend(facts.owners);
@@ -2281,6 +2295,14 @@ impl PythonAdapter {
                 glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
+        generated_machine::attach_generated_machine_reach(
+            &mut all_owners,
+            &generated_machines_by_file,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.clone())
+                .collect(),
+        );
         for test in &mut all_tests {
             // A doctest example's file is where its prompt is written (a
             // docstring prompt sits in the changed module itself), not an
@@ -2896,6 +2918,8 @@ mod dunder_class_method_relation_tests;
 mod dunder_entry_tests;
 #[cfg(test)]
 mod dunder_truthiness_tests;
+#[cfg(test)]
+mod generated_machine_tests;
 #[cfg(test)]
 mod method_store_reference_tests;
 

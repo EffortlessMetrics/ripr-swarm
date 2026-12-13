@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A top-level asymmetric matcher or a derived-property observation is a
 //! partial check, not `exact_value` evidence (RIPR-SPEC-0243 oracle strength).
 
