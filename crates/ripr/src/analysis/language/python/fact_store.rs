@@ -97,8 +97,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.
+/// `36`: a method's same-class callees follow a local bound to its class
+/// (`cls = type(self)`, #17472); `35` entries lack those callees.
 /// `42`: a bare boolean call on a method records its receiver
-/// (`bare_bool_call.receiver`, #18687); `35` entries lack it. `36`-`41` are
+/// (`bare_bool_call.receiver`, #18687); `36` entries lack it. `37`-`41` are
 /// reserved by other open PRs (#17949).
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "42";
 

@@ -35,3 +35,9 @@ Credit a bare method assert as an exact pin when a constructor argument is not a
 method or a dunder hook is rewritten outside the class body in the owner module or its package
 `__init__.py`, or the receiver is a fixture (#18687). The honesty corpus independently rejects
 promotion after an incorrect re-bless.
+
+## Repair cards
+
+Each of the five refused bare asserts leaves its finding `weakly_exposed` with a
+smoke oracle, so the fixture carries five `no_strong_oracle` Python repair cards
+(inventory row in `gap_decision_ledger/tests/python_repair_card_inventory.rs`).
