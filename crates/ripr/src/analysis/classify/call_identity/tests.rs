@@ -3262,6 +3262,34 @@ fn a_local_value_item_withholds_only_the_bare_calls_it_binds() {
             format!("{{ const render: fn(i32) -> i32 = other; mk!(render); {BARE} }}"),
         ),
         (
+            "a call in a struct field initializer outside the block",
+            "    use super::*;\n    struct S { f: i32 }",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; let _ = render(1); }} \
+                 let s = S {{ f: render(2) }}; assert_eq!(s.f, 3);"
+            ),
+        ),
+        (
+            "an associated const of the name is not in lexical scope",
+            "    use super::*;\n    struct S;",
+            format!("{{ impl S {{ const render: i32 = 1; }} {BARE} }}"),
+        ),
+        (
+            "a trait's associated const of the name is not in lexical scope",
+            "    use super::*;",
+            format!("{{ trait T {{ const render: i32; }} {BARE} }}"),
+        ),
+        (
+            "an inner block's glob may supply the owner",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::*; {BARE} }} }}"),
+        ),
+        (
+            "a cfg-gated const may be compiled out",
+            "    use super::*;",
+            format!("{{ #[cfg(feature = \"x\")] const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
             "a local binding of the name is not read",
             "    use super::*;",
             format!(

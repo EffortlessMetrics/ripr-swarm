@@ -1177,8 +1177,11 @@ fn record_block_item(item: &ast::Item, scope: &mut NameScope) {
 /// That block must declare it as such a value item, and no macro there may
 /// emit or import the name. Fails closed (`false`) on anything else: no
 /// mention, a mention outside every such block, a local pattern, parameter
-/// or `fn` of the name, a module in the body. Qualified (`a::name`), method
-/// (`x.name`) and macro (`name!`) spellings are not bare mentions.
+/// or `fn` of the name, a module in the body, a glob in a nearer block.
+/// Qualified (`a::name`), method (`x.name`) and macro (`name!`) spellings
+/// are not bare mentions; the call identity reads qualified calls itself.
+/// Items written inside an expression macro's arguments are tokens and are
+/// not read.
 fn block_value_items_bind_every_mention(function: &ast::Fn, name: &str) -> bool {
     use ra_ap_syntax::{Direction, SyntaxKind, SyntaxToken};
     let Some(body) = function.body() else {
@@ -1201,8 +1204,19 @@ fn block_value_items_bind_every_mention(function: &ast::Fn, name: &str) -> bool 
         if token.kind() != SyntaxKind::IDENT || unraw(token.text()) != name {
             continue;
         }
-        if neighbour(&token, Direction::Prev)
-            .is_some_and(|prev| matches!(prev.kind(), SyntaxKind::COLON | SyntaxKind::DOT))
+        // A path segment after `::` (one `COLON2` in parsed code, two
+        // `COLON`s in a macro's token tree) is qualified; a single `:`
+        // (`S { f: render(2) }`) is not, so that call is a bare mention.
+        let prev = neighbour(&token, Direction::Prev);
+        let qualified = prev.as_ref().is_some_and(|prev| match prev.kind() {
+            SyntaxKind::COLON2 | SyntaxKind::DOT => true,
+            SyntaxKind::COLON => neighbour(prev, Direction::Prev).is_some_and(|before| {
+                before.kind() == SyntaxKind::COLON
+                    && before.text_range().end() == prev.text_range().start()
+            }),
+            _ => false,
+        });
+        if qualified
             || neighbour(&token, Direction::Next)
                 .is_some_and(|next| next.kind() == SyntaxKind::BANG)
         {
@@ -1245,6 +1259,11 @@ fn block_value_items_bind_every_mention(function: &ast::Fn, name: &str) -> bool 
                     && !scope.imports.iter().any(|import| import.bound == name);
                 break;
             }
+            if !scope.globs.is_empty() {
+                // A glob of a block nearer the mention than any item of
+                // the name may supply it (`{ use super::*; render(1) }`).
+                break;
+            }
         }
         if !bound {
             return false;
@@ -1254,7 +1273,11 @@ fn block_value_items_bind_every_mention(function: &ast::Fn, name: &str) -> bool 
 }
 
 /// The items declared directly in `block` (its statements, and macro
-/// invocations whose nearest enclosing block it is), as one scope.
+/// invocations whose nearest enclosing block it is), as one scope. An item
+/// of an `impl` or `trait` in the block is associated, not in lexical scope,
+/// so it is not the block's. A `const`, `static` or `struct` under `cfg` may
+/// be compiled out: it is recorded as a name a macro may bind, which leaves
+/// a mention it would bind unsettled.
 fn block_item_scope(block: &SyntaxNode) -> NameScope {
     let mut scope = NameScope::default();
     for node in block.descendants().skip(1) {
@@ -1265,9 +1288,30 @@ fn block_item_scope(block: &SyntaxNode) -> NameScope {
             ast::BlockExpr::can_cast(ancestor.kind())
                 || ast::Fn::can_cast(ancestor.kind())
                 || ast::Module::can_cast(ancestor.kind())
+                || ast::Impl::can_cast(ancestor.kind())
+                || ast::Trait::can_cast(ancestor.kind())
         });
-        if nearest.as_ref() == Some(block) {
-            record_item(&item, &mut scope);
+        if nearest.as_ref() != Some(block) {
+            continue;
+        }
+        let conditional_value = match &item {
+            ast::Item::Const(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            ast::Item::Static(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            ast::Item::Struct(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            _ => None,
+        };
+        match conditional_value {
+            Some(Some(name)) => {
+                scope.macro_binds.insert(unraw(name.text()));
+            }
+            Some(None) => {}
+            None => record_item(&item, &mut scope),
         }
     }
     scope
