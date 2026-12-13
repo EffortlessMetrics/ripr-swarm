@@ -320,6 +320,9 @@ fn a_foreign_rooted_binding_leaves_the_receiver_untyped() -> Result<(), String> 
         ("use std::path;\nuse path as alias;\n", "alias::Path"),
         // A glob import cannot rebind a name a `use` already binds.
         ("use std::path;\nuse std::io::*;\n", "path::Path"),
+        // Nor does a workspace glob rebind a sysroot crate name.
+        ("use mycrate::*;\n", "std::path::Path"),
+        ("use mycrate::*;\n", "&core::path::Path"),
     ] {
         let found = finding(&shape(
             "mycrate",
@@ -368,6 +371,15 @@ fn a_module_or_alias_bound_to_the_workspace_keeps_the_receiver_typed() -> Result
         ("use mycrate::nested;\n", "nested::Path<u8>"),
         ("use mycrate::nested;\n", "nested :: Path"),
         ("use mycrate::nested as m;\n", "m::Path"),
+        // A sysroot crate name the file itself binds to the workspace or
+        // declares as a module is that binding, not the sysroot crate.
+        ("use mycrate::nested as core;\n", "core::Path"),
+        ("use mycrate::nested as std;\n", "&std::Path"),
+        ("extern crate mycrate as alloc;\n", "alloc::nested::Path"),
+        (
+            "mod core {\n    pub use mycrate::nested::Path;\n}\n",
+            "core::Path",
+        ),
         ("use crate::nested as m;\n", "m::Path"),
         ("use mycrate as mc;\n", "mc::nested::Path"),
         ("use mycrate as mc;\n", "mc::Path"),

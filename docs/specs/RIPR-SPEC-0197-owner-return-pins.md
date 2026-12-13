@@ -760,7 +760,8 @@ wrong credits.
      is read by its last segment unless its qualifier is shown foreign
      (#19560). With FIRST the first path segment (after an optional leading
      `::`, `&`, lifetime and `mut`), the qualifier is shown foreign when FIRST
-     is `std`, `core` or `alloc`; when the test's file binds FIRST by a `use`
+     is `std`, `core` or `alloc` and the file neither binds nor declares
+     that name; when the test's file binds FIRST by a `use`
      or `extern crate` whose path root (through `as` aliases and brace groups)
      is itself shown foreign, and no `mod FIRST` declares it; or when nothing
      in the file binds FIRST, it is not `crate`, `self`, `super`, `Self`, a

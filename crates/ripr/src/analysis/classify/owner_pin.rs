@@ -19795,7 +19795,8 @@ fn annotation_first_segment(type_text: &str) -> Option<&str> {
 /// foreign, so the annotation cannot name a workspace type that merely shares
 /// its last segment. Anything not shown foreign keeps the last-segment
 /// reading. With FIRST the qualifier's first segment, it is shown foreign when
-/// (a) FIRST is `std`, `core` or `alloc`; (b) the test's file binds FIRST by a
+/// (a) FIRST is `std`, `core` or `alloc` and the file neither binds nor
+/// declares that name; (b) the test's file binds FIRST by a
 /// `use` or `extern crate` whose path root (through `as` aliases and brace
 /// groups, and an optional leading `::`) is itself shown foreign, and no
 /// `mod FIRST` declares it; or (c) FIRST is bound by nothing in the file, is
@@ -19809,9 +19810,6 @@ fn annotation_qualifier_is_foreign(type_text: &str, source: &str, index: &RustIn
     };
     if !is_plain_identifier(first) {
         return false;
-    }
-    if matches!(first, "std" | "core" | "alloc") {
-        return true;
     }
     FileNameBindings::read(source).is_foreign(first, index, 0)
 }
@@ -19892,9 +19890,6 @@ impl FileNameBindings {
     }
 
     fn is_foreign(&self, name: &str, index: &RustIndex, depth: usize) -> bool {
-        if matches!(name, "std" | "core" | "alloc") {
-            return true;
-        }
         if matches!(name, "" | "crate" | "self" | "super" | "Self")
             || index.root_library_name.as_deref() == Some(name)
             || index
@@ -19914,6 +19909,11 @@ impl FileNameBindings {
                         .iter()
                         .all(|root| self.is_foreign(root, index, depth + 1))
             }
+            // The sysroot crates are foreign unless the file itself binds or
+            // declares that name (`use mycrate::core;`, `mod core;`); a glob
+            // does not rebind them here, so `use mycrate::*;` beside
+            // `std::path::Path` stays foreign.
+            None if matches!(name, "std" | "core" | "alloc") => true,
             None => name.starts_with(|c: char| c.is_ascii_lowercase()) && !self.has_glob,
         }
     }
