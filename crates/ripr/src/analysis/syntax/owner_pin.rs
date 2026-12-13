@@ -652,7 +652,8 @@ impl MacroBindingCandidates {
 /// `.` and stay ambiguous; a fragment capture such as `define!(x.expect)` has
 /// no `(` after the name and stays ambiguous too.
 ///
-/// [`macro_binding_ambiguities`] does not use this filter: a `)` immediately
+/// [`macro_binding_ambiguities`] uses a narrower filter: only receiver-shaped
+/// `.name(` sites such as `allowed.matches(path)` are skipped; a `)` immediately
 /// before `.name(` does not prove a method call inside an unknown macro's
 /// arguments, so cases such as `define!(load().expect("ok"))` must stay
 /// uncertain unless the wrapper is known (#7901).
@@ -660,21 +661,70 @@ fn macro_binding_candidate_token_may_bind_name(token: &SyntaxToken) -> bool {
     !looks_like_dot_paren_method_token(token)
 }
 
+/// In [`macro_binding_ambiguities`]'s argument scan only: skip trusted names in
+/// `.name(` method-call shape except `expect` macro captures (`load.expect` or
+/// `load().expect` in an opaque wrapper). `allowed.matches(` and method `.expect(`
+/// in a binding-free pass-through share the candidates-scan filter (#7901).
+fn macro_binding_ambiguity_token_may_bind_name(
+    token: &SyntaxToken,
+    call: Option<&ast::MacroCall>,
+) -> bool {
+    if !looks_like_dot_paren_method_token(token) {
+        return true;
+    }
+    let name = token.text().trim_start_matches("r#");
+    if name != "expect" {
+        return false;
+    }
+    let Some(dot) = prev_non_trivia_token(token) else {
+        return true;
+    };
+    let Some(before_dot) = prev_non_trivia_token(&dot) else {
+        return true;
+    };
+    match before_dot.kind() {
+        ra_ap_syntax::SyntaxKind::IDENT => true,
+        ra_ap_syntax::SyntaxKind::R_PAREN => call
+            .and_then(bare_macro_name)
+            .is_some_and(|wrapper| wrapper != "lazy_static"),
+        _ => false,
+    }
+}
+
+fn macro_argument_separable_token(token: &SyntaxToken) -> bool {
+    token.kind().is_trivia() || token.kind() == ra_ap_syntax::SyntaxKind::COMMENT
+}
+
+fn macro_argument_content_token(token: &SyntaxToken) -> bool {
+    !macro_argument_separable_token(token)
+}
+
 fn prev_non_trivia_token(token: &SyntaxToken) -> Option<SyntaxToken> {
     std::iter::successors(token.prev_token(), |previous| previous.prev_token())
-        .find(|previous| !previous.kind().is_trivia())
+        .find(|previous| !macro_argument_separable_token(previous))
 }
 
 fn next_non_trivia_token(token: &SyntaxToken) -> Option<SyntaxToken> {
     std::iter::successors(token.next_token(), |next| next.next_token())
-        .find(|next| !next.kind().is_trivia())
+        .find(|next| !macro_argument_separable_token(next))
 }
 
 fn looks_like_dot_paren_method_token(token: &SyntaxToken) -> bool {
-    prev_non_trivia_token(token)
-        .is_some_and(|previous| previous.kind() == ra_ap_syntax::SyntaxKind::DOT)
-        && next_non_trivia_token(token)
-            .is_some_and(|next| next.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
+    if !next_non_trivia_token(token)
+        .is_some_and(|next| next.kind() == ra_ap_syntax::SyntaxKind::L_PAREN)
+    {
+        return false;
+    }
+    let Some(previous) = prev_non_trivia_token(token) else {
+        return false;
+    };
+    if previous.kind() == ra_ap_syntax::SyntaxKind::DOT {
+        return true;
+    }
+    // `load().expect(` with trivia between `)` and `.` still reads as one chain.
+    previous.kind() == ra_ap_syntax::SyntaxKind::R_PAREN
+        && prev_non_trivia_token(&previous)
+            .is_some_and(|before_paren| before_paren.kind() == ra_ap_syntax::SyntaxKind::DOT)
 }
 
 /// [`MacroBindingCandidates`] of a parser-clean file. It mirrors every site
@@ -1800,7 +1850,7 @@ fn macro_binding_sites_in_tree(
                 .syntax()
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
-                .filter(|token| !token.kind().is_trivia())
+                .filter(|token| macro_argument_content_token(token))
                 .collect();
             // An attribute in the arguments is only tokens to the parser,
             // but the expansion may apply it to an item (`wrap! {
@@ -1983,7 +2033,9 @@ fn macro_binding_sites_in_tree(
                 .and_then(|_| scope_of(Some(call.syntax().clone())));
             for token in &tokens {
                 let name = token.text().trim_start_matches("r#");
-                if trusted.contains(&name) {
+                if trusted.contains(&name)
+                    && macro_binding_ambiguity_token_may_bind_name(token, Some(&call))
+                {
                     let line = line_of(node);
                     // A confined mention rebinds nothing outside the call, so
                     // it stays out of the fixpoint's bound names below.
@@ -2317,7 +2369,7 @@ fn macro_binding_sites_in_tree(
                 tree.syntax()
                     .descendants_with_tokens()
                     .filter_map(|element| element.into_token())
-                    .filter(|token| !token.kind().is_trivia())
+                    .filter(|token| macro_argument_content_token(token))
                     .collect()
             };
             // A wrapper exempted because its body calls only trusted names
@@ -2374,7 +2426,9 @@ fn macro_binding_sites_in_tree(
             }
             for token in &tokens {
                 let name = token.text().trim_start_matches("r#");
-                if trusted.contains(&name) {
+                if trusted.contains(&name)
+                    && macro_binding_ambiguity_token_may_bind_name(token, call.as_ref())
+                {
                     bound.insert(name, None);
                     let line = line_of(node);
                     if !reported.insert((name.to_string(), line, path.clone())) {
