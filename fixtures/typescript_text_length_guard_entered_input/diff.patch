@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 6c6f22b..0ff45c1 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export function size(s: string): number {
+   if (s.length === 0) {
+-    return 0;
++    return 1;
+   }
+   return s.length;
+ }

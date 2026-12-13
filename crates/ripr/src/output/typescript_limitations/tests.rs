@@ -189,3 +189,69 @@ fn sample_check_output() -> String {
 }"#
     .to_string()
 }
+
+#[test]
+fn bounded_samples_and_renderings_are_independent_of_finding_order() -> Result<(), String> {
+    use serde_json::json;
+
+    // Declared in the expected order. Equal IDs can still name different
+    // languages or locations, and equal samples are separate findings.
+    let samples = [
+        json!({"finding_id":"a","language":"typescript"}),
+        json!({"finding_id":"r","language":"javascript"}),
+        json!({"finding_id":"r","language":"javascript","file":"a.js"}),
+        json!({"finding_id":"r","language":"javascript","file":"a.js","line":2}),
+        json!({"finding_id":"r","language":"javascript","file":"a.js","line":2}),
+        json!({"finding_id":"r","language":"javascript","file":"a.js","line":10}),
+        json!({"finding_id":"r","language":"javascript","file":"b.js","line":1}),
+        json!({"finding_id":"r","language":"typescript","file":"a.ts","line":1}),
+        json!({"finding_id":"z","language":"javascript"}),
+    ];
+    for ordered in [
+        &samples[..2],
+        &samples[1..4],
+        &samples[..],
+        &samples[2..],
+        &samples[4..],
+    ] {
+        let mut findings: Vec<Value> = ordered.iter().map(|sample| json!({
+            "id": sample["finding_id"], "language": sample["language"],
+            "probe": {"file":sample["file"], "line":sample["line"]},
+            "evidence": ["typescript_limitation:  limit ", "typescript_package_limitation: limit",
+                         "typescript_limitation: other"]
+        })).collect();
+        let mut reference = None;
+        for _ in 0..2 {
+            for _ in 0..findings.len() {
+                let report = build_typescript_limitation_leaderboard_report(
+                    TypeScriptLimitationLeaderboardInput {
+                        root: ".".into(),
+                        generated_at: "fixed".into(),
+                        check_output_path: "check.json".into(),
+                        check_output_json: Ok(json!({"findings":findings}).to_string()),
+                    },
+                );
+                let json = render_typescript_limitation_leaderboard_json(&report)?;
+                let markdown = render_typescript_limitation_leaderboard_markdown(&report);
+                let value: Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+                assert_eq!(value["summary"]["findings_total"], ordered.len());
+                assert_eq!(value["summary"]["limitations_total"], 2 * ordered.len());
+                let first = &value["limitations"][0];
+                assert_eq!(first["kind"], "limit");
+                assert_eq!(first["count"], ordered.len());
+                assert_eq!(
+                    first["sources"],
+                    json!(["typescript_limitation", "typescript_package_limitation"])
+                );
+                assert_eq!(first["samples"], json!(&ordered[..ordered.len().min(3)]));
+                assert_eq!(value["limitations"][1]["kind"], "other");
+                assert_eq!(value["limitations"][1]["samples"], first["samples"]);
+                let rendered = (json, markdown);
+                assert_eq!(reference.get_or_insert_with(|| rendered.clone()), &rendered);
+                findings.rotate_left(1);
+            }
+            findings.reverse();
+        }
+    }
+    Ok(())
+}

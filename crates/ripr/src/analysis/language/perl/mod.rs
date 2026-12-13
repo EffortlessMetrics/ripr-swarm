@@ -35,12 +35,12 @@ mod row_miss;
 mod row_miss_tests;
 mod static_limit;
 mod v2_projection;
+use v2_projection::{
+    ObservedSources, change_lines_from_diff, packet_to_findings,
+    packet_to_findings_with_currentness, perl_change_currentness, unowned_change_findings,
+};
 #[cfg(test)]
 use v2_projection::{behavior_hint_to_probe_family, sink_text_eq};
-use v2_projection::{
-    change_lines_from_diff, packet_to_findings, packet_to_findings_with_currentness,
-    perl_change_currentness, unowned_change_findings,
-};
 
 /// The `ripr-perl-facts-v1` packet schema. Re-uses the canonical declaration
 /// from `app` (Campaign 31 item 5) so the schema version has one source of
@@ -259,21 +259,18 @@ impl LanguageAdapter for PerlAdapter {
         // C2: convert the packet into Findings, each located on its changed
         // line when the diff settles which line that is.
         let change_lines = change_lines_from_diff(&packet, changed_files);
+        let sources = ObservedSources::new(&options.root);
         let mut findings =
             packet_to_findings_with_currentness(&packet, &change_lines, |file, change| {
                 perl_change_currentness(
-                    &options.root,
+                    &sources,
                     changed_files,
                     file,
                     change,
                     packet.coordinate_line_basis,
                 )
             });
-        findings.extend(unowned_change_findings(
-            &packet,
-            changed_files,
-            &options.root,
-        ));
+        findings.extend(unowned_change_findings(&packet, changed_files, &sources));
         // #8661: the count names files this diff changes. A packet change in
         // a file the diff adds no line to still yields its (unresolved)
         // finding, but it is base-side evidence, not a changed file.

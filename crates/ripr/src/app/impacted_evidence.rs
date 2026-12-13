@@ -73,7 +73,8 @@ fn execute_impacted_evidence_with(
 pub(crate) const IMPACTED_EVIDENCE_HELP: &str = "\
 Route mutation mode from PR evidence and PR labels.
 
-Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>] [--labels <csv>] [--check]
+Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>]
+                              [--labels <csv>] [--check]
 
 Options:
   --pr-evidence <path>  Path to repo-exposure.json (default: target/ripr/pr/repo-exposure.json)

@@ -384,25 +384,22 @@ fn mcp_detail_routes_twin_only_cli_routes_once() {
             { "route": "ripr agent packet --seam-id s --json" },
             { "route": "ripr explain probe:x" },
             { "route": null },
+            { "state": "unavailable" },
             { "route": "cargo test" },
         ],
     });
-    let routes = mcp_detail_routes(&card, "gap:x");
-    let cli: Vec<&str> = routes
-        .iter()
-        .filter_map(|r| r.get("cli_route").and_then(Value::as_str))
-        .collect();
+    // #17485: the tool and the id are named once for all routes, and a
+    // reference with no route (absent or null) contributes none.
     assert_eq!(
-        cli,
-        [
-            "ripr agent packet --seam-id s --json",
-            "ripr explain probe:x"
-        ]
-    );
-    assert!(
-        routes
-            .iter()
-            .all(|r| r["mcp_tool"] == "ripr_get_gap" && r["canonical_id"] == "gap:x")
+        mcp_detail_routes(&card, "gap:x"),
+        [json!({
+            "mcp_tool": "ripr_get_gap",
+            "canonical_id": "gap:x",
+            "cli_routes": [
+                "ripr agent packet --seam-id s --json",
+                "ripr explain probe:x"
+            ],
+        })]
     );
     // Negative control: a card that names no CLI route gains no twin.
     assert!(mcp_detail_routes(&json!({ "detail_references": [] }), "gap:x").is_empty());
@@ -524,6 +521,61 @@ fn stale_snapshot_and_in_flight_read_fail_closed() -> Result<(), String> {
     Ok(())
 }
 
+/// #19222: the repair card re-reads the files the snapshot captured, to prove
+/// the card still describes the checkout. A checkout can hold a FIFO at a
+/// source path, so the custody read must refuse it — the typed
+/// `stale_snapshot` refusal — instead of blocking the adapter on `open`
+/// forever.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_captured_source_is_refused_instead_of_blocking() -> Result<(), String> {
+    let root = temp_root()?;
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("create root: {error}"))?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(root.join("src/foo.rs"))
+        .status()
+        .map_err(|error| format!("mkfifo: {error}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let mut consumed_sources = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed_sources.record(Path::new("src/foo.rs"), Some(b"pub fn f() {}\n"));
+    let finding = super::super::gaps::test_finding()?;
+    let snapshot = Snapshot::from_output(
+        &output(std::slice::from_ref(&finding))?,
+        Some("root:sha256:a"),
+    )
+    .map_err(|failure| failure.detail)?;
+    let producers = SnapshotCardProducers {
+        config: RiprConfig::default(),
+        consumed_sources,
+        repository_head: "abc123".to_string(),
+        bindings: Default::default(),
+        candidate_seams: Default::default(),
+        completeness: crate::mcp::repair_admission::InventoryCompleteness::Complete,
+    };
+    let item = GapItem::from_finding(&finding, Path::new("."))?;
+    // Run on a thread so a regression fails instead of hanging the suite.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(super::verify_consumed_paths(
+            &probe,
+            &snapshot,
+            &item,
+            &producers,
+            &[PathBuf::from("src/foo.rs")],
+            "the repair card",
+        ));
+    });
+    let refusal = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|error| format!("the custody read blocked on the FIFO: {error}"))?;
+    match refusal {
+        Err(failure) if failure.code == CODE_STALE_SNAPSHOT => Ok(()),
+        Ok(()) => Err("a FIFO at a captured source must refuse the card".to_string()),
+        Err(failure) => Err(format!("unexpected code: {}", failure.code)),
+    }
+}
+
 #[test]
 fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     let entry = weakly_gripped_entry();
@@ -584,6 +636,12 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     let guidance = document
         .get("finding_guidance")
         .ok_or_else(|| format!("a not-ready card must carry finding_guidance: {document}"))?;
+    // A not-ready card names no repair start: ripr_prepare_repair would refuse.
+    if document.get("repair_route").is_some() {
+        return Err(format!(
+            "a not-ready card must not name repair_route: {document}"
+        ));
+    }
     if guidance.pointer("/gap_route/tool").and_then(Value::as_str) != Some("ripr_get_gap") {
         return Err(format!("guidance must route to ripr_get_gap: {guidance}"));
     }
@@ -606,7 +664,9 @@ fn witness_bound_card_projects_the_shared_handoff_card() -> Result<(), String> {
     if let Some(stop_route) = stop_route
         && !routes
             .iter()
-            .any(|r| r.get("cli_route").and_then(Value::as_str) == Some(stop_route))
+            .filter_map(|r| r.get("cli_routes").and_then(Value::as_array))
+            .flatten()
+            .any(|route| route.as_str() == Some(stop_route))
     {
         return Err(format!("stop route lacks its MCP twin: {routes:?}"));
     }
@@ -710,7 +770,9 @@ fn card_cli_routes_carry_the_snapshot_explicit_base() -> Result<(), String> {
                 .and_then(Value::as_array)
                 .ok_or_else(|| format!("CLI routes need MCP twins: {document}"))?
                 .iter()
-                .filter_map(|route| route.get("cli_route").and_then(Value::as_str))
+                .filter_map(|entry| entry.get("cli_routes").and_then(Value::as_array))
+                .flatten()
+                .filter_map(Value::as_str)
                 .map(|route| format!("mcp:{route}")),
         );
         Ok(routes)
