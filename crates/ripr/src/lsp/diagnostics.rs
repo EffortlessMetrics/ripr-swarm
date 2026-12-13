@@ -2460,10 +2460,6 @@ pub(super) fn withheld_preview_row_diagnostic(
     }
 }
 
-/// The marker for a non-preview file whose gap findings the actionable
-/// profile withheld (#11798), e.g. a changed function no test calls. Static
-/// vocabulary only: it reports that no static test path was found or that the
-/// static evidence is weak, never a runtime outcome.
 /// #6799: a withheld-findings marker borrows its anchor finding's range, so
 /// it also borrows the producer's word on whether that range is line-level.
 /// A coarse anchor's 0..120 span must not read as a column-precise marker.
@@ -2485,6 +2481,10 @@ pub(super) fn marker_with_anchor_line_level(
     marker
 }
 
+/// The marker for a non-preview file whose gap findings the actionable
+/// profile withheld (#11798), e.g. a changed function no test calls. Static
+/// vocabulary only: it reports that no static test path was found or that the
+/// static evidence is weak, never a runtime outcome.
 pub(super) fn withheld_static_gap_diagnostic(
     range: Range,
     count: usize,

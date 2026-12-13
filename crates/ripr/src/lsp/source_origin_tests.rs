@@ -960,10 +960,16 @@ fn hover_precision_metadata_is_additive_and_never_guessed_from_width() {
         &diagnostic,
         &Position::new(4, 0)
     ));
+    // An empty range stays line-level even under a malformed explicit
+    // `false`, so it can never become an unhoverable half-open range.
     diagnostic.data = Some(serde_json::json!({"line_level": false}));
-    assert!(!diagnostic_covers_position(
+    assert!(diagnostic_covers_position(
         &diagnostic,
         &Position::new(3, 0)
+    ));
+    assert!(diagnostic_covers_position(
+        &diagnostic,
+        &Position::new(3, 200)
     ));
 }
 

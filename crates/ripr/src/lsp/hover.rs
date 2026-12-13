@@ -450,15 +450,18 @@ pub(super) fn diagnostic_at_position<'a>(
 }
 
 /// Precision belongs to the diagnostic producer, not its numeric endpoints.
-/// Older diagnostics without metadata retain zero-width whole-line behavior;
-/// a nonempty 0..120 span alone never establishes coarse provenance.
+/// An empty range is line-level whatever its metadata says (a half-open
+/// empty range could never be hovered); older diagnostics without metadata
+/// keep that zero-width whole-line behavior, and a nonempty 0..120 span alone
+/// never establishes coarse provenance.
 pub(super) fn is_line_level_diagnostic(diagnostic: &Diagnostic) -> bool {
-    diagnostic
-        .data
-        .as_ref()
-        .and_then(|data| data.get("line_level"))
-        .and_then(Value::as_bool)
-        .unwrap_or(diagnostic.range.start == diagnostic.range.end)
+    diagnostic.range.start == diagnostic.range.end
+        || diagnostic
+            .data
+            .as_ref()
+            .and_then(|data| data.get("line_level"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
 }
 
 /// The range a hover highlights. A zero-width diagnostic is hoverable across
