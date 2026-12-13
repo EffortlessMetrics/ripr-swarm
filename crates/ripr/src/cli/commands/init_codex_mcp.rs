@@ -57,6 +57,13 @@ pub(super) fn plan_codex_mcp_target(path: PathBuf) -> Result<InitTarget, String>
         });
     }
     refuse_symlink(&path, &shown)?;
+    // A FIFO (or other special file) passes the symlink check and would block
+    // `open` forever (#19017); refuse it by name like the agent files do.
+    if !path.is_file() {
+        return Err(format!(
+            "existing {shown} is not a regular file; remove it or pass another --root, nothing was written"
+        ));
+    }
     let text = std::fs::read_to_string(&path).map_err(|err| {
         format!("cannot read existing {shown}: {err}; check you can read that file, then rerun")
     })?;
