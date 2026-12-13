@@ -138,6 +138,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         NoStrongOracle,
         1,
     ),
+    (
+        "python_expected_any_import_alias_weakly_exposed",
+        NoStrongOracle,
+        1,
+    ),
+    ("python_expected_any_only_weakly_exposed", NoStrongOracle, 1),
     ("python_factor_reorder", Direct, 4),
     ("python_factor_reorder_rebound", Direct, 1),
     ("python_fallthrough_return_early_exit", Direct, 1),

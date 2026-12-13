@@ -2856,6 +2856,9 @@ mod property_assertion_tests;
 mod unreachable_assertion_tests;
 
 #[cfg(test)]
+mod wildcard_expected_tests;
+
+#[cfg(test)]
 mod arm_activation_tests;
 
 #[cfg(test)]
