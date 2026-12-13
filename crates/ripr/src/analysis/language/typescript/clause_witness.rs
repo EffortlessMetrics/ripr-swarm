@@ -380,15 +380,18 @@ fn parse_literal(text: &str) -> Option<Literal> {
 /// equality coerces them), and so are ordering comparisons of strings.
 fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool> {
     match (argument, literal) {
-        (Literal::Number(left), Literal::Number(right)) => Some(match operator {
-            "===" | "==" => left == right,
-            "!==" | "!=" => left != right,
-            ">=" => left >= right,
-            "<=" => left <= right,
-            ">" => left > right,
-            "<" => left < right,
-            _ => return None,
-        }),
+        (Literal::Number(left), Literal::Number(right)) => {
+            let order = left.partial_cmp(right)?;
+            Some(match operator {
+                "===" | "==" => order.is_eq(),
+                "!==" | "!=" => order.is_ne(),
+                ">=" => order.is_ge(),
+                "<=" => order.is_le(),
+                ">" => order.is_gt(),
+                "<" => order.is_lt(),
+                _ => return None,
+            })
+        }
         (Literal::Text(left), Literal::Text(right)) => match operator {
             "===" | "==" => Some(left == right),
             "!==" | "!=" => Some(left != right),
