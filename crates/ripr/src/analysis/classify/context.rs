@@ -118,6 +118,14 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #19562: the owner's whole text before the diff, when the diff shows
+    /// all of it: every added line inside the owner replaces one removed line
+    /// (the diff's positional pairing) and no removed line inside it replaces
+    /// nothing. `None` when the diff is not at hand, the probe's line is the
+    /// owner's only change, or the old owner has a different shape. Unlike
+    /// `owner_old_body` it covers lines after the probe's line too, since the
+    /// bare-call closed reader reads guards and the tail.
+    pub owner_old_whole_body: Option<String>,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -178,6 +186,7 @@ impl<'a> ProbeContext<'a> {
             tier_flow: None,
             owner_sole_change: None,
             owner_old_body: None,
+            owner_old_whole_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
