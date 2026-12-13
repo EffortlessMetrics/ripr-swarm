@@ -85,6 +85,13 @@ pub(super) struct PythonTermFacts {
     /// function may recurse. Textual and over-approximate (#5491 `missing_input`
     /// withholds on it).
     calls_own_name: bool,
+    /// The owner can run again inside one call: it calls itself, or a
+    /// function of its file that it calls, directly or not, calls it
+    /// (`owner_reentry.rs`,
+    /// #19548). Found per classification from the file's text and the run's
+    /// owners, so it is never stored: a cached fact reads false.
+    #[serde(skip)]
+    runs_again: bool,
     /// The function's text holds no `return` and no `yield` as code, so a
     /// call's result is never a value the body computed (the implicit `None`,
     /// or a coroutine/wrapper the call returns before the body runs). Textual
@@ -119,6 +126,20 @@ impl PythonTermFacts {
     pub(super) fn with_calls_own_name(mut self, calls: bool) -> Self {
         self.calls_own_name = calls;
         self
+    }
+
+    pub(super) fn with_run_again(mut self) -> Self {
+        self.runs_again = true;
+        self
+    }
+
+    /// The owner can run again inside one test call, by recursion or through
+    /// a function of its file, with arguments no test call spells. The
+    /// strong test calls are then not every input its changed line sees
+    /// (#19548). Narrower than `calls_own_name`, which also counts
+    /// `super().name(` and a call on another receiver.
+    pub(super) fn runs_beyond_test_calls(&self) -> bool {
+        self.runs_again
     }
 
     /// Count statement bindings in the parsed body, including repeated names
@@ -241,6 +262,7 @@ pub(super) fn term_facts(
         bound_names,
         returned_parameter,
         calls_own_name: false,
+        runs_again: false,
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
