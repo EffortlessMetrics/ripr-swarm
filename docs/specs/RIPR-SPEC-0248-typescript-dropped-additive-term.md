@@ -334,7 +334,9 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   clone hides everything the edit changes; a second property on the line
   (`[key]: a, host: b,`) is refused with the rest;
 - the owner's source mentions `key` only as such a computed property key, so
-  no read, parameter, local binding or alias exists in the owner;
+  no read, parameter, local binding or alias exists in the owner, and every
+  mention sits inside the returned literal (an array-pattern parameter
+  `[key]: T[]` is spelled like a computed key and shadows the symbol);
 - the owner's source holds no `this` word and no `get` or `set` word outside a
   member access, because `structuredClone` evaluates a string-keyed getter and
   copies its value, and a getter can read the symbol-keyed property through

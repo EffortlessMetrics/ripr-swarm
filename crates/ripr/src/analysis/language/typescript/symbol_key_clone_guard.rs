@@ -206,7 +206,9 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
 /// object literal that the owner's own function body returns directly
 /// (`return {` at the function's top level), and every mention of `ident` in
 /// the owner is a computed property key `[ident]:` at a property start. A
-/// read (`x[ident]`), a parameter, a local binding or an alias refuses.
+/// read (`x[ident]`), a parameter, a local binding or an alias refuses, and
+/// so does any mention before the returned literal opens (an array-pattern
+/// parameter `[ident]: T[]` has the same spelling as a computed key).
 ///
 /// The owner must also hold no `this` word and no `get` or `set` word outside
 /// a member access (`map.get(k)` is a call, `get enabled() { ... }` is an
@@ -266,7 +268,17 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
             .next_back()
             .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
     });
-    *first == '{' && *second == '{' && returns && *second_at < masked_lines[0].len()
+    // Every mention of the key sits inside the returned literal: a mention
+    // before its opener (`, [tag]: string[]` in the parameter list is an
+    // array pattern that shadows the module's symbol) refuses.
+    let inside_literal = word_positions(&masked, ident)
+        .into_iter()
+        .all(|at| at > *first_at);
+    *first == '{'
+        && *second == '{'
+        && returns
+        && inside_literal
+        && *second_at < masked_lines[0].len()
 }
 
 /// `true` when every name the property value on `line_text` reads is bound

@@ -126,6 +126,14 @@ fn owner_must_return_the_object_directly_and_only_key_the_symbol() {
     ));
     let nested = OWNER.replace("return {", "return { inner: {");
     assert!(!ts_owner_returns_symbol_key(&lines(&nested), 4, "tag"));
+    // An array-pattern parameter spelled like a computed key shadows the
+    // module's symbol with a string.
+    let pattern = OWNER.replace(
+        "(input: string)",
+        "(input: string, [tag]: string[] = [\"k\"])",
+    );
+    assert_ne!(pattern, OWNER);
+    assert!(!ts_owner_returns_symbol_key(&lines(&pattern), 4, "tag"));
     let in_block = OWNER.replace("  return {", "  if (x) {\n  return {");
     assert!(!ts_owner_returns_symbol_key(&lines(&in_block), 5, "tag"));
 }
