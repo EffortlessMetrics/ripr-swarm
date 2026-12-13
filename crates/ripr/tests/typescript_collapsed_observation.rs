@@ -240,11 +240,8 @@ fn whole_value_and_uncomputed_projections_keep_their_credit() -> Result<(), Stri
             "\"mate\"",
             "  expect(f(\"bo\").length).toBe(4);\n  expect(f(\"bo\")).toBe(\"user\");",
         ),
-        (
-            "\"user\"",
-            "\"member\"",
-            "  expect(String(f(\"bo\")).length).toBe(4);",
-        ),
+        // The length of a stringified value is not in this list: rule
+        // #18185 reads it (`typescript_exact_lossy_actual`).
     ] {
         assert_eq!(
             class_for(old, new, body)?,
@@ -280,7 +277,9 @@ fn a_name_that_starts_with_return_is_not_the_return_statement() -> Result<(), St
         "exposed"
     );
     // A local named `returnCode` stands directly in the body; the `return`
-    // is inside a block, which this rule does not compute.
+    // is inside a block, which this rule does not compute. The read is an
+    // index (equal for both literals) because rule #18185 reads `.length`
+    // of a changed string literal on its own.
     let owner = |literal: &str| {
         format!(
             "export function f(name: string): any {{\n  const returnCode = 1;\n  if (name) {{\n    return {literal};\n  }}\n}}\n"
@@ -289,8 +288,8 @@ fn a_name_that_starts_with_return_is_not_the_return_statement() -> Result<(), St
     assert_eq!(
         class_for_owners(
             &owner("\"user\""),
-            &owner("\"mate\""),
-            "  expect(f(\"bo\").length).toBe(4);"
+            &owner("\"uber\""),
+            "  expect(f(\"bo\")[0]).toBe(\"u\");"
         )?,
         "exposed"
     );
