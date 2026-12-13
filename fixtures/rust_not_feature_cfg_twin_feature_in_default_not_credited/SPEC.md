@@ -30,7 +30,7 @@ Expected class (checked against `expected/check.json` by
 `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:src_lib.rs:return_value:ebcaf93c -> infection_unknown
+probe:src_lib.rs:return_value:b97509c1 -> infection_unknown
 ```
 
 ## Must Not
