@@ -5044,6 +5044,17 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             if !witnessed {
                 continue;
             }
+            // #19510: another clause may keep the changed one from deciding.
+            if !super::clause_witness::other_clauses_permit(
+                source_line,
+                left,
+                right,
+                &arguments,
+                &owner.params,
+                owner.source_text.as_deref(),
+            ) {
+                continue;
+            }
             // #16458: a wrapper call around the owner (`Math.max(owner(100),
             // 100)`) may map both sides of the boundary to one value, and
             // nothing here models its effect: the boundary input reached the

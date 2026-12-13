@@ -1,0 +1,237 @@
+//! Other-clause check for the boundary witness (#19510).
+
+use super::clause_witness::other_clauses_permit;
+
+fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_string()).collect()
+}
+
+/// Whether the clauses of `line`'s condition permit a witness at `args`.
+fn permits(line: &str, (left, right): (&str, &str), params: &[&str], args: &[&str]) -> bool {
+    let owner = format!("function pick({}) {{\n{line}\n}}", params.join(", "));
+    other_clauses_permit(
+        line,
+        left,
+        right,
+        &strings(args),
+        &strings(params),
+        Some(&owner),
+    )
+}
+
+const X5: (&str, &str) = ("x", "5");
+
+#[test]
+fn a_single_clause_is_never_withheld() {
+    assert!(permits("  if (x >= 5) return 1;", X5, &["x"], &["5"]));
+    assert!(permits("  return x >= 5;", X5, &["x"], &["5"]));
+    assert!(permits("  const f = (x) => x >= 5;", X5, &["x"], &["5"]));
+    // No parameter facts and an unusual shape: still no logical operator.
+    assert!(permits("  while (x >= 5) {", X5, &[], &["5"]));
+}
+
+#[test]
+fn a_held_conjunct_permits_and_a_failing_one_withholds() {
+    let line = "  if (x >= 5 && enabled) return 1;";
+    let params = ["x", "enabled"];
+    assert!(permits(line, X5, &params, &["5", "true"]));
+    assert!(!permits(line, X5, &params, &["5", "false"]));
+    assert!(permits(
+        "  if (enabled && x >= 5) return 1;",
+        X5,
+        &params,
+        &["5", "true"]
+    ));
+    assert!(permits(
+        "  if (x >= 5 && !enabled) return 1;",
+        X5,
+        &params,
+        &["5", "false"]
+    ));
+    assert!(!permits(
+        "  if (x >= 5 && !enabled) return 1;",
+        X5,
+        &params,
+        &["5", "true"]
+    ));
+}
+
+#[test]
+fn a_failing_disjunct_permits_and_a_holding_one_withholds() {
+    let line = "  if (x >= 5 || force) return 1;";
+    let params = ["x", "force"];
+    assert!(permits(line, X5, &params, &["5", "false"]));
+    assert!(!permits(line, X5, &params, &["5", "true"]));
+}
+
+#[test]
+fn comparison_clauses_evaluate_literal_arguments() {
+    let line = "  return x >= 5 && y > 0;";
+    let params = ["x", "y"];
+    assert!(permits(line, X5, &params, &["5", "1"]));
+    assert!(!permits(line, X5, &params, &["5", "0"]));
+    assert!(!permits(line, X5, &params, &["5", "-1"]));
+    let text = "  if (x >= 5 && mode === 'a') return 1;";
+    let params = ["x", "mode"];
+    assert!(permits(text, X5, &params, &["5", "'a'"]));
+    assert!(permits(text, X5, &params, &["5", "\"a\""]));
+    assert!(!permits(text, X5, &params, &["5", "'b'"]));
+    // A number against a string is a loose-equality coercion: unknown.
+    assert!(!permits(text, X5, &params, &["5", "1"]));
+    assert!(permits(
+        "  if (x >= 5 && mode !== 'a') return 1;",
+        X5,
+        &params,
+        &["5", "'b'"]
+    ));
+}
+
+#[test]
+fn an_unknown_other_clause_withholds() {
+    let params = ["x", "enabled"];
+    let line = "  if (x >= 5 && enabled) return 1;";
+    // A non-literal, object, spread or missing argument is unknown.
+    for args in [
+        &["5", "flag"][..],
+        &["5", "{ on: true }"],
+        &["5", "!0"],
+        &["5", "1"],
+        &["5"],
+        &["...rest", "true"],
+    ] {
+        assert!(!permits(line, X5, &params, args), "{args:?}");
+    }
+    // A call, a property read, a derived local or an unlisted name is unknown.
+    for clause in ["ready()", "state.on", "other", "enabled.length > 0"] {
+        let line = format!("  if (x >= 5 && {clause}) return 1;");
+        assert!(!permits(&line, X5, &params, &["5", "true"]), "{clause}");
+    }
+}
+
+#[test]
+fn missing_parameter_facts_withhold_a_compound_condition() {
+    let line = "  if (x >= 5 && enabled) return 1;";
+    assert!(!permits(line, X5, &[], &["5", "true"]));
+}
+
+#[test]
+fn a_written_parameter_withholds() {
+    let line = "  if (x >= 5 && enabled) return 1;";
+    let owner =
+        "function pick(x, enabled) {\n  enabled = false;\n  if (x >= 5 && enabled) return 1;\n}";
+    let params = strings(&["x", "enabled"]);
+    let args = strings(&["5", "true"]);
+    assert!(!other_clauses_permit(
+        line,
+        "x",
+        "5",
+        &args,
+        &params,
+        Some(owner)
+    ));
+    // Without any owner text nothing shows the parameter is unwritten.
+    assert!(!other_clauses_permit(line, "x", "5", &args, &params, None));
+}
+
+#[test]
+fn mixed_grouped_ternary_and_unreadable_conditions_withhold() {
+    let params = ["x", "a", "b"];
+    let args = ["5", "true", "true"];
+    for line in [
+        "  if (x >= 5 && a || b) return 1;",
+        "  if (x >= 5 && (a || b)) return 1;",
+        "  if ((x >= 5 && a)) return 1;",
+        "  if (!(x >= 5 && a)) return 1;",
+        "  if (x >= 5 && a ? b : false) return 1;",
+        "  if (x >= 5 && a ?? b) return 1;",
+        "  if (x >= 5 && a /* why */) return 1;",
+        "  if (x >= 5 && `${a}`) return 1;",
+        "  if (x >= 5 && a && x >= 5) return 1;",
+        "  const ok = x >= 5 && a;",
+        "  function pick(x, a) { if (x >= 5 && a) return 1; }",
+    ] {
+        assert!(!permits(line, X5, &params, &args), "{line}");
+    }
+}
+
+#[test]
+fn return_arrow_and_else_if_shapes_are_read() {
+    let params = ["x", "enabled"];
+    assert!(permits(
+        "  return x >= 5 && enabled;",
+        X5,
+        &params,
+        &["5", "true"]
+    ));
+    assert!(!permits(
+        "  return x >= 5 && enabled;",
+        X5,
+        &params,
+        &["5", "false"]
+    ));
+    assert!(permits(
+        "export const pick = (x, enabled) => x >= 5 && enabled;",
+        X5,
+        &params,
+        &["5", "true"]
+    ));
+    assert!(!permits(
+        "export const pick = (x, enabled) => x >= 5 && enabled;",
+        X5,
+        &params,
+        &["5", "false"]
+    ));
+    assert!(permits(
+        "  } else if (x >= 5 && enabled) {",
+        X5,
+        &params,
+        &["5", "true"]
+    ));
+    assert!(!permits(
+        "  } else if (x >= 5 && enabled) {",
+        X5,
+        &params,
+        &["5", "false"]
+    ));
+}
+
+#[test]
+fn a_parenthesized_changed_clause_is_the_comparison() {
+    let line = "  if ((total >= 100) || ready) {";
+    let params = ["total", "ready"];
+    let changed = ("total", "100");
+    assert!(permits(line, changed, &params, &["100", "false"]));
+    assert!(!permits(line, changed, &params, &["100", "true"]));
+    // A group around several clauses is not one known clause.
+    assert!(!permits(
+        "  if (total >= 100 || (ready && total)) {",
+        changed,
+        &params,
+        &["100", "false"]
+    ));
+}
+
+#[test]
+fn typeof_and_string_length_clauses_read_literal_arguments() {
+    let line = "  if (typeof str !== 'string' || str.length === 0 || str.length >= 5) {";
+    let params = ["str", "pad"];
+    let changed = ("str.length", "5");
+    assert!(permits(line, changed, &params, &["'abcde'", "''"]));
+    // The empty string makes the second `||` clause hold.
+    assert!(!permits(line, changed, &params, &["''", "''"]));
+    // A number makes the `typeof` clause hold, and its length is unknown.
+    assert!(!permits(line, changed, &params, &["5", "''"]));
+    // UTF-16 length: one crab is two code units.
+    assert!(permits(
+        "  if (str.length === 2 || str.length >= 5) {",
+        changed,
+        &params,
+        &["'abcde'", "''"]
+    ));
+    assert!(!permits(
+        "  if (str.length < 9 || str.length >= 5) {",
+        changed,
+        &params,
+        &["'abcde'", "''"]
+    ));
+}

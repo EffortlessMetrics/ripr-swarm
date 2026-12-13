@@ -1,0 +1,437 @@
+//! Other-clause check for the TypeScript predicate-boundary witness (#19510).
+//!
+//! When the changed comparison is one clause of a larger condition, an input
+//! at the clause's boundary only discriminates the edit when the other clauses
+//! let the clause decide: under `&&` every other clause must hold at the call,
+//! under `||` every other clause must fail. `x >= 5 && enabled` returns the
+//! same value before and after the edit for `pick(5, false)`.
+//!
+//! Credit is withheld unless the other clauses are statically known from the
+//! call's own literal arguments (RIPR-SPEC-0027). A condition with no
+//! top-level `&&` / `||` is a single clause and is never touched here.
+
+/// Whether the other clauses of the changed condition on `source_line` let the
+/// changed comparison (`left` / `right` operand text) decide at a call with
+/// `arguments`. `true` for a single-clause condition. `params` is the owner's
+/// positional parameter list and `owner_source` its text (writes to a
+/// parameter make its argument no longer the value the condition reads).
+pub(super) fn other_clauses_permit(
+    source_line: &str,
+    left: &str,
+    right: &str,
+    arguments: &[String],
+    params: &[String],
+    owner_source: Option<&str>,
+) -> bool {
+    let Some(condition) = extract_condition(source_line) else {
+        return !has_logical_operator(source_line);
+    };
+    if !has_logical_operator(condition) {
+        return true;
+    }
+    let Some(mut split) = split_top_level(condition) else {
+        return false;
+    };
+    for clause in &mut split.clauses {
+        *clause = strip_group(clause);
+    }
+    let Some(changed) = unique_changed_clause(&split.clauses, left, right) else {
+        return false;
+    };
+    let facts = CallFacts {
+        arguments,
+        params,
+        owner_source,
+    };
+    split
+        .clauses
+        .iter()
+        .enumerate()
+        .all(|(index, clause)| index == changed || facts.evaluate(clause) == Some(split.and_joined))
+}
+
+fn has_logical_operator(text: &str) -> bool {
+    text.contains("&&") || text.contains("||")
+}
+
+/// The condition text of a changed line: the parenthesized test of an
+/// `if` / `while`, the value of a `return` or the body of an expression
+/// arrow. `None` for any other shape.
+fn extract_condition(line: &str) -> Option<&str> {
+    let mut text = line.trim();
+    text = text.strip_prefix('}').map_or(text, str::trim_start);
+    text = text.strip_prefix("else").map_or(text, |rest| {
+        if rest.starts_with(|ch: char| ch.is_whitespace()) {
+            rest.trim_start()
+        } else {
+            text
+        }
+    });
+    for keyword in ["if", "while"] {
+        if let Some(rest) = text.strip_prefix(keyword) {
+            let rest = rest.trim_start();
+            if rest.starts_with('(') {
+                return balanced_group(rest);
+            }
+        }
+    }
+    if let Some(rest) = text.strip_prefix("return")
+        && rest.starts_with(|ch: char| ch.is_whitespace() || ch == '(')
+    {
+        return value_until_end(rest.trim_start());
+    }
+    let arrow = line.find("=>")?;
+    let body = line.get(arrow + 2..)?.trim_start();
+    if body.starts_with('{') || body.contains("=>") {
+        return None;
+    }
+    value_until_end(body)
+}
+
+/// The text inside the leading `(`...`)` of `text`.
+fn balanced_group(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in text.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return text.get(1..at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The expression at the start of `text`, up to a depth-0 `;` or closing
+/// brace, with trailing `;` / `,` removed. `None` when it is not terminated
+/// by a recognizable end.
+fn value_until_end(text: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut end = text.len();
+    for (at, ch) in text.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => {
+                    end = at;
+                    break;
+                }
+            },
+            ';' if depth == 0 => {
+                end = at;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let value = text.get(..end)?.trim().trim_end_matches(',').trim();
+    (!value.is_empty()).then_some(value)
+}
+
+struct Split<'a> {
+    clauses: Vec<&'a str>,
+    and_joined: bool,
+}
+
+/// Split a condition at its depth-0 `&&` or `||`. `None` when the joins are
+/// mixed, when a ternary, nullish coalescing, comment, template literal or
+/// bracket imbalance makes the clauses unreadable, or when the logical
+/// operator sits only inside a group.
+fn split_top_level(condition: &str) -> Option<Split<'_>> {
+    let bytes = condition.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut clauses = Vec::new();
+    let mut start = 0usize;
+    let mut join: Option<bool> = None;
+    let mut at = 0usize;
+    while let Some(&byte) = bytes.get(at) {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+            at += 1;
+            continue;
+        }
+        let next = bytes.get(at + 1).copied();
+        match byte {
+            b'"' | b'\'' => quote = Some(byte),
+            b'`' => return None,
+            b'/' if matches!(next, Some(b'/' | b'*')) => return None,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b'?' if depth == 0 && next != Some(b'.') => return None,
+            b'&' | b'|' if depth == 0 && next == Some(byte) => {
+                if bytes.get(at + 2) == Some(&b'=') {
+                    return None;
+                }
+                let and = byte == b'&';
+                if join.is_some_and(|seen| seen != and) {
+                    return None;
+                }
+                join = Some(and);
+                clauses.push(condition.get(start..at)?.trim());
+                at += 2;
+                start = at;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    if depth != 0 || quote.is_some() {
+        return None;
+    }
+    clauses.push(condition.get(start..)?.trim());
+    let and_joined = join?;
+    if clauses.iter().any(|clause| clause.is_empty()) {
+        return None;
+    }
+    Some(Split {
+        clauses,
+        and_joined,
+    })
+}
+
+/// `clause` without parentheses that wrap all of it: `(total >= 100)` is the
+/// comparison. A group around other clauses stays, and reads as unknown.
+fn strip_group(clause: &str) -> &str {
+    let mut clause = clause.trim();
+    while clause.starts_with('(')
+        && balanced_group(clause).is_some_and(|inner| inner.len() + 2 == clause.len())
+    {
+        let Some(inner) = balanced_group(clause) else {
+            break;
+        };
+        clause = inner.trim();
+    }
+    clause
+}
+
+const COMPARISONS: [&str; 8] = ["===", "!==", "==", "!=", ">=", "<=", ">", "<"];
+
+/// The index of the one clause that is exactly the changed comparison
+/// `left <operator> right`.
+fn unique_changed_clause(clauses: &[&str], left: &str, right: &str) -> Option<usize> {
+    let squash = |text: &str| -> String { text.split_whitespace().collect() };
+    let (left, right) = (squash(left), squash(right));
+    let mut found = None;
+    for (index, clause) in clauses.iter().enumerate() {
+        let clause = squash(clause);
+        let is_changed = !has_logical_operator(&clause)
+            && clause
+                .strip_prefix(left.as_str())
+                .and_then(|rest| rest.strip_suffix(right.as_str()))
+                .is_some_and(|middle| COMPARISONS.contains(&middle));
+        if is_changed {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+    }
+    found
+}
+
+struct CallFacts<'a> {
+    arguments: &'a [String],
+    params: &'a [String],
+    owner_source: Option<&'a str>,
+}
+
+/// A plain literal argument.
+enum Literal {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
+impl CallFacts<'_> {
+    /// Whether `clause` is true (`Some(true)`) or false (`Some(false)`) at the
+    /// call, or `None` when it is not statically known.
+    fn evaluate(&self, clause: &str) -> Option<bool> {
+        let clause = clause.trim();
+        let negations = clause.chars().take_while(|ch| *ch == '!').count();
+        let rest = clause.get(negations..)?.trim();
+        if is_identifier(rest) {
+            let Literal::Bool(value) = self.argument_for(rest)? else {
+                return None;
+            };
+            return Some(value ^ (negations % 2 == 1));
+        }
+        if negations != 0 {
+            return None;
+        }
+        let at = rest.find(['=', '!', '<', '>'])?;
+        let tail = rest.get(at..)?;
+        let operator = COMPARISONS
+            .iter()
+            .find(|operator| tail.starts_with(**operator))?;
+        let literal = parse_literal(tail.get(operator.len()..)?.trim())?;
+        let argument = self.read_operand(rest.get(..at)?.trim())?;
+        compare(&argument, operator, &literal)
+    }
+
+    /// The value of a clause operand at the call: a parameter's literal
+    /// argument, its `typeof` kind, or the UTF-16 length of a string argument.
+    fn read_operand(&self, operand: &str) -> Option<Literal> {
+        if is_identifier(operand) {
+            return self.argument_for(operand);
+        }
+        if let Some(name) = operand.strip_prefix("typeof ") {
+            let kind = match self.argument_for(name.trim())? {
+                Literal::Bool(_) => "boolean",
+                Literal::Number(_) => "number",
+                Literal::Text(_) => "string",
+            };
+            return Some(Literal::Text(kind.to_string()));
+        }
+        let name = operand.strip_suffix(".length")?;
+        if !is_identifier(name) {
+            return None;
+        }
+        match self.argument_for(name)? {
+            Literal::Text(text) => Some(Literal::Number(text.encode_utf16().count() as f64)),
+            _ => None,
+        }
+    }
+
+    /// The literal argument the call passes for owner parameter `name`.
+    fn argument_for(&self, name: &str) -> Option<Literal> {
+        let index = self.params.iter().position(|param| param == name)?;
+        if self
+            .arguments
+            .iter()
+            .any(|argument| argument.trim_start().starts_with("..."))
+        {
+            return None;
+        }
+        if self
+            .owner_source
+            .is_none_or(|source| parameter_written(source, name))
+        {
+            return None;
+        }
+        parse_literal(self.arguments.get(index)?.trim())
+    }
+}
+
+fn is_identifier(text: &str) -> bool {
+    oxc_syntax::identifier::is_identifier_name(text) && !matches!(text, "true" | "false")
+}
+
+fn parse_literal(text: &str) -> Option<Literal> {
+    match text {
+        "true" => return Some(Literal::Bool(true)),
+        "false" => return Some(Literal::Bool(false)),
+        _ => {}
+    }
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if digits.starts_with(|ch: char| ch.is_ascii_digit())
+        && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        && digits.matches('.').count() <= 1
+        && !digits.ends_with('.')
+    {
+        let value: f64 = text.strip_prefix('+').unwrap_or(text).parse().ok()?;
+        return value.is_finite().then_some(Literal::Number(value));
+    }
+    let quote = text.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
+    let body = text.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!body.contains([quote, '\\', '\n', '\r'])).then(|| Literal::Text(body.to_string()))
+}
+
+/// Compare an argument with a clause literal. Mixed kinds are unknown (loose
+/// equality coerces them), and so are ordering comparisons of strings.
+fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool> {
+    match (argument, literal) {
+        (Literal::Number(left), Literal::Number(right)) => Some(match operator {
+            "===" | "==" => left == right,
+            "!==" | "!=" => left != right,
+            ">=" => left >= right,
+            "<=" => left <= right,
+            ">" => left > right,
+            "<" => left < right,
+            _ => return None,
+        }),
+        (Literal::Text(left), Literal::Text(right)) => match operator {
+            "===" | "==" => Some(left == right),
+            "!==" | "!=" => Some(left != right),
+            _ => None,
+        },
+        (Literal::Bool(left), Literal::Bool(right)) => match operator {
+            "===" | "==" => Some(left == right),
+            "!==" | "!=" => Some(left != right),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether the owner text assigns, increments or decrements `name` anywhere.
+/// Over-reports on a default initializer (`flag = true`), which only
+/// withholds credit.
+fn parameter_written(source: &str, name: &str) -> bool {
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    let bytes = source.as_bytes();
+    let mut from = 0usize;
+    while let Some(found) = source.get(from..).and_then(|rest| rest.find(name)) {
+        let start = from + found;
+        let end = start + name.len();
+        from = end;
+        let before = start.checked_sub(1).and_then(|at| bytes.get(at)).copied();
+        if before.is_some_and(is_word) || bytes.get(end).copied().is_some_and(is_word) {
+            continue;
+        }
+        let after = source.get(end..).unwrap_or("").trim_start();
+        let assigns =
+            after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
+                || [
+                    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "**=", "++", "--",
+                ]
+                .iter()
+                .any(|operator| after.starts_with(operator));
+        let prefixed = source
+            .get(..start)
+            .is_some_and(|head| head.trim_end().ends_with("++") || head.trim_end().ends_with("--"));
+        if assigns || prefixed {
+            return true;
+        }
+    }
+    false
+}

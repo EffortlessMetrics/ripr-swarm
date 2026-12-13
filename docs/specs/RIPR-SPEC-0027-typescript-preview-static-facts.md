@@ -585,7 +585,18 @@ the same boundary written the other way round and is still named; a swap plus
 any other edit in the line, and exchanging operands without mirroring the
 operator, are withheld. The named clause is a boundary fact only: under
 `&&` it is observable when the other clauses hold, so it never claims that a
-test can drive that clause independently.
+test can drive that clause independently. A related call's boundary input
+therefore witnesses a clause of a top-level `&&` condition only when every other
+clause is statically known to hold at that call, and a clause of a top-level
+`||` condition only when every other clause is known to fail (#19510). A clause
+is known from a literal argument at an owner parameter's position: a bare
+boolean parameter or its `!` negation with a `true` or `false` argument, or a
+parameter compared with a number, string or boolean literal. A mixed `&&` / `||`
+condition, a grouped, ternary or `??` operand, a derived local, call, property
+read or non-literal argument, a spread, a missing argument, an owner with no
+parameter facts, and a parameter the owner text assigns are unknown and
+withhold the witness. A single-clause condition is unchanged.
+`crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):

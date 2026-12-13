@@ -95,6 +95,9 @@ mod changed_return;
 mod class_entries;
 mod class_heritage;
 mod classifier;
+mod clause_witness;
+#[cfg(test)]
+mod clause_witness_tests;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
 mod commonjs_default_class;
