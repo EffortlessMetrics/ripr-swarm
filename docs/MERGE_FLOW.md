@@ -76,7 +76,9 @@ queue failures ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/is
 That default feature graph reaches RIPR, and its policy coverage check enumerates
 native test binaries. The replacement keeps those complete obligations on G.
 Consequently H catches fewer policy classes before enqueue; a green H source
-check never claims native file-policy coverage or G qualification. This is an
+check never claims native file-policy coverage or G qualification. A Docs change that deletes or renames a path,
+or changes a file that cannot be read as UTF-8, forfeits the unaffected-change-set
+listing skip. The report discloses when the run produced no fresh listing. This is an
 enabling slice of the [CI replacement](ci/CI_REPLACEMENT.md), not its complete
 planner, product sharing, retirement or cost acceptance.
 
@@ -492,6 +494,29 @@ GH_TOKEN=$(gh auth token) python3 -I "$base_copy" \
 
 Exit status 0 means a readiness carrier admits. It does not distinguish the
 source-only marker from the final one; read the review itself for that.
+
+A merge of the base branch into an attested head does not need a new marker
+when it leaves the PR's own change unchanged (#18997). When the ordinary read
+refuses head H2, the script walks back at most five merges and admits H2 on an
+earlier head H1's attestation only if every hop holds: H2 has exactly two
+parents, H1 first and an ancestor of the live base branch second; no trusted
+review says anything at H2; H1's attestation is effective under the rules
+above, supersession included; and the per-file diff from the second parent to
+H2 equals H1's diff from its merge base with that parent, context lines
+included and `@@` hunk headers compared separately. Because the compare diff
+shows neither file modes nor where a hunk sits, the tree is checked too: every
+PR file has the same mode at H1 and H2; a file the base did not touch must be
+the same blob at both heads; and in a file the base did touch, the base must
+not change its mode and each PR hunk must sit exactly where the base's own
+change moved those lines, clear of the base's hunks. A conflict resolution, an
+extra edit in the merge, a mode flip, a hunk moved elsewhere, or a base edit
+next to one of the PR's hunks therefore needs a fresh marker. A diff the compare API cannot give in full (300 or more files,
+a file without a patch, or a patch whose `+`/`-` lines disagree with its
+counts) refuses. The log names the carried head, or the hop that refused. The
+merge group still judges the composition with the base on its own `base_sha`.
+Offline checks pass the same facts with `--commit-facts FILE`; the shape is in
+`CommitFacts` and the cases are in
+`tools/repo-policy/tests/review_disposition_admission/main_merge_carry.rs`.
 
 A refused label-request admission is repaired by fixing the review, then
 removing and reapplying `merge-ready` for a fresh PR Result on the exact

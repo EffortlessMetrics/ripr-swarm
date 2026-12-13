@@ -122,6 +122,8 @@ pub(crate) struct ReExportIndex {
     /// Names each module assigns exactly once onto its CommonJS exports: a
     /// whole-module forward into that module resolves only these (#15284).
     commonjs_own_names: HashMap<String, HashSet<String>>,
+    /// Named CommonJS class exports that bind a different local declaration.
+    commonjs_class_aliases: HashMap<(String, String), String>,
     complete_commonjs_files: HashSet<PathBuf>,
     /// Import-then-export forwards (#15922): `import { N as l } from './A';
     /// export { l as M }` (or `export const M = l`) as `(module, M) -> (N,
@@ -310,6 +312,7 @@ impl ReExportIndex {
         let mut ambiguous_modules = HashSet::new();
         let mut outbound_calls: Vec<(PathBuf, OutboundImportCall)> = Vec::new();
         let mut commonjs_forwards: HashMap<String, String> = HashMap::new();
+        let mut commonjs_class_aliases = HashMap::new();
         let mut commonjs_own_names: HashMap<String, HashSet<String>> = HashMap::new();
         let mut complete_commonjs_files = HashSet::new();
         let mut commonjs_entries: Vec<((String, String), (String, String))> = Vec::new();
@@ -379,6 +382,9 @@ impl ReExportIndex {
             for (from, to) in file_facts.commonjs_forwards {
                 commonjs_forwards.entry(from).or_insert(to);
             }
+            for (exported, local) in file_facts.commonjs_class_aliases {
+                commonjs_class_aliases.insert((module.clone(), exported), local);
+            }
             if file_facts.commonjs_names_complete {
                 complete_commonjs_files.insert(relative.clone());
             }
@@ -434,6 +440,7 @@ impl ReExportIndex {
             rename_aliases: HashMap::new(),
             commonjs_forwards,
             commonjs_own_names,
+            commonjs_class_aliases,
             complete_commonjs_files,
             import_forwards,
             class_heritage,
@@ -2201,7 +2208,8 @@ impl ReExportIndex {
         // A whole-module CommonJS forward (`module.exports = require('./x')`)
         // is a barrel hop too (#18084).
         if classes.is_empty()
-            || (self.entries.is_empty()
+            || (self.commonjs_class_aliases.is_empty()
+                && self.entries.is_empty()
                 && self.star_edges.is_empty()
                 && self.import_forwards.is_empty()
                 && self.commonjs_forwards.is_empty())
@@ -2218,7 +2226,7 @@ impl ReExportIndex {
                     let imports =
                         self.with_class_barrel_imports(test, classes, alias_map, workspace_root)?;
                     for (before, after) in test.imports_in_file.iter().zip(&imports) {
-                        if before != after {
+                        if before.source != after.source {
                             locals.insert((normalized_path(&test.file), after.local.clone()));
                         }
                     }
@@ -2306,6 +2314,11 @@ impl ReExportIndex {
     ) -> Option<Vec<TypeScriptImport>> {
         let mocked_modules = self.mocked_module_names(test, alias_map, workspace_root)?;
         let mocked = |module: &str| mock_names_module(test, &mocked_modules, module);
+        let replaced = |name: &str| {
+            test.member_replacements_in_file
+                .iter()
+                .any(|key| key == name || key == super::tests_extract::MEMBER_REPLACEMENT_ANY)
+        };
         let mut changed = false;
         let imports: Vec<TypeScriptImport> = test
             .imports_in_file
@@ -2322,6 +2335,17 @@ impl ReExportIndex {
                             alias_map,
                             workspace_root,
                         )?;
+                        if !self.ambiguous_modules.contains(&module)
+                            && !mocked(&module)
+                            && let Some(local) = self
+                                .commonjs_class_aliases
+                                .get(&(module.clone(), imported.to_owned()))
+                        {
+                            if replaced(imported) {
+                                return None;
+                            }
+                            return Some((import.source.clone(), local.clone()));
+                        }
                         let ExportResolution::Found(target_module, target_name) =
                             self.resolve_export(&module, imported, 0, &mut Vec::new(), &mocked)
                         else {
@@ -2332,7 +2356,12 @@ impl ReExportIndex {
                         if target_module == module || mocked(&target_module) {
                             return None;
                         }
-                        let imported_as = if target_name == "default" {
+                        let imported_as = if let Some(local) = self
+                            .commonjs_class_aliases
+                            .get(&(target_module.clone(), target_name.clone()))
+                        {
+                            (!replaced(imported) && !replaced(&target_name)).then(|| local.clone())
+                        } else if target_name == "default" {
                             classes
                                 .default_modules
                                 .contains(&target_module)
@@ -2343,13 +2372,16 @@ impl ReExportIndex {
                                 .contains(&(target_module.clone(), target_name.clone()))
                                 .then_some(target_name)
                         }?;
-                        Some((target_module, imported_as))
+                        Some((
+                            relative_module_specifier(&test.file, &target_module),
+                            imported_as,
+                        ))
                     });
                 match target {
-                    Some((target_module, imported_as)) => {
+                    Some((source, imported_as)) => {
                         changed = true;
                         TypeScriptImport {
-                            source: relative_module_specifier(&test.file, &target_module),
+                            source,
                             imported: Some(imported_as),
                             local: import.local.clone(),
                             namespace: false,
@@ -2603,6 +2635,8 @@ pub(crate) struct ModuleExportFacts {
     pub(crate) commonjs_own_names: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) commonjs_names_complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) commonjs_class_aliases: Vec<(String, String)>,
     /// Unique first-statement const binding from a direct, single-key require destructure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plain_require_local: Option<String>,
@@ -2663,6 +2697,7 @@ impl ModuleExportFacts {
                     .map(super::class_heritage::ClassHeritageFact::approx_bytes)
                     .sum::<usize>(),
             )
+            .saturating_add(tuple_bytes(&self.commonjs_class_aliases))
             .saturating_add(tuple_bytes(&self.star_edges))
             .saturating_add(tuple_bytes(&self.commonjs_forwards))
             .saturating_add(
@@ -2980,6 +3015,7 @@ pub(crate) fn module_export_facts(
     facts.commonjs_forwards = commonjs.forwards;
     facts.commonjs_own_names = commonjs.own_names;
     facts.commonjs_names_complete = commonjs.names_complete;
+    facts.commonjs_class_aliases = commonjs.class_aliases;
     facts
 }
 
@@ -3891,7 +3927,7 @@ fn reaching_module_entry_positions(
             )
             .any(|name| {
                 test_spies_owner_with_fabrication_for_owner(test, name, false)
-                    || class_entries::assigns_member_named(&test.body_text, name)
+                    || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
             });
     if replaced {
         return Vec::new();
@@ -3934,7 +3970,7 @@ pub(crate) fn module_entry_owner(
             class_name: Some(decorated.class_name.clone()),
             class_default_export: decorated.default_export,
             exported_as_default: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             method_kind: TypeScriptMethodKind::Ordinary,
             module_entries: Vec::new(),
@@ -3951,7 +3987,7 @@ pub(crate) fn module_entry_owner(
             name: entry.name.clone(),
             owner_kind: OwnerKind::Method,
             exported_as_default: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             method_kind,
             module_entries: Vec::new(),
@@ -3972,7 +4008,7 @@ pub(crate) fn module_entry_owner(
         class_name: None,
         exported_as_default: entry.exported_as_default,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         // A CommonJS whole export is bound by `require(...)` itself (#16369).
         commonjs_default_export: entry.commonjs_whole,
@@ -4505,15 +4541,19 @@ fn receiver_matcher_key_getter_read(
         // of the subject name is a different object at the assertion, and a
         // receiver the body writes again (`url = {...}`) may no longer be the
         // constructed instance.
-        names_getter
-            && receiver_initializer_is_exact_constructor(
-                &test.body_text,
-                subject,
-                constructor_names,
-            )
-            && !body_binds_shadow_identifier(&test.body_text, subject)
-            && !receiver_written_after_declaration(&test.body_text, subject)
+        names_getter && exact_local_constructor_receiver(test, subject, constructor_names)
     })
+}
+
+/// A local still bound to exactly the constructed instance at its assertion.
+pub(super) fn exact_local_constructor_receiver(
+    test: &TypeScriptTest,
+    receiver: &str,
+    constructor_names: &[String],
+) -> bool {
+    receiver_initializer_is_exact_constructor(&test.body_text, receiver, constructor_names)
+        && !body_binds_shadow_identifier(&test.body_text, receiver)
+        && !receiver_written_after_declaration(&test.body_text, receiver)
 }
 
 /// Argument texts of every `expect(<subject>).<matcher>(...)` call in `body`
@@ -6239,13 +6279,13 @@ fn owner_name_destructured_from_owner_source(
         .iter()
         .any(|init| {
             if let Some(source) = require_source_from_text(init) {
-                return normalized_relative_import_module(
+                return import_source_resolution(
                     &test.file,
                     &source,
+                    owner,
                     alias_map,
                     workspace_root,
-                )
-                .is_some_and(|module| module == normalized_module_path(&owner.file));
+                ) == ImportSourceResolution::OwnerModule;
             }
             let init_ident: String = init
                 .chars()
@@ -6310,7 +6350,7 @@ pub(crate) fn named_import_owner_locals<'t>(
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
                 && !owner.commonjs_whole_function
-                && contains_call_name(&test.body_text, &import.local)
+                && contains_call_name(test.execution_body(), &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
@@ -6439,7 +6479,7 @@ pub(crate) fn default_import_owner_locals<'t>(
                 && import.imported.as_deref() == Some("default")
                 && import.local != owner.name
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && contains_call_name(&test.body_text, &import.local)
+                && contains_call_name(test.execution_body(), &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
                 && !enclosing_scope_shadows(test, &import.local)
@@ -6500,7 +6540,6 @@ fn dynamic_import_member_call(
     workspace_root: Option<&Path>,
 ) -> bool {
     let body = &test.body_text;
-    let owner_module = normalized_module_path(&owner.file);
     let mut from = 0usize;
     while let Some(rel) = body[from..].find("import(") {
         let at = from + rel;
@@ -6519,10 +6558,9 @@ fn dynamic_import_member_call(
         let Some(specifier) = quoted_literal_after(body, from) else {
             continue;
         };
-        let resolves_to_owner =
-            normalized_relative_import_module(&test.file, &specifier, alias_map, workspace_root)
-                .is_some_and(|module| module == owner_module);
-        if !resolves_to_owner {
+        if import_source_resolution(&test.file, &specifier, owner, alias_map, workspace_root)
+            != ImportSourceResolution::OwnerModule
+        {
             continue;
         }
         let Some(binding) = awaited_import_binding_before(body, at) else {
@@ -6590,6 +6628,38 @@ fn heuristic_relation(
     }
     if !heuristic_relation_allowed(test, owner, alias_map, workspace_root) {
         return None;
+    }
+    // A called renamed key still names a possible path when the whole-file
+    // rule cannot authenticate every use of the object (for example, a
+    // second named import or passing the default object to a helper).
+    if owner
+        .default_object_keys
+        .iter()
+        .any(|key| key != &owner.name)
+        && test.imports_in_file.iter().any(|import| {
+            !import.namespace
+                && import.imported.as_deref() == Some("default")
+                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && !enclosing_scope_shadows(test, &import.local)
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && owner.default_object_keys.iter().any(|key| {
+                    key != &owner.name
+                        && contains_member_call_name(&test.body_text, &import.local, key)
+                        && !test
+                            .function_replacements_in_file
+                            .iter()
+                            .any(|replacement| {
+                                replacement == "*"
+                                    || replacement == key
+                                    || replacement.split_once('.').is_some_and(|(local, member)| {
+                                        local == import.local && (member == "*" || member == key)
+                                    })
+                            })
+                })
+        })
+        && !test_mocks_owner_module(test, owner, alias_map, workspace_root)
+    {
+        return Some(TypeScriptRelationKind::UnresolvedDefaultObjectCall);
     }
     // A test is related to an owner only when it references the owner
     // (RIPR-SPEC-0027). File-stem proximity and describe/test names are ranking
@@ -6735,7 +6805,7 @@ fn heuristic_owner_supported(owner: &TypeScriptOwner) -> bool {
 ///
 /// This entry point has no changed line, so no probe family: it is the
 /// test-only owner-level relation check. The classifier projects rows through
-/// [`related_tests_for_candidates`] with the changed line's family instead.
+/// [`project_row`] with the changed line's family instead.
 ///
 /// `workspace_root` enables package-local ownership filtering when `Some`:
 /// tests in different packages are excluded from the candidate set.
@@ -6777,44 +6847,50 @@ pub(crate) fn find_related_tests(
 ///
 /// A candidate that does not observe an owner-name call keeps an unknown
 /// oracle, exactly as before: its assertions observe something else.
+#[cfg(test)]
 pub(crate) fn related_tests_for_candidates(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     probe_family: Option<&ProbeFamily>,
 ) -> Vec<RelatedTest> {
     candidates
         .iter()
-        .map(|candidate| {
-            let selected = candidate_observes_owner_call(candidate)
-                .then(|| {
-                    select_family_relevant_assertion(&candidate.test.assertions, probe_family)
-                        .assertion()
-                })
-                .flatten();
-            let (oracle_kind, oracle_strength, oracle_text) = match selected {
-                Some(assertion) => (
-                    assertion.oracle_kind.clone(),
-                    assertion.oracle_strength.clone(),
-                    Some(assertion_oracle_text(assertion)),
-                ),
-                None => (OracleKind::Unknown, OracleStrength::Unknown, None),
-            };
-            // Map TypeScriptRelationKind to domain RelationReason for disclosure.
-            let (relation_reason, relation_confidence) = ts_relation_to_domain(candidate.relation);
-            RelatedTest {
-                name: candidate.test.name.clone(),
-                file: candidate.test.file.clone(),
-                line: candidate.test.line,
-                oracle: oracle_text,
-                oracle_kind,
-                oracle_strength,
-                relation_reason,
-                relation_confidence,
-                miss: None,
-                miss_support: None,
-                role: crate::domain::RelatedTestRole::Contributing,
-            }
+        .map(|&candidate| {
+            let evidence = row_evidence::RowEvidence::new(candidate, probe_family);
+            project_row(&evidence)
         })
         .collect()
+}
+
+/// Use the same family selection for the public oracle and its explanation.
+pub(super) fn project_row(evidence: &row_evidence::RowEvidence<'_>) -> RelatedTest {
+    let candidate = &evidence.candidate;
+    let selected = evidence
+        .selection
+        .assertion()
+        .filter(|_| candidate_observes_owner_call(candidate));
+    let (oracle_kind, oracle_strength, oracle_text) = match selected {
+        Some(assertion) => (
+            assertion.oracle_kind.clone(),
+            assertion.oracle_strength.clone(),
+            Some(assertion_oracle_text(assertion)),
+        ),
+        None => (OracleKind::Unknown, OracleStrength::Unknown, None),
+    };
+    // Map TypeScriptRelationKind to domain RelationReason for disclosure.
+    let (relation_reason, relation_confidence) = ts_relation_to_domain(candidate.relation);
+    RelatedTest {
+        name: candidate.test.name.clone(),
+        file: candidate.test.file.clone(),
+        line: candidate.test.line,
+        oracle: oracle_text,
+        oracle_kind,
+        oracle_strength,
+        relation_reason,
+        relation_confidence,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
 }
 
 /// Whether this candidate's test observes an owner-name call whose assertion
@@ -6898,7 +6974,11 @@ pub(crate) fn owner_path_disposition(
     if let Some(view) = test.reach_view() {
         return owner_path_disposition(&view, relation, owner, alias_map, workspace_root);
     }
-    if relation == TypeScriptRelationKind::PackageBuildSource {
+    if matches!(
+        relation,
+        TypeScriptRelationKind::PackageBuildSource
+            | TypeScriptRelationKind::UnresolvedDefaultObjectCall
+    ) {
         return TypeScriptOwnerPathDisposition::UnresolvedAliasOrReexport;
     }
     if relation == TypeScriptRelationKind::ModuleEntryCall {
@@ -6956,9 +7036,9 @@ fn ts_relation_to_domain(
         // rename is syntactically explicit and the call is to the local alias —
         // same certainty as DirectOwnerCall.
         TypeScriptRelationKind::ImportAliasOwnerCall => RelationReason::DirectOwnerCall,
-        TypeScriptRelationKind::ImportedOwnerCall | TypeScriptRelationKind::PackageBuildSource => {
-            RelationReason::ImportPathAffinity
-        }
+        TypeScriptRelationKind::ImportedOwnerCall
+        | TypeScriptRelationKind::PackageBuildSource
+        | TypeScriptRelationKind::UnresolvedDefaultObjectCall => RelationReason::ImportPathAffinity,
         TypeScriptRelationKind::ModuleValueReference => RelationReason::DirectOwnerCall,
         TypeScriptRelationKind::ReceiverOwnerCall => RelationReason::DirectOwnerCall,
         TypeScriptRelationKind::ClassMethodCall => RelationReason::DirectOwnerCall,
@@ -6988,7 +7068,8 @@ fn ts_relation_to_domain(
         | TypeScriptRelationKind::SameFileProximity
         | TypeScriptRelationKind::DescribeName
         | TypeScriptRelationKind::TestName
-        | TypeScriptRelationKind::PackageBuildSource => RelationConfidence::Low,
+        | TypeScriptRelationKind::PackageBuildSource
+        | TypeScriptRelationKind::UnresolvedDefaultObjectCall => RelationConfidence::Low,
     };
     (Some(reason), Some(confidence))
 }
@@ -7054,9 +7135,11 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
 /// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: the local-binding
-/// reader reads one initializer line, so its arguments would stay unread
-/// and a pinned boundary would read as a missing one (#18650 review).
+/// list spread over several lines is no call either: it was added when the
+/// local-binding reader read one initializer line, so its arguments would
+/// stay unread and a pinned boundary would read as a missing one (#18650
+/// review). That reader now reads a wrapped initializer whole (#19354); the
+/// one-line rule stays as this arm's own fail-closed bound.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -7078,9 +7161,7 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         };
         let end = idx + name.len() + open + close;
         // The whole call, name through the argument list's `)`, must sit on
-        // one line: the local-binding reader reads one initializer line, so
-        // a break before `(` or inside the arguments would relate a call
-        // whose arguments stay unread (#18650 review).
+        // one line (#18650 review; see the doc comment above).
         let rest = &body_text[end..];
         let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
         if body_text[idx..end].contains('\n')
@@ -7206,11 +7287,103 @@ fn import_source_resolution(
 ) -> ImportSourceResolution {
     match normalized_relative_import_module(test_file, source, alias_map, workspace_root) {
         Some(module) if module == normalized_module_path(&owner.file) => {
+            if let Some(root) = workspace_root
+                && is_relative_specifier(source)
+                && test_file.is_relative()
+                && owner.file.is_relative()
+            {
+                return relative_owner_file(root, test_file, source, &module, &owner.file);
+            }
             ImportSourceResolution::OwnerModule
         }
         Some(_) => ImportSourceResolution::OtherModule,
         None => ImportSourceResolution::Unresolved,
     }
+}
+
+/// Equal module stems alone cannot identify one of two real files.
+/// Keep the emitted .js spelling for a TypeScript source when the named
+/// file is absent. An ambiguous lookup cannot prove which file ran.
+fn relative_owner_file(
+    root: &Path,
+    test_file: &Path,
+    source: &str,
+    module: &str,
+    owner: &Path,
+) -> ImportSourceResolution {
+    use ImportSourceResolution::{OtherModule, OwnerModule, Unresolved};
+    let Some(base) = relative_import_base(test_file, &source.replace('\\', "/")) else {
+        // Normalizing the stem can drop a parent above the workspace.
+        return Unresolved;
+    };
+    if base == owner {
+        return OwnerModule;
+    }
+    let joined = normalized_path(&base);
+    let candidates = if joined == module {
+        &DIRECTORY_MODULE_EXTENSIONS[..]
+    } else if strip_typescript_module_extension(&joined) == module {
+        match import_file_present(root, &base) {
+            Some(true) => return OtherModule,
+            None => return Unresolved,
+            Some(false) => {}
+        }
+        let extension = base
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default();
+        // Vitest also tries .ts for an absent .jsx. Do not choose between
+        // .ts and .tsx when the runner and the compiler can disagree.
+        if extension == "jsx"
+            && import_file_present(root, &base.with_extension("ts")) != Some(false)
+        {
+            return Unresolved;
+        }
+        typescript_rewrite_targets(extension)
+    } else {
+        // A directory entry or build output was resolved separately.
+        return OwnerModule;
+    };
+    let Some(owner_ext) = owner.extension().and_then(|ext| ext.to_str()) else {
+        return Unresolved;
+    };
+    if !candidates.contains(&owner_ext) {
+        return Unresolved;
+    }
+    for extension in candidates {
+        if *extension != owner_ext
+            && import_file_present(root, &owner.with_extension(extension)) != Some(false)
+        {
+            return Unresolved;
+        }
+    }
+    OwnerModule
+}
+
+/// Probe the same committed view that supplied the owner. Cache a lookup
+/// only across the current analysis and never treat an I/O error as absence.
+fn import_file_present(root: &Path, path: &Path) -> Option<bool> {
+    use crate::analysis::committed_source::{CommittedSourceRead, lookup};
+    run_memoized(
+        &(root.to_path_buf(), path.to_path_buf()),
+        |cache| &mut cache.import_files,
+        || match lookup(root, path) {
+            CommittedSourceRead::AbsentAtHead => {
+                (!crate::analysis::committed_source::unsupported_head_object(root, path))
+                    .then_some(false)
+            }
+            CommittedSourceRead::Committed(_) => Some(true),
+            CommittedSourceRead::Worktree => {
+                let absolute = root.join(path);
+                crate::analysis::input_boundary::observe_module_read(root, &absolute, false);
+                match std::fs::symlink_metadata(absolute) {
+                    Ok(meta) if meta.is_file() => Some(true),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
+                    _ => None,
+                }
+            }
+        },
+    )
 }
 
 /// Whether `import` names a workspace module other than the owner's: it
@@ -7310,13 +7483,16 @@ pub(crate) fn default_object_second_binding(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    owner.default_object_member
+    !owner.default_object_keys.is_empty()
         && !owner.default_object_unsafe_siblings.is_empty()
         && import.imported.as_deref() == Some("default")
         && !import.namespace
         && (test.imports_in_file.iter().any(|other| {
             !std::ptr::eq(other, import)
-                && import_source_matches_owner(other, &test.file, owner, alias_map, workspace_root)
+                // A possibly matching second binding can replace the member
+                // even when its source is too ambiguous to prove a call.
+                && normalized_relative_import_module(&test.file, &other.source, alias_map, workspace_root)
+                    .is_some_and(|module| module == normalized_module_path(&owner.file))
         }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
             || barrel_reaches_owner_module(import, test, owner))
 }
@@ -7411,18 +7587,9 @@ fn import_references_owner_call(
     // setup hooks included) must use the local for nothing else, so the
     // member cannot be reassigned, aliased, shadowed or passed elsewhere
     // first (a body-local `const local = ...` is itself such a use).
-    if owner.default_object_member && import.imported.as_deref() == Some("default") {
-        return test
-            .default_member_only_locals_in_file
-            .iter()
-            .any(|(local, member)| *local == import.local && *member == owner.name)
-            && !test
-                .default_member_only_locals_in_file
-                .iter()
-                .any(|(local, member)| {
-                    *local == import.local && owner.default_object_unsafe_siblings.contains(member)
-                })
-            && contains_member_call_name(body_text, &import.local, &owner.name);
+    if !owner.default_object_keys.is_empty() && import.imported.as_deref() == Some("default") {
+        return default_object_call_keys(import, test, owner)
+            .any(|key| contains_member_call_name(body_text, &import.local, key));
     }
     // A default import (`import local from './owner'`) binds the owner
     // module's default export (#4103 under-credit): credit a call through the
@@ -7438,6 +7605,62 @@ fn import_references_owner_call(
         // alias arm applies — a locally re-declared `local` reaches the
         // shadow, not the owner.
         && !local_identifier_declared_in_test_body(body_text, &import.local)
+}
+
+/// Keys this whole test file only calls through the default import, with no
+/// other use of the object or call of a sibling that could replace the key.
+pub(crate) fn default_object_call_keys<'a>(
+    import: &'a TypeScriptImport,
+    test: &'a TypeScriptTest,
+    owner: &'a TypeScriptOwner,
+) -> impl Iterator<Item = &'a str> {
+    let calls = &test.default_member_only_locals_in_file;
+    let safe = !import.namespace
+        && import.imported.as_deref() == Some("default")
+        && !calls.iter().any(|(local, member)| {
+            *local == import.local && owner.default_object_unsafe_siblings.contains(member)
+        });
+    calls.iter().filter_map(move |(local, member)| {
+        (safe && *local == import.local && owner.default_object_keys.contains(member))
+            .then_some(member.as_str())
+    })
+}
+
+/// An exported key is an alias for the owner only on the same default binding.
+/// Keep the receiver with the key so another object's member cannot witness it.
+pub(crate) fn renamed_default_member_calls(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut default_member_calls = Vec::new();
+    if owner
+        .default_object_keys
+        .iter()
+        .any(|key| key != &owner.name)
+    {
+        for import in &test.imports_in_file {
+            if enclosing_scope_shadows(test, &import.local)
+                || !import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+                || default_object_second_binding(import, test, owner, alias_map, workspace_root)
+            {
+                continue;
+            }
+            for key in default_object_call_keys(import, test, owner) {
+                if key != owner.name {
+                    default_member_calls.push(format!("{}.{key}", import.local));
+                }
+            }
+        }
+    }
+    default_member_calls
 }
 
 pub(crate) fn import_source_matches_owner(
@@ -7698,15 +7921,18 @@ fn normalized_relative_import_module_uncached(
         // A relative import of `tsc` build output whose target does not
         // exist maps back to its TypeScript source through the root
         // tsconfig.json `outDir`/`rootDir` (#4551). Any entry at the join
-        // wins and keeps the lexical module: a real emitted file, a
-        // directory, or a symlink to something else (#4800 review).
+        // wins and keeps the lexical module: a tracked or unignored file, a
+        // directory, or a symlink to something else (#4800 review). An
+        // emitted file the repository ignores and does not track is build
+        // output and reads as absent (#17559).
         if let Some(root) = workspace_root
             && !escaped_root
             && !absolute
             && let Some(out_dir_map) = out_dir_map_for(root)
             && out_dir_map.contains(&joined)
-            && std::fs::symlink_metadata(root.join(&joined)).is_err()
-            && !file_module_exists(root, &module)
+            && ((std::fs::symlink_metadata(root.join(&joined)).is_err()
+                && !file_module_exists(root, &module))
+                || super::ignored_emit::join_holds_only_ignored_emit(root, &joined, &module))
             && let Some(source_module) = out_dir_map.source_module_for(root, &joined)
         {
             return Some(source_module);
@@ -7849,6 +8075,7 @@ fn out_dir_map_for(root: &Path) -> Option<TsOutDirMap> {
 /// (an LSP session sees filesystem changes on its next run).
 #[derive(Default)]
 struct RunResolverCache {
+    import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
@@ -7860,12 +8087,18 @@ struct RunResolverCache {
     /// configs are clean, `None` when one refuses. Keyed by the directory and
     /// whether it may be a symlink (the analysis root).
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
+    snapshot_superprojects: HashMap<PathBuf, bool>,
     /// Directory listings the alias resolver read, by absolute path
     /// (`None`: unreadable). One read per directory per run.
     directory_listings:
         HashMap<PathBuf, Option<std::sync::Arc<crate::analysis::disk_spelling::DirNames>>>,
     /// Tracked `*.snap` files per analysis root (`None`: unknown).
     tracked_snapshots: HashMap<PathBuf, Option<std::sync::Arc<HashSet<String>>>>,
+    /// Untracked gitignored paths per analysis root (#17559; `None`: unknown).
+    ignored_untracked: HashMap<
+        PathBuf,
+        Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>>,
+    >,
     /// Owning nearer-config directory (#12754), keyed by
     /// `(workspace root, importer directory)`.
     nearer_paths_config: HashMap<(PathBuf, PathBuf), Option<PathBuf>>,
@@ -8110,6 +8343,18 @@ pub(crate) fn run_cached_config_directory(
     )
 }
 
+/// A linked checkout's enclosing Git index only needs one probe per run.
+pub(crate) fn run_cached_snapshot_superproject(
+    root: &Path,
+    compute: impl FnOnce() -> bool,
+) -> bool {
+    run_memoized(
+        &root.to_path_buf(),
+        |cache| &mut cache.snapshot_superprojects,
+        compute,
+    )
+}
+
 /// Per-run memo of one directory's entry names for the alias resolver.
 pub(crate) fn run_cached_directory_listing(
     directory: &Path,
@@ -8130,6 +8375,20 @@ pub(crate) fn run_cached_tracked_snapshots(
     run_memoized(
         &root.to_path_buf(),
         |cache| &mut cache.tracked_snapshots,
+        compute,
+    )
+}
+
+/// Per-run memo of the untracked gitignored paths under `root` (#17559).
+pub(crate) fn run_cached_ignored_untracked(
+    root: &Path,
+    compute: impl FnOnce() -> Option<
+        std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>,
+    >,
+) -> Option<std::sync::Arc<crate::analysis::committed_source::IgnoredUntrackedPaths>> {
+    run_memoized(
+        &root.to_path_buf(),
+        |cache| &mut cache.ignored_untracked,
         compute,
     )
 }

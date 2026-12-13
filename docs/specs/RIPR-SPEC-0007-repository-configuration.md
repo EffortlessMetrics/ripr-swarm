@@ -72,7 +72,13 @@ The configuration layer should:
   `languages.*.handwritten_files`) names no regular file under the root
   (#15495), naming every offending key and value; existence uses workspace
   discovery's no-follow check, so a path reached through a link counts as
-  missing; glob keys are not checked;
+  missing; glob keys are not checked. An entry that resolves but whose
+  spelling differs in case from the real directory entries (possible on
+  case-insensitive filesystems) also fails validation, naming the key, the
+  configured spelling and the real one (#16396); a wrong-case entry on a
+  case-sensitive host stays missing and the refusal names the real spelling;
+  only case differences are detected, not Unicode normalization or NTFS 8.3
+  short-name and trailing-dot aliases;
 - keep output schemas stable unless a later scoped PR explicitly adds config
   metadata.
 
@@ -287,8 +293,8 @@ is rejected, as is a duplicate `(path, function)` and any unknown field. A
 `finding_id` hashes the parsed expression, so editing a suppressed function
 changes it; the function selector ignores `finding_id` and keeps matching. It
 is exact and fails closed: another file, another function in the same file, a
-missing owner, or an owner the producer disambiguated with a `#L<line>` suffix
-(duplicate owners) never matches. Expired entries still do not apply.
+missing owner, or an owner the producer disambiguated with a `#<n>` suffix
+(duplicate owners; `#L<line>` before #18075) never matches. Expired entries still do not apply.
 
 **Stale id warning and suppression health (#14129).** An unmatched
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match

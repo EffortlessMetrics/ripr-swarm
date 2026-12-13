@@ -429,6 +429,15 @@ class NativeAdmissionTests(WorkflowFixture):
             self.assert_result(self.results(EVENT_NAME='merge_group', DOCS_ONLY=scope),
                                False, 'scope is missing or unknown')
 
+    def test_admission_does_not_require_a_focused_product_dispatch(self) -> None:
+        # #19390 and #19405 wire a separate job into the required Result.
+        # Earlier-head and exact-head manual runs are both optional on H.
+        for docs in ('true', 'false'):
+            result = self.admitted(DOCS_ONLY=docs, ADMISSION_FOCUSED_RESULT='skipped')
+            self.assert_result(result, True, 'pass')
+            self.assertFalse(self.allocated('docs-gate', PROOF_PHASE='admission',
+                                            EVENT_NAME='pull_request', DOCS_ONLY=docs))
+
     def test_h_policy_preflight_is_required_on_h_and_absent_elsewhere(self) -> None:
         # Execute H's real shell commands with Cargo restricted to the two
         # product-independent source checks. This proves command/failure wiring,

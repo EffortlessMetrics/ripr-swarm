@@ -1059,7 +1059,8 @@ jobs:
       # docs/how-to/first-rust-test.md (user_journeys), README.md plus
       # docs/*.md, docs/interop/*.md and docs/status/*.md
       # (documented_commands), docs/CI.md's `Run RIPR` step
-      # (generated_review_workflow) and docs/ci/coverage.md (future_clippy). They
+      # (generated_review_workflow), its settings (ripr libtest), and docs/ci/coverage.md
+      # (future_clippy). They
       # need a `ripr` build, so they run only when one of those paths changed;
       # other docs-only PRs build nothing extra. Same runner, token and trust
       # boundary as the precommit step above.
@@ -1070,19 +1071,29 @@ jobs:
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
           RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
+          set -euo pipefail
           changed="$(mktemp)"
           trap 'rm -f "$changed"' EXIT
           # The same per-entry inventory drives precommit and both selectors.
           cargo policy qualification-scope paths > "$changed"
           unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
+          ci_settings=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true; break ;;
+              docs/CI.md) selected=true; ci_settings=true ;;
+              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true ;;
               docs/*/*) ;;
-              README.md|docs/*.md) selected=true; break ;;
+              README.md|docs/*.md) selected=true ;;
             esac
           done < "$changed"
+          if [ "$ci_settings" = true ]; then
+            # This libtest embeds docs/CI.md. A moved or absent test can exit 0
+            # with zero cases; require the exact passing line from this execution.
+            contract=cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
+            cargo test --locked -p ripr --lib "$contract" -- --exact --format=pretty --color=never | tee "$changed"
+            grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result"; exit 1; }
+          fi
           if [ "$selected" = true ]; then
             cargo test -p ripr \
               --test cli_reference_doc \
