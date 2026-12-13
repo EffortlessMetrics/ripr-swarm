@@ -22,6 +22,10 @@ const TAX_BEFORE: &str = "    subtotal * 9 / 100";
 const TAX_AFTER: &str = "    subtotal * 8 / 100";
 const TAX_OWNER: &str = "pub fn tax(subtotal: u32) -> u32 {\n    subtotal * 8 / 100\n}\n";
 
+const MAKE_BEFORE: &str = "    User { name: name.to_string(), age: age + 1 }";
+const MAKE_AFTER: &str = "    User { name: name.to_string(), age: age + 2 }";
+const MAKE_OWNER: &str = "pub fn make(name: &str, age: u32) -> User {\n    User { name: name.to_string(), age: age + 2 }\n}\npub struct User { pub name: String, pub age: u32 }\n";
+
 struct TempRepo {
     root: PathBuf,
 }
@@ -92,6 +96,33 @@ fn count_class(body: &str) -> Result<ExposureClass, String> {
 
 fn tax_class(body: &str) -> Result<ExposureClass, String> {
     TempRepo::create(TAX_OWNER, TAX_BEFORE, TAX_AFTER, body)?.return_class()
+}
+
+fn make_class(body: &str) -> Result<ExposureClass, String> {
+    TempRepo::create(MAKE_OWNER, MAKE_BEFORE, MAKE_AFTER, body)?.return_class()
+}
+
+#[test]
+fn the_changed_field_read_off_the_owner_result_keeps_credit() -> Result<(), String> {
+    // `age` is a parameter and the key of the changed initializer. Read as a
+    // field of the owner's result it names the field; both tests fail on
+    // `age + 2`.
+    let inline = make_class("assert_eq!(make(\"a\", 3).age, 4);")?;
+    let bound = make_class("let user = make(\"a\", 3); assert_eq!(user.age, 4);")?;
+    assert_eq!(inline, ExposureClass::Exposed);
+    assert_eq!(bound, ExposureClass::Exposed);
+    // Controls: the same word as a field of the test's own value, or as a
+    // test local, is another entity, and a sibling field read does not see
+    // the changed initializer. None fails on `age + 2`.
+    let other_value = make_class(
+        "struct P { age: u32 } let p = P { age: 4 }; let _ = make(\"a\", 3); assert_eq!(p.age, 4);",
+    )?;
+    let local = make_class("let age = 4; let _ = make(\"a\", 3); assert_eq!(age, 4);")?;
+    let sibling = make_class("assert_eq!(make(\"a\", 3).name, \"a\");")?;
+    assert_eq!(other_value, ExposureClass::WeaklyExposed);
+    assert_eq!(local, ExposureClass::WeaklyExposed);
+    assert_eq!(sibling, ExposureClass::WeaklyExposed);
+    Ok(())
 }
 
 #[test]

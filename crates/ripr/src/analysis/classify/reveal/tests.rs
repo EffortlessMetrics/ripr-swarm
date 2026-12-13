@@ -3492,6 +3492,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_lent_selected: false,
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
+            initialized_field_keys: &empty,
             owner_shadowed: false,
             sibling_excluded: false,
             owner_pin_required: false,

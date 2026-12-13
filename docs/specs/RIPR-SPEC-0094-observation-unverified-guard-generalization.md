@@ -675,6 +675,13 @@ whether that assertion sees the changed value is the owner-return pin's
 decision (#4478). The result-holding route still depends on the spelling
 and is the #19475 residual.
 
+One more position names the owner's value: a parameter that is also the key
+of a struct-literal field the changed text initializes
+(`User { age: age + 1 }`), read as that field directly off an owner call or
+off an owner-result local (`make("a", 3).age`, `user.age`). The word there
+is the field of the owner's result. The same word as a field of any other
+value, a method call or a longer chain confirms nothing.
+
 A number in the changed expression matches any test input with the same
 digits. A numeric literal confirms observation only in an assertion that
 calls the owner. In `assert_eq!(subtotal(3, 100), 300)` the words
@@ -696,7 +703,7 @@ keep their existing token rule.
 
 Proof for the binding-name rule:
 `owner_parameter_name_confirms_only_as_a_local_holding_the_owner_result`,
-the old/renamed rows of `crates/ripr/tests/owner_binding_name_coincidence_19467.rs`,
+the old/renamed and field-read rows of `crates/ripr/tests/owner_binding_name_coincidence_19467.rs`,
 and the verdict-corpus pair `authored-19467-name-coincidence-shared-name` and
 `authored-19467-name-coincidence-other-name`, labeled by running their mutants.
 
