@@ -1,12 +1,12 @@
-use super::{EditShape, element_only_change, owner_call_only_in_coarse_projection};
+use super::{element_only_change, owner_call_only_in_coarse_projection};
 
 fn coarse(text: &str, element_only: bool) -> bool {
     owner_call_only_in_coarse_projection(
         text,
         &["f".to_string()],
-        EditShape {
+        super::EditShape {
             element_only,
-            ..EditShape::default()
+            ..super::EditShape::default()
         },
     )
 }
@@ -148,44 +148,47 @@ fn element_only_change_reads_yield_and_comprehension_edits() {
     assert!(!element_only_change(Some("yield 3"), "yield 3"));
 }
 
-fn coarse_with(text: &str, edit: EditShape) -> bool {
+fn coarse_with(text: &str, edit: super::EditShape) -> bool {
     owner_call_only_in_coarse_projection(text, &["f".to_string()], edit)
 }
 
 #[test]
 fn edit_shape_reads_reorder_multiplicity_case_and_whitespace_edits() {
-    let reorder = EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    let reorder = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
     assert!(reorder.reorder_only && reorder.multiplicity_only);
-    let repeat = EditShape::of(Some("return [n, n]"), "return [n, n, n]");
+    let repeat = super::EditShape::of(Some("return [n, n]"), "return [n, n, n]");
     assert!(!repeat.reorder_only && repeat.multiplicity_only);
-    let value = EditShape::of(Some("return [n, 1]"), "return [n, 2]");
+    let value = super::EditShape::of(Some("return [n, 1]"), "return [n, 2]");
     assert!(!value.reorder_only && !value.multiplicity_only);
-    assert!(EditShape::of(Some("return s.title()"), "return s.upper()").case_only);
-    assert!(EditShape::of(Some("return 'a '"), "return 'a  '").whitespace_only);
-    assert!(!EditShape::of(Some("return s"), "return s.upper()").whitespace_only);
-    assert_eq!(EditShape::of(None, "return [1, n]"), EditShape::default());
+    assert!(super::EditShape::of(Some("return s.title()"), "return s.upper()").case_only);
+    assert!(super::EditShape::of(Some("return 'a '"), "return 'a  '").whitespace_only);
+    assert!(!super::EditShape::of(Some("return s"), "return s.upper()").whitespace_only);
     assert_eq!(
-        EditShape::of(Some("return n"), "return n"),
-        EditShape::default()
+        super::EditShape::of(None, "return [1, n]"),
+        super::EditShape::default()
+    );
+    assert_eq!(
+        super::EditShape::of(Some("return n"), "return n"),
+        super::EditShape::default()
     );
 }
 
 #[test]
 fn order_and_multiplicity_collapsers_are_coarse_only_for_their_edit() {
-    let reorder = EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    let reorder = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
     assert!(coarse_with("assert sorted(f(2)) == [1, 2]", reorder));
-    let repeat = EditShape::of(Some("return [n, n]"), "return [n, n, n]");
+    let repeat = super::EditShape::of(Some("return [n, n]"), "return [n, n, n]");
     assert!(coarse_with("assert set(f(2)) == {2}", repeat));
     assert!(coarse_with("assert frozenset(f(2)) == {2}", repeat));
     // Controls: an element-value edit is still seen through the wrapper, and a
     // direct comparison sees a reorder.
-    let value = EditShape::of(Some("return [n, 1]"), "return [n, 2]");
+    let value = super::EditShape::of(Some("return [n, 1]"), "return [n, 2]");
     assert!(!coarse_with("assert sorted(f(2)) == [1, 2]", value));
     assert!(!coarse_with("assert set(f(2)) == {2}", value));
     assert!(!coarse_with("assert f(2) == [2, 1]", reorder));
     assert!(!coarse_with(
         "assert sorted(f(2)) == [1, 2]",
-        EditShape::default()
+        super::EditShape::default()
     ));
     // `set` also hides a reorder, but `sorted` does not hide a repeat.
     assert!(!coarse_with("assert sorted(f(2)) == [2]", repeat));
@@ -216,14 +219,14 @@ fn clamps_fail_closed_but_slices_and_precision_formats_keep_their_verdict() {
 
 #[test]
 fn normalizing_methods_are_coarse_only_for_their_edit() {
-    let case = EditShape::of(Some("return s.title()"), "return s.upper()");
+    let case = super::EditShape::of(Some("return s.title()"), "return s.upper()");
     assert!(coarse_with("assert f('ab').lower() == 'ab'", case));
     assert!(!coarse_with("assert f('ab').strip() == 'ab'", case));
-    assert!(!EditShape::of(Some("return s.title()"), "return s.strip()").case_only);
-    let space = EditShape::of(Some("return ' ab'"), "return 'ab '");
+    assert!(!super::EditShape::of(Some("return s.title()"), "return s.strip()").case_only);
+    let space = super::EditShape::of(Some("return ' ab'"), "return 'ab '");
     assert!(coarse_with("assert f('ab').strip() == 'ab'", space));
     assert!(!coarse_with("assert f('ab').lower() == 'ab'", space));
-    let value = EditShape::of(Some("return s + 'x'"), "return s + 'y'");
+    let value = super::EditShape::of(Some("return s + 'x'"), "return s + 'y'");
     assert!(!coarse_with("assert f('ab').lower() == 'abx'", value));
     assert!(!coarse_with("assert f('ab').strip() == 'abx'", value));
 }
@@ -248,46 +251,46 @@ fn value_changing_operand_edits_are_not_reorders() {
         ("return x[a, b]", "return x[b, a]"),
         ("return [n, 1] + g", "return [1, n] + h"),
     ] {
-        let shape = EditShape::of(Some(old), new);
+        let shape = super::EditShape::of(Some(old), new);
         assert!(
             !shape.reorder_only && !shape.multiplicity_only,
             "{old} -> {new}"
         );
     }
     // Controls: a permutation or repetition of one display's elements.
-    let reorder = EditShape::of(Some("return (a - b, 0)"), "return (0, a - b)");
+    let reorder = super::EditShape::of(Some("return (a - b, 0)"), "return (0, a - b)");
     assert!(reorder.reorder_only && reorder.multiplicity_only);
-    let set = EditShape::of(Some("return {n, 1}"), "return {1, n, n}");
+    let set = super::EditShape::of(Some("return {n, 1}"), "return {1, n, n}");
     assert!(!set.reorder_only && set.multiplicity_only);
-    let sorted_call = EditShape::of(Some("return sorted([n, 1])"), "return sorted([1, n])");
+    let sorted_call = super::EditShape::of(Some("return sorted([n, 1])"), "return sorted([1, n])");
     assert!(sorted_call.reorder_only);
 }
 
 #[test]
 fn whitespace_folders_hide_only_edge_whitespace_of_the_text() {
     // Interior whitespace is a value change that `.strip()` keeps.
-    let interior = EditShape::of(Some("return 'a b'"), "return 'ab'");
+    let interior = super::EditShape::of(Some("return 'a b'"), "return 'ab'");
     assert!(!interior.whitespace_only);
     assert!(!coarse_with("assert f(1).strip() == 'ab'", interior));
-    let edge = EditShape::of(Some("return ' ab'"), "return 'ab'");
+    let edge = super::EditShape::of(Some("return ' ab'"), "return 'ab'");
     assert!(coarse_with("assert f(1).strip() == 'ab'", edge));
     // `lstrip`/`rstrip` match their side; an argument makes it no folder.
     assert!(coarse_with("assert f(1).lstrip() == 'ab'", edge));
     assert!(!coarse_with("assert f(1).rstrip() == 'ab'", edge));
     assert!(!coarse_with("assert f(1).strip('x') == 'ab'", edge));
-    let trailing = EditShape::of(Some("return 'ab '"), "return 'ab'");
+    let trailing = super::EditShape::of(Some("return 'ab '"), "return 'ab'");
     assert!(coarse_with("assert f(1).rstrip() == 'ab'", trailing));
     assert!(!coarse_with("assert f(1).lstrip() == 'ab'", trailing));
 }
 
 #[test]
 fn case_folders_hide_only_string_text_case() {
-    assert!(EditShape::of(Some("return 'Ab'"), "return 'aB'").case_only);
+    assert!(super::EditShape::of(Some("return 'Ab'"), "return 'aB'").case_only);
     // An identifier or a call argument changing case is code, not a result.
-    assert!(!EditShape::of(Some("return Value"), "return value").case_only);
-    assert!(!EditShape::of(Some("return NAME.x"), "return name.x").case_only);
+    assert!(!super::EditShape::of(Some("return Value"), "return value").case_only);
+    assert!(!super::EditShape::of(Some("return NAME.x"), "return name.x").case_only);
     // `swapcase` does not collapse case, so it is no folder.
-    let case = EditShape::of(Some("return 'Ab'"), "return 'aB'");
+    let case = super::EditShape::of(Some("return 'Ab'"), "return 'aB'");
     assert!(!coarse_with("assert f(1).swapcase() == 'aB'", case));
     assert!(coarse_with("assert f(1).lower() == 'ab'", case));
 }
@@ -295,13 +298,13 @@ fn case_folders_hide_only_string_text_case() {
 #[test]
 fn whitespace_edit_of_a_literal_at_the_edge_of_a_concatenation_is_hidden() {
     // The issue's primary case: a trailing literal of `s + ' '`.
-    let trailing = EditShape::of(Some("return s + ' '"), "return s + '  '");
+    let trailing = super::EditShape::of(Some("return s + ' '"), "return s + '  '");
     assert!(trailing.whitespace_only && trailing.trailing_whitespace_only);
     assert!(!trailing.leading_whitespace_only);
     assert!(coarse_with("assert f('ab').strip() == 'ab'", trailing));
     assert!(coarse_with("assert f('ab').rstrip() == 'ab'", trailing));
     assert!(!coarse_with("assert f('ab').lstrip() == 'ab'", trailing));
-    let leading = EditShape::of(Some("return ' ' + s"), "return '  ' + s");
+    let leading = super::EditShape::of(Some("return ' ' + s"), "return '  ' + s");
     assert!(leading.whitespace_only && leading.leading_whitespace_only);
     assert!(!leading.trailing_whitespace_only);
     assert!(coarse_with("assert f('ab').lstrip() == 'ab'", leading));
@@ -318,14 +321,14 @@ fn whitespace_edit_of_a_literal_at_the_edge_of_a_concatenation_is_hidden() {
         ("text = s + ' '", "text = s + '  '"),
         ("return s + 'a b'", "return s + 'ab'"),
     ] {
-        let shape = EditShape::of(Some(old), new);
+        let shape = super::EditShape::of(Some(old), new);
         assert!(
             !shape.whitespace_only,
             "{old} -> {new} must not hide behind strip"
         );
     }
     // A trailing-edge edit of a leading operand stays visible to `rstrip`.
-    let first_trailing = EditShape::of(Some("return 'a ' + s"), "return 'a  ' + s");
+    let first_trailing = super::EditShape::of(Some("return 'a ' + s"), "return 'a  ' + s");
     assert!(!coarse_with(
         "assert f('b').rstrip() == 'ab'",
         first_trailing
@@ -349,7 +352,7 @@ fn a_display_inside_a_larger_expression_is_not_a_reorder() {
         ("return [a, b].pop()", "return [b, a].pop()"),
         ("x = [a, b]", "x = [b, a]"),
     ] {
-        let shape = EditShape::of(Some(old), new);
+        let shape = super::EditShape::of(Some(old), new);
         assert!(
             !shape.reorder_only && !shape.multiplicity_only,
             "{old} -> {new}"
@@ -363,13 +366,16 @@ fn a_display_inside_a_larger_expression_is_not_a_reorder() {
         ("return sorted([a, b])", "return sorted([b, a])"),
         ("return list({a, b})", "return list({b, a})"),
     ] {
-        assert!(EditShape::of(Some(old), new).reorder_only, "{old} -> {new}");
+        assert!(
+            super::EditShape::of(Some(old), new).reorder_only,
+            "{old} -> {new}"
+        );
     }
 }
 
 #[test]
 fn sorted_with_a_key_does_not_hide_a_reorder() {
-    let reorder = EditShape::of(Some("return ['a', 'b']"), "return ['b', 'a']");
+    let reorder = super::EditShape::of(Some("return ['a', 'b']"), "return ['b', 'a']");
     assert!(coarse_with("assert sorted(f(1)) == ['a', 'b']", reorder));
     assert!(!coarse_with(
         "assert sorted(f(1), key=len) == ['a', 'b']",
@@ -384,20 +390,20 @@ fn sorted_with_a_key_does_not_hide_a_reorder() {
 #[test]
 fn a_dict_display_is_never_a_reorder() {
     // Values moving between keys is a value change, under `sorted` too.
-    let swap = EditShape::of(Some("return {n: 1, 2: 3}"), "return {n: 3, 2: 1}");
+    let swap = super::EditShape::of(Some("return {n: 1, 2: 3}"), "return {n: 3, 2: 1}");
     assert!(!swap.reorder_only && !swap.multiplicity_only);
     assert!(!coarse_with("assert sorted(f(2)) == [2]", swap));
 }
 
 #[test]
 fn assert_count_equal_hides_only_a_reorder() {
-    let reorder = EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    let reorder = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
     assert!(coarse_with("self.assertCountEqual(f(2), [1, 2])", reorder));
     assert!(coarse_with("assertCountEqual(f(2), [1, 2])", reorder));
     // Controls: it counts repeats and sees element values.
-    let repeat = EditShape::of(Some("return [n, n]"), "return [n, n, n]");
+    let repeat = super::EditShape::of(Some("return [n, n]"), "return [n, n, n]");
     assert!(!coarse_with("self.assertCountEqual(f(2), [2, 2])", repeat));
-    let value = EditShape::of(Some("return [n, 1]"), "return [n, 2]");
+    let value = super::EditShape::of(Some("return [n, 1]"), "return [n, 2]");
     assert!(!coarse_with("self.assertCountEqual(f(2), [1, 2])", value));
     assert!(!coarse_with("self.assertEqual(f(2), [2, 1])", reorder));
 }
@@ -417,7 +423,7 @@ fn reordering_elements_that_run_code_is_not_a_reorder() {
         ("return [f'{g()}', 1]", "return [1, f'{g()}']"),
         ("return [x.pop(), 1]", "return [1, x.pop()]"),
     ] {
-        let shape = EditShape::of(Some(old), new);
+        let shape = super::EditShape::of(Some(old), new);
         assert!(
             !shape.reorder_only && !shape.multiplicity_only,
             "{old} -> {new}"
@@ -435,16 +441,19 @@ fn reordering_elements_that_run_code_is_not_a_reorder() {
         ("return [not (a), 'x(y)']", "return ['x(y)', not (a)]"),
         ("return [x[0], -a]", "return [-a, x[0]]"),
     ] {
-        assert!(EditShape::of(Some(old), new).reorder_only, "{old} -> {new}");
+        assert!(
+            super::EditShape::of(Some(old), new).reorder_only,
+            "{old} -> {new}"
+        );
     }
 }
 
 #[test]
 fn a_bare_tuple_return_is_a_display() {
-    let reorder = EditShape::of(Some("return a, b"), "return b, a");
+    let reorder = super::EditShape::of(Some("return a, b"), "return b, a");
     assert!(reorder.reorder_only && reorder.multiplicity_only);
     assert!(coarse_with("assert sorted(f(1)) == [1, 2]", reorder));
-    assert!(EditShape::of(Some("yield n, 1"), "yield 1, n").reorder_only);
+    assert!(super::EditShape::of(Some("yield n, 1"), "yield 1, n").reorder_only);
     // Controls: a value edit, an operand swap, a reorder nested in one
     // element and code-running elements are not reorders.
     for (old, new) in [
@@ -454,7 +463,7 @@ fn a_bare_tuple_return_is_a_display() {
         ("return g(), h()", "return h(), g()"),
     ] {
         assert!(
-            !EditShape::of(Some(old), new).reorder_only,
+            !super::EditShape::of(Some(old), new).reorder_only,
             "{old} -> {new}"
         );
     }
@@ -468,7 +477,7 @@ fn case_edits_in_keys_arguments_and_fields_are_value_edits() {
         ("return f'{Value}'", "return f'{value}'"),
         ("return b'AB'", "return b'ab'"),
     ] {
-        let shape = EditShape::of(Some(old), new);
+        let shape = super::EditShape::of(Some(old), new);
         assert!(!shape.case_only, "{old} -> {new}");
         assert!(
             !coarse_with("assert f('A').lower() == 'x'", shape),
@@ -481,26 +490,29 @@ fn case_edits_in_keys_arguments_and_fields_are_value_edits() {
         ("return s + 'X'", "return s + 'x'"),
         ("return s.title()", "return s.upper()"),
     ] {
-        assert!(EditShape::of(Some(old), new).case_only, "{old} -> {new}");
+        assert!(
+            super::EditShape::of(Some(old), new).case_only,
+            "{old} -> {new}"
+        );
     }
 }
 
 #[test]
 fn an_escaped_backslash_is_not_whitespace() {
-    let shape = EditShape::of(Some(r"return 'a\\n'"), r"return 'a\\t'");
+    let shape = super::EditShape::of(Some(r"return 'a\\n'"), r"return 'a\\t'");
     assert!(!shape.whitespace_only && !shape.trailing_whitespace_only);
     assert!(!coarse_with(r"assert f().rstrip() == 'a\\n'", shape));
     // Control: real newline and tab escapes are edge whitespace.
-    let real = EditShape::of(Some(r"return 'a\n'"), r"return 'a\t'");
+    let real = super::EditShape::of(Some(r"return 'a\n'"), r"return 'a\t'");
     assert!(real.trailing_whitespace_only);
     assert!(coarse_with(r"assert f().rstrip() == 'a'", real));
 }
 
 #[test]
 fn collapsers_apply_only_to_the_whole_owner_result() {
-    let reorder = EditShape::of(Some("return [n, 1]"), "return [1, n]");
-    let repeat = EditShape::of(Some("return [n, n]"), "return [n, n, n]");
-    let space = EditShape::of(Some("return ' ab'"), "return 'ab '");
+    let reorder = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    let repeat = super::EditShape::of(Some("return [n, n]"), "return [n, n, n]");
+    let space = super::EditShape::of(Some("return ' ab'"), "return 'ab '");
     assert!(!coarse_with("assert sorted(f(2)[:1]) == [2]", reorder));
     assert!(!coarse_with("assert set(f(2)[:2]) == {2}", repeat));
     assert!(!coarse_with(
