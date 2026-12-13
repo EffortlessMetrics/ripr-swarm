@@ -1342,7 +1342,7 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "no_records",
           "records": [],
@@ -1373,7 +1373,7 @@ fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String>
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "advisory",
           "records": [],
