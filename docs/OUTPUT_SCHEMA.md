@@ -6174,9 +6174,18 @@ itself, `corpus.portable_workspace_identity` (a string, copied from the
 repo-exposure artifact's top-level field of the same name; #10166) hashes only
 in-tree inputs (Cargo manifests and `Cargo.lock`, in-root `.cargo/config*` and
 `rust-toolchain*`, `.snap` listing, linked crate roots, workspace symlinks), so
-a byte-identical copy at another path can match when only the checkout-path and
-toolchain-label classes differ; it is absent for a workspace member outside the
-root and for older ledgers, which keep the refusal. Admission through it adds
+the tree can match when `workspace_manifests` is among the differing classes,
+`toolchain` may additionally differ, every other class matches and both
+portable identities are present and equal; a `toolchain`-only difference is
+refused. This holds whatever made the machine-bound inputs differ (another
+path or runner, or drifted machine-level Cargo setup at the same path). It does
+not compare parent-directory Cargo configuration, Cargo home, `PATH`,
+`CARGO_*`/`RUSTUP_*` values, the toolchain label or `cargo metadata` provider
+metadata, and it also binds whether Cargo configuration may select a build
+target. Line endings are compared as bytes (a CRLF checkout refuses). It is
+absent (route closed) for a workspace member outside the root, a link leaving
+the root, a root nested under a parent `[workspace]` or parent `Cargo.lock`, an
+unreadable in-root Cargo configuration, and for older ledgers. Admission through it adds
 `workspace_inputs_compared: "in_tree_only"` and `workspace_inputs_note` to the
 gate's `rust_workspace_complete` scope, and a `Workspace inputs compared`
 section to the Markdown decision,
@@ -12870,7 +12879,8 @@ Field contract:
   disclosed. A `rust_workspace_complete` scope admitted on in-tree inputs only
   (#10166) adds `workspace_inputs_compared: "in_tree_only"` and a plain-words
   `workspace_inputs_note` saying machine-level Cargo setup was not compared; both
-  are absent when the machine-bound inputs matched. Either `--gap-ledger` scope carries an additive
+  are absent when the machine-bound inputs matched, and a ledger-supplied
+  `accepted_on_in_tree_inputs` is never trusted (the gate strips it). Either `--gap-ledger` scope carries an additive
   `owner_opt_outs` object, the ledger's own disclosure copied verbatim, when
   the ledger has one (#14898). Only that path can emit
   `rust_workspace_complete`: a `rust_workspace_complete` scope arriving in a
@@ -21953,7 +21963,9 @@ top-level `source_subject`:
   checkout path), `lockfile_hash`, `toolchain_hash` and `analyzer_version`.
   A top-level `portable_workspace_identity` string (#10166) sits beside them
   when the tree can be described without machine-bound inputs; it is absent for
-  a workspace member outside the root. A gate recomputes them to admit baseline
+  a workspace member outside the root, a link leaving the root, a root nested
+  under a parent `[workspace]` or `Cargo.lock`, and an unreadable in-root Cargo
+  configuration. A gate recomputes them to admit baseline
   coverage. The seven hash fields use
   64-bit FNV change detection; `analyzer_version` is the build identity string.
   Neither is producer authentication.

@@ -821,15 +821,18 @@ pub(crate) fn write_repo_exposure_json_with_context<W: io::Write>(
         .corpus_key
         .as_ref()
         .map(crate::output::gap_source_subject::analysis_inputs_subject);
-    let portable_workspace_identity = context.corpus_key.as_ref().and_then(|_| {
-        crate::output::gap_source_subject::portable_workspace_identity(&context.root)
-    });
+    // #10166: the identity the analysis captured beside the corpus key, never
+    // recomputed here (a later edit must not describe a newer tree).
+    let portable_workspace_identity = context
+        .corpus_key
+        .as_ref()
+        .and(context.portable_workspace_identity.as_deref());
     let disclosures = RepoExposureJsonDisclosures {
         ts_guidance,
         python_guidance,
         generated_skip,
         analysis_inputs: analysis_inputs.as_ref(),
-        portable_workspace_identity: portable_workspace_identity.as_deref(),
+        portable_workspace_identity,
         byte_bound: None,
         evidence_limitations,
         owner_opt_outs: &owner_opt_outs,

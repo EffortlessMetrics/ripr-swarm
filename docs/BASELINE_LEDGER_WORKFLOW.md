@@ -348,12 +348,20 @@ repo-exposure artifact's top-level `analysis_inputs`, not from
 stays `not_evaluated`, so run the gate under the same inputs: a byte-different
 `ripr.toml` (comments, whitespace, CRLF) refuses coverage, and `RIPR_CFG_FEATURES`
 must match the producer's. The Cargo manifest identity and the toolchain label
-are machine-bound, so a gate in a byte-identical copy at another path (another
-runner, or a local ledger gated in CI) is admitted on the in-tree inputs instead
-(`portable_workspace_identity`, #10166): the gate output then says
-`workspace_inputs_compared: in_tree_only` and that Cargo setup outside the
-checkout was not compared. A workspace member outside the checkout, a ledger
-from an older ripr, or any in-tree difference keeps the refusal.
+are machine-bound. When `workspace_manifests` differs (with `toolchain`
+optionally differing too, never `toolchain` alone) and every other class matches,
+the gate admits the ledger on the in-tree inputs instead
+(`portable_workspace_identity`, #10166), whatever made them differ: another path,
+another runner, or machine-level Cargo setup that drifted at the same path. The
+gate output then says `workspace_inputs_compared: in_tree_only` and that Cargo
+setup outside the checkout was not compared; `baseline diff` repeats that line.
+The route does not compare parent-directory Cargo configuration, Cargo home,
+`PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain label or the provider
+metadata from `cargo metadata`. It is withheld (refusal stays) for a workspace
+member outside the checkout, a link leaving the checkout, a root nested under a
+parent `[workspace]` or parent `Cargo.lock`, an unreadable in-root Cargo
+configuration, a ledger from an older ripr, or any in-tree difference. Line
+endings are compared as bytes, so a CRLF checkout of the same tree refuses.
 The hashes are 64-bit FNV digests (non-adversarial change detection). The
 differing classes are named in the gate scope's `coverage_refused` and quoted by
 `baseline diff`. A writer who deletes

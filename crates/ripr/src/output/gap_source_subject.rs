@@ -23,8 +23,8 @@ mod shared;
 pub(crate) use corpus::{
     CorpusSubjectCheck, CoverageAdmission, IN_TREE_ONLY_KEY, IN_TREE_ONLY_NOTE, analysis_inputs,
     analysis_inputs_subject, analyzed_production_files, check_rust_corpus_subject,
-    is_corpus_hash_shape, portable_workspace_identity, production_files_subject,
-    rust_workspace_coverage_admission, rust_workspace_path_gap,
+    is_corpus_hash_shape, production_files_subject, rust_workspace_coverage_admission,
+    rust_workspace_path_gap,
 };
 
 pub(crate) use shared::{

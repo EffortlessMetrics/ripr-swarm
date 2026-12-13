@@ -5219,15 +5219,36 @@ fn declared_root_identity(
 /// directory, Cargo home, `PATH`, `CARGO_*`/`RUSTUP_*` value or toolchain
 /// label, so byte-identical trees at different paths agree.
 ///
+/// The one machine-level input that changes analysis results is folded in: the
+/// value of [`super::workspace::cargo_configuration_may_select_a_target`], which
+/// decides the native-host default test features, so a producer and a gate that
+/// disagree on it never agree on the identity.
+///
 /// `None` (the route stays closed) when the tree cannot be described by
 /// itself: a workspace member outside the root (its directory spelling and
 /// files are machine-bound), a symlink that leaves the root or an incomplete
-/// symlink listing, or an unreadable in-root configuration file.
+/// symlink listing, an unreadable in-root configuration file, or a root that
+/// reads a `Cargo.lock` or a `[workspace]` manifest from a parent directory
+/// ([`super::workspace::root_depends_on_ancestor_cargo_inputs`]).
 pub(crate) fn portable_workspace_identity(
     root: &Path,
     rust_config: &crate::config::RustLanguageConfig,
 ) -> Option<String> {
-    if !super::facts::out_of_root_member_dirs(root).is_empty() {
+    portable_workspace_identity_with(
+        root,
+        rust_config,
+        super::workspace::cargo_configuration_may_select_a_target(root),
+    )
+}
+
+fn portable_workspace_identity_with(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+    may_select_a_target: bool,
+) -> Option<String> {
+    if !super::facts::out_of_root_member_dirs(root).is_empty()
+        || super::workspace::root_depends_on_ancestor_cargo_inputs(root)
+    {
         return None;
     }
     let symlinks = if workspace_manifest_dir_prefixes(root).is_empty() {
@@ -5243,7 +5264,7 @@ pub(crate) fn portable_workspace_identity(
     };
     let configuration = super::workspace::in_root_configuration_identity(root)?;
     Some(hash_str(&format!(
-        "portable-workspace-v1\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
+        "portable-workspace-v2\nmay-select-a-target={may_select_a_target}\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
         hash_workspace_manifests(root),
         hash_named_workspace_files(root, "Cargo.lock"),
         super::rust_snapshot_files::SnapshotListing::read(root).identity(),

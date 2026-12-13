@@ -167,7 +167,8 @@ pub(crate) fn analyzed_production_files(corpus: &Value) -> Option<BTreeSet<&str>
 /// The gate's admission decision (#10166): the machine-bound `workspace_manifests` (absolute checkout path,
 /// ancestor and Cargo-home configuration, `PATH`, `CARGO_*` values) and
 /// `toolchain` (environment label) classes differ on every runner for a
-/// byte-identical tree. When they are the only differences, at least
+/// byte-identical tree. The route is defined by the differing classes, so it
+/// also admits a same-path rerun whose machine-level setup drifted. When they are the only differences, at least
 /// `workspace_manifests` is among them, and the ledger's checkout-path
 /// independent `portable_workspace_identity` equals the gated tree's, the
 /// coverage is admitted on in-tree inputs and says so
@@ -223,13 +224,6 @@ fn portable_identities_match(root: &Path, coverage: &Value, config: &RiprConfig)
         .filter(|identity| !identity.is_empty());
     let current = portable_workspace_identity_with_config(root, config);
     matches!((captured, current.as_deref()), (Some(left), Some(right)) if left == right)
-}
-
-/// The checkout-path independent workspace identity of `root`, loading its
-/// configuration the way gate admission does.
-pub(crate) fn portable_workspace_identity(root: &Path) -> Option<String> {
-    let config = crate::config::load_for_root(root).ok()?;
-    portable_workspace_identity_with_config(root, &config)
 }
 
 fn portable_workspace_identity_with_config(root: &Path, config: &RiprConfig) -> Option<String> {

@@ -6716,6 +6716,7 @@ fn e2e_real_ledger_at(root: &Path, config: &crate::config::RiprConfig) -> Result
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     let mut bytes = Vec::new();
@@ -6920,8 +6921,14 @@ fn e2e_ledger_coverage_requires_matching_non_rust_analysis_inputs() -> Result<()
     Ok(())
 }
 
+const PORTABLE_PACKAGE: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+/// Test trees live under the checkout (`.cargo/config.toml` points `TMPDIR`
+/// into `target`), whose own workspace manifest and lockfile are ancestors. A
+/// self-contained tree declares its own `[workspace]` (Cargo stops its search
+/// for a workspace root there) and carries its own `Cargo.lock`; otherwise the
+/// portable identity is withheld and the route could not be exercised.
 const PORTABLE_MANIFEST: &str =
-    "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+    "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
 const PORTABLE_CARGO_CONFIG: &str = "[build]\njobs = 1\n";
 const PORTABLE_TOOLCHAIN: &str = "[toolchain]\nchannel = \"stable\"\n";
 
@@ -6938,6 +6945,22 @@ fn portable_write_tree(root: &Path) -> Result<(), String> {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
         fs::write(full, text).map_err(|err| err.to_string())?;
+    }
+    portable_assert_self_contained(root)
+}
+
+/// The fixture owns the Cargo inputs the portable identity would otherwise
+/// refuse to describe: its own `Cargo.lock` and its own `[workspace]` table.
+fn portable_assert_self_contained(root: &Path) -> Result<(), String> {
+    if !root.join("Cargo.lock").is_file() {
+        return Err("the fixture carries its own Cargo.lock".to_string());
+    }
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).map_err(|err| err.to_string())?;
+    let table = manifest
+        .parse::<toml::Table>()
+        .map_err(|err| err.to_string())?;
+    if !table.contains_key("workspace") {
+        return Err("the fixture declares its own [workspace]".to_string());
     }
     Ok(())
 }
@@ -7059,7 +7082,7 @@ fn e2e_ledger_coverage_crosses_checkout_paths_only_on_matching_in_tree_inputs() 
         (
             "Cargo.toml",
             "Cargo.toml",
-            "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
             PORTABLE_MANIFEST,
             "workspace_manifests",
         ),
@@ -7108,13 +7131,65 @@ fn e2e_ledger_coverage_crosses_checkout_paths_only_on_matching_in_tree_inputs() 
     refused_in_b(&other_tree, "workspace_manifests", "different identity")?;
 
     // The machine-bound classes are the only ones the portable route may
-    // excuse: a ledger from another config, or a toolchain difference with
-    // the machine-bound manifest identity matching, stays refused.
+    // excuse: a ledger from another config stays refused.
     let mut other_config = captured.clone();
     other_config["analysis_coverage"]["corpus"]["analysis_inputs"]["config_hash"] =
         json!("different");
     let other_config = serde_json::to_string(&other_config).map_err(|err| err.to_string())?;
     refused_in_b(&other_config, "config", "other config")?;
+
+    // `toolchain` may differ beside `workspace_manifests` (another path with
+    // another environment label) and is then excused with the same disclosure.
+    let mut other_toolchain = captured.clone();
+    other_toolchain["analysis_coverage"]["corpus"]["analysis_inputs"]["toolchain_hash"] =
+        json!("different");
+    let other_toolchain = serde_json::to_string(&other_toolchain).map_err(|err| err.to_string())?;
+    let (both, _) = portable_gate_at(&b, &other_toolchain)?;
+    assert_eq!(
+        both["analysis_scope"]["scope"], "rust_workspace_complete",
+        "{both}"
+    );
+    assert_eq!(
+        both["analysis_scope"]["workspace_inputs_compared"],
+        "in_tree_only"
+    );
+    // A `toolchain` difference ALONE (same path, so the machine-bound
+    // manifests identity matches) is never admitted: nothing but a real change
+    // of environment explains it.
+    let (alone, _) = portable_gate_at(&a, &other_toolchain)?;
+    assert_eq!(
+        alone["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{alone}"
+    );
+    assert_eq!(
+        alone["analysis_scope"]["coverage_refused"],
+        json!(["toolchain"]),
+        "{alone}"
+    );
+    assert!(
+        alone["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none()
+    );
+
+    // The marker is the gate's own finding: a ledger that plants it in its
+    // analysis coverage, gated on the same path with everything matching,
+    // carries no portable-route disclosure.
+    let mut planted = captured.clone();
+    planted["analysis_coverage"]["accepted_on_in_tree_inputs"] = json!(true);
+    let planted = serde_json::to_string(&planted).map_err(|err| err.to_string())?;
+    let (marked, marked_markdown) = portable_gate_at(&a, &planted)?;
+    assert_eq!(
+        marked["analysis_scope"]["scope"], "rust_workspace_complete",
+        "{marked}"
+    );
+    assert!(
+        marked["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none(),
+        "{marked}"
+    );
+    assert!(!marked_markdown.contains("Workspace inputs compared"));
 
     ignore_remove_dir_all(a);
     ignore_remove_dir_all(b);
@@ -7131,7 +7206,7 @@ fn e2e_ledger_coverage_with_out_of_root_member_stays_path_bound() -> Result<(), 
     portable_write_tree(&a)?;
     fs::write(
         a.join("Cargo.toml"),
-        format!("{PORTABLE_MANIFEST}\n[workspace]\nmembers = [\".\", \"../outside-member\"]\n"),
+        format!("{PORTABLE_PACKAGE}\n[workspace]\nmembers = [\".\", \"../outside-member\"]\n"),
     )
     .map_err(|err| err.to_string())?;
     portable_copy_tree(&a, &b)?;
@@ -8116,4 +8191,97 @@ fn unavailable_package_remains_suppressed_with_its_source_gap_id() {
     assert!(candidate.suppressed);
     assert!(candidate.route_facts.verify_command.is_none());
     assert!(!candidate.gap_ledger_gate_candidate);
+}
+
+/// #10166 review: a root nested under a parent workspace reads the parent's
+/// manifest and lockfile, which the portable identity cannot describe, so the
+/// ledger carries no portable identity and another path stays refused. The same
+/// tree declaring its own `[workspace]` (and carrying its own lockfile) is
+/// self-contained and crosses paths.
+#[test]
+fn e2e_ledger_coverage_of_a_root_nested_in_a_parent_workspace_stays_path_bound()
+-> Result<(), String> {
+    let parent_a = temp_dir("gate-portable-nested-a-10166")?;
+    let parent_b = temp_dir("gate-portable-nested-b-10166")?;
+    for parent in [&parent_a, &parent_b] {
+        fs::write(
+            parent.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"inner\"]\n",
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    let (a, b) = (parent_a.join("inner"), parent_b.join("inner"));
+    portable_write_tree(&a)?;
+    // A member of the parent workspace: no `[workspace]` table of its own.
+    fs::write(a.join("Cargo.toml"), PORTABLE_PACKAGE).map_err(|err| err.to_string())?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert!(
+        captured["analysis_coverage"]["corpus"]
+            .get("portable_workspace_identity")
+            .is_none(),
+        "{captured}"
+    );
+    let (same, _) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    let (other, _) = portable_gate_at(&b, &ledger)?;
+    assert_eq!(
+        other["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{other}"
+    );
+    ignore_remove_dir_all(parent_a);
+    ignore_remove_dir_all(parent_b);
+    Ok(())
+}
+
+/// #10166 review: the writer emits the portable identity the analysis captured
+/// beside the corpus key; a manifest edit between analysis and write does not
+/// make the artifact describe the newer tree.
+#[test]
+fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
+-> Result<(), String> {
+    let root = temp_dir("gate-portable-captured-10166")?;
+    portable_write_tree(&root)?;
+    let config = crate::config::load_for_root(&root).map_err(|err| err.to_string())?;
+    let report = crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?;
+    let captured = report
+        .portable_workspace_identity
+        .clone()
+        .ok_or("a self-contained tree captures an identity")?;
+    // The tree moves after the analysis, before the artifact is written.
+    fs::write(root.join("Cargo.lock"), "# moved after the analysis\n")
+        .map_err(|err| err.to_string())?;
+    let moved =
+        crate::analysis::seam_cache::portable_workspace_identity(&root, &config.languages().rust)
+            .ok_or("the moved tree still has an identity")?;
+    assert_ne!(captured, moved);
+    let context = crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
+        root.clone(),
+        "draft".to_string(),
+        None,
+        &config,
+    )?
+    .with_rust_inventory(
+        report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
+        &report.analyzed_production_files,
+    );
+    let mut bytes = Vec::new();
+    crate::output::repo_exposure::write_repo_exposure_json_with_context(
+        &report.classified,
+        report.limit_info.as_ref(),
+        None,
+        None,
+        None,
+        &report.evidence_limitations,
+        crate::analysis::owner_opt_out::RepoOwnerOptOuts::default(),
+        &context,
+        &mut bytes,
+    )?;
+    let written: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    assert_eq!(written["portable_workspace_identity"], json!(captured));
+    ignore_remove_dir_all(root);
+    Ok(())
 }

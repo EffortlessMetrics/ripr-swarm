@@ -336,7 +336,9 @@ bucket:
   Portable route (#10166). A ledger made in one checkout and gated in a
   byte-identical copy at another path (another runner, or local versus CI)
   would otherwise always refuse on `workspace_manifests`, because that hash
-  and the toolchain label differ on every machine. The producer therefore also
+  and the toolchain label differ on every machine. The route is defined by the
+  differing classes, not by the path: it also admits a same-path rerun whose
+  machine-level Cargo setup drifted. The producer therefore also
   discloses `analysis_coverage.corpus.portable_workspace_identity` (from the
   repo-exposure artifact's top-level field of the same name), a hash of only
   what the tree holds, built from the same helpers as the cache key: Cargo
@@ -346,26 +348,38 @@ bucket:
   ancestor directory, Cargo home, `PATH`, environment value or toolchain
   label, and it is never part of a cache key, so no cache entry changes. Gate
   admission admits coverage when the machine-bound inputs match (unchanged), or
-  when the identity is present on both sides and equal, `workspace_manifests`
-  differs, and `workspace_manifests` and `toolchain` are the only differing
-  classes. Every other class (`content`, `membership`, `config`,
+  when both portable identities are present and equal, `workspace_manifests`
+  is among the differing classes, and `workspace_manifests` and `toolchain` are
+  the only differing classes (`toolchain` may additionally differ). Every other class (`content`, `membership`, `config`,
   `test_intent`, `suppressions`, `cfg_features`, `lockfile`,
   `analyzer_version`) must still match exactly, and a `toolchain` difference
-  alone is never excused. The identity is withheld, so the route stays closed
-  and the refusal stays named, for a workspace member outside the root, a
-  symlink that leaves the root, an incomplete symlink listing and an
-  unreadable in-root configuration file; a ledger from an older producer has
-  none. Reasoning: ripr reads the tree statically, and out-of-tree Cargo
+  alone is refused (the machine-bound manifests identity then matched, so
+  nothing but a real environment change explains it). The identity also binds
+  whether the Cargo configuration may select a build target, the one
+  machine-level input that changes analysis results. It is captured with the
+  corpus key at analysis start and written as captured, never recomputed at
+  write time. The identity is withheld, so the route stays closed and the
+  refusal stays named, for a workspace member outside the root, a symlink that
+  leaves the root, an incomplete symlink listing, an unreadable in-root
+  configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
+  manifest from a parent directory (the root has no lockfile of its own but a
+  parent has one; or the root's `Cargo.toml` declares no `[workspace]` and a
+  parent `Cargo.toml` declares one or cannot be parsed); a ledger from an older
+  producer has none. Line endings are compared as bytes, so a CRLF checkout of
+  the same tree refuses; in-root Cargo configuration paths are spelled with `/`. Reasoning: ripr reads the tree statically, and out-of-tree Cargo
   setup differs on every runner for identical trees, so requiring it made the
   ledger route unusable across a producer job and a gate job; comparing the
   in-tree inputs keeps a real in-tree difference fail-closed. What is not
-  compared can change which tests Cargo registers (an ancestor `.cargo/config`,
-  Cargo home, `PATH`, a toolchain override, and the provider metadata probes
-  whose digests embed absolute paths), so admission through this route is
+  compared can change which tests Cargo registers: parent-directory Cargo
+  configuration, Cargo home, `PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain
+  label or a toolchain override, and the provider metadata from `cargo
+  metadata` whose digests embed absolute paths. Admission through this route is
   disclosed: the gate scope carries `workspace_inputs_compared:
   "in_tree_only"` and a plain-words `workspace_inputs_note`, and the Markdown
-  decision a `Workspace inputs compared` section. Both are absent on the
-  same-machine route. A `rust_workspace_complete` scope in a
+  decision a `Workspace inputs compared` section; `baseline diff` Markdown
+  repeats the disclosure and its JSON carries the scope verbatim. Both are
+  absent when the machine-bound inputs matched, and a ledger-supplied copy of
+  the gate-owned marker is stripped. A `rust_workspace_complete` scope in a
   `--pr-guidance` document is dropped. Under `rust_workspace_complete` an absent
   entry resolves only when its path is a normalized relative `.rs` path (no
   `..`, `.`, empty, absolute, drive-prefixed, backslash or surrounding-space

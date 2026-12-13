@@ -1,6 +1,6 @@
 //! #10166: the checkout-path independent workspace identity.
 
-use super::portable_workspace_identity;
+use super::{portable_workspace_identity, portable_workspace_identity_with};
 use crate::config::RustLanguageConfig;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,9 +26,14 @@ fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
 }
 
 const MANIFEST: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+/// A self-contained tree declares its own `[workspace]`: test temp dirs live
+/// under the checkout, whose own workspace manifest is an ancestor, and Cargo
+/// stops its search for a workspace root at a manifest that declares one.
+const ROOT_MANIFEST: &str =
+    "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
 
 fn write_tree(root: &Path) -> Result<(), String> {
-    write(root, "Cargo.toml", MANIFEST)?;
+    write(root, "Cargo.toml", ROOT_MANIFEST)?;
     write(root, "Cargo.lock", "# lock\n")?;
     write(root, "src/lib.rs", "pub fn f() {}\n")?;
     write(root, ".cargo/config.toml", "[build]\njobs = 1\n")?;
@@ -77,7 +82,7 @@ fn each_in_tree_input_moves_the_identity() -> Result<(), String> {
         (
             "Cargo.toml",
             "Cargo.toml",
-            "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
         ),
         ("Cargo.lock", "Cargo.lock", "# other lock\n"),
         (
@@ -144,5 +149,86 @@ fn a_symlink_leaving_the_root_withholds_the_identity() -> Result<(), String> {
     std::os::unix::fs::symlink(parent.join("elsewhere"), root.join("link"))
         .map_err(|error| error.to_string())?;
     assert_eq!(identity(&root), None);
+    Ok(())
+}
+
+#[test]
+fn the_target_selection_flag_moves_the_identity() -> Result<(), String> {
+    // #10166 review: `cargo_configuration_may_select_a_target` decides the
+    // native-host default test features, so it is part of the identity.
+    let root = scratch("target-flag")?;
+    write_tree(&root)?;
+    let config = RustLanguageConfig::default();
+    let (yes, no) = (
+        portable_workspace_identity_with(&root, &config, true),
+        portable_workspace_identity_with(&root, &config, false),
+    );
+    assert!(yes.is_some() && no.is_some());
+    assert_ne!(yes, no);
+    // The public entry reads the owner function's value for this root.
+    let used = crate::analysis::workspace::cargo_configuration_may_select_a_target(&root);
+    assert_eq!(
+        identity(&root),
+        portable_workspace_identity_with(&root, &config, used)
+    );
+    Ok(())
+}
+
+#[test]
+fn line_endings_are_compared_as_bytes() -> Result<(), String> {
+    let (lf, crlf) = (scratch("lf")?, scratch("crlf")?);
+    for root in [&lf, &crlf] {
+        write_tree(root)?;
+    }
+    write(&crlf, "Cargo.lock", "# lock\r\n")?;
+    assert!(identity(&lf).is_some());
+    assert_ne!(identity(&lf), identity(&crlf));
+    Ok(())
+}
+
+#[test]
+fn a_root_nested_under_a_parent_workspace_withholds_the_identity() -> Result<(), String> {
+    let parent = scratch("nested-workspace")?;
+    write(
+        &parent,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"inner\"]\n",
+    )?;
+    let inner = parent.join("inner");
+    // A member that declares no workspace of its own and has its own lock.
+    write(&inner, "Cargo.toml", MANIFEST)?;
+    write(&inner, "Cargo.lock", "# lock\n")?;
+    write(&inner, "src/lib.rs", "pub fn f() {}\n")?;
+    assert_eq!(
+        identity(&inner),
+        None,
+        "the parent workspace owns this root"
+    );
+    // Declaring its own `[workspace]` makes the same tree self-contained.
+    write(&inner, "Cargo.toml", ROOT_MANIFEST)?;
+    assert!(identity(&inner).is_some());
+    // An unreadable ancestor manifest withholds as well.
+    let loose = scratch("nested-unparseable")?;
+    write(&loose, "Cargo.toml", "[workspace\n")?;
+    write(&loose, "inner/Cargo.toml", MANIFEST)?;
+    write(&loose, "inner/Cargo.lock", "# lock\n")?;
+    assert_eq!(identity(&loose.join("inner")), None);
+    Ok(())
+}
+
+#[test]
+fn a_root_without_its_own_lockfile_under_a_parent_lockfile_withholds_the_identity()
+-> Result<(), String> {
+    let parent = scratch("nested-lock")?;
+    write(&parent, "Cargo.lock", "# parent lock\n")?;
+    let inner = parent.join("inner");
+    write_tree(&inner)?;
+    assert!(identity(&inner).is_some(), "its own lockfile is read first");
+    fs::remove_file(inner.join("Cargo.lock")).map_err(|error| error.to_string())?;
+    assert_eq!(
+        identity(&inner),
+        None,
+        "the parent lockfile would be the one read"
+    );
     Ok(())
 }

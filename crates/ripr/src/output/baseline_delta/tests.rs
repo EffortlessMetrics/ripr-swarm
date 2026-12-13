@@ -1229,6 +1229,35 @@ fn baseline_delta_markdown_renders_document_complete_line_only_when_bounded() {
 }
 
 #[test]
+fn baseline_delta_markdown_discloses_in_tree_only_workspace_inputs() {
+    // #10166: a gate decision admitted on in-tree inputs only carries
+    // `workspace_inputs_compared` in its scope; the delta shows it in the human
+    // surface (the JSON propagates the scope verbatim). The same-machine route
+    // carries no such line.
+    let render = |extra: &str| {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "decisions": [], "analysis_scope": {{"scope": "rust_workspace_complete", "run_status": "complete"{extra}}}}}"#
+        );
+        render_baseline_delta_markdown(&build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{"schema_version": "0.1", "entries": []}"#.to_string()),
+            current_gate_decision_json: Ok(current),
+        }))
+    };
+    let admitted = render(
+        r#", "workspace_inputs_compared": "in_tree_only", "workspace_inputs_note": "Cargo setup outside the checkout was not compared.""#,
+    );
+    assert!(
+        admitted.contains("Workspace inputs compared (propagated from the current run): `in_tree_only`. Cargo setup outside the checkout was not compared."),
+        "{admitted}"
+    );
+    let control = render("");
+    assert!(!control.contains("Workspace inputs compared"), "{control}");
+}
+
+#[test]
 fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(), String> {
     // Issue #6257: the existing #5251/#6095 guard becomes reachable on
     // self-produced deltas. An all-clear delta built from a limited

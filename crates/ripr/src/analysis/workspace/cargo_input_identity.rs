@@ -73,6 +73,65 @@ pub(crate) fn in_root_configuration_identity(root: &Path) -> Option<String> {
     Some(crate::config::bytes_fingerprint(&identity))
 }
 
+/// Whether the Cargo inputs a plain `cargo` run at `root` reads can live
+/// outside `root` (#10166 review): `true` withholds the portable identity,
+/// which describes only what is inside the root. Fail closed:
+///
+/// - the root has no `Cargo.lock` of its own but an ancestor directory has one
+///   (the provider lockfile reader takes the nearest lockfile at or above the
+///   root, and Cargo writes the lock at the workspace root);
+/// - the root's own `Cargo.toml` declares no `[workspace]` (Cargo stops its
+///   search for a workspace root at a manifest that declares one) and an
+///   ancestor directory holds a `Cargo.toml` that declares one, or one that
+///   cannot be read or parsed;
+/// - the root's own `Cargo.toml` cannot be read or parsed.
+pub(crate) fn root_depends_on_ancestor_cargo_inputs(root: &Path) -> bool {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let own_workspace = match manifest_declares_workspace(&root.join("Cargo.toml")) {
+        ManifestWorkspace::Absent | ManifestWorkspace::NoWorkspaceTable => false,
+        ManifestWorkspace::WorkspaceTable => true,
+        ManifestWorkspace::Unreadable => return true,
+    };
+    let own_lock = root.join("Cargo.lock").is_file();
+    for ancestor in root.ancestors().skip(1) {
+        if !own_lock && ancestor.join("Cargo.lock").exists() {
+            return true;
+        }
+        if own_workspace {
+            continue;
+        }
+        match manifest_declares_workspace(&ancestor.join("Cargo.toml")) {
+            ManifestWorkspace::Absent | ManifestWorkspace::NoWorkspaceTable => {}
+            ManifestWorkspace::WorkspaceTable | ManifestWorkspace::Unreadable => return true,
+        }
+    }
+    false
+}
+
+enum ManifestWorkspace {
+    Absent,
+    NoWorkspaceTable,
+    WorkspaceTable,
+    Unreadable,
+}
+
+fn manifest_declares_workspace(path: &Path) -> ManifestWorkspace {
+    match std::fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => ManifestWorkspace::Absent,
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_CONFIG_BYTES as u64 => {
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+            {
+                Some(table) if table.contains_key("workspace") => ManifestWorkspace::WorkspaceTable,
+                Some(_) => ManifestWorkspace::NoWorkspaceTable,
+                None => ManifestWorkspace::Unreadable,
+            }
+        }
+        _ => ManifestWorkspace::Unreadable,
+    }
+}
+
 const IN_ROOT_CONFIGURATION_FILES: [&str; 4] = [
     ".cargo/config",
     ".cargo/config.toml",
@@ -166,10 +225,15 @@ fn append_configuration_files(
     let mut total = 0usize;
     for path in paths {
         super::super::cancellation::checkpoint().ok()?;
-        let spelled = relative_to
-            .and_then(|root| path.strip_prefix(root).ok())
-            .unwrap_or(path.as_path());
-        append(identity, spelled.as_os_str().as_encoded_bytes());
+        match relative_to.and_then(|root| path.strip_prefix(root).ok()) {
+            // Root-relative spelling uses `/` on every host, like the
+            // manifest identity, so a separator alone never splits it.
+            Some(relative) => append(
+                identity,
+                relative.to_string_lossy().replace('\\', "/").as_bytes(),
+            ),
+            None => append(identity, path.as_os_str().as_encoded_bytes()),
+        }
         // Metadata handles regular files and symlinks to regular files. Refuse
         // device/FIFO/directory inputs before opening, so key acquisition does
         // not block outside the Cargo subprocess deadline.

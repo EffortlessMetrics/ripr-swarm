@@ -347,6 +347,12 @@ pub(crate) struct ClassifiedSeamsReport {
     /// its consumed corpus identity avoids a later renderer hashing new
     /// workspace bytes for old classifications. Synthetic reports have none.
     pub(crate) corpus_key: Option<RepoSeamCacheKey>,
+    /// The checkout-path independent workspace identity (#10166), captured
+    /// beside `corpus_key` when that key's inputs were read, so a manifest
+    /// edit during the run cannot make it describe a newer tree than the one
+    /// analyzed. `None` when the tree cannot be described by itself or no key
+    /// exists. Never recomputed by a later writer.
+    pub(crate) portable_workspace_identity: Option<String>,
     /// Production-role files admitted by this run's discovery, independent of
     /// surviving seams. Recomputed before cache lookup, never inferred from gaps.
     pub(crate) analyzed_production_files: Vec<PathBuf>,
@@ -636,6 +642,7 @@ fn inventory_classified_seams_report_collect(
     // holds a mapping for the current (path, mtime, size, ctime, device, inode on unix)
     // signature, the cache key is rebuilt without reading any file contents.
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
+    let portable_at_fast_key = portable_identity_for_key(root, config);
     if let Some(key) = fingerprint_cached_workspace_key(root, &inputs, fingerprint.as_deref()) {
         trace_latency_phase(
             "collect_workspace_state",
@@ -660,6 +667,7 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
+                    portable_workspace_identity: portable_at_fast_key,
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
@@ -747,6 +755,7 @@ fn inventory_classified_seams_report_collect(
         };
         (state, None)
     };
+    let portable_at_state_key = portable_identity_for_key(root, config);
     let key = state.cache_key();
     let pre_read_fingerprint = fingerprint.clone();
     store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
@@ -783,6 +792,7 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
+                    portable_workspace_identity: portable_at_state_key,
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
@@ -931,6 +941,7 @@ fn inventory_classified_seams_report_collect(
         // The key names the corpus inputs (provenance stamping), not this
         // result, and no consumer replays a result by it, so a failed-closed
         // walk keeps it even though its result was not stored (#13340).
+        portable_workspace_identity: key.is_reusable().then_some(portable_at_state_key).flatten(),
         corpus_key: key.is_reusable().then_some(key),
         analyzed_production_files,
         diff_bound_corpus,
@@ -4736,6 +4747,13 @@ pub(crate) fn current_cache_keys_at(
     let key = inputs.cache_key(builder.finish());
     key.require_reusable()?;
     Ok((key, keys))
+}
+
+/// The portable workspace identity read where the key it accompanies is
+/// built (#10166): the producer keeps this value instead of recomputing it
+/// when it writes the artifact.
+fn portable_identity_for_key(root: &Path, config: &RiprConfig) -> Option<String> {
+    super::seam_cache::portable_workspace_identity(root, &config.languages().rust)
 }
 
 impl WorkspaceKeyInputs {
