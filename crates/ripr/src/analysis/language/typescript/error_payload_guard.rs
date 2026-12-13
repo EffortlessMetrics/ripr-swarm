@@ -780,8 +780,9 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
-        self.other_throw_sites = owner_source
-            .and_then(|source| other_throw_sites::other_throw_sites(source, changed_line));
+        self.other_throw_sites = owner_source.and_then(|source| {
+            other_throw_sites::other_throw_sites(source, owner_params, changed_line)
+        });
         self
     }
 

@@ -4,7 +4,7 @@ const OWNER: &str = "function parse (header) {\n  if (header.length === 0) {\n  
 
 #[test]
 fn the_changed_throw_is_left_out_and_the_other_kept() {
-    let sites = other_throw_sites(OWNER, "throw new TypeError('invalid media-type')");
+    let sites = other_throw_sites(OWNER, &[], "throw new TypeError('invalid media-type')");
     assert_eq!(
         sites,
         Some(vec![
@@ -16,7 +16,7 @@ fn the_changed_throw_is_left_out_and_the_other_kept() {
 #[test]
 fn a_multi_line_throw_keeps_its_message_argument() {
     let owner = "function f (a) {\n  if (a) throw new TypeError(\n    'bad'\n  );\n  throw new Error('x');\n}";
-    let sites = other_throw_sites(owner, "throw new Error('y');");
+    let sites = other_throw_sites(owner, &[], "throw new Error('y');");
     let sites = sites.unwrap_or_default();
     assert!(sites.iter().any(|site| site_may_carry(site, "bad")));
     assert!(!sites.iter().any(|site| site_may_carry(site, "y")));
@@ -26,7 +26,7 @@ fn a_multi_line_throw_keeps_its_message_argument() {
 fn a_second_identical_changed_line_counts_as_another_site() {
     let owner =
         "function f (a) {\n  if (a) {\n    throw new Error('x')\n  }\n  throw new Error('x')\n}";
-    let sites = other_throw_sites(owner, "throw new Error('x')").unwrap_or_default();
+    let sites = other_throw_sites(owner, &[], "throw new Error('x')").unwrap_or_default();
     assert_eq!(sites.len(), 1);
 }
 
@@ -34,7 +34,7 @@ fn a_second_identical_changed_line_counts_as_another_site() {
 fn words_in_strings_and_comments_are_not_sites() {
     let owner = "function f () {\n  // throw new Error('x')\n  const s = 'throw reject'\n  throw new Error('y')\n}";
     assert_eq!(
-        other_throw_sites(owner, "throw new Error('y')"),
+        other_throw_sites(owner, &[], "throw new Error('y')"),
         Some(Vec::new())
     );
 }
@@ -42,7 +42,7 @@ fn words_in_strings_and_comments_are_not_sites() {
 #[test]
 fn a_reject_call_is_a_site() {
     let owner = "function f () {\n  return new Promise((resolve, reject) => { reject(new Error('x')); throw new Error('y') })\n}";
-    let sites = other_throw_sites(owner, "nothing").unwrap_or_default();
+    let sites = other_throw_sites(owner, &[], "nothing").unwrap_or_default();
     assert!(sites.iter().any(|site| site == "reject(new Error('x'))"));
 }
 
@@ -108,4 +108,107 @@ fn a_fully_read_distinct_message_is_ruled_out() {
     assert!(site_may_carry("throw new Error('ol' + suffix)", "old"));
     assert!(site_may_carry("reject('old')", "old"));
     assert!(site_may_carry("throw 400", "400"));
+}
+
+#[test]
+fn a_number_is_compared_only_when_plain_decimal() {
+    // Review of #18977: `new Error(0x10)` has the message "16".
+    for (site, message) in [
+        ("throw new Error(0x10)", "16"),
+        ("throw new Error(1e3)", "1000"),
+        ("throw new Error(1_000)", "1000"),
+        ("throw new Error(1.0)", "1"),
+        ("throw new Error(010)", "8"),
+        ("throw 0b11", "3"),
+    ] {
+        assert!(site_may_carry(site, message), "{site}");
+    }
+    assert!(site_may_carry("throw new Error(16)", "16"));
+    assert!(!site_may_carry("throw new Error(16)", "17"));
+    assert!(!site_may_carry("throw new Error(0)", "17"));
+}
+
+#[test]
+fn a_line_that_continues_the_expression_belongs_to_the_site() {
+    // Review of #18977: a line break ends a throw only when the next line
+    // cannot continue it.
+    let owner = |tail: &str| {
+        format!(
+            "function f (a, kind, supplied) {{\n  if (a) throw 'invalid '\n    {tail}\n  throw new Error('new')\n}}"
+        )
+    };
+    let sites = |tail: &str| {
+        other_throw_sites(&owner(tail), &[], "throw new Error('new')").unwrap_or_default()
+    };
+    assert_eq!(
+        sites("+ kind"),
+        vec!["throw 'invalid '\n    + kind".to_string()]
+    );
+    assert!(
+        sites("+ kind")
+            .iter()
+            .any(|site| site_may_carry(site, "invalid media"))
+    );
+    assert!(
+        sites("&& supplied")
+            .iter()
+            .any(|site| site_may_carry(site, "old"))
+    );
+    assert!(
+        sites("? supplied : a")
+            .iter()
+            .any(|site| site_may_carry(site, "old"))
+    );
+    // One line and a semicolon-terminated or plain next statement.
+    assert_eq!(sites("log(a)"), vec!["throw 'invalid '".to_string()]);
+    assert!(
+        !sites("log(a)")
+            .iter()
+            .any(|site| site_may_carry(site, "old"))
+    );
+    let one_line = "function f (a, supplied) {\n  if (a) throw new Error('fallback') && supplied;\n  throw new Error('new')\n}";
+    assert!(
+        other_throw_sites(one_line, &[], "throw new Error('new')")
+            .unwrap_or_default()
+            .iter()
+            .any(|site| site_may_carry(site, "old"))
+    );
+    let terminated = "function f (a) {\n  if (a) throw new Error('fallback');\n  +a;\n  throw new Error('new')\n}";
+    assert_eq!(
+        other_throw_sites(terminated, &[], "throw new Error('new')"),
+        Some(vec!["throw new Error('fallback')".to_string()])
+    );
+}
+
+#[test]
+fn an_owner_that_rebinds_a_builtin_error_class_is_unread() {
+    // Review of #18977: a parameter named `Error` is whatever the caller
+    // passes.
+    let owner = "function f (Error, a) {\n  if (a) throw new Error('fallback')\n  throw new TypeError('new')\n}";
+    let changed = "throw new TypeError('new')";
+    assert_eq!(
+        other_throw_sites(owner, &["Error".to_string(), "a".to_string()], changed),
+        None
+    );
+    for declaration in [
+        "class RangeError extends Base {}",
+        "const TypeError = require('./errors').TypeError",
+        "function Error (message) { this.message = 'x' + message }",
+        "const { Error } = errors",
+    ] {
+        let owner = format!(
+            "function f (a) {{\n  {declaration}\n  if (a) throw new Error('fallback')\n  throw new TypeError('new')\n}}"
+        );
+        assert_eq!(
+            other_throw_sites(&owner, &[], changed),
+            None,
+            "{declaration}"
+        );
+    }
+    // The global built-in control: a use is not a declaration.
+    let control = "function f (a) {\n  if (a instanceof Error) throw new Error('fallback')\n  throw new TypeError('new')\n}";
+    assert_eq!(
+        other_throw_sites(control, &["a".to_string()], changed),
+        Some(vec!["throw new Error('fallback')".to_string()])
+    );
 }

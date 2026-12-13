@@ -11,11 +11,17 @@ use super::*;
 
 /// The source text of every `throw` statement and `reject` call in the
 /// owner except one changed site: the first statement that holds a line
-/// equal to `changed_line`. `None` when the owner source is unread or ripr
-/// cannot map its masked text back to the source.
-pub(super) fn other_throw_sites(owner_source: &str, changed_line: &str) -> Option<Vec<String>> {
+/// equal to `changed_line`. `None` when the owner source is unread, ripr
+/// cannot map its masked text back to the source, or the owner rebinds a
+/// built-in error class name (a parameter or declaration named `Error`), so
+/// `new Error('x')` there need not carry `'x'`.
+pub(super) fn other_throw_sites(
+    owner_source: &str,
+    owner_params: &[String],
+    changed_line: &str,
+) -> Option<Vec<String>> {
     let masked = ts_mask_literals_and_comments(owner_source);
-    if masked.len() != owner_source.len() {
+    if masked.len() != owner_source.len() || rebinds_builtin_error_class(&masked, owner_params) {
         return None;
     }
     let changed = changed_line.trim();
@@ -25,7 +31,12 @@ pub(super) fn other_throw_sites(owner_source: &str, changed_line: &str) -> Optio
         .into_iter()
         .chain(keyword_starts(&masked, "reject"))
     {
-        let end = statement_end(&masked, start);
+        let mut end = statement_end(&masked, start);
+        // A line break ends a statement only when the next line cannot
+        // continue it: `throw 'invalid '` followed by `+ kind` is one throw.
+        while let Some(resume) = continuation_start(&masked, end) {
+            end = statement_end(&masked, resume);
+        }
         let text = owner_source.get(start..end)?;
         // A statement holds the changed line when one of the source lines
         // it touches is that line.
@@ -132,9 +143,9 @@ fn error_arguments(tokens: &[LineToken]) -> Option<&[LineToken]> {
 fn argument_may_be(argument: &[LineToken], message: &str) -> bool {
     match argument {
         [LineToken::Literal(value)] => value == message,
-        [LineToken::Other(number)] if number.starts_with(|c: char| c.is_ascii_digit()) => {
-            number == message
-        }
+        // Only plain decimal digits spell their own message: `0x10` is
+        // "16", `1e3` and `1_000` are "1000", `1.0` is "1".
+        [LineToken::Other(number)] if is_plain_decimal(number) => number == message,
         _ => {
             let operands: Vec<&[LineToken]> =
                 argument.split(|token| is_punctuation(token, "+")).collect();
@@ -147,6 +158,53 @@ fn argument_may_be(argument: &[LineToken], message: &str) -> bool {
             literals.peek().is_none() || literals.all(|value| message.contains(value))
         }
     }
+}
+
+/// Digits only, with no leading zero (a legacy octal) unless it is `0`.
+fn is_plain_decimal(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| c.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'))
+}
+
+/// Whether the owner binds a built-in error class name itself: a parameter,
+/// a `class` / `function` / `const` / `let` / `var` / `import` of that name,
+/// or the name inside a destructuring or parameter list. The class then is
+/// whatever the owner was handed or declared.
+fn rebinds_builtin_error_class(masked: &str, owner_params: &[String]) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    BUILTIN_ERROR_CLASSES.iter().any(|class| {
+        owner_params.iter().any(|param| param == class)
+            || keyword_starts(masked, class).into_iter().any(|at| {
+                let before = masked[..at].trim_end();
+                let declared = ["class", "function", "const", "let", "var", "import"]
+                    .iter()
+                    .any(|keyword| {
+                        before
+                            .strip_suffix(keyword)
+                            .is_some_and(|head| !head.ends_with(is_word))
+                    });
+                let after = masked[at + class.len()..].trim_start();
+                let listed = (before.ends_with('{') || before.ends_with(','))
+                    && (after.starts_with('}') || after.starts_with(',') || after.starts_with('='));
+                declared || listed
+            })
+    })
+}
+
+/// Where a statement that stopped at the line break `end` resumes: the
+/// first character of the next line when it can only continue an
+/// expression (an operator, a member access, a call or an index).
+fn continuation_start(masked: &str, end: usize) -> Option<usize> {
+    if !masked[end..].starts_with('\n') {
+        return None;
+    }
+    let rest = &masked[end..];
+    let offset = rest.find(|c: char| !c.is_whitespace())?;
+    let next = rest[offset..].chars().next()?;
+    "+-*/%&|^?:.([,=<>`"
+        .contains(next)
+        .then_some(end + offset + next.len_utf8())
 }
 
 fn is_punctuation(token: &LineToken, punctuation: &str) -> bool {
