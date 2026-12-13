@@ -204,6 +204,7 @@ pub(super) struct PythonRepairPlacement {
 #[derive(Default)]
 pub(super) struct RelatedCandidateMemo<'a> {
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
+    membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
     cross_module_over_cap: HashMap<OwnerKey, bool>,
@@ -297,6 +298,16 @@ impl<'a> RelatedCandidateMemo<'a> {
                     .get_or_insert_with(|| AlignmentPrep::lookup(all_tests));
                 AlignmentPrep::with_lookup(owner, all_tests, Rc::clone(lookup))
             })
+    }
+
+    /// A file has one current and one previous revision in a diff run.
+    /// Share their sites across owners and keep them available while the
+    /// classifier borrows the alignment index.
+    pub(super) fn membership_sites(
+        &mut self,
+        file: &Path,
+    ) -> Rc<super::membership_activation::MembershipSites> {
+        Rc::clone(self.membership.entry(file.to_owned()).or_default())
     }
 }
 
