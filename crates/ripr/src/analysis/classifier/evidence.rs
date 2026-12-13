@@ -311,6 +311,27 @@ impl ClassifiedProbeEvidence {
                     ),
                 )
             }
+            // The same holds one hop up (#18342, heck): `transform`
+            // runs only inside `impl Display for AsKebabCase { fn fmt }`,
+            // which `"x".to_kebab_case()` reaches through `.to_string()`.
+            // The helper chain stops at `fmt`, which nothing names, so a
+            // chain caller that is such a trait method leaves reach
+            // undecided rather than ruled out.
+            Some(owner) if reach.state == StageState::No && context.related_tests.is_empty() => {
+                match context.helper_chain.as_ref().and_then(|chain| {
+                    crate::analysis::classify::chain_language_dispatch_caller(chain, context.index)
+                }) {
+                    Some(caller) => StageEvidence::new(
+                        StageState::Weak,
+                        Confidence::Low,
+                        format!(
+                            "No test is seen calling {}, which calls {}; a trait method can run through formatting, operators or generic code",
+                            caller, owner.name
+                        ),
+                    ),
+                    None => reach,
+                }
+            }
             _ => reach,
         };
         let reach = if context.const_readers.is_empty() {
@@ -667,29 +688,17 @@ impl ClassifiedProbeEvidence {
                         .any(|body| mentions_identifier(body, &owner.name))
                 }))
         });
-        // The truth-table reading takes `assert_eq!(owner(..), want)` as a
-        // comparison by the macro's name, and the invisible-change reading
-        // (#8659) reads `assert!`/`debug_assert!` comparison tokens and
-        // `assert_eq!`/`assert_ne!` operands the same way; a rebound name
-        // compares nothing — or checks an exact value its written tokens
-        // never show (#10920 review). Both readings only ever withhold
-        // credit, so any Predicate/ReturnValue probe asks the per-file scan
-        // once and every consumer refuses when it fires.
-        let assertion_macros_rebound = matches!(
+        // A rebound assertion can discard its owner call or check a value
+        // hidden in its expansion. Only readings that withhold credit follow
+        // an unrelated macro-use declaration into an indexed module (#17911).
+        let assertion_rebinding = if matches!(
             context.probe.family,
             ProbeFamily::Predicate | ProbeFamily::ReturnValue
-        ) && crate::analysis::classify::macro_names_rebound(
-            context.index,
-            // #15414: the invisible-change reading also reads the operands of
-            // a nested literal `matches!`, so a rebound `matches` refuses too.
-            &[
-                "assert",
-                "debug_assert",
-                "assert_eq",
-                "assert_ne",
-                "matches",
-            ],
-        );
+        ) {
+            pin_syntax.input_assertion_rebinding(context.index)
+        } else {
+            Default::default()
+        };
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
         let receiver_discriminants = context
@@ -723,7 +732,7 @@ impl ClassifiedProbeEvidence {
                 receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
-            assertion_macros_rebound,
+            assertion_rebinding,
         );
         let infect = if byte_peek_asserted {
             StageEvidence::new(
@@ -743,7 +752,7 @@ impl ClassifiedProbeEvidence {
         let infect = match (context.owner_fn, context.probe.before.as_deref()) {
             (Some(owner), Some(before))
                 if owner_has_other_callers
-                    && !assertion_macros_rebound
+                    && !assertion_rebinding.after_module_resolution
                     && matches!(context.probe.family, ProbeFamily::ReturnValue)
                     && matches!(infect.state, StageState::Yes) =>
             {
@@ -763,7 +772,8 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_deref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes) && !assertion_macros_rebound =>
+                if matches!(infect.state, StageState::Yes)
+                    && !assertion_rebinding.after_module_resolution =>
             {
                 crate::analysis::classify::agreeing_inputs_infection(
                     owner,
@@ -791,7 +801,7 @@ impl ClassifiedProbeEvidence {
             && context.probe.family == ProbeFamily::ReturnValue
             && context.workspace_complete
             && !owner_has_other_callers
-            && !assertion_macros_rebound
+            && !assertion_rebinding.after_module_resolution
             && let Some(owner) = context.owner_fn
             && let Some(old) = context.owner_sole_change.as_deref()
             && !old.contains(['{', '}', ';'])
@@ -831,7 +841,7 @@ impl ClassifiedProbeEvidence {
         let infect = if infect.state == StageState::Yes
             && context.workspace_complete
             && !owner_has_other_callers
-            && !assertion_macros_rebound
+            && !assertion_rebinding.after_module_resolution
             && let Some(old) = context.owner_sole_change.as_deref()
             && let Some(owner) = context.owner_fn
             && let Some(reason) = crate::analysis::test_grip_evidence::skipped_branch_change(
@@ -992,7 +1002,7 @@ impl ClassifiedProbeEvidence {
                 &test_summaries,
                 owner,
                 owner_has_other_callers,
-                assertion_macros_rebound,
+                assertion_rebinding.possible,
             )
             .map(|sink| (owner, sink))
         }) {
@@ -1862,6 +1872,13 @@ impl ClassifiedProbeEvidence {
                                 )
                                 .is_some()
                                 && reach.only_other_tests_use_owner(test))
+                    })
+                },
+                proximity_calls_owner_reaching: &|test| {
+                    context.owner_fn.is_none_or(|owner| {
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .test_calls_owner_reaching(test)
                     })
                 },
                 assertion_pins_other_function: &|test, assertion| {
