@@ -36,8 +36,10 @@ pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
+pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
+pub(crate) use owner_pin::table_input_column_around;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::{
@@ -94,6 +96,7 @@ pub(crate) use nesting::{
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
+pub(crate) use ra::fn_name_binding_count_before;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;

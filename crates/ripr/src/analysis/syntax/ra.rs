@@ -764,6 +764,12 @@ pub(crate) fn module_item_scopes_in(
 /// macro invocation's token tree are not parsed patterns and are not
 /// counted here; callers keep a lexical scan for those.
 pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> {
+    fn_name_binding_count_before(fn_text, name, fn_text.len())
+}
+
+/// As above, except a pattern after `at` cannot bind the name at that site.
+/// Item bindings remain visible throughout their block.
+pub(crate) fn fn_name_binding_count_before(fn_text: &str, name: &str, at: usize) -> Option<usize> {
     let parse = parse_clean_source_file(fn_text)?;
     let function = parse
         .tree()
@@ -775,6 +781,9 @@ pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> 
             .syntax()
             .descendants()
             .filter(|node| node != function.syntax())
+            .filter(|node| {
+                !ast::IdentPat::can_cast(node.kind()) || usize::from(node.text_range().start()) < at
+            })
             .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
             .filter(|bound| bound.text() == name)
             .count(),

@@ -4458,6 +4458,22 @@ constrains the result alone. An out-of-range literal leaves the fold unread
 even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
 checked before conversion to a half-open interval.
 
+#### Zero supplied by a local binding or table (#17988)
+
+For a single primitive integer parameter multiplied by a changed literal
+factor, an exact equality assertion may supply its input through an immutable
+local literal, unsuffixed integer arithmetic within the parameter's width,
+or a constant scalar or tuple table. When all the
+asserted inputs are zero, both versions return zero. An unread input such as
+a call to a test helper receives weak infection credit when no other asserted
+input distinguishes the versions. Its evidence names the missing input rather
+than claiming the versions returned equal values. A known nonzero local or a
+table containing a nonzero input keeps its existing reading, including when
+another row supplies an unread input. The whole array must reach the loop. A
+call in a row is admitted only when its same-scope helper takes no arguments
+and has a literal tail with no statements. An earlier macro that may rebind
+an immutable input leaves that input unread.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that
