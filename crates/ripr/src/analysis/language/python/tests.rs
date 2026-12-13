@@ -5533,6 +5533,9 @@ fn a_caplog_that_is_not_the_builtin_fixture_keeps_abstaining() -> Result<(), Str
                 isolated: false,
                 scope_imports: Vec::new(),
                 client_fixture_chain: Vec::new(),
+                extra_decorators: false,
+                autouse: false,
+                client_patch_possible: false,
             });
         }
         tests
@@ -12903,6 +12906,9 @@ fn name_prefilter_keeps_a_fixture_only_mention() {
             isolated: false,
             scope_imports: Vec::new(),
             client_fixture_chain: Vec::new(),
+            extra_decorators: false,
+            autouse: false,
+            client_patch_possible: false,
         });
     }
     assert_eq!(owners[0].name, "make_order");
