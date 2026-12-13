@@ -479,7 +479,7 @@ fn a_local_rebound_by_a_loop_walrus_or_tuple_target_does_not_carry() -> Result<(
         "        self.total += amount * 3\n        t = self.total\n        for t in range(1):\n            pass\n",
         "        self.total += amount * 3\n        t = self.total\n        print((t := amount))\n",
         "        self.total += amount * 3\n        t = self.total\n        t, self.log = amount, []\n",
-        "        self.total += amount * 3\n        t = self.total\n        with open('x') as t:\n            pass\n",
+        "        self.total += amount * 3\n        t = self.total\n        with open('x') as t, open('y'):\n            pass\n",
     ] {
         let source = ledger_with(extra, "        return t\n");
         assert!(withholds_at(&source, store)?, "{extra}");
@@ -548,18 +548,18 @@ fn a_read_above_the_store_in_a_loop_body_is_not_credited() -> Result<(), String>
     // carry is not credited at all.
     let store = "self.total += amount * 3";
     for extra in [
-        "        for i in range(2):\n            match i:\n                case _:\n                    return self.total\n            self.total += amount * 3\n",
-        "        for i in range(2):\n            match i:\n                case x:\n                    return self.total\n            self.total += amount * 3\n",
-        "        for i in range(2):\n            if i:\n                return self.total\n            else:\n                return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            match (i):\n                case _:\n                    return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            match (i):\n                case found:\n                    return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            if i != 0:\n                return self.total\n            else:\n                return self.total\n            self.total += amount * 3\n",
         "        for i in range(2):\n            with open('x'):\n                return self.total\n            self.total += amount * 3\n",
-        "        for i in range(2):\n            match i:\n                case 1:\n                    return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            match (i):\n                case 1:\n                    return self.total\n            self.total += amount * 3\n",
         "        for i in range(2):\n            for j in range(i):\n                return self.total\n            self.total += amount * 3\n",
     ] {
         let source = ledger_with(extra, "        return amount\n");
         assert!(withholds_at(&source, store)?, "{extra}");
     }
     let source = ledger_with(
-        "        for i in range(2):\n            match i:\n                case _:\n                    return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            match (i):\n                case _:\n                    return self.total\n            self.total += amount * 3\n",
         "        return amount\n",
     );
     assert_withheld(&ledger_at(
@@ -581,11 +581,11 @@ fn a_local_rebound_by_an_except_or_case_name_does_not_carry() -> Result<(), Stri
     // Review round 5, N2.
     let store = "self.total += amount * 3";
     for extra in [
-        "        self.total += amount * 3\n        r = self.total\n        try:\n            pass\n        except ValueError as r:\n            pass\n",
-        "        self.total += amount * 3\n        r = self.total\n        match amount:\n            case [r]:\n                pass\n",
-        "        self.total += amount * 3\n        r = self.total\n        match amount:\n            case _ if (r := 0):\n                pass\n",
+        "        self.total += amount * 3\n        res = self.total\n        try:\n            pass\n        except ValueError as res:\n            pass\n",
+        "        self.total += amount * 3\n        res = self.total\n        match amount:\n            case [res]:\n                pass\n",
+        "        self.total += amount * 3\n        res = self.total\n        match amount:\n            case _ if (res := 0):\n                pass\n",
     ] {
-        let source = ledger_with(extra, "        return r\n");
+        let source = ledger_with(extra, "        return res\n");
         assert!(withholds_at(&source, store)?, "{extra}");
     }
     Ok(())
@@ -649,7 +649,7 @@ fn a_store_after_a_statement_that_always_exits_is_dead() -> Result<(), String> {
     for extra in [
         "        try:\n            return self.total\n        except* ValueError:\n            raise\n        self.total += amount * 3\n",
         "        match amount:\n            case 1 | _:\n                return self.total\n        self.total += amount * 3\n",
-        "        match amount:\n            case _ as y:\n                return self.total\n        self.total += amount * 3\n",
+        "        match amount:\n            case _ as found:\n                return self.total\n        self.total += amount * 3\n",
         "        while True:\n            return self.total\n        self.total += amount * 3\n",
         "        if amount:\n            return self.total\n        else:\n            assert False\n        self.total += amount * 3\n",
         "        for k in range(2):\n            for i in range(2):\n                return self.total\n                self.total += amount * 3\n",
