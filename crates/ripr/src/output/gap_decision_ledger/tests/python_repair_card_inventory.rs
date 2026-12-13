@@ -186,6 +186,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_message_pin_local_no_exposed_credit", Direct, 1),
     ("python_message_pin_no_exposed_credit", Direct, 1),
     ("python_method_owner", NoStrongOracle, 1),
+    (
+        "python_method_owner_same_named_class_other_module_weak",
+        Orthogonal,
+        1,
+    ),
     ("python_mock_interaction_shape", NoStrongOracle, 1),
     ("python_model_field_repair_gap", NoStrongOracle, 1),
     (
