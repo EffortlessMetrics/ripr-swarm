@@ -20,13 +20,14 @@
 //!    string or comment mention, or a flow through a second local does not
 //!    count, so the credit is withheld.
 //!    A read counts only when its `return`/`yield` (and, on the local path,
-//!    its assignment) starts after the store in source order or in the same
-//!    loop (a later iteration reads what an earlier one stored; a loop whose
-//!    body holds a statement that returns, raises or breaks on every path
-//!    never carries that way, and a store after such a statement never runs), and outside a shared loop not in
+//!    its assignment) starts after the store in source order and not in
 //!    another branch of an `if`, `match` or `try` (handlers and `else`)
 //!    holding the store: a guard clause, an earlier return or an `else`
-//!    return cannot see the store. A local rebound by a second or non-plain
+//!    return cannot see the store. A read above the store in a loop body is
+//!    not credited even when a later iteration could see the store (fail
+//!    closed: deciding whether the loop iterates again after the store was
+//!    unsound in review). A store placed after a statement that returns or
+//!    raises on every path never runs and is withheld. A local rebound by a second or non-plain
 //!    assignment, a `for`/`with` header, an `except ... as` name, a `case`
 //!    capture or a walrus does not carry.
 //!    A store a test reads back through the
@@ -212,12 +213,11 @@ struct OwnerFlow<'a> {
     assigns: Vec<(Vec<&'a str>, &'a Expr, usize)>,
 }
 
-/// Whether a statement returns or raises on every path, or with `breaks`
-/// also when it breaks out of the enclosing loop on every path. Conservative
-/// in both directions only toward withholding: a statement it misses keeps
-/// the loop rule's credit, one it claims withholds.
-fn always_exits(statement: &Stmt, breaks: bool) -> bool {
-    let suite_exits = |suite: &[Stmt]| suite.iter().any(|child| always_exits(child, breaks));
+/// Whether a statement returns or raises on every path. It only decides
+/// that a later store is dead (withheld); a statement it misses keeps the
+/// source-order rule's answer.
+fn always_exits(statement: &Stmt) -> bool {
+    let suite_exits = |suite: &[Stmt]| suite.iter().any(always_exits);
     let handlers_exit = |handlers: &[ast::ExceptHandler]| {
         handlers
             .iter()
@@ -225,7 +225,6 @@ fn always_exits(statement: &Stmt, breaks: bool) -> bool {
     };
     match statement {
         Stmt::Return(_) | Stmt::Raise(_) => true,
-        Stmt::Break(_) => breaks,
         Stmt::Assert(stmt) => matches!(
             &*stmt.test,
             Expr::Constant(constant)
@@ -303,7 +302,7 @@ fn store_is_dead(suite: &[Stmt], changed_line: usize, line_of: &dyn Fn(usize) ->
         if first > changed_line {
             return false;
         }
-        if always_exits(statement, false) {
+        if always_exits(statement) {
             return true;
         }
     }
@@ -362,14 +361,11 @@ fn suite_lines(suite: &[Stmt], line_of: &dyn Fn(usize) -> usize) -> Option<(usiz
     ))
 }
 
-/// Control facts of an owner body: the line range of each loop body and
-/// whether it can carry a store into a later iteration (no child of it
-/// returns, raises or breaks on every path), and groups
-/// of suites one call runs at most one of: an `if` body and its `else`, the
+/// Control facts of an owner body: groups of suites one call runs at most
+/// one of: an `if` body and its `else`, the
 /// cases of a `match`, and a `try`'s handlers and its `else`.
 #[derive(Default)]
 struct ControlContext {
-    loops: Vec<((usize, usize), bool)>,
     branches: Vec<Vec<(usize, usize)>>,
     /// Local names a `for`/`with` header, an `except ... as`, a `case`
     /// capture, a walrus, a non-plain or augmented target, or a second
@@ -377,7 +373,7 @@ struct ControlContext {
     rebound: BTreeSet<String>,
 }
 
-fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut ControlContext) {
+fn control_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut ControlContext) {
     for statement in body {
         let exclusive_suites: Vec<&[Stmt]> = match statement {
             Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
@@ -392,29 +388,6 @@ fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut C
             .collect();
         if group.len() > 1 {
             context.branches.push(group);
-        }
-        let loop_body = match statement {
-            Stmt::For(stmt) => Some(&stmt.body),
-            Stmt::AsyncFor(stmt) => Some(&stmt.body),
-            Stmt::While(stmt) => Some(&stmt.body),
-            _ => None,
-        };
-        if let (Some(loop_body), Some(first), Some(last)) = (
-            loop_body,
-            loop_body.and_then(|b| b.first()),
-            loop_body.and_then(|b| b.last()),
-        ) {
-            // A loop whose body holds a statement that always returns,
-            // raises or breaks ends within one iteration of reaching it, so
-            // it never carries a store into a later iteration.
-            let carries = !loop_body.iter().any(|child| always_exits(child, true));
-            context.loops.push((
-                (
-                    line_of(usize::from(first.range().start())),
-                    line_of(usize::from(last.range().end())),
-                ),
-                carries,
-            ));
         }
         // Names a loop or `with` header, an `except ... as`, or a `case`
         // pattern or guard binds rebind a local.
@@ -466,7 +439,7 @@ fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut C
             _ => {}
         }
         for suite in compound_suites(statement).unwrap_or_default() {
-            loop_context(suite, line_of, context);
+            control_context(suite, line_of, context);
         }
     }
 }
@@ -482,7 +455,7 @@ fn field_reaches_result(
     let mut bound_once = BTreeSet::new();
     let mut store_end = changed_line;
     let mut context = ControlContext::default();
-    loop_context(body, line_of, &mut context);
+    control_context(body, line_of, &mut context);
     // A walrus anywhere in the owner rebinds its name (a nested scope's
     // walrus included, which only over-withholds).
     super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
@@ -569,12 +542,9 @@ fn field_reaches_result(
     }
     // A statement carries the store only when it starts after the store in
     // source order and not in another branch of an `if`, `match` or `try`
-    // holding the store (one call runs only one of them), or sits in a loop
-    // body with it (a later iteration reads what an earlier one stored) and
-    // not inside a loop-body statement that returns or raises on every
-    // path, which ends the loop before the store can run again. Anything
-    // else (a guard clause, an earlier return, an `else` return) cannot see
-    // the store.
+    // holding the store (one call runs only one of them). Anything else (a
+    // guard clause, an earlier return, an `else` return, a read above the
+    // store in a loop body) is not credited.
     let exclusive = |first: usize| {
         let within = |(start, end): (usize, usize), at: usize| (start..=end).contains(&at);
         context.branches.iter().any(|group| {
@@ -583,12 +553,7 @@ fn field_reaches_result(
             matches!((store_suite, read_suite), (Some(a), Some(b)) if a != b)
         })
     };
-    let carries = |first: usize| {
-        (first > store_end && !exclusive(first))
-            || context.loops.iter().any(|&((start, end), loop_carries)| {
-                loop_carries && (start..=end).contains(&changed_line) && (start..=end).contains(&first)
-            })
-    };
+    let carries = |first: usize| first > store_end && !exclusive(first);
     let mut result_names: BTreeSet<Option<String>> = BTreeSet::new();
     for (expr, first) in &flow.results {
         if !carries(*first) {

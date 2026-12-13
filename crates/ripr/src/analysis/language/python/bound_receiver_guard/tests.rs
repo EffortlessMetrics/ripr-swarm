@@ -310,13 +310,16 @@ fn a_return_after_the_store_keeps_its_credit_despite_an_earlier_guard() -> Resul
 }
 
 #[test]
-fn a_conditional_read_earlier_in_the_same_loop_keeps_its_credit() -> Result<(), String> {
-    // A later iteration reads what an earlier one stored.
+fn a_conditional_read_earlier_in_the_same_loop_is_not_credited() -> Result<(), String> {
+    // A later iteration could read what an earlier one stored, but deciding
+    // whether the loop iterates again after the store was unsound in review
+    // (rounds 5 to 7), so a read above the store is not credited (a
+    // documented over-withhold).
     let source = ledger_with(
         "        for i in range(2):\n            if i > 0:\n                return self.total\n            self.total += amount * 3\n",
         "        return amount\n",
     );
-    assert_credited_by_receiver(&ledger(
+    assert_withheld(&ledger(
         &source,
         EARLY_BODY.replace("== 3", "== 9").as_str(),
     )?);
@@ -412,12 +415,13 @@ fn a_return_after_the_whole_if_or_in_a_shared_loop_keeps_its_credit() -> Result<
         store,
         "    c = Ledger()\n    assert c.add(3) == 9",
     )?);
-    // Exclusive branches inside a loop: a later iteration reads the store.
+    // Exclusive branches inside a loop: a later iteration could read the
+    // store, but loop carry is not credited (fail closed).
     let source = ledger_with(
         "        for i in range(2):\n            if i == 0:\n                self.total += amount * 3\n            else:\n                return self.total\n",
         "        return amount\n",
     );
-    assert!(!withholds_at(&source, store)?);
+    assert!(withholds_at(&source, store)?);
     Ok(())
 }
 
@@ -538,15 +542,18 @@ fn a_store_in_a_match_case_or_try_branch_is_judged_against_its_branches() -> Res
 }
 
 #[test]
-fn a_loop_body_statement_that_always_returns_before_the_store_does_not_carry() -> Result<(), String> {
-    // Review round 5: an irrefutable `case`, an `if` whose branches both
-    // return, or a `with` around a return ends the loop before the store.
+fn a_read_above_the_store_in_a_loop_body_is_not_credited() -> Result<(), String> {
+    // Review rounds 5 and 7: whether a read above the store sees a later
+    // iteration's store depends on exits anywhere after the store, so loop
+    // carry is not credited at all.
     let store = "self.total += amount * 3";
     for extra in [
         "        for i in range(2):\n            match i:\n                case _:\n                    return self.total\n            self.total += amount * 3\n",
         "        for i in range(2):\n            match i:\n                case x:\n                    return self.total\n            self.total += amount * 3\n",
         "        for i in range(2):\n            if i:\n                return self.total\n            else:\n                return self.total\n            self.total += amount * 3\n",
         "        for i in range(2):\n            with open('x'):\n                return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            match i:\n                case 1:\n                    return self.total\n            self.total += amount * 3\n",
+        "        for i in range(2):\n            for j in range(i):\n                return self.total\n            self.total += amount * 3\n",
     ] {
         let source = ledger_with(extra, "        return amount\n");
         assert!(withholds_at(&source, store)?, "{extra}");
@@ -560,15 +567,12 @@ fn a_loop_body_statement_that_always_returns_before_the_store_does_not_carry() -
         store,
         "    c = Ledger()\n    assert c.add(1) == 0",
     )?);
-    // Controls: a refutable case, or a return in an inner loop that may not
-    // run, leaves a later iteration able to read the store.
-    for extra in [
-        "        for i in range(2):\n            match i:\n                case 1:\n                    return self.total\n            self.total += amount * 3\n",
-        "        for i in range(2):\n            for j in range(i):\n                return self.total\n            self.total += amount * 3\n",
-    ] {
-        let source = ledger_with(extra, "        return amount\n");
-        assert!(!withholds_at(&source, store)?, "{extra}");
-    }
+    // A read after the store in the same loop body keeps its credit.
+    let source = ledger_with(
+        "        for i in range(2):\n            self.total += amount * 3\n            if amount > 5:\n                return self.total\n",
+        "        return amount\n",
+    );
+    assert!(!withholds_at(&source, store)?);
     Ok(())
 }
 
@@ -589,8 +593,9 @@ fn a_local_rebound_by_an_except_or_case_name_does_not_carry() -> Result<(), Stri
 
 #[test]
 fn a_loop_that_always_exits_once_its_store_runs_does_not_carry() -> Result<(), String> {
-    // Review round 6, F1: the store's own iteration ends the loop, so a read
-    // above it in the loop body never sees it.
+    // Review rounds 6 and 7: the store's own iteration ends the loop, so a
+    // read above it in the loop body never sees it, also when the exit is
+    // nested after the store.
     let store = "self.total += amount * 3";
     for (extra, tail) in [
         (
@@ -607,6 +612,18 @@ fn a_loop_that_always_exits_once_its_store_runs_does_not_carry() -> Result<(), S
         ),
         (
             "        for i in range(2):\n            t = self.total\n            with open('x'):\n                self.total += amount * 3\n                return t\n",
+            "        return amount\n",
+        ),
+        (
+            "        for i in range(2):\n            t = self.total\n            if amount:\n                self.total += amount * 3\n                return t\n",
+            "        return amount\n",
+        ),
+        (
+            "        for k in range(2):\n            t = self.total\n            for i in range(2):\n                self.total += amount * 3\n                return t\n",
+            "        return amount\n",
+        ),
+        (
+            "        for i in range(2):\n            t = self.total\n            try:\n                self.total += amount * 3\n                return t\n            except ValueError:\n                pass\n",
             "        return amount\n",
         ),
     ] {
