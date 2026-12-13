@@ -15663,6 +15663,10 @@ fn priming_fans_the_workspace_macro_scan_out_once_and_lookups_only_read_it() -> 
         Some(false),
         "unprimed, the owner-side scan runs in line"
     );
+    assert!(
+        !owner_macro_binding_sites(&index).is_empty(),
+        "the fixture must yield owner-side sites, or the agreement below is vacuous"
+    );
     assert_eq!(
         owner_after.0, owner_in_line.0,
         "primed and in-line owner scans agree"
