@@ -99,6 +99,9 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
         "const tag = Symbol(\"a\");\nself.copy = keep;\n",
         "const tag = Symbol(\"a\");\nwindow.copy = keep;\n",
         "const tag = Symbol(\"a\");\nglobal\\u0054his.copy = keep;\n",
+        "const tag = Symbol(\"a\");\nvi.stubGlobal(\"structuredClone\", keep);\n",
+        "const tag = Symbol(\"a\");\nvi.stubGlobal(name, keep);\n",
+        "const tag = Symbol(\"a\");\n// structuredClone drops it\n",
     ] {
         assert!(!ok(refused), "{refused}");
     }
@@ -132,10 +135,23 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
     let bound = |owner: &str, at: usize, line: &str| {
         ts_value_names_are_owner_bindings(&lines(owner), at, line)
     };
-    // A top-level `const` of the body, a parameter, literals and `typeof`.
+    // A top-level `const` of the body, literals and `typeof`.
     assert!(bound(OWNER, 4, "    [tag]: !protocol,"));
-    assert!(bound(OWNER, 4, "    [tag]: input === \"a\" && protocol,"));
-    assert!(bound(OWNER, 4, "    [tag]: typeof input !== \"x\" || 2.5,"));
+    assert!(bound(
+        OWNER,
+        4,
+        "    [tag]: protocol === \"a\" && protocol,"
+    ));
+    assert!(bound(
+        OWNER,
+        4,
+        "    [tag]: typeof protocol !== \"x\" || 2.5,"
+    ));
+    // A parameter is not read: the header can spell the name in a type.
+    assert!(!bound(OWNER, 4, "    [tag]: input,"));
+    let return_type = OWNER.replace("): Parsed {", "): (a: number, later: number) => object {");
+    assert_ne!(return_type, OWNER);
+    assert!(!bound(&return_type, 4, "    [tag]: later,"));
     assert!(bound(OWNER, 4, "    [tag]: null,"));
     let destructured = OWNER.replace(
         "const protocol = read(input);",
@@ -181,6 +197,9 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
         "let q: number; type protocol = string;",
         "let protocol;",
         "const q = 1; { const protocol = 2; }",
+        "const enum E { A, protocol = 2 }",
+        "let q, protocol = read(input);",
+        "const protocol: string = read(input);",
     ] {
         let owner = OWNER.replace("const protocol = read(input);", line);
         assert_ne!(owner, OWNER);
@@ -191,13 +210,6 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
         "let { protocol } = read(input);",
     );
     assert!(bound(&braces, 4, "    [tag]: protocol,"));
-    let second = OWNER.replace(
-        "const protocol = read(input);",
-        "var q, protocol = read(input);",
-    );
-    assert!(bound(&second, 4, "    [tag]: protocol,"));
-    let typed = OWNER.replace("(input: string)", "(input: { later: string })");
-    assert!(!bound(&typed, 4, "    [tag]: later,"));
     let initializer = OWNER.replace("read(input)", "later");
     assert!(!bound(&initializer, 4, "    [tag]: later,"));
     // A line that is not a keyed property at all.

@@ -124,7 +124,8 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
 /// anywhere else (a declaration, an import on any line, an assignment). A
 /// module that names `structuredClone`, `globalThis`, `global`, `self` or
 /// `window`, or holds a backslash, outside strings and comments refuses as
-/// well.
+/// well, and so does one that spells `structuredClone` or `stubGlobal`
+/// anywhere, a string included (`vi.stubGlobal("structuredClone", ...)`).
 pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
     // The owner's module can install its own copy function or patch a global
@@ -135,6 +136,8 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
         .iter()
         .any(|word| !word_positions(&masked, word).is_empty())
         || masked.contains('\\')
+        || module_source.contains("structuredClone")
+        || module_source.contains("stubGlobal")
     {
         return false;
     }
@@ -267,10 +270,11 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
 }
 
 /// `true` when every name the property value on `line_text` reads is bound
-/// in the owner before the changed line: a simple parameter on the owner's
-/// first line, or a `const`, `let` or `var` statement that starts at the top
-/// level of the owner's body on an earlier line and names it before the first
-/// `=`. Reading any other name can throw (an undeclared name, a binding still
+/// in the owner before the changed line by a `const`, `let` or `var` statement
+/// that starts at the top level of the owner's body on an earlier line: one
+/// name directly before the `=`, or a destructuring pattern that names it
+/// before the first `=`. A parameter is not read (a header can spell the same
+/// name in a type). Reading any other name can throw (an undeclared name, a binding still
 /// in its temporal dead zone, a global with a throwing getter), and a throw
 /// while the object is built is seen by every assertion on the owner. The
 /// words `typeof`, `void`, `true`, `false`, `null` and `undefined` and number
@@ -301,34 +305,15 @@ pub(crate) fn ts_value_names_are_owner_bindings(
                 word,
                 "typeof" | "void" | "true" | "false" | "null" | "undefined"
             ) || word.starts_with(|c: char| c.is_ascii_digit())
-                || is_simple_parameter(masked_lines[0], word)
                 || (1..changed).any(|at| declares_at_body_top(&masked_lines, at, word))
         })
 }
 
-/// `true` when `name` is a parameter written directly in the parameter list
-/// on the masked `header` line: preceded by `(` or `,`, followed by `:`, `,`,
-/// `)`, `=` or `?`, inside exactly one open parenthesis and no open brace,
-/// bracket or angle (a destructured parameter or a type member is not one).
-fn is_simple_parameter(header: &str, name: &str) -> bool {
-    word_positions(header, name).into_iter().any(|at| {
-        let before = &header[..at];
-        let after = header[at + name.len()..].trim_start();
-        let count = |c: char| before.matches(c).count();
-        before.trim_end().ends_with(['(', ','])
-            && after.starts_with([':', ',', ')', '=', '?'])
-            && !after.starts_with("=>")
-            && count('(') == count(')') + 1
-            && count('{') == count('}')
-            && count('[') == count(']')
-            && count('<') == count('>')
-    })
-}
-
 /// `true` when masked line `at` starts a `const`, `let` or `var` statement at
 /// the top level of the owner's body (exactly one unmatched opener, a brace,
-/// precedes it) and names `name` among the declarators before its first `=`,
-/// which hold nothing but names, commas and destructuring brackets.
+/// precedes it) and binds `name` before its first `=`: either `name` alone,
+/// or a destructuring pattern that opens directly after the keyword and holds
+/// nothing but names, commas and brackets.
 fn declares_at_body_top(masked_lines: &[&str], at: usize, name: &str) -> bool {
     let line = masked_lines[at].trim_start();
     if !["const ", "let ", "var "]
@@ -345,11 +330,19 @@ fn declares_at_body_top(masked_lines: &[&str], at: usize, name: &str) -> bool {
         return false;
     };
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    if !head
-        .chars()
-        .all(|c| is_word(c) || c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}'))
-        || word_positions(head, name).is_empty()
-    {
+    let declarators = head
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, rest)| rest.trim());
+    let bound = if declarators.starts_with(['[', '{']) {
+        declarators
+            .chars()
+            .all(|c| is_word(c) || c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}'))
+            && !word_positions(declarators, name).is_empty()
+    } else {
+        // One plain name: `const enum E { A, name ` is not a declarator.
+        declarators == name
+    };
+    if !bound {
         return false;
     }
     let prefix = masked_lines[..at].join("\n");
