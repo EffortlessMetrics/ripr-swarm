@@ -428,7 +428,7 @@ boundary input, no spread-argument limitation, and no change-specific reason
 such as literal inputs that give both versions the same value. A finding whose
 related assertion compares against a dynamic expected value
 (`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
-was 578 of the 870 marked corpus mutants and was missed 12.1% of the time, the
+covered 578 of the 877 corpus mutants in these two readings and was missed 12.1% of the time, the
 same no-signal level as the rest. On the retained Stryker corpus those readings
 were missed 8.4% and 14.2% of the time, against 7.2% for `exposed`, 17.1% for
 the corpus and 24-25% for weak readings that name a missing input or have no
