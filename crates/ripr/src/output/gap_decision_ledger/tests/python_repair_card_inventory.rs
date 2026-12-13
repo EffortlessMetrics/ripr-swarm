@@ -203,6 +203,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_local_callable_binding", NoStrongOracle, 1),
     ("python_local_owner_stand_ins", Orthogonal, 1),
+    ("python_local_receiver_other_branch_weak", Direct, 1),
     ("python_match_or_missing_alternative", Direct, 1),
     ("python_match_or_mixed_sequence", Direct, 1),
     ("python_membership_removed_member", Direct, 1),
