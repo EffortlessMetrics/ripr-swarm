@@ -14,7 +14,7 @@ fn function(source: &str) -> Option<ast::StmtFunctionDef> {
 
 fn given_names(source: &str) -> Vec<String> {
     function(source)
-        .map(|f| given_parameter_names(&f.args, &f.decorator_list))
+        .map(|f| given_parameter_names(&f.args, &f.decorator_list, &[]))
         .unwrap_or_default()
 }
 
@@ -171,5 +171,57 @@ fn changing_only_settings_phases_toggles_example_rows() {
     assert_eq!(
         examples(&enabled, &imports),
         Some(vec![vec![("score".to_string(), "50".to_string())]])
+    );
+}
+
+/// #17846: `given`/`example` imported under an alias are Hypothesis's.
+#[test]
+fn aliased_hypothesis_imports_are_read() {
+    let imports = [
+        PythonImport {
+            imported: "given".to_string(),
+            alias: "g".to_string(),
+            source_module: "hypothesis".to_string(),
+        },
+        PythonImport {
+            imported: "example".to_string(),
+            alias: "ex".to_string(),
+            source_module: "hypothesis".to_string(),
+        },
+        PythonImport {
+            imported: "hypothesis".to_string(),
+            alias: "h".to_string(),
+            source_module: String::new(),
+        },
+    ];
+    let source = "@g(st.integers())\n@ex(3)\ndef test_a(x):\n    pass\n";
+    let names = function(source)
+        .map(|f| given_parameter_names(&f.args, &f.decorator_list, &imports))
+        .unwrap_or_default();
+    assert_eq!(names, vec!["x".to_string()]);
+    assert_eq!(
+        examples(source, &imports),
+        Some(vec![vec![("x".to_string(), "3".to_string())]])
+    );
+    let module_alias = "@h.given(st.integers())\ndef test_a(x):\n    pass\n";
+    assert_eq!(
+        function(module_alias)
+            .map(|f| given_parameter_names(&f.args, &f.decorator_list, &imports))
+            .unwrap_or_default(),
+        vec!["x".to_string()]
+    );
+    // Without the import, `g` is some other decorator.
+    assert!(given_names(source).is_empty());
+    // A same-named callable from another module is not Hypothesis's.
+    let other = [PythonImport {
+        imported: "given".to_string(),
+        alias: "g".to_string(),
+        source_module: "mylib".to_string(),
+    }];
+    assert!(
+        function(source)
+            .map(|f| given_parameter_names(&f.args, &f.decorator_list, &other))
+            .unwrap_or_default()
+            .is_empty()
     );
 }

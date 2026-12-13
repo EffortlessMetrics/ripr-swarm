@@ -29,8 +29,8 @@ ripr swarm queue --root . --gap-ledger target/ripr/reports/gap-decision-ledger.j
 ripr swarm ingest --root . --result target/ripr/workflow/agent-result.json
 ```
 
-`--language` defaults to `python`. That default is a valid queue invocation, not
-a reachable assignable route.
+`--language` defaults to `all`, which applies no language filter; pass
+`--language rust` (or another language name) to narrow the queue to one language.
 
 `swarm queue` ranks GapRecord-backed packets that are already eligible for
 `ripr agent packet --gap-ledger ... --gap-id ...` and groups them by conflict
@@ -55,8 +55,8 @@ Python or TypeScript; those formats emit `python_diff_first` /
 yields `blocked_stale` (`repo-exposure source or selected checkout has tracked
 worktree changes`). See [Language adapter preview](LANGUAGE_ADAPTER_PREVIEW.md).
 The queue envelope and currentness rules are in
-[OUTPUT_SCHEMA.md](OUTPUT_SCHEMA.md); its abbreviated example uses the default
-`--language python` and is not a reachable assignable path.
+[OUTPUT_SCHEMA.md](OUTPUT_SCHEMA.md); its abbreviated example uses `--language python`
+and is not a reachable assignable path.
 
 The other binary-native ledger route,
 `ripr reports gap-ledger --check-output ...`, is how Python and TypeScript diffs

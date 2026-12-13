@@ -1,4 +1,6 @@
 //! Frozen nine-walk oracle from main 14afcde1c; do not optimize this oracle.
+//! Behavior changes follow production: #18664 added the `Err(..)` payload
+//! error-path shape (`call_is_err_payload`).
 use super::*;
 
 #[test]
@@ -184,7 +186,7 @@ pub(super) fn reference_probe_shapes(
                 range.end(),
             );
         }
-        if has_error_path_text(&call_text) {
+        if has_error_path_text(&call_text) || call_is_err_payload(&call_expr) {
             push_probe_shape(
                 &mut shapes,
                 line_index,
@@ -590,6 +592,56 @@ fn outer(x: i32) -> Result<i32, String> {
             .probe_shapes
             .iter()
             .any(|s| s.kind == ProbeShapeKind::ReturnValue && s.text.contains("inner"))
+    );
+    Ok(())
+}
+
+#[test]
+fn err_payload_call_gets_an_error_path_shape_whatever_its_type_name() -> Result<(), String> {
+    // #18664: the payload call inside `Err(..)` is the error payload whether
+    // or not its type's name contains `Error`.
+    for name in ["PayError", "E", "Oops"] {
+        let text = format!(
+            "pub enum {name} {{ Code(u32) }}\nfn spaced(x: u32) -> Result<u32, {name}> {{\n    if x > 9 {{\n        return Err(\n            {name}::Code(8),\n        );\n    }}\n    Err::<u32, {name}>({name}::Code(x))\n}}\nfn qualified(x: u32) -> Result<u32, {name}> {{\n    Result::Err({name}::Code(x))\n}}\n"
+        );
+        let facts = equivalent_file_facts(&text)?;
+        for payload in [format!("{name}::Code(8)"), format!("{name}::Code(x)")] {
+            let error_paths = facts
+                .probe_shapes
+                .iter()
+                .filter(|s| s.kind == ProbeShapeKind::ErrorPath && &*s.text == payload.as_str())
+                .count();
+            assert!(
+                error_paths >= 1,
+                "{name}: missing error-path shape on payload `{payload}`"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_outside_an_err_construction_gets_no_payload_shape() -> Result<(), String> {
+    // Controls: an `Ok(..)` payload, a second argument, a non-`Err` callee
+    // ending in `Err` and another enum's `Err` variant stay without an
+    // error-path shape of their own.
+    let text = "pub enum E { Code(u32) }\nfn ok(x: u32) -> Result<E, u32> {\n    Ok(E::Code(x))\n}\nfn two(x: u32) -> (u32, E) {\n    pair(x, E::Code(x))\n}\nfn wrap(x: u32) -> E {\n    MyErr(E::Code(x))\n}\nfn other(x: u32) -> Outcome {\n    Outcome::Err(E::Code(x))\n}\n";
+    let facts = equivalent_file_facts(text)?;
+    // The fixture parsed: all four functions are present, so the absence
+    // below is not vacuous.
+    assert_eq!(facts.functions.len(), 4);
+    assert!(
+        !facts
+            .probe_shapes
+            .iter()
+            .any(|s| s.kind == ProbeShapeKind::ErrorPath && &*s.text == "E::Code(x)"),
+        "no control may give E::Code(x) an error-path shape: {:?}",
+        facts
+            .probe_shapes
+            .iter()
+            .filter(|s| s.kind == ProbeShapeKind::ErrorPath)
+            .map(|s| s.text.to_string())
+            .collect::<Vec<_>>()
     );
     Ok(())
 }
