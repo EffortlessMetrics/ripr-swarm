@@ -552,6 +552,7 @@ ambiguous candidate set, and a nearer manifest without `imports` (Node
 never consults an outer one) leave the specifier unresolved. A `paths` key
 of the importer's governing config that claims the specifier keeps
 precedence. Tests: `crates/ripr/tests/typescript_subpath_imports.rs`.
+The capture fills every `*` of a target, as Node does (#19042).
 
 ## Implementation Mapping
 

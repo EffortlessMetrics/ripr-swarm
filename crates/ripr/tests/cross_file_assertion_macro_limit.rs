@@ -23,6 +23,12 @@ enum Route {
     /// `#[macro_export]` plus a top-level `use crate::check_eq;` in an
     /// out-of-line `tests.rs`.
     ExportAndUse,
+    /// `#[macro_export]` plus `use crate::check_eq;` inside the inline test
+    /// module that calls it (#12886).
+    ExportAndInlineUse,
+    /// `#[macro_export]`, imported by an inline module whose child module
+    /// holds the call: the import does not reach the child.
+    ExportAndOuterModuleUse,
     /// Nothing brings the macro into scope.
     Unreached,
 }
@@ -118,7 +124,9 @@ impl Workspace {
             "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[lib]\ndoctest = false\n",
         )?;
         let export = match case.route {
-            Route::ExportAndUse => "#[macro_export]\n",
+            Route::ExportAndUse | Route::ExportAndInlineUse | Route::ExportAndOuterModuleUse => {
+                "#[macro_export]\n"
+            }
             _ => "",
         };
         let gate = case.gate;
@@ -136,6 +144,18 @@ impl Workspace {
                 format!("#[cfg(test)]\nmod tests {{\n    use super::*;\n{test_body}}}\n"),
             ),
             Route::ExportAndUse => ("mod macros;\n#[cfg(test)]\nmod tests;\n", String::new()),
+            Route::ExportAndInlineUse => (
+                "mod macros;\n",
+                format!(
+                    "#[cfg(test)]\nmod tests {{\n    use super::*;\n    use crate::check_eq;\n{test_body}}}\n"
+                ),
+            ),
+            Route::ExportAndOuterModuleUse => (
+                "mod macros;\n",
+                format!(
+                    "#[cfg(test)]\nmod tests {{\n    use crate::check_eq;\n    mod inner {{\n    use crate::{{gauge, Other, Widget}};\n{test_body}}}\n}}\n"
+                ),
+            ),
             Route::Unreached => (
                 "mod macros;\n",
                 format!("#[cfg(test)]\nmod tests {{\n    use super::*;\n{test_body}}}\n"),
@@ -242,6 +262,58 @@ fn an_exported_wrapper_named_by_use_names_the_limit() -> Result<(), String> {
     assert_eq!(class, "static_unknown");
     assert_eq!(limit.as_deref(), Some(LIMIT));
     Ok(())
+}
+
+#[test]
+fn an_exported_wrapper_imported_inside_the_inline_test_module_names_the_limit() -> Result<(), String>
+{
+    let (class, limit) = judge(&Case {
+        route: Route::ExportAndInlineUse,
+        ..Case::default()
+    })?;
+    assert_eq!(class, "static_unknown");
+    assert_eq!(limit.as_deref(), Some(LIMIT));
+    Ok(())
+}
+
+#[test]
+fn a_large_inline_test_module_still_names_the_limit() -> Result<(), String> {
+    // Many bare wrapper calls in one inline module: the module's own imports
+    // are collected once, not rescanned for every call (#17499 review).
+    let extra = (0..1500)
+        .map(|index| format!("#[test]\nfn extra_{index}() {{\n    check_eq!(gauge(), 4);\n}}\n"))
+        .collect::<String>();
+    let (class, limit) = judge(&Case {
+        route: Route::ExportAndInlineUse,
+        prelude: &extra,
+        ..Case::default()
+    })?;
+    assert_eq!(class, "static_unknown");
+    assert_eq!(limit.as_deref(), Some(LIMIT));
+    Ok(())
+}
+
+#[test]
+fn an_inline_module_import_that_ignores_its_operands_or_the_receiver_keeps_the_gap()
+-> Result<(), String> {
+    assert_gap(&Case {
+        route: Route::ExportAndInlineUse,
+        arm: "($a:expr, $b:expr) => {{ let _ = (&$a, &$b); }};",
+        ..Case::default()
+    })?;
+    assert_gap(&Case {
+        route: Route::ExportAndInlineUse,
+        statement: "check_eq!(Other::new().read(), 4);",
+        ..Case::default()
+    })
+}
+
+#[test]
+fn an_import_in_an_outer_module_does_not_reach_a_child_module() -> Result<(), String> {
+    assert_gap(&Case {
+        route: Route::ExportAndOuterModuleUse,
+        ..Case::default()
+    })
 }
 
 #[test]

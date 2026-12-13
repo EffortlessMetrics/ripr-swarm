@@ -155,7 +155,13 @@ When `snapshot_run_status` returns anything other than `"full"`
 (i.e. `"stale"`, `"cache_limited"`, `"limited"`,
 `"limited_incomplete_input"`, or `"seams_deferred"`):
 
-- Finding diagnostics that would be WARNING are downgraded to INFORMATION.
+- Finding diagnostics that would be WARNING are downgraded to INFORMATION,
+  except when the only limitation is the seam inventory (#17338): finding
+  diagnostics come from the diff-scoped pass, which is complete whether the
+  seam inventory was deferred, unavailable, truncated or failed, so their
+  severity reads the run status without the seam-inventory component and
+  its deferral. The same finding keeps one severity on open/save and after
+  an explicit refresh.
 - Seam diagnostics that would be WARNING are downgraded to INFORMATION.
 - Gap-record diagnostics are suppressed entirely (none emitted).
 
@@ -168,7 +174,8 @@ present → `"limited"`) and gap-artifact rejections
 nothing → `"full"`). The interactive open/save path additionally defers the
 full-repo seam inventory and reports `"seams_deferred"` when no other
 limitation applies; see RIPR-SPEC-0105. `"seams_deferred"` is a member of this
-limited family for the downgrade/suppression policy above.
+limited family for the seam-downgrade and gap-suppression policy above; it does
+not downgrade finding severity (#17338).
 An incomplete or unsupported producer-owned `AnalysisOutcome` maps to
 `"limited_incomplete_input"`; the typed outcome is retained on the snapshot
 and status surfaces, and it cannot authorize full-run gap diagnostics.

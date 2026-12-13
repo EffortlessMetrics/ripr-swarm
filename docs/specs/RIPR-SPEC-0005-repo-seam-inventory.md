@@ -101,6 +101,13 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
+when the owner's `impl` is not a root item of the test's file and that file
+declares its own root `struct`, `enum` or `union` of the name (#18930): a
+root item shadows any glob import, so the head is the file's type and the
+test never runs the owner. A file that also names the type in a non-glob
+`use` keeps the existing reading, since such an import can only sit in a
+nested module. The rule only withholds the direct relation.
 Bare generic annotations retain function-pointer, associated-type and
 const-expression arguments; punctuation inside those arguments cannot truncate
 the type or hide a qualified trailing path.

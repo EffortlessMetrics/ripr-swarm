@@ -45,11 +45,13 @@ TypeScript resolve it from the probe delta, and Perl from the rule below.
 
 Perl fact-packet findings (#6586) resolve from what ripr observed, not from
 producer claims: a finding is `candidate_current` only when its source file
-is on disk under the analysis root after resolving symlinks (so ingestion
-verified the packet's
-digest against it) and the diff adds a line inside the packet change's
-range whose text matches the verified source at that line, so a stale diff
-cannot promote a finding. A source that exists but cannot be read rejects the packet at
+is on disk under the analysis root after resolving symlinks, the bytes ripr
+reads for the comparison (once per file, through the bounded input reader)
+still hash to the packet's declared digest, and the diff adds at least one
+line inside the packet change's range with every such line's text matching
+the verified source at that line (#6849). A diff whose in-range added text
+differs from the source on any line, including one where only a trivial line
+such as `}` or `1;` happens to match, cannot promote a finding. A source that exists but cannot be read rejects the packet at
 ingestion, so it never counts as verified. A fixture-only packet, or a change
 the diff does not add a line to, stays `unresolved_subject`. Such a change
 still yields its finding, but its file is not a changed file: the diff-mode
