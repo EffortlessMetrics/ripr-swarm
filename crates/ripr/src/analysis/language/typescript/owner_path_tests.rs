@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Typed owner-path disposition controls (#5523).
 //!
 //! Each case parses a real owner and a real test source, relates them through

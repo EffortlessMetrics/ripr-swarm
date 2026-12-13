@@ -4581,7 +4581,7 @@ fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInpu
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
 /// a detectable JS/TS source file directly at the root or below a root
-/// `src`/`test`/`tests` directory, outside dot-directories and the excluded
+/// `src`/`lib`/`test`/`tests`/`__tests__` directory, outside dot-directories and the excluded
 /// directories, exactly as `detect_javascript_led_root` walks. Presence-only.
 fn path_is_detectable_package_source(root: &Path, path: &Path) -> bool {
     let Some(relative) = root_relative_components(root, path) else {
@@ -9627,7 +9627,11 @@ impl Backend {
         collect_repair_packet_from_ledger(&root, config.repo_config(), &ledger_path, gap_id)
             // Neither source holds a packet: say so and name the route,
             // instead of a null the client can only render as "no response".
-            .or_else(|| Some(repair_packet_sentinel(&no_repair_packet_reason(gap_id))))
+            .or_else(|| {
+                Some(repair_packet_sentinel(&no_repair_packet_reason(
+                    &root, gap_id,
+                )))
+            })
     }
 
     fn collect_top_limitation(&self) -> Option<LSPAny> {
