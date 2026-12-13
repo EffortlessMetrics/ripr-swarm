@@ -237,7 +237,13 @@ fn event_drifts_committed_source(
         return committed
             .consumed
             .first_drift([relative.as_path()], |relative| {
-                std::fs::read(committed.root.join(relative)).ok()
+                // A committed source is a file the checkout controls, so it
+                // is read only when it is a regular file: a FIFO planted at a
+                // captured source would block the editor session forever on
+                // `open` (#19221). A refused read is "cannot be read", which
+                // is the drift this rule already reports for an unreadable
+                // captured path.
+                crate::bounded_input::read_repository_file_bytes(committed.root.join(relative)).ok()
             })
             .is_some();
     }
