@@ -59,7 +59,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"return n > 11","line":2}
       ],
-      "evidence": ["owner: limit", "owner_kind: function", "test_framework: pytest (test_limit)", "test_verify_command: python -m pytest svc/b/tests/test_core.py::test_limit (test_limit)", "related_test_relation: module_value_call (test_limit)", "module_value_read: `limit` n > 10 -> n > 11 through `limit` fails `assert limit(11) == True` (test_limit)", "test_oracle: exact_value strong (test_limit)"],
+      "evidence": ["owner: limit", "owner_kind: function", "related_test_observer_missing: no credited assertion paired with the changed boundary", "test_framework: pytest (test_limit)", "test_verify_command: python -m pytest svc/b/tests/test_core.py::test_limit (test_limit)", "related_test_relation: module_value_call (test_limit)", "module_value_read: `limit` n > 10 -> n > 11 through `limit` fails `assert limit(11) == True` (test_limit)", "test_oracle: exact_value strong (test_limit)"],
       "missing": ["Related Python test reaches `limit` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
       "assertion_texts": {
         "5": "assert limit(10) == False",
@@ -119,8 +119,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "language": "python",
