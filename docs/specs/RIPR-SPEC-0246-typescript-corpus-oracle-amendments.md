@@ -251,6 +251,15 @@ the receiver (`f().owner(x)`, `f().a.owner(x)`, `a[0].owner(x)`) is some other r
 does not tie (#9354).
 
 **Rule 5. An edit to a fallback `??` operand needs an input that reaches it.**
+For an option parameter defaulting to `{}`, a direct equality on a call that
+omits the parameter observes a promise or iterator when the function is
+asynchronous or a generator. If every related test compares only the direct
+call and the sole return changes the literal in `options.key ?? literal`,
+`exposed` becomes `weakly_exposed`. For a binary operation on the fallback,
+this applies only when the literal comparison misses both computed results.
+An awaited or resolved promise, an advanced iterator or another use of the
+call keeps the earlier reading (#19164).
+
 (Added 2026-10-22, #9437.) When the changed line's removed and added text are
 both `return a ?? b ?? ...;`, or both `const x = a ?? ...;` / `let x = a ?? ...;` with the same head (#15357) (operands are `param?.prop`, `param.prop` or a
 literal; no `||`, `&&`, ternary, call or bracket; at least two operands) and
@@ -343,6 +352,24 @@ reference to `JSON` in the owner, or a call the enumeration cannot read keeps
 the ladder result. A `try` header is recognized when the last line of the
 text before its `{` is `try`, so code without semicolons is read, and a bare
 `catch {` binds no parameter name.
+
+**Constructor message fallback (#18992).** A changed assignment in an
+`Error` constructor can be observed through `.message`. Read a module with
+a single exported subclass and only a constructor. It assigns
+`JSON.stringify(input)` to a local inside `try`, changes the catch assignment
+from `String(input)` to a string literal, and interpolates only that local
+in the message passed to `super`.
+
+The conversion itself may sit in a nested `try` with a last-resort literal
+and no `finally`. A BigInt literal or a plain object made cyclic by one
+self-assignment forces the first catch. Conversion to a string succeeds for
+both inputs. The class import may come through a resolved barrel. The first
+assertion of a direct Jest or Vitest case can witness the fallback even
+inside nested suites. An exact string assertion
+on `new Class(input).message` must match one of the two different messages.
+That check witnesses the public return value and earns `exposed`. A
+serializable input, an overwritten or shadowed local, or an expected message
+matching neither version leaves the previous classification unchanged.
 
 **Rule 7. A mocha setup hook that calls the owner makes the gap unknown.**
 (Added 2026-10-22, #9496.) When all of these hold, a `weakly_exposed` result
