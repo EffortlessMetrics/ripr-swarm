@@ -872,3 +872,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_broad_boolean_assertion (44)
+
+Reason:
+RIPR-SPEC-0085: a withheld on-boundary Python card names the run-first step on the repair-start line instead of a printed verify command (#17344)
+
+Command:
+`cargo xtask goldens bless python_broad_boolean_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
