@@ -1115,6 +1115,12 @@ impl<'a> EffectStateCarrier<'a> {
         {
             return None;
         }
+        // What the owner itself reads of the receiver outside the lending
+        // call: it may carry the written state into a field a projection
+        // does compare (`set_low(&mut self.low, ..); if self.low {
+        // self.log.push(..) }`), so the refusal would withhold true credit
+        // and the Part C reading is kept instead (#6753 review).
+        let owner_uses = owner_field_use_outside(owner, &probe.expression)?;
         // A resolved callee whose writes are known keeps the field-level
         // reading (a projection that reads a written field still confirms);
         // only the unknown-writes case refuses every projection.
@@ -1126,7 +1132,7 @@ impl<'a> EffectStateCarrier<'a> {
             effect_methods,
             true,
         ) {
-            return Some(carrier);
+            return (!carrier.owner_reads_written(&owner_uses)).then_some(carrier);
         }
         let self_ty = container_self_type(&owner.item.container)?;
         // A call that lends only fields (`std::mem::take(&mut self.log)`,
@@ -1142,7 +1148,7 @@ impl<'a> EffectStateCarrier<'a> {
                 local.for_type(self_ty)
             };
             let readers = reader_methods(&methods, &fields);
-            return Some(Self::from_written_fields(
+            let carrier = Self::from_written_fields(
                 owner,
                 self_ty,
                 &methods,
@@ -1150,7 +1156,15 @@ impl<'a> EffectStateCarrier<'a> {
                 readers,
                 effect_methods,
                 index,
-            ));
+            );
+            return (!carrier.owner_reads_written(&owner_uses)).then_some(carrier);
+        }
+        // Unknown writes: any receiver state the owner reads may carry them.
+        if owner_uses.whole_self
+            || !owner_uses.reads.is_empty()
+            || !owner_uses.self_calls.is_empty()
+        {
+            return None;
         }
         Some(Self {
             index,
@@ -1167,6 +1181,20 @@ impl<'a> EffectStateCarrier<'a> {
             derived_scalar_clone: OnceLock::new(),
             test_body_cache: RefCell::new(BTreeMap::new()),
         })
+    }
+
+    /// Whether the owner, outside the probe call, reads a written field or
+    /// calls a reader of one.
+    fn owner_reads_written(&self, owner_uses: &FieldUse) -> bool {
+        owner_uses.whole_self
+            || owner_uses
+                .reads
+                .iter()
+                .any(|field| self.written_fields.contains(field))
+            || owner_uses
+                .self_calls
+                .iter()
+                .any(|call| self.reader_methods.contains(call))
     }
 
     /// Whether every compared operand is a projection of a binding with no
@@ -1578,7 +1606,19 @@ fn resolve_effect_callee<'a>(
         return Some((callee, name));
     }
     let (name, module_path) = free_self_argument_call(expression)?;
-    if owner_shadows_name(owner, &name) {
+    // A local binding cannot shadow a path-qualified call (#6753 review).
+    if module_path.is_empty() && owner_shadows_name(owner, &name) {
+        return None;
+    }
+    // A `use .. as name` alias may name another function than the only
+    // definition called `name`, so the name is no identity (#6753 review).
+    // A plain text search: a comment or a longer name only refuses more.
+    let alias = format!("as {name}");
+    if index
+        .files()
+        .values()
+        .any(|facts| facts.data().source.contains(&alias))
+    {
         return None;
     }
     let callee = resolve_free_mut_self_callee(&name, self_ty, index, methods)?;
@@ -1693,6 +1733,23 @@ fn free_self_argument_call(expression: &str) -> Option<(String, Vec<String>)> {
     }
 }
 
+/// The owner's receiver use with the probe call's own tokens removed, so the
+/// lend itself (`&mut self.low`, a bare `self`) is not counted as a read.
+/// `None` when the owner has no parsable body or the call is not found in it.
+fn owner_field_use_outside(owner: &FunctionSummary, expression: &str) -> Option<FieldUse> {
+    let (_, body) = split_signature(owner)?;
+    let call = tokenize(expression.trim().trim_end_matches(';').trim_end());
+    if call.is_empty() {
+        return None;
+    }
+    let at = body
+        .windows(call.len())
+        .position(|window| window == call.as_slice())?;
+    let mut rest = body[..at].to_vec();
+    rest.extend_from_slice(&body[at + call.len()..]);
+    Some(scan_field_use(&rest, "self"))
+}
+
 /// Whether the expression is a non-method call that lends the receiver for
 /// mutation: a bare `self` argument, `&mut self`, `&mut *self` or
 /// `&mut self.field`, anywhere in its argument list.
@@ -1722,6 +1779,15 @@ fn receiver_lends(expression: &str) -> Option<Vec<Option<String>>> {
     }
     let open = tokens.iter().position(|token| *token == Tok::Punct('('))?;
     if open == 0 || !matches!(tokens.first(), Some(Tok::Ident(_))) {
+        return None;
+    }
+    // Only a free or path-qualified call (`f(..)`, `a::b::f(..)`): a method on
+    // another binding (`sink.record(self)`) is not a free function and its
+    // receiver's own state may record the effect (#6753 review).
+    if !tokens[..open]
+        .iter()
+        .all(|token| matches!(token, Tok::Ident(_) | Tok::Punct(':')))
+    {
         return None;
     }
     let mut lends = Vec::new();

@@ -1678,6 +1678,55 @@ mod tests {
     }
 
     #[test]
+    fn owner_reading_the_lent_state_keeps_the_part_c_reading() {
+        // #6753 review (Devin): the owner moves the lent field's new value
+        // into `log`, so a `history()` equality may observe the call.
+        let lend = "set_low(&mut self.low, self.stock);";
+        let index = fixture(
+            "set_low(&mut self.low, self.stock); if self.low { self.log.push(Event::Received { qty: 0 }); }",
+            "pub fn set_low(l: &mut bool, st: u32) { *l = st < 5; }",
+        );
+        let (_, open) = carriers(&index, lend);
+        assert!(
+            open.is_none(),
+            "an owner read of the lent field is not bounded"
+        );
+
+        // Unknown writes and an owner self-method call afterwards.
+        let call = "util::elsewhere(self);";
+        let index = fixture(
+            "util::elsewhere(self); if self.is_low() { self.stock = 0; }",
+            "",
+        );
+        let (_, open) = carriers(&index, call);
+        assert!(
+            open.is_none(),
+            "an owner read after an unbounded lend keeps Part C"
+        );
+    }
+
+    #[test]
+    fn qualified_calls_ignore_local_shadows_and_aliases_refuse_the_identity() {
+        let module = "pub mod util { use super::Store; pub fn refresh_store(s: &mut Store) { s.low = s.stock < 5; } }";
+        // A local named like the leaf cannot shadow a qualified call.
+        let call = "util::refresh_store(self);";
+        let index = fixture(&format!("let refresh_store = 1; {call}"), module);
+        let (strict, _) = carriers(&index, call);
+        assert!(
+            strict.is_some(),
+            "a qualified call is not shadowed by a local"
+        );
+
+        // `use .. as refresh_store` may name another function.
+        let extra = format!(
+            "{module}\npub mod other {{ pub fn append() {{}} }}\nuse other::append as refresh_store;"
+        );
+        let index = fixture("crate::refresh_store(self);", &extra);
+        let (strict, _) = carriers(&index, "crate::refresh_store(self);");
+        assert!(strict.is_none(), "an aliased name is not an identity");
+    }
+
+    #[test]
     fn std_field_lend_keeps_a_projection_of_the_lent_field() {
         // #6753 review: `std::mem::replace` writes exactly the lent field, so
         // a projection reading it keeps credit and another field's does not.
@@ -1731,6 +1780,8 @@ mod tests {
             "f(&self.low);",
             "f(&self);",
             "f(self.stock)?;",
+            "sink.record(self);",
+            "self.sink.record(&mut *self);",
         ] {
             assert!(!hands_receiver_mutably(call), "{call}");
         }
