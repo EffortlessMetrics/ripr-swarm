@@ -678,8 +678,8 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         // Review round 3: an arm that leaves through a nested `if` or
         // `pytest.fail` keeps the other arm's writes.
         (
-            "monkeypatch, a, b",
-            "    if a:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    elif b:\n        pytest.skip(\"no\")\n    else:\n        pytest.fail(\"no\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+            "monkeypatch, first, second",
+            "    if first:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    elif second:\n        pytest.skip(\"no\")\n    else:\n        pytest.fail(\"no\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
