@@ -5448,6 +5448,9 @@ fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, Iterable
     }
 }
 
+/// The literal tables one scope binds, by name.
+type TableScope = Vec<(String, Vec<TableValue>)>;
+
 /// Record `const name = <array or object literal>` declarations with the
 /// literal's shape (#18939).
 fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
@@ -5543,10 +5546,7 @@ impl TestScope {
     /// rows; a name with several values bound anywhere else is withheld,
     /// since which of its rows reach here is not tracked. Returns the tables
     /// to restore once the body is walked; `None` when every row runs.
-    fn narrow_to_rows_that_run(
-        &mut self,
-        stmt: &Statement<'_>,
-    ) -> Option<Vec<Vec<(String, Vec<TableValue>)>>> {
+    fn narrow_to_rows_that_run(&mut self, stmt: &Statement<'_>) -> Option<Vec<TableScope>> {
         let iterable = match stmt {
             Statement::ForOfStatement(for_of) => &for_of.right,
             Statement::ExpressionStatement(statement) => {
