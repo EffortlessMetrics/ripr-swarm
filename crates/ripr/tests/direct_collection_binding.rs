@@ -74,12 +74,14 @@ fn classes_with(body: &str) -> Result<[ExposureClass; 2], String> {
     ])
 }
 
+// The loan through an alias (`let r = &mut v; add(r, 2);`) is left out on
+// purpose: #18524 reads a borrow that is not an argument of the owner call
+// as one that may discard the owner's write and withholds the credit.
 #[test]
 fn an_assertion_on_the_lent_collection_is_credited() -> Result<(), String> {
     for body in [
         "    let mut v = Vec::new();\n    add(&mut v, 2);\n    assert_eq!(v, vec![6]);",
         "    let mut v = Vec::new();\n    add(& mut v, 2);\n    assert_eq!(v[0], 6);",
-        "    let mut v = Vec::new();\n    let r = &mut v;\n    add(r, 2);\n    assert_eq!(v, vec![6]);",
     ] {
         assert_eq!(
             classes_with(body)?,
