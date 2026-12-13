@@ -636,6 +636,16 @@ pub(super) struct PythonTestRebinding {
     /// the directory chain that declares a fixture or hook. Decided by
     /// existence, never by reading what that code calls.
     pub(super) implicit_reach: bool,
+    /// The setup half of `implicit_reach` (#19567): code the runner executes
+    /// around the test without the test body naming it (an autouse fixture,
+    /// `pytestmark`, a setup or teardown hook, a `pytest_*` hook, a plugin,
+    /// a star import, a module-level effect, a fixture-declaring
+    /// `conftest.py`). It leaves out the helper heuristics `implicit_reach`
+    /// also counts, a function with an assertion-like name and an ordinary
+    /// test-class method, which run only when a test calls them. For rules
+    /// that ask whether setup can change a value before the test's own lines.
+    #[serde(default)]
+    pub(super) setup_reach: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -746,6 +756,7 @@ pub(super) fn python_test_rebinding(
         attributes: Arc::default(),
         edited_in_diff: false,
         implicit_reach: false,
+        setup_reach: false,
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,

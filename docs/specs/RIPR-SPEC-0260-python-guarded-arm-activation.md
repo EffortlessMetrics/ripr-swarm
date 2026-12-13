@@ -218,7 +218,11 @@ The same all-rows-excluded rule covers two more branch shapes, in
   does not read the table for it. The same holds when the test's file spells
   the table's own name outside its test functions (a fixture the test
   requests, a helper it calls), or when that code cannot be read for names
-  (an f-string field holding a quote). An alias of the table, its name in a
+  (an f-string field holding a quote). Setup here means code the runner
+  executes around the test without the test body naming it; a function with
+  an assertion-like name (`check_label`) or an ordinary method of a test
+  class runs only when a test calls it, so its presence alone leaves the
+  rule in place (#19567). An alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).
 

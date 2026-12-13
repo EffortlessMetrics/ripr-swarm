@@ -7626,6 +7626,37 @@
       ]
     },
     {
+      "id": "py_unreached_get_default_unused_helper_no_exposed_credit",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_unreached_get_default_unused_helper",
+      "vector": "a_helper_no_test_calls_is_not_setup_so_the_unreached_get_default_is_still_not_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "py_unreached_get_default_control_missing_key_keeps_credit",
       "language": "python",
       "tier": "pure",

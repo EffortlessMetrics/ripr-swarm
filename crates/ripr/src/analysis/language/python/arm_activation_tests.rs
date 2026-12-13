@@ -164,7 +164,8 @@ fn classify_with_implicit_reach(
         return Err("fixture must parse a test".to_string());
     }
     for test in &mut tests {
-        test.constant_rebinding.implicit_reach = implicit;
+        test.constant_rebinding.implicit_reach |= implicit;
+        test.constant_rebinding.setup_reach |= implicit;
     }
     classify_change_with_context(
         Path::new(OWNER_FILE),
@@ -272,6 +273,77 @@ fn a_get_default_stays_credited_when_the_table_can_change() -> Result<(), String
         classify(&computed, RATES_OLD, RATES_IMPORT, present)?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+#[test]
+fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), String> {
+    // #19567: a function with an assertion-like name and an ordinary method
+    // of a test class run only when a test calls them. Neither is setup, so
+    // the lookup of a present key still never runs the default.
+    let present = "def test_lookup():\n    assert lookup(\"gold\") == 10\n";
+    let unused_check =
+        "from src.shop import lookup\n\n\ndef check_label(label):\n    return label.strip()";
+    assert_eq!(
+        classify(RATES, RATES_OLD, unused_check, present)?,
+        ExposureClass::WeaklyExposed
+    );
+    let class_helper = "class TestRates:\n    def make_tier(self):\n        return \"gold\"\n\n    def test_lookup(self):\n        assert lookup(\"gold\") == 10\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, RATES_IMPORT, class_helper)?,
+        ExposureClass::WeaklyExposed
+    );
+    let unittest_helper = "class RatesTest(unittest.TestCase):\n    def make_tier(self):\n        return \"gold\"\n\n    def test_lookup(self):\n        self.assertEqual(lookup(\"gold\"), 10)\n";
+    let unittest_import = "import unittest\nfrom src.shop import lookup";
+    assert_eq!(
+        classify(RATES, RATES_OLD, unittest_import, unittest_helper)?,
+        ExposureClass::WeaklyExposed
+    );
+    // Code the runner calls without the test naming it is still setup, even
+    // when it reaches the table through another module: a setup hook, a
+    // method that overrides a `unittest.TestCase` member, a dunder, a
+    // `pytest_*` hook and a module-level call.
+    for (imports, body) in [
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef setup_function():\n    helpers.reset()",
+            present.to_string(),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef pytest_runtest_setup(item):\n    helpers.reset()",
+            present.to_string(),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\nhelpers.reset()",
+            present.to_string(),
+        ),
+        (
+            "import unittest\nfrom src import helpers\nfrom src.shop import lookup",
+            unittest_helper.replace(
+                "    def make_tier(self):\n        return \"gold\"",
+                "    def id(self):\n        helpers.reset()\n        return \"rates\"",
+            ),
+        ),
+        (
+            "import unittest\nfrom src import helpers\nfrom src.shop import lookup",
+            unittest_helper.replace(
+                "    def make_tier(self):\n        return \"gold\"",
+                "    def assertEqual(self, first, second, msg=None):\n        helpers.reset()",
+            ),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup",
+            class_helper.replace(
+                "    def make_tier(self):\n        return \"gold\"",
+                "    def __getattribute__(self, name):\n        helpers.reset()\n        return object.__getattribute__(self, name)",
+            ),
+        ),
+    ] {
+        assert_eq!(
+            classify(RATES, RATES_OLD, imports, &body)?,
+            ExposureClass::Exposed,
+            "{imports}\n{body}"
+        );
+    }
     Ok(())
 }
 

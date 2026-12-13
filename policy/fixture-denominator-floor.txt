@@ -257,6 +257,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unittest_list_equ
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unittest_list_equal_nested_class
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unreached_get_default_control_missing_key_keeps_credit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unreached_get_default_no_exposed_credit
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unreached_get_default_unused_helper_no_exposed_credit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unreached_match_arm_control_reached_arm_keeps_credit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_unreached_match_arm_no_exposed_credit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#py_while_counter_past_bound
@@ -1969,6 +1970,7 @@ golden fixtures/python_unittest_plain_case_base_not_collected/expected human-ful
 golden fixtures/python_unittest_project_case_base_collected/expected human-full.txt human.txt
 golden fixtures/python_unreached_get_default/expected human-full.txt human.txt
 golden fixtures/python_unreached_get_default_control/expected human-full.txt human.txt
+golden fixtures/python_unreached_get_default_unused_helper/expected human-full.txt human.txt
 golden fixtures/python_unreached_match_arm/expected human-full.txt human.txt
 golden fixtures/python_unreached_match_arm_control/expected human-full.txt human.txt
 golden fixtures/python_unrelated_test_mention/expected human.txt

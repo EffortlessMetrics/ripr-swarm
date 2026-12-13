@@ -862,8 +862,9 @@ fn default_site(
             || test.constant_rebinding.rebinds(&table)
             // Setup the test does not name (an autouse fixture or hook in a
             // conftest up its directory chain, module-level setup) can empty
-            // or refill the table before the call runs (#19200).
-            || test.constant_rebinding.implicit_reach
+            // or refill the table before the call runs (#19200). The setup
+            // half only: a helper no test calls changes nothing (#19567).
+            || test.constant_rebinding.setup_reach
             // A fixture the test requests or a helper it calls, defined in its
             // own file, can do the same; an unread file counts as naming it.
             || test
