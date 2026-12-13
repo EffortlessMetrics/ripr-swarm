@@ -55,6 +55,23 @@ fn a_render_that_never_selects_the_changed_arm_withdraws_exposed() -> Result<(),
     ] {
         let finding = finding(label, BTN, body)?;
         assert_eq!(finding.class, ExposureClass::ReachableUnrevealed, "{label}");
+        // The line runs (its condition and the other arm do); the changed
+        // arm does not (CodeRabbit on #18310).
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|line| line.contains("The changed arm never renders under the tests")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|line| line.contains("changed line never runs")),
+            "{label}"
+        );
     }
     Ok(())
 }
@@ -180,5 +197,22 @@ fn a_second_import_binding_of_the_owner_is_read_too() -> Result<(), String> {
         ),
     )?;
     assert_ne!(finding.class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn an_imported_undefined_keeps_exposed() -> Result<(), String> {
+    let header = format!("{HEADER}import undefined from './truthy';\n");
+    let finding = finding_with(
+        "jsx-arm-imported-undefined",
+        BTN,
+        &header,
+        "  expect(render(<Btn loading={undefined} />).container.textContent).toBe('go');",
+        (
+            "  <button>{loading ? 'busy' : 'go'}</button>",
+            "  <button>{loading ? 'wait' : 'go'}</button>",
+        ),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }

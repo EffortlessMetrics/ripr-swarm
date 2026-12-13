@@ -82,6 +82,9 @@ pub(crate) fn changed_prop_arm(
     old_line_text: &str,
     source_type: SourceType,
 ) -> Option<PropArm> {
+    if !line_sits_in_owner_jsx(owner_source, line_text, source_type) {
+        return None;
+    }
     let new = Line::read(line_text, source_type)?;
     let old = Line::read(old_line_text, source_type)?;
     if new.outside != old.outside || new.containers.len() != old.containers.len() {
@@ -129,6 +132,37 @@ pub(crate) fn changed_prop_arm(
         negated,
         arm_runs_when,
     })
+}
+
+/// Whether the changed line occurs once in the owner and its expression
+/// containers are code there: a line inside a template literal
+/// (`` `<b>{loading ? 'a' : 'b'}</b>` ``) reads the same on its own but its
+/// braces are text in the owner (CodeRabbit on #18310).
+fn line_sits_in_owner_jsx(owner_source: &str, line_text: &str, source_type: SourceType) -> bool {
+    let line = line_text.trim();
+    if line.is_empty() {
+        return false;
+    }
+    let mut found = owner_source.match_indices(line).map(|(at, _)| at);
+    let (Some(at), None) = (found.next(), found.next()) else {
+        return false;
+    };
+    let owner_masked = ts_mask_literals_and_comments_for_source_type(owner_source, source_type);
+    let line_masked = ts_mask_literals_and_comments_for_source_type(line, source_type);
+    if owner_masked.len() != owner_source.len() || line_masked.len() != line.len() {
+        return false;
+    }
+    let Some(in_owner) = owner_masked.get(at..at + line.len()) else {
+        return false;
+    };
+    line_masked
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '{' | '}'))
+        .all(|(offset, c)| {
+            in_owner
+                .get(offset..)
+                .is_some_and(|rest| rest.starts_with(c))
+        })
 }
 
 /// A line split into its top-level `{ ... }` contents and the text outside
@@ -276,7 +310,9 @@ fn owner_binds_prop_plainly(owner_source: &str, prop: &str, source_type: SourceT
         return false;
     }
     let pattern_start = *start + leading + 1;
-    let Some(pattern) = owner_source.get(pattern_start..*start + leading + close) else {
+    // The masked pattern, so a comma inside a default's string
+    // (`{ caption = 'x, loading' }`) splits nothing (CodeRabbit on #18310).
+    let Some(pattern) = masked.get(pattern_start..*start + leading + close) else {
         return false;
     };
     let mut binds = 0usize;
@@ -353,6 +389,19 @@ fn rendered_prop_values(
     ]
     .iter()
     .any(|word| word_count(&masked, word) > 0)
+    {
+        return None;
+    }
+    // An element read as a value (`(<Owner />).type`, `el['type']`) can
+    // render the owner under another tag this scan does not follow
+    // (CodeRabbit on #18310). Only a call (`user.type(input, 'x')`) is read.
+    if word_positions(&masked, "type").into_iter().any(|at| {
+        !masked
+            .get(at + "type".len()..)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    }) || ["'type'", "\"type\"", "`type`"]
+        .iter()
+        .any(|quoted| body.contains(quoted))
     {
         return None;
     }

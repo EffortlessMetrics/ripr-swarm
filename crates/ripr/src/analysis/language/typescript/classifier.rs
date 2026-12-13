@@ -13373,12 +13373,20 @@ struct TsUnenteredGuard {
     observed: String,
     /// Some needed condition is an early exit before the line (#17978).
     past_early_exit: bool,
+    /// The line is a JSX ternary arm the renders leave untaken (#18263):
+    /// the line itself runs, its changed arm does not.
+    jsx_arm: bool,
 }
 
 impl TsUnenteredGuard {
     /// The finding line: what keeps the changed line from running.
     fn missing(&self, owner_name: &str) -> String {
-        if self.past_early_exit {
+        if self.jsx_arm {
+            format!(
+                "The change to `{owner_name}` sits in the arm rendered only when `{}` holds, and no related test renders it that way: {}. The changed arm never renders under the tests, so no assertion can observe it. Add a test that renders `{owner_name}` with that prop.",
+                self.condition, self.observed
+            )
+        } else if self.past_early_exit {
             format!(
                 "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.",
                 self.condition, self.observed
@@ -13584,6 +13592,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     observed.dedup();
     Some(TsUnenteredGuard {
         past_early_exit: conditions.iter().any(|condition| condition.early_exit),
+        jsx_arm: false,
         condition: conditions
             .iter()
             .map(|condition| condition.display())
@@ -13691,6 +13700,12 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
             .iter()
             .chain([&"undefined"])
             .any(|name| local_identifier_declared_in_test_body(&test.body_text, name))
+            // An imported `undefined` makes an explicit `undefined` attribute
+            // something else (CodeRabbit on #18310).
+            || test
+                .imports_in_file
+                .iter()
+                .any(|import| import.local == "undefined")
         {
             return None;
         }
@@ -13715,6 +13730,7 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
         ),
         // An untaken ternary arm is a branch, never an early exit (#17978).
         past_early_exit: false,
+        jsx_arm: true,
     })
 }
 

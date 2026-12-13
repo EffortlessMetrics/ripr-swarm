@@ -218,3 +218,62 @@ fn refuses_spread_non_literal_repeated_or_non_jsx_references() {
         "props injected without naming the owner"
     );
 }
+
+#[test]
+fn a_default_string_holding_a_comma_does_not_hide_the_prop() {
+    // The comma inside the default's string splits nothing: the pattern
+    // binds `caption` with a default and `loading` plainly.
+    let owner = "export const Btn = ({ caption = 'x, loading', loading }: P) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+    assert!(arm(owner, NEW, OLD).is_some());
+    // The prop named only inside the default's string is not bound.
+    let only_in_string = "export const Btn = ({ caption = 'x, loading' }: P) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+    assert_eq!(arm(only_in_string, NEW, OLD), None);
+}
+
+#[test]
+fn a_line_inside_a_template_literal_is_not_jsx() {
+    let owner = "export const Btn = ({ loading }: P) => html`\n  <button>{loading ? 'busy' : 'go'}</button>\n`;";
+    assert_eq!(arm(owner, NEW, OLD), None);
+}
+
+#[test]
+fn a_line_that_occurs_twice_in_the_owner_is_refused() {
+    let owner = "export const Btn = ({ loading }: P) => (\n  <div>\n  <button>{loading ? 'busy' : 'go'}</button>\n  <button>{loading ? 'busy' : 'go'}</button>\n  </div>\n);";
+    assert_eq!(arm(owner, NEW, OLD), None);
+}
+
+#[test]
+fn an_element_read_for_its_type_is_refused() {
+    assert_eq!(
+        values("() => { const C = (<Btn />).type; render(<C loading />); }"),
+        None,
+        "member read"
+    );
+    assert_eq!(
+        values("() => { const el = <Btn />; const C = el['type']; render(<C loading />); }"),
+        None,
+        "string-keyed read"
+    );
+    // A `type(...)` call (user-event) reads on.
+    assert_eq!(
+        values("() => { render(<Btn />); user.type(box, 'x'); }"),
+        Some(vec![Lit::Undef])
+    );
+}
+
+#[test]
+fn an_element_selecting_the_arm_vetoes_in_either_order() -> Result<(), &'static str> {
+    let arm = arm(BTN, NEW, OLD).ok_or("arm")?;
+    for body in [
+        "() => { render(<Btn />); render(<Btn loading />); }",
+        "() => { render(<Btn loading />); render(<Btn />); }",
+    ] {
+        assert_eq!(
+            renders_leaving_arm_untaken(body, &["Btn"], &arm, tsx()),
+            None,
+            "{body}"
+        );
+    }
+    assert!(renders_leaving_arm_untaken("() => render(<Btn />)", &["Btn"], &arm, tsx()).is_some());
+    Ok(())
+}
