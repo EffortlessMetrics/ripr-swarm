@@ -11,6 +11,8 @@ mod hook_identity;
 mod local_registration;
 use hook_identity::HookCalls;
 
+mod wrapped_callee;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestDeclarationRoot {
     Test,
@@ -331,12 +333,16 @@ fn extract_tests_expanding_suite_factories(
         if let Some(fixtures) = &scope.fixtures {
             scope.sites.extend(fixtures.sites.iter().copied());
         }
+        // Keep the original AST and source for registration and file-wide
+        // binding checks. Reach and assertion observations need the same
+        // spelling for calls through transparent callee wrappers (#19168).
+        let test_source = wrapped_callee::direct_call_source(&ret.program, source);
         // One line index per source; every test and assertion line is a
         // binary search against it rather than a rescan from byte 0.
         collect_tests_from_statements(
             &ret.program.body,
             file,
-            &SourceText::new(source),
+            &SourceText::new(&test_source).with_original(source),
             &imports,
             &mut scope,
             &mut tests,
@@ -1433,6 +1439,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             Some(resolved),
         ) {
             if let Some(call) = statement_call(stmt) {
+                if let Some(original) = source.original {
+                    wrapped_callee::restore_registration(
+                        &mut test,
+                        original,
+                        call,
+                        referenced_callback_function(call, &functions, source),
+                    );
+                }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -4494,10 +4508,12 @@ fn vitest_for_assertions(
             bindings.clone()
         }
         super::table_rows::ForTestContext::DestructuredExpect => {
-            if super::related_tests::local_identifier_declared_in_test_body(
-                &call_text_without_callback_params(call_text, call, callback),
-                "expect",
-            ) {
+            if super::table_rows::callback_writes_row(callback, |name| name == "expect")
+                || super::related_tests::local_identifier_declared_in_test_body(
+                    &call_text_without_callback_params(call_text, call, callback),
+                    "expect",
+                )
+            {
                 return None;
             }
             bindings.clone().with_context_expect()
