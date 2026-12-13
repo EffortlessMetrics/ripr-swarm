@@ -253,10 +253,13 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `f(2) == {"size": ANY}` (a non-empty list, tuple or dict display whose
    every element or value is `ANY`) fix a shape and dict keys but no value.
    The reading follows the binding, not the spelling: a bare name counts
-   only when a module-level `from unittest.mock import ANY [as X]` or
-   `from mock import ANY [as X]` binds it, and `<r>.ANY` only when `<r>` is
-   bound to the mock module by a module-level import (`mock`, `unittest.mock`
-   or an import alias). The bound name must be bound once in the file, with
+   only when a module-level `from unittest.mock import ANY [as X]` binds it,
+   and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
+   module-level import (`from unittest import mock [as r]`,
+   `import unittest.mock [as r]`). A top-level `mock` (`from mock import
+   ANY`, `import mock`) keeps the exact reading: it may be the backport or a
+   project module of that name, such as `tests/mock.py` on pytest's rootdir
+   path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
    `ANY`, a conditional or function-local import, a hand-written matcher

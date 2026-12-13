@@ -56,8 +56,11 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
 /// The names and receivers `text` binds to `unittest.mock.ANY` and to the
 /// mock module.
 ///
-/// Only a module-level `import` or `from ... import` of `unittest.mock` or
-/// the `mock` backport counts, and only while the bound name is bound once
+/// Only a module-level `import` or `from ... import` of `unittest.mock`
+/// counts. A top-level `mock` is not read: it may be the backport or a
+/// project module of that name (`tests/mock.py` on pytest's rootdir path),
+/// and this scan cannot tell them apart, so it keeps the exact reading.
+/// The bound name counts only while it is bound once
 /// in the module, nothing can rebind it, and no function or class body binds
 /// the same name. Anything else (an import inside `try` or a function, a
 /// second binding, a parameter of that name, an assignment to an `ANY`
@@ -71,7 +74,7 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
         return bindings;
     };
     let facts = ModuleBindingFacts::of(text, &module.body);
-    let is_mock_module = |name: &str| name == "unittest.mock" || name == "mock";
+    let is_mock_module = |name: &str| name == "unittest.mock";
     for stmt in &module.body {
         match stmt {
             Stmt::ImportFrom(import) if import.level.is_none_or(|level| level.to_u32() == 0) => {

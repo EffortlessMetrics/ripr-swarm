@@ -79,14 +79,12 @@ fn any_reached_through_an_import_alias_is_a_weak_relational_check() {
             "from unittest.mock import ANY as A\n",
             "        assert f(2) == A\n",
         ),
-        ("from mock import ANY\n", "        assert f(2) == ANY\n"),
         (
-            "from mock import ANY as Whatever\n",
+            "from unittest.mock import ANY as Whatever\n",
             "        assert f(2) == [Whatever]\n",
         ),
-        ("import mock\n", "        assert f(2) == mock.ANY\n"),
         (
-            "import mock as m\n",
+            "from unittest import mock as m\n",
             "        self.assertEqual(f(2), m.ANY)\n",
         ),
         (
@@ -129,6 +127,19 @@ fn a_name_any_bound_to_something_else_stays_exact() {
             "        assert f(2) == mock.ANY\n",
         ),
         ("from .mock import ANY\n", "        assert f(2) == ANY\n"),
+        // A top-level `mock` may be a project module (`tests/mock.py` with
+        // `ANY = 6` on pytest's rootdir path), not the backport, so the
+        // spelling alone is not the wildcard (#18752 ninth review).
+        ("from mock import ANY\n", "        assert f(2) == ANY\n"),
+        (
+            "from mock import ANY as Whatever\n",
+            "        assert f(2) == [Whatever]\n",
+        ),
+        ("import mock\n", "        assert f(2) == mock.ANY\n"),
+        (
+            "import mock as m\n",
+            "        self.assertEqual(f(2), m.ANY)\n",
+        ),
         // No binding in sight at all.
         ("", "        assert f(2) == ANY\n"),
         ("", "        assert f(2) == mock.ANY\n"),
