@@ -156,7 +156,7 @@ fn effect_probe(owner: &FunctionSummary, expression: &str) -> Probe {
     }
 }
 
-fn establish(index: &RustIndex, expression: &str) -> Option<EffectStateCarrier> {
+fn establish<'a>(index: &'a RustIndex, expression: &str) -> Option<EffectStateCarrier<'a>> {
     let owner = owner(index, "receive");
     EffectStateCarrier::establish(&effect_probe(owner, expression), owner, index, true)
 }
@@ -169,6 +169,24 @@ fn whole_object(text: &str) -> OracleFact {
         strength: OracleStrength::Strong,
         observed_tokens: Vec::new(),
         ok_value_observed: None,
+    }
+}
+
+fn source_whole_object(test: &TestSummary, text: &str) -> OracleFact {
+    let lines: Vec<_> = test
+        .body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == text.trim())
+        .collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "the test must contain the unique assertion {text}"
+    );
+    OracleFact {
+        line: test.start_line + lines[0].0,
+        ..whole_object(text)
     }
 }
 
@@ -526,7 +544,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     };
     let run = |lib: &str, body: &str, assertion: &str| {
         let tests = format!(
-            "use demo::*;\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    {assertion}\n}}\n"
+            "use demo::*;\nfn restock(inv: &mut Inventory) {{ if inv.is_low(\"A\") {{ inv.receive(\"A\", 1); }} }}\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    {assertion}\n}}\n"
         );
         let idx = index(&[(LIB, lib), ("tests/ledger.rs", &tests)]);
         let carrier = establish(&idx, "self.refresh_low_stock(sku);");
@@ -534,7 +552,12 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
             carrier.is_some(),
             "the ledger shape must establish a carrier"
         );
-        carrier.is_some_and(|carrier| carrier.admits(the_test(&idx), &whole_object(assertion)))
+        carrier.is_some_and(|carrier| {
+            carrier.admits(
+                the_test(&idx),
+                &source_whole_object(the_test(&idx), assertion),
+            )
+        })
     };
     let history = r#"assert_eq!(inv.history(), &[]);"#;
 
@@ -601,7 +624,7 @@ fn escapes_found_in_review_keep_the_part_c_reading() {
     ));
     // Lending the receiver without an argument position, or rebinding it.
     assert!(run(LEDGER, "let r = &mut inv;\n    restock(r);", history));
-    assert!(run(LEDGER, "inv = restocked(inv);", history));
+    assert!(!run(LEDGER, "inv = restocked(inv);", history));
     // A pure by-value std method on a local does not make the callee opaque.
     let pure = variant(
         "self.low_stock.remove(sku);",
@@ -631,8 +654,7 @@ fn partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading
     let idx = index(&[(LIB, &user_elem)]);
     assert!(establish(&idx, "self.refresh_low_stock(sku);").is_none());
 
-    // A receiver handed by value or shared reference to a helper may be
-    // read and published by it.
+    // An unknown helper is not evidence of a write to the file the test reads.
     let run = |body: &str| {
         let tests = format!(
             "use demo::*;\n\n#[test]\nfn after_receive() {{\n    let mut inv = Inventory::new(5);\n    inv.receive(\"A\", 2);\n    {body}\n    assert_eq!(std::fs::read_to_string(\"low\").ok(), None);\n}}\n"
@@ -646,14 +668,162 @@ fn partial_indexes_user_field_types_and_handed_receivers_keep_the_part_c_reading
         carrier.is_some_and(|carrier| {
             carrier.admits(
                 the_test(&idx),
-                &whole_object("assert_eq!(std::fs::read_to_string(\"low\").ok(), None);"),
+                &source_whole_object(
+                    the_test(&idx),
+                    "assert_eq!(std::fs::read_to_string(\"low\").ok(), None);",
+                ),
             )
         })
     };
-    assert!(run("publish(&inv);"));
-    assert!(run("audit.record(inv);"));
-    assert!(run("publish(1, &inv);"));
+    assert!(!run("publish(&inv);"));
+    assert!(!run("audit.record(inv);"));
+    assert!(!run("publish(1, &inv);"));
     assert!(!run("publish(1, 2);"));
+}
+
+#[test]
+fn helper_handoff_only_reaches_a_later_read_of_the_owner_receiver() {
+    let receipt = "let receipt = inv.ship(\"A\", 1).unwrap();";
+    let check = "assert_eq!(receipt, Receipt { sku: String::new(), qty: 1, remaining: 1 });";
+    for (steps, expected) in [
+        (vec![receipt, "publish_ref(&inv);", check], false),
+        (vec!["publish_ref(&inv);", receipt, check], false),
+        (vec!["let tag = 1;", "inspect(tag);", receipt, check], false),
+        (
+            vec![
+                "let mut other = Inventory::new(3);",
+                "restock(&mut other);",
+                receipt,
+                check,
+            ],
+            false,
+        ),
+        (vec![receipt, "restock(&mut inv);", check], false),
+        (vec![receipt, check, "restock(&mut inv);"], false),
+        (
+            vec!["Inventory::ship(&mut inv, \"A\", 1);", receipt, check],
+            false,
+        ),
+        (
+            vec!["#[cfg(any())] restock(&mut inv);", receipt, check],
+            false,
+        ),
+        (
+            vec![
+                "let saved = { inv = Inventory::new(4); 1 };",
+                "restock(&mut inv);",
+                receipt,
+                check,
+            ],
+            false,
+        ),
+        (vec!["inspect(&mut inv);", receipt, check], false),
+        (vec!["opaque(&mut inv);", receipt, check], false),
+        (vec!["disabled(&mut inv);", receipt, check], false),
+        (vec!["dead(&mut inv);", receipt, check], false),
+        (vec!["inv = discarded(inv);", receipt, check], false),
+        (vec!["inv = identity(inv);", receipt, check], false),
+        (vec!["inv = restocked(inv);", receipt, check], true),
+        (vec!["restock(&mut inv);", receipt, check], true),
+        (vec!["let receipt = finish(inv);", check], true),
+    ] {
+        let test_source = format!(
+            r#"
+fn restock(inv: &mut Inventory) {{ if inv.is_low("A") {{ inv.receive("A", 1); }} }}
+fn inspect(inv: &mut Inventory) {{ let _ = inv.is_low("A"); }}
+fn disabled(inv: &mut Inventory) {{ if inv.is_low("A") {{ #[cfg(any())] inv.receive("A", 1); }} }}
+fn dead(inv: &mut Inventory) {{ if inv.is_low("A") {{ return; inv.receive("A", 1); }} }}
+fn discarded(_: Inventory) -> Inventory {{ Inventory::new(0) }}
+fn identity(inv: Inventory) -> Inventory {{ inv }}
+fn restocked(mut inv: Inventory) -> Inventory {{ if inv.is_low("A") {{ inv.receive("A", 1); }} inv }}
+fn finish(inv: Inventory) -> Receipt {{ Receipt {{ sku: String::new(), qty: 1, remaining: u32::from(inv.is_low("A")) }} }}
+
+#[test]
+fn reads_receipt() {{
+    let mut inv = Inventory::new(5);
+    inv.receive("A", 2);
+    {}
+}}"#,
+            steps.join("\n")
+        );
+        let idx = index(&[(LIB, LEDGER), ("tests/handoff.rs", &test_source)]);
+        let carrier = establish(&idx, "self.refresh_low_stock(sku);");
+        assert!(
+            carrier.is_some(),
+            "the ledger fixture has a bounded low-stock effect"
+        );
+        let Some(carrier) = carrier else { return };
+        let test = the_test(&idx);
+        assert_eq!(
+            carrier.admits(test, &source_whole_object(test, check)),
+            expected,
+            "{test_source}"
+        );
+    }
+}
+
+#[test]
+fn a_derived_clone_must_deliver_the_transferred_field_to_the_receipt() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust_effect_derived_clone_receipt/input");
+    let lib = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/rust_effect_derived_clone_receipt/input/src/lib.rs"
+    ));
+    let suite = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/rust_effect_derived_clone_receipt/input/tests/api.rs"
+    ));
+    let assertion = "assert_eq!(receipt, Receipt { remaining: 6 });";
+    let run = |lib: &str, suite: &str| {
+        let mut idx = index(&[(LIB, lib), ("tests/api.rs", suite)]);
+        idx.package_names
+            .insert("rust_effect_derived_clone_receipt".to_owned());
+        idx.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
+        let carrier = establish(&idx, "self.refresh_low_stock()");
+        assert!(carrier.is_some(), "fixture must have a bounded refresh");
+        let test = the_test(&idx);
+        carrier.is_some_and(|c| !handoffs::observers(test, &c).is_empty())
+    };
+    assert!(run(lib, suite));
+    assert!(run(
+        lib,
+        &suite.replace("restocked(inv.clone())", "restocked(inv)")
+    ));
+    for other in [
+        suite.replace(
+            "inv = restocked(inv.clone());\n    let receipt = inv.ship(0);",
+            "let receipt = inv.ship(0);\n    inv = restocked(inv.clone());",
+        ),
+        suite.replace(
+            "inv = restocked(inv.clone());",
+            "let other = Inventory::default();\n    inv = restocked(other.clone());",
+        ),
+        suite.replace("inv.receive(1);", "inv.receive(0);"),
+        suite.replace("if inv.is_low() {", "if false {"),
+        suite
+            .replace("inv.receive(5);", "inv.receive(20);")
+            .replace("remaining: 6", "remaining: 20"),
+        suite.replace("remaining: 6", "remaining: 10"),
+        suite.replace(
+            assertion,
+            "assert_eq!(Receipt { remaining: 4 }, Receipt { remaining: 6 });",
+        ),
+    ] {
+        assert!(!run(lib, &other), "{other}");
+    }
+    for other in [
+        lib.replace("#[derive(Default, Clone)]", "#[derive(Default)]")
+            + "impl Clone for Inventory { fn clone(&self) -> Self { Self::default() } }",
+        lib.to_owned() + "impl Inventory { fn clone(&self) -> Self { Self::default() } }",
+        lib.replace("remaining: self.stock", "remaining: 6"),
+        lib.replace("#[derive(Debug, PartialEq)]", "#[derive(Debug)]")
+            + "impl PartialEq for Receipt { fn eq(&self, _: &Self) -> bool { true } }",
+        lib.replace("stock: u32,", "stock: u32, audit: u32,")
+            .replace("remaining: self.stock", "remaining: self.audit"),
+    ] {
+        assert!(!run(&other, suite), "{other}");
+    }
 }
 
 #[test]
