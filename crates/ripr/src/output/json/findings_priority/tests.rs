@@ -35,7 +35,14 @@ fn untied_strong_oracle_ranks_behind_other_weak_findings() -> Result<(), String>
         .collect();
     assert_eq!(
         order,
-        ["weak", "untied", "no-path", "unknown", "exposed", "exposed-marked"]
+        [
+            "weak",
+            "untied",
+            "no-path",
+            "unknown",
+            "exposed",
+            "exposed-marked"
+        ]
     );
     Ok(())
 }

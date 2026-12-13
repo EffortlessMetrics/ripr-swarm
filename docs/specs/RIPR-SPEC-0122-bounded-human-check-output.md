@@ -428,20 +428,21 @@ boundary input, no spread-argument limitation, and no change-specific reason
 such as literal inputs that give both versions the same value. A finding whose
 related assertion compares against a dynamic expected value
 (`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
-covered 578 of the 877 corpus mutants in these two readings and was missed 12.1% of the time, the
-same no-signal level as the rest. On the retained Stryker corpus those readings
-were missed 8.4% and 14.2% of the time, against 7.2% for `exposed`, 17.1% for
-the corpus and 24-25% for weak readings that name a missing input or have no
-strong assertion. The shared effective severity shows a configured `warning`
-for them as `note` (human digest and full render, `ripr explain`, GitHub
-annotations, SARIF, LSP finding diagnostics), `Start here` ranks them behind every other `weakly_exposed` or
-`reachable_unrevealed` gap of the same file role and preview tier (those keys
-still lead, and a marked finding's own repair route does not lift it) and
-ahead of `no_static_path`, the unknown classes and `exposed`, and the
-check-JSON budget and the `Hidden:` window use the same order. They stay ahead
-of `no_static_path` and the unknowns because a TypeScript `no_static_path`
-reading often named a gap the tests did cover on the Stryker corpus, and an
-unknown names an analyzer limitation with no repair route. Class, counts, the JSON `severity` field and gate decisions are
+covered 578 of the 877 corpus mutants in these two readings and was missed 12.1%
+of the time, the same no-signal level as the rest. On the retained Stryker
+corpus those readings were missed 8.4% and 14.2% of the time, against 7.2% for
+`exposed`, 17.1% for the corpus and 24-25% for weak readings that name a missing
+input or have no strong assertion. The shared effective severity shows a
+configured `warning` for them as `note` (human digest and full render, `ripr
+explain`, GitHub annotations, SARIF, LSP finding diagnostics), `Start here`
+ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
+the same file role and preview tier (those keys still lead, and a marked
+finding's own repair route does not lift it) and ahead of `no_static_path`, the
+unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
+window use the same order. They stay ahead of `no_static_path` and the unknowns
+because a TypeScript `no_static_path` reading often named a gap the tests did
+cover on the Stryker corpus, and an unknown names an analyzer limitation with no
+repair route. Class, counts, the JSON `severity` field and gate decisions are
 unchanged; the JSON `evidence` array gains the fact, and the canonical next
 action follows the new `Start here` choice.
 
