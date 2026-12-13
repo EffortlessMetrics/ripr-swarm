@@ -901,10 +901,7 @@ fn field_collection_compared_side_owner_dependent(
             return true;
         }
     }
-    if owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line) {
-        return true;
-    }
-    false
+    owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line)
 }
 
 /// A plain local name (`c`), the shape a whole-receiver comparison reads.
