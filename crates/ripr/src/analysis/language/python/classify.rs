@@ -45,7 +45,8 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
+    classify_sink_alignment_prepared, enclosing_literal_pair, owner_scope_declared_names,
+    sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
@@ -974,6 +975,9 @@ fn classify_change_for_owner_inner<'a>(
     let feeds_return = owner_source.is_some_and(|source| {
         super::owner_method_result::changed_line_feeds_return(source, owner, line)
     });
+    let scope_declared = owner_source
+        .map(|source| owner_scope_declared_names(source, owner))
+        .unwrap_or_default();
     let result_selectors = super::method_result_local::changed_result_selectors(
         owner_source,
         owner,
@@ -1002,6 +1006,7 @@ fn classify_change_for_owner_inner<'a>(
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
             feeds_return,
+            scope_declared: &scope_declared,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -2513,6 +2518,7 @@ fn classify_change_for_owner_inner<'a>(
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
                 feeds_return,
+                scope_declared: &scope_declared,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3136,6 +3142,7 @@ fn classify_change_for_owner_inner<'a>(
             guard_entered,
             feeds_return,
             literal_pair: literal_pair.as_ref(),
+            scope_declared: &scope_declared,
             result_selectors: result_selectors.as_deref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(

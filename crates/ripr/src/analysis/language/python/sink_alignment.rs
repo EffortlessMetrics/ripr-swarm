@@ -283,6 +283,33 @@ fn function_local_assignment_target<'a>(
     (!value.starts_with('=')).then_some(name)
 }
 
+/// The names a function owner declares `global` or `nonlocal` in its body
+/// (`global code`, `nonlocal a, b`): an assignment to one writes module or
+/// enclosing state, not a local (#17644).
+pub(super) fn owner_scope_declared_names(owner_source: &str, owner: &PythonOwner) -> Vec<String> {
+    owner_source
+        .lines()
+        .skip(owner.start_line)
+        .take(owner.end_line.saturating_sub(owner.start_line))
+        .filter_map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("global ")
+                .or_else(|| line.strip_prefix("nonlocal "))
+        })
+        .flat_map(|names| {
+            let names = names.split('#').next().unwrap_or_default();
+            names
+                .split([',', ';'])
+                .map(str::trim)
+                .take_while(|name| {
+                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                })
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -815,6 +842,9 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
     pub(super) feeds_return: bool,
+    /// Names the owner declares `global` or `nonlocal`: an assignment to one
+    /// writes module or enclosing state, not a local (#17644).
+    pub(super) scope_declared: &'a [String],
 }
 
 pub(super) struct AlignmentPrep<'a> {
@@ -1194,6 +1224,7 @@ pub(super) fn sink_alignment_and_rows(
         literal_pair,
         result_selectors,
         feeds_return,
+        scope_declared,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1381,7 +1412,10 @@ pub(super) fn sink_alignment_and_rows(
                     // (`code = 200 if ok else 503`) writes a name no test can
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
-                    let local_target = function_local_assignment_target(line_text, owner);
+                    // A name the owner declares `global` or `nonlocal` is
+                    // module or enclosing state a test can read, not a local.
+                    let local_target = function_local_assignment_target(line_text, owner)
+                        .filter(|name| !scope_declared.iter().any(|declared| declared == name));
                     change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))

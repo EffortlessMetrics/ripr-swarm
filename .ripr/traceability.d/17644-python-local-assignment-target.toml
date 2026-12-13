@@ -9,5 +9,6 @@ code = [
 ]
 fixtures = [
   "fixtures/python_ternary_local_target_foreign_field",
+  "fixtures/python_ternary_global_target_module_read",
   "fixtures/python_ternary_local_target_owner_result",
 ]

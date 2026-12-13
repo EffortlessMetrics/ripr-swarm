@@ -1178,7 +1178,9 @@ assigns (`code = 200 if ok else 503`). A test local or a pass-through field
 such as `e.doc` for `self.doc = doc` matches a parameter name without
 observing which branch ran (#17434), and the assigned name is the owner's
 local, which no test reads, so `response.code` in an assertion is another
-object's field (#17644). A free-function owner's identity, delta-token and
+object's field (#17644). A name the owner declares
+`global` or `nonlocal` is module or enclosing state a test can read
+(`app.status.code`), so it stays a token. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
