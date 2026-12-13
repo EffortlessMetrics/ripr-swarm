@@ -1100,6 +1100,21 @@ fn a_later_rebinding_does_not_change_the_factory_receiver_type() -> Result<(), S
     Ok(())
 }
 
+/// An explicit borrow may instantiate the factory at the reference type; it
+/// is not the owned value substituted for `Self` by this slice.
+#[test]
+fn a_borrowed_factory_receiver_is_not_the_owned_value() -> Result<(), String> {
+    let concrete_store = concrete_store_all_fixture();
+    let borrowed_factory =
+        "let mut buf = BytesMut::new(); let mut w = (&mut buf).writer(); w.store_all(b\"hi\");";
+    assert!(!direct(
+        &concrete_store,
+        CONCRETE_STORE_OWNER,
+        borrowed_factory
+    )?);
+    Ok(())
+}
+
 /// Rust probes a by-value receiver before an autorefd one. An inherent
 /// `&self` factory therefore does not displace a `self` trait factory, while
 /// a same-priority inherent factory still wins.

@@ -8521,6 +8521,22 @@ fn indexed_factory_receiver_mode(
     })
 }
 
+/// Whether the receiver expression is the owned value this slice can type.
+/// An explicit borrow or dereference may invoke a different impl or return
+/// `Writer<&mut T>`; ordinary method-call autoref evidence cannot substitute
+/// the owned type for `Self` there.
+fn factory_receiver_is_owned_value(expr: &ast::Expr) -> bool {
+    match expr {
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .as_ref()
+            .is_some_and(factory_receiver_is_owned_value),
+        ast::Expr::RefExpr(_) => false,
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Deref) => false,
+        _ => true,
+    }
+}
+
 /// Whether a method-call initializer types a binding/receiver as `impl_type`
 /// through the indexed declaration of the one applicable method. The factory
 /// method itself is resolved conservatively: exactly one receiver type is
@@ -8558,6 +8574,9 @@ fn method_return_initializer_names_type(
     let Some(receiver) = initializer.receiver() else {
         return false;
     };
+    if !factory_receiver_is_owned_value(&receiver) {
+        return false;
+    }
     let plain_name = name.strip_prefix("r#").unwrap_or(&name);
     let functions = context.index.functions();
     let positions = context
