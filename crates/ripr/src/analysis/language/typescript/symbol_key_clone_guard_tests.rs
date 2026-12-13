@@ -95,6 +95,10 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
         "const tag = Symbol(\"a\");\nglobalThis.structuredClone = keep;\n",
         "const tag = Symbol(\"a\");\nconst copy = structuredClone;\n",
         "const tag = Symbol(\"a\");\nObject.defineProperty(globalThis, name, d);\n",
+        "const tag = Symbol(\"a\");\nglobal.copy = keep;\n",
+        "const tag = Symbol(\"a\");\nself.copy = keep;\n",
+        "const tag = Symbol(\"a\");\nwindow.copy = keep;\n",
+        "const tag = Symbol(\"a\");\nglobal\\u0054his.copy = keep;\n",
     ] {
         assert!(!ok(refused), "{refused}");
     }
@@ -137,7 +141,9 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
         "const protocol = read(input);",
         "const [, protocol = \"\", auth] = read(input);",
     );
-    assert!(bound(&destructured, 4, "    [tag]: !protocol && auth,"));
+    assert!(bound(&destructured, 4, "    [tag]: !protocol,"));
+    // A name after the first `=` of the declarators (a default) is not read.
+    assert!(!bound(&destructured, 4, "    [tag]: !protocol && auth,"));
     // An undeclared name, a name declared after the return, a name declared
     // in a nested block, a renamed property and a type member are not bound.
     assert!(!bound(OWNER, 4, "    [tag]: protocl,"));
@@ -161,7 +167,35 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
         "const { source: target } = read(input);",
     );
     assert!(!bound(&renamed, 4, "    [tag]: source,"));
-    assert!(bound(&renamed, 4, "    [tag]: target,"));
+    assert!(!bound(&renamed, 4, "    [tag]: target,"));
+    // A name scoped to a block, loop, function or catch clause on a line that
+    // starts with a declaration keyword is not bound at the top level.
+    for line in [
+        "let q; if (input) { let protocol; }",
+        "let q; (function protocol() {});",
+        "let q; for (let protocol = 0; protocol < 1; protocol++) {}",
+        "let q; for (const protocol of [1]) { }",
+        "let q; try {} catch (protocol) {}",
+        "let q; function f(protocol) {}",
+        "let q; if (input) { const { protocol } = { protocol: 1 }; }",
+        "let q: number; type protocol = string;",
+        "let protocol;",
+        "const q = 1; { const protocol = 2; }",
+    ] {
+        let owner = OWNER.replace("const protocol = read(input);", line);
+        assert_ne!(owner, OWNER);
+        assert!(!bound(&owner, 4, "    [tag]: protocol,"), "{line}");
+    }
+    let braces = OWNER.replace(
+        "const protocol = read(input);",
+        "let { protocol } = read(input);",
+    );
+    assert!(bound(&braces, 4, "    [tag]: protocol,"));
+    let second = OWNER.replace(
+        "const protocol = read(input);",
+        "var q, protocol = read(input);",
+    );
+    assert!(bound(&second, 4, "    [tag]: protocol,"));
     let typed = OWNER.replace("(input: string)", "(input: { later: string })");
     assert!(!bound(&typed, 4, "    [tag]: later,"));
     let initializer = OWNER.replace("read(input)", "later");

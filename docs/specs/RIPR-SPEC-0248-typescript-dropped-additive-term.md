@@ -342,12 +342,15 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   object's listed symbol keys);
 - every name the old and the new value read is bound in the owner before the
   property: a simple parameter on the owner's first line, or a `const`, `let`
-  or `var` statement at the top level of the owner's body that names it before
-  its first `=`. Reading any other name can throw (an undeclared name, a
+  or `var` statement at the top level of the owner's body that names it among
+  the declarators before its first `=` (names, commas and destructuring
+  brackets only, so a name scoped to a block, loop or function on the same
+  line does not count). Reading any other name can throw (an undeclared name, a
   binding declared later, a global with a throwing getter), and every
   assertion on the owner sees a throw;
-- the owner's module does not name `structuredClone` or `globalThis` outside
-  strings and comments;
+- the owner's module does not name `structuredClone`, `globalThis`, `global`,
+  `self` or `window`, and holds no backslash (an identifier escape can spell
+  any of them), outside strings and comments;
 - that property sits directly in the object literal of a `return {` that is at
   the owner function's top level, not nested in a block, call or inner object;
 - the owner's module declares `key` exactly once, at column zero, as `const key

@@ -122,14 +122,19 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
 /// call being the whole initializer (`Symbol.for("a").toString()` is a string
 /// key), and never imports, redeclares or rebinds it, nor mentions `Symbol`
 /// anywhere else (a declaration, an import on any line, an assignment). A
-/// module that names `structuredClone` or `globalThis` outside strings and
-/// comments refuses as well.
+/// module that names `structuredClone`, `globalThis`, `global`, `self` or
+/// `window`, or holds a backslash, outside strings and comments refuses as
+/// well.
 pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
     // The owner's module can install its own copy function or patch a global
-    // through `globalThis`; either word refuses.
-    if !word_positions(&masked, "structuredClone").is_empty()
-        || !word_positions(&masked, "globalThis").is_empty()
+    // through the global object; any of these words refuses, and so does a
+    // backslash outside strings and comments, which can spell one of them as
+    // an identifier escape (`global\u0054his`).
+    if ["structuredClone", "globalThis", "global", "self", "window"]
+        .iter()
+        .any(|word| !word_positions(&masked, word).is_empty())
+        || masked.contains('\\')
     {
         return false;
     }
@@ -322,8 +327,8 @@ fn is_simple_parameter(header: &str, name: &str) -> bool {
 
 /// `true` when masked line `at` starts a `const`, `let` or `var` statement at
 /// the top level of the owner's body (exactly one unmatched opener, a brace,
-/// precedes it) and names `name` before its first `=`, not as a renamed
-/// property (`{ name: other }`) nor with a type annotation.
+/// precedes it) and names `name` among the declarators before its first `=`,
+/// which hold nothing but names, commas and destructuring brackets.
 fn declares_at_body_top(masked_lines: &[&str], at: usize, name: &str) -> bool {
     let line = masked_lines[at].trim_start();
     if !["const ", "let ", "var "]
@@ -332,11 +337,19 @@ fn declares_at_body_top(masked_lines: &[&str], at: usize, name: &str) -> bool {
     {
         return false;
     }
-    let head = line.split('=').next().unwrap_or(line);
-    let named = word_positions(head, name)
-        .into_iter()
-        .any(|pos| !head[pos + name.len()..].trim_start().starts_with(':'));
-    if !named {
+    // The declarators before the first `=`: names, commas and destructuring
+    // brackets only. A line with no `=`, or with a second statement, a call,
+    // a block or an annotation before it (`let q; if (x) { let name; }`),
+    // does not bind `name` at the top level.
+    let Some((head, _)) = line.split_once('=') else {
+        return false;
+    };
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    if !head
+        .chars()
+        .all(|c| is_word(c) || c.is_whitespace() || matches!(c, ',' | '[' | ']' | '{' | '}'))
+        || word_positions(head, name).is_empty()
+    {
         return false;
     }
     let prefix = masked_lines[..at].join("\n");
