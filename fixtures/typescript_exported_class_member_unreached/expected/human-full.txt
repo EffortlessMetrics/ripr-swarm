@@ -84,7 +84,7 @@ TypeScript repair packet (advisory)
   next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: no statically linked test calls `flushLimit(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding
+  TypeScript preview advisory: no statically linked test calls `flushLimit(` or the exports that reach it (`drain`); inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast probe:src_queue.ts:typescript_preview:9c02237f

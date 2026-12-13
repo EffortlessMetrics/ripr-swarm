@@ -21,10 +21,11 @@ Start here:
   Why no path: no related test was found that reaches this change
   Changed behavior: return size >= 10 ? 10 : size;
   Missing check: No statically linked test call to `flushLimit(` was established; inspect existing test calls and their import/export paths
-  Next step — TypeScript preview advisory: no statically linked test calls `flushLimit(`; inspect
-    existing test calls and their import/export paths; if no suitable test exists, add a test that
-    calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the
-    project's native test command and rerun `ripr check` to refresh the finding
+  Next step — TypeScript preview advisory: no statically linked test calls `flushLimit(` or the
+    exports that reach it (`drain`); inspect existing test calls and their import/export paths; if
+    no suitable test exists, add a test that calls one of those exports and asserts the changed
+    behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr
+    check` to refresh the finding
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `flushLimit`
