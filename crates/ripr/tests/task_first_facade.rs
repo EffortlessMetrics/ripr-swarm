@@ -913,10 +913,11 @@ fn agent_repair_gap_not_ready_is_a_typed_refusal_under_json() -> Result<(), Stri
         ],
     )?;
     assert_exit(&stale, 2, "agent repair --json on a stale gap id");
+    let stale_stderr = stderr_text(&stale);
     assert!(
-        !stderr_text(&stale).contains("refusal code=seam_not_repair_eligible"),
-        "a stale gap id must not be the typed not-ready refusal:\n{}",
-        stderr_text(&stale)
+        stale_stderr.contains("names no current Python gap")
+            && !stale_stderr.contains("refusal code=seam_not_repair_eligible"),
+        "a stale gap id must keep its own unknown-gap refusal, not the typed not-ready one:\n{stale_stderr}"
     );
     Ok(())
 }
