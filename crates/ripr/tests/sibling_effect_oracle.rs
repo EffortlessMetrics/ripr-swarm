@@ -339,6 +339,11 @@ fn an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit() -> Resu
     let twice = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
     for (module, classification) in [
         (twice.to_string(), "exposed"),
+        // Logical negation of a parenthesised operand is not a macro call.
+        (
+            "fn f() { assert!(!(1 > 2)); let _ = format!(\"{}\", !(true)); }\n".to_string(),
+            "exposed",
+        ),
         (
             format!("{twice}fn f() {{ twice!(1); }}\n"),
             "weakly_exposed",

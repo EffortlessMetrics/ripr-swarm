@@ -669,6 +669,7 @@ fn expansion_surface_scan_vetoes_unknown_forms() {
         "use std;",
         "use core;",
         "macro_rules! vec { () => {} }",
+        "macro_rules! r#vec { () => {} }",
         "macro_rules! assert_eq { ($($t:tt)*) => {} }",
         "fn f() { assert!(m!()); }",
         "fn f() { assert!(other::m!()); }",
@@ -702,6 +703,7 @@ fn expansion_surface_scan_vetoes_unknown_forms() {
         "#[macro_use] mod m { macro_rules! twice { ($e:expr) => { $e; $e } } }",
         "fn f() { assert!(matches!(Some(1), Some(_))); assert_eq!(vec![1], vec![1]); }",
         "fn f() { assert!(a != b); }",
+        "fn f() { assert!(!(a && b)); assert!(x && !(y)); assert_eq!(!(a), b); assert!(![a][0]); }",
     ] {
         assert!(bounded(&["struct Counter;", source]), "{source}");
     }

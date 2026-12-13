@@ -324,7 +324,11 @@ impl ExpansionSurface {
             .any(|rules| {
                 rules
                     .name()
-                    .is_none_or(|name| BUILTIN_MACROS.contains(&name.text().to_string().as_str()))
+                    .is_none_or(|name| {
+                        // `macro_rules! r#vec` defines `vec!` as well.
+                        let text = name.text().to_string();
+                        BUILTIN_MACROS.contains(&text.strip_prefix("r#").unwrap_or(&text))
+                    })
             })
             // Preserve the Drop veto through renamed imports. Compacting a
             // whole use item joins `Drop as Alias`, hiding the Drop token.
@@ -435,7 +439,10 @@ fn nests_unlisted_invocation(tokens: &ast::TokenTree, allowed: &[&str]) -> bool 
                 open.kind(),
                 SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
             )
-            && (name.kind() != SyntaxKind::IDENT || !allowed.contains(&name.text()))
+            // Only an identifier names a macro: `!(a && b)` after `(`, `,` or
+            // `&&` is logical negation, not an invocation.
+            && name.kind() == SyntaxKind::IDENT
+            && !allowed.contains(&name.text())
     }) || significant.windows(4).any(|window| {
         // `a::b!(..)`: a qualified invocation is never an allowlisted one.
         let [colon, ident, bang, open] = window else {
