@@ -1543,6 +1543,15 @@ fn shard_contract_violations(shards: &str, script: &str, routed: &str) -> Vec<St
     {
         findings.push("shards: nextest must remain pinned to 0.9.149".to_owned());
     }
+    // The pinned prebuilt archive or nothing: install-action otherwise falls
+    // back to cargo-binstall for a version it cannot serve (#17611 review).
+    let install = shards
+        .split("\n      - ")
+        .filter(|step| step.contains("\n          tool: nextest@0.9.149\n"))
+        .collect::<Vec<_>>();
+    if install.len() != 1 || !install[0].contains("\n          fallback: none\n") {
+        findings.push("shards: the nextest install must not fall back (fallback: none)".to_owned());
+    }
     if !dependency_seed_error_scope_is_closed(shards) {
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }
@@ -1684,6 +1693,80 @@ fn packed_partition_selector_reaches_the_native_runner() -> Result<(), String> {
 fn sharded_hosted_tests_keep_the_one_command_selection() {
     let findings = shard_contract_violations(SHARDS, PACKED_SCRIPT, ROUTED);
     assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn perl_continuation_requires_green_rust_only_for_merge_groups()
+-> Result<(), Box<dyn std::error::Error>> {
+    use yaml_rust2::{Yaml, YamlLoader};
+
+    let documents = YamlLoader::load_from_str(SHARDS)?;
+    let workflow = documents
+        .first()
+        .ok_or("shards workflow has no YAML document")?;
+    let job = &workflow["jobs"]["rust-test-shard"];
+    let steps = job["steps"]
+        .as_vec()
+        .ok_or("rust-test-shard has no steps list")?;
+    let position = |key: &str, value: &str| {
+        steps
+            .iter()
+            .position(|step| step[key].as_str() == Some(value))
+            .ok_or_else(|| format!("no rust-test-shard step with {key} = {value}"))
+    };
+    let first = position("id", "partition-one")?;
+    let second = position("id", "partition-two")?;
+    let upload_one = position("name", "Upload partition 1 results")?;
+    let upload_two = position("name", "Upload partition 2 results")?;
+    let current = position("id", "queue-perl-current")?;
+    let perl = position("id", "perl-lib-tests")?;
+    assert!(first < second && second < upload_one && upload_one < upload_two);
+    assert!(upload_two < current && current < perl);
+    for (step, partition) in [(first, 1), (second, 2)] {
+        assert_eq!(
+            steps[step]["run"].as_str(),
+            Some(format!("bash tools/ci/run-packed-partitions.sh {partition}").as_str())
+        );
+    }
+    assert!(
+        PACKED_SCRIPT
+            .lines()
+            .any(|line| line.trim() == "exit \"$test_exit\"")
+    );
+    for upload in [upload_one, upload_two] {
+        assert_eq!(
+            steps[upload]["if"].as_str(),
+            Some("${{ !cancelled() && steps.packed-partitions.outputs.path != '' }}")
+        );
+    }
+    let guard = "!cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-second-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.partition-one.outcome == 'success')";
+    for (step, suffix) in [
+        (current, ""),
+        (perl, " && steps.queue-perl-current.outcome == 'success'"),
+    ] {
+        let expected = format!("${{{{ {guard}{suffix} }}}}");
+        assert_eq!(steps[step]["if"].as_str(), Some(expected.as_str()));
+    }
+    // Inherit the Linux runner shell: a syntax-only override accepts a failing
+    // Perl command without ever running it.
+    for shell in [
+        &workflow["defaults"]["run"]["shell"],
+        &job["defaults"]["run"]["shell"],
+        &steps[perl]["shell"],
+    ] {
+        assert_eq!(
+            shell,
+            &Yaml::BadValue,
+            "Perl must use the runner's default shell"
+        );
+    }
+    assert_eq!(
+        steps[perl]["run"].as_str(),
+        Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
+    );
+    assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
+    assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
+    Ok(())
 }
 
 #[test]
@@ -2686,4 +2769,55 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     );
     assert_ne!(removed, ROUTED);
     assert!(!failed_group_stop_violations(&removed).is_empty());
+}
+
+/// #17438: only the H-only admission job may defer the `covered_by`
+/// enumeration. The queue's gates run, the shards and every other routed job
+/// keep the full `ci-policy`.
+#[test]
+fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+    const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
+    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    let [document] = workflow.as_slice() else {
+        return Err("expected one routed workflow".to_owned());
+    };
+    let admission = &document["jobs"]["admission-policy"];
+    let condition = admission["if"]
+        .as_str()
+        .ok_or("admission-policy condition")?;
+    let steps = admission["steps"]
+        .as_vec()
+        .ok_or("admission-policy steps")?;
+    let mut policy_steps = steps.iter().filter(|step| {
+        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
+    });
+    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
+    let checks = [
+        (
+            !WORKFLOW.contains(SWITCH),
+            "rust-gates.yml must never defer",
+        ),
+        (
+            !SHARDS.contains(SWITCH),
+            "rust-test-shards.yml must never defer",
+        ),
+        (
+            ROUTED.matches(SWITCH).count() == 1,
+            "exactly one routed binding",
+        ),
+        (
+            policy_steps.next().is_none()
+                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
+            "the unique H ci-policy step must receive the deferral",
+        ),
+        (
+            condition.contains("github.event_name == 'pull_request' &&")
+                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
+            "the job runs only for an H admission request",
+        ),
+    ];
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, why)) => Err((*why).to_string()),
+        None => Ok(()),
+    }
 }

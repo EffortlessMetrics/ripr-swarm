@@ -1,0 +1,5 @@
+--- a/subject.go
++++ b/subject.go
+@@ -4,1 +4,1 @@
+-	if total >= 100 { return 10 }
++	if total > 100 { return 10 }
