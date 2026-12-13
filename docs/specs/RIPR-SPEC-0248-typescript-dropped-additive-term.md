@@ -362,7 +362,10 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
 - the owner's module names the owner only directly before a `(` (its function
   declaration or a call) or directly after `const`, so no alias, assignment,
   destructuring target or re-export can make the exported name stand for a
-  wrapper;
+  wrapper, never spells the owner's name as a whole quoted string, and does
+  not name `exports`, `module`, `require`, `Reflect` or `defineProperty`
+  (each can replace the export through the module's export object under a
+  CommonJS transform);
 - the owner's module declares `key` exactly once, at column zero, as `const key
   = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
   (`Symbol.for("a").toString()` is a string key), with no import or other

@@ -250,7 +250,7 @@ fn a_module_that_can_rebind_the_owner_refuses() {
         "export const parse = (input: string) => input;\nparse(1);\n"
     ));
     assert!(!rebinds(
-        "function parse(x) {}\n// parse = other\nconst s = \"parse\";\n"
+        "function parse(x) {}\n// parse = other\nconst s = \"parse it\";\n"
     ));
     for refused in [
         "function parse(x) {}\nconst orig = parse;\n",
@@ -260,6 +260,13 @@ fn a_module_that_can_rebind_the_owner_refuses() {
         "function parse(x) {}\nexport { parse };\n",
         "function parse(x) {}\nexport default parse;\n",
         "function other(x) {}\n",
+        "function parse(x) {}\nmodule.exports[\"parse\"] = wrapper;\n",
+        "function parse(x) {}\nconst s = \"parse\";\n",
+        "function parse(x) {}\nconst s = 'parse';\n",
+        "function parse(x) {}\nexports[name] = wrapper;\n",
+        "function parse(x) {}\nconst m = require(path);\n",
+        "function parse(x) {}\nReflect.set(me, name, wrapper);\n",
+        "function parse(x) {}\nObject.defineProperty(me, name, d);\n",
     ] {
         assert!(rebinds(refused), "{refused}");
     }

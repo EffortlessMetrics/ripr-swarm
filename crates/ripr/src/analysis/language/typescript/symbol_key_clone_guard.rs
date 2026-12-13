@@ -315,12 +315,25 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
 /// and comments other than directly before a `(` (its declaration as a
 /// function, or a call) or directly after `const`. An alias (`const orig =
 /// parse`), an assignment or a destructuring target (`[parse] = [wrapper]`)
-/// and a re-export answer `true`; so does a module that never names it.
+/// and a re-export answer `true`; so does a module that never names it, one
+/// that spells the owner's name as a whole quoted string, and one that names
+/// `exports`, `module`, `require`, `Reflect` or `defineProperty`, since each
+/// can replace the export through the module's export object.
 pub(crate) fn ts_module_may_rebind_owner(module_source: &str, owner: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mentions = word_positions(&masked, owner);
-    mentions.is_empty()
+    // The module's export object reached by name (`exports["parse"] = ...`
+    // under a CommonJS transform, `Reflect.get(me, "parse")`,
+    // `Object.defineProperty(exports, "parse", ...)`).
+    let by_name = ['"', '\'', '`']
+        .iter()
+        .any(|quote| module_source.contains(&format!("{quote}{owner}{quote}")))
+        || ["exports", "module", "require", "Reflect", "defineProperty"]
+            .iter()
+            .any(|word| !word_positions(&masked, word).is_empty());
+    by_name
+        || mentions.is_empty()
         || mentions.into_iter().any(|at| {
             let called = masked[at + owner.len()..].trim_start().starts_with('(');
             let declared_const =
