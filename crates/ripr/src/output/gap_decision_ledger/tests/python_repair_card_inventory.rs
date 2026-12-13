@@ -126,6 +126,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_cross_test_import_alias", Orthogonal, 1),
     ("python_dict_field_repair_gap", NoStrongOracle, 1),
+    (
+        "python_django_simple_test_case_agreeing_input_weak",
+        Direct,
+        1,
+    ),
     ("python_effect_order_guarded_before_call", Orthogonal, 1),
     ("python_effect_order_module_before_call", Orthogonal, 1),
     ("python_else_arm_no_exposed_credit", Direct, 1),
@@ -281,6 +286,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_strip_side_no_exposed_credit", Direct, 1),
     ("python_test_placement_verify", NoStrongOracle, 2),
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
+    (
+        "python_unittest_assert_true_overridden_in_class_weak",
+        NoStrongOracle,
+        1,
+    ),
     ("python_unittest_basic", NoStrongOracle, 1),
     ("python_unittest_oracle_shapes", NoStrongOracle, 1),
     (
