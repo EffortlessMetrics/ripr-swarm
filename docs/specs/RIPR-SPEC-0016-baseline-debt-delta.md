@@ -161,7 +161,10 @@ JSON. It includes `advisory`, `acknowledged`, and `blocking` decisions; skips
 `suppressed`, configured-off, `not_applicable`, and malformed decisions; writes
 `reviewed = false` with an initial adoption review reason plus optional owner,
 created, review-after, and source metadata fields; refuses to overwrite without
-`--force`; and supports `--dry-run` for review without writing. The baseline is
+`--force`; and supports `--dry-run` for review without writing. It refuses a
+source decision whose top-level `status` is `config_error` (#17767): that gate
+run stopped before evaluating any candidate, so its empty `decisions` list is
+not evidence of zero existing debt and must not become an empty baseline. The baseline is
 a historical-debt ledger and does not suppress or silence current findings by
 itself.
 
@@ -288,8 +291,8 @@ bucket:
   "owner_mutants_skip"`, and is never `resolved` (issue #14898). The entry
   matches by its seam id, or by the `changed_owner` the baseline recorded from
   the decision's `repair_route.changed_owner`, because the inserted attribute
-  line gives the owner's seams new ids. A line-suffixed same-named owner
-  (`#L<line>`), a legacy entry with no `changed_owner` in a withheld owner's
+  line gives the owner's seams new ids. A suffixed same-named owner (`#<n>`,
+  or `#L<line>` before #18075), a legacy entry with no `changed_owner` in a withheld owner's
   file, or a malformed disclosure cannot establish identity: that entry is
   `stale_baseline_entry` with `"evaluation": "not_evaluated"`. `baseline update
   --remove-resolved` keeps both through the same predicate.
@@ -541,6 +544,9 @@ malformed or ambiguous entries for manual review, and never adopts new current
 debt. Adopting new debt must require a later explicit flag and reviewed reason
 if it is implemented. Current decisions without a usable identity make update
 refuse before producing a modified baseline, including migration-only updates.
+A current decision whose top-level `status` is `config_error` makes update
+refuse the same way (#17842): that gate run evaluated no candidate, so its
+empty `decisions` list cannot show which reviewed entries are resolved.
 Generated CI must not rewrite baselines, run
 `ripr baseline update`, pass `--remove-resolved`, or synthesize an
 `--adopt-new` path.
@@ -649,6 +655,9 @@ The implementation adds tests for:
 - JSON and Markdown report shape;
 - shrink-only baseline update preserving malformed or ambiguous entries and
   ignoring new current debt;
+- `baseline update` refusing a `config_error` current decision and leaving a
+  non-empty baseline unchanged, while a completed empty decision still removes
+  resolved entries;
 - baseline create, diff, and shrink-only update preserving additive review
   metadata without rejecting older Campaign 17 baseline files;
 - generated CI assertions proving baseline projection is diff-only and never
@@ -666,6 +675,8 @@ The implementation adds tests for:
 - zero-status rejection of present-but-malformed disclosure envelopes,
   including corrupt predicate-consumed members and blank or missing
   discriminators.
+- `baseline create --from` refusing a `config_error` gate decision while a
+  completed decision with no candidates still writes an empty baseline;
 - `baseline create --from-check`: gap-class-only entries with canonical
   identity, terse and full artifacts giving the same baseline, the entry
   joining on the identity a gate decision carries, refusal of scoped,

@@ -9,6 +9,10 @@ Options:
   --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts.
   --quiet                        Silence the stderr progress lines (also RIPR_QUIET).
 
+The command analyzes the workspace under --root afresh (reusing the seam cache
+under target/ripr/cache); it does not read earlier reports. Relative --out and
+--out-md paths, and their defaults, are under the current directory.
+
 The evidence-health report is an advisory Lane 1 analyzer-health view. It
 summarizes seam grip classes, missing discriminators, observed values, related
 test confidence, oracle strength, unknown static stages, and optional imported
@@ -157,6 +161,16 @@ when that is the case. `pass` is reachable only in an enforcing mode
 (acknowledgeable, baseline-check, calibrated-gate). In visible-only, read the
 `summary` counts and `warnings`, not `status`, to tell whether anything was
 found.
+
+Examples:
+  # reproduce the CI gate locally; commit first, it reads committed history only
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # same run once the PR carries the waiver label (default ripr-waive; acknowledgeable mode)
+  ripr gate check --base origin/main --label ripr-waive
+  # record a decision without blocking, as the input for `ripr baseline create`
+  ripr gate check --base origin/main --mode visible-only
+  # evaluate guidance you already have
+  ripr gate evaluate --pr-guidance target/ripr/review/comments.json --mode visible-only
 "#;
 pub(super) const BASELINE_HELP: &str = r#"Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
@@ -167,7 +181,9 @@ Usage:
   ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--root PATH] [--out PATH]
 
 Create options:
-  --from PATH    Gate-decision JSON from `ripr gate evaluate`.
+  --from PATH    Gate-decision JSON from `ripr gate evaluate` or `ripr gate
+                 check`. A decision with status config_error is refused: that
+                 run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
                  `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
@@ -199,6 +215,7 @@ Update options:
   --baseline PATH               Reviewed baseline ledger to refresh. Read as typed from the
                                 current directory; without --out it is rewritten in place.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of
@@ -242,6 +259,24 @@ Output discipline: report-producing subcommands write their JSON or Markdown
 files and print human `Wrote ...` status lines to stdout. `baseline create
 --dry-run` is the exception: it prints the candidate JSON to stdout without
 writing a file.
+
+Examples:
+  # 1. record a decision, then checkpoint it (review the file before committing)
+  ripr gate check --base origin/main --mode visible-only
+  ripr baseline create --from target/ripr/reports/gate-decision.json --out .ripr/gate-baseline.json
+  # 2. enforce it: only new policy-eligible gaps block
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # 3. track debt movement, then summarize progress toward RIPR Zero
+  ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
+  ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
+  # 4. drop resolved entries after a burn-down PR
+  ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+`create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
+entry, and `ripr zero status` then warns about missing review metadata. No
+command sets them: edit .ripr/gate-baseline.json and set `owner` and
+`review_after` (YYYY-MM-DD) under each entry's `review` object
+(docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata).
 "#;
 pub(super) const ZERO_HELP: &str = r#"Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
