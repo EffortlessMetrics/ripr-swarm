@@ -910,12 +910,21 @@ binding: a local annotated once with the class (`t: Target = ...`), a module
 global bound once to a construction of it (`SUBJECT = Target()`), an instance
 of a module class whose only base is the class and that does not define the
 method, or an instance built by a classmethod of the class whose every return
-is `cls(...)`. Each name must be bound once and not shadowed by the test,
-including by a tuple, list, chained or one-line assignment. An annotation is
-taken as declared: the assigned value is not read beyond rejecting a
-construction of another class (`t: Target = Rival()`). A test file that
-assigns an attribute named like the method, or like the constructor
-classmethod, gets no repair target through these shapes. These bindings are
+is `cls(...)`. Each name must be bound once and not shadowed by the test:
+a tuple, list, chained or one-line assignment counts, and so does a `for`
+target list, an `as` clause, an `import` list or a `case` pattern that spells
+the name. A local bound to a construction must hold the call itself, with
+nothing after its closing bracket (`Target.make(1) if flag else Rival()` and
+`Sub().child` are not read). An annotation is taken as declared: the assigned
+value is not read beyond rejecting a construction of another class
+(`t: Target = Rival()`), a callee spelled like a test double (`mock`, `spec`,
+`stub`, `fake`, `patch`) and a value that continues on a later line. A test
+file that assigns an attribute named like the method gets no repair target
+through these shapes, and one that assigns an attribute named like a
+constructor classmethod gets none through that classmethod. A write to a
+double-underscore attribute in the test file, a fixture or hook that
+substitutes the owner, and another file's write to the test module's global,
+subclass or class name also close these shapes. These bindings are
 not evidence for an `exposed` classification, which keeps its narrower
 receiver rule. An unannotated factory, a loop element and a classmethod of
 another class or with another return stay unbound (#18811).

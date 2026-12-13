@@ -26,15 +26,21 @@ fn owners() -> Result<Vec<PythonOwner>, String> {
 }
 
 fn outcome(test_source: &str) -> Result<Outcome, String> {
+    outcome_after(test_source, |_| {})
+}
+
+/// `outcome` for a test whose workspace-pass facts `adjust` sets first.
+fn outcome_after(test_source: &str, adjust: impl Fn(&mut PythonTest)) -> Result<Outcome, String> {
     let owners = owners()?;
     let owner = owners
         .iter()
         .find(|owner| owner.qualified_name == "Target.total")
         .ok_or("missing Target.total")?;
-    let tests = extract_tests(
+    let mut tests = extract_tests(
         Path::new("tests/test_rules.py"),
         &format!("{HEAD}{test_source}"),
     );
+    tests.iter_mut().for_each(&adjust);
     let [test] = tests.as_slice() else {
         return Err(format!("expected one test, parsed {}", tests.len()));
     };
@@ -552,4 +558,169 @@ fn a_class_name_the_module_rebinds_gets_no_card_through_any_shape() -> Result<()
             "Target = Rival\n\n\ndef test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
         ),
     ])
+}
+
+/// Review of the final #18811 head: a double-underscore attribute write at
+/// module scope can change which function any call on the class runs, so the
+/// widened shapes decline. Control: the same modules without the write start
+/// a repair (pinned by the positive tests above).
+#[test]
+fn a_module_level_dunder_write_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "subclass attribute lookup replaced at module scope",
+            "class Sub(Target):\n    pass\n\n\nSub.__getattribute__ = lambda self, name: (lambda *args: 0)\n\n\ndef test_it():\n    assert Sub().total(1)\n",
+        ),
+        (
+            "global instance given another class",
+            "SUBJECT = Target()\nSUBJECT.__class__ = Rival\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "annotated receiver with construction replaced",
+            "Target.__new__ = lambda cls, *args: Rival()\n\n\ndef test_it():\n    t: Target = make_target()\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+/// A statement head that binds several names without `=` rebinds the
+/// receiver too.
+#[test]
+fn a_receiver_rebound_in_a_multi_name_statement_head_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated local rebound by a tuple loop target",
+            "def test_it():\n    t: Target = make_target()\n    for _, t in [(0, Rival())]:\n        assert t.total(1)\n",
+        ),
+        (
+            "classmethod-built local rebound by a tuple loop target",
+            "def test_it():\n    t = Target.make(1)\n    for _, t in [(0, Rival())]:\n        assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a tuple with target",
+            "def test_it():\n    t: Target = make_target()\n    with pair() as (first, t):\n        assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a multi-name import",
+            "def test_it():\n    t: Target = make_target()\n    from rivals import first, t\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local rebound by a match capture",
+            "def test_it():\n    item: Target = make_target()\n    match Rival():\n        case item:\n            assert item.total(1)\n",
+        ),
+        (
+            "global instance shadowed by a tuple loop target",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    for _, SUBJECT in [(0, Rival())]:\n        assert SUBJECT.total(1)\n",
+        ),
+    ])
+}
+
+/// The bound local must hold the constructed instance itself: text after the
+/// call's closing bracket binds something else.
+#[test]
+fn a_construction_that_is_not_the_whole_right_hand_side_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "classmethod construction in a conditional",
+            "def test_it(flag):\n    t = Target.make(1) if flag else Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "subclass construction or another object",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t = Sub() or Rival()\n    assert t.total(1)\n",
+        ),
+        (
+            "attribute of a subclass instance",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    t = Sub().child\n    assert t.total(1)\n",
+        ),
+        (
+            "method result of a classmethod-built instance",
+            "def test_it():\n    t = Target.make(1).wrapper()\n    assert t.total(1)\n",
+        ),
+    ])?;
+    // Controls: the whole right-hand side, with a string argument holding a
+    // bracket and a trailing comment, still starts a repair.
+    assert_repair_only(&[
+        (
+            "classmethod construction with a string argument",
+            "def test_it():\n    t = Target.make(\"a)\")\n    assert t.total(1)\n",
+        ),
+        (
+            "classmethod construction with a trailing comment",
+            "def test_it():\n    t = Target.make(1)  # built\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+/// An annotation is taken as declared only when the first line shows the
+/// whole value and its callee is not spelled like a test double.
+#[test]
+fn an_annotation_over_a_test_double_or_an_open_value_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated autospec",
+            "def test_it(mocker):\n    t: Target = mocker.create_autospec(Target)\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated fake factory",
+            "def test_it():\n    t: Target = make_fake_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated value continued on the next line",
+            "def test_it():\n    t: Target = (\n        Rival()\n    )\n    assert t.total(1)\n",
+        ),
+    ])
+}
+
+/// Another file that writes the test module's global or subclass
+/// (`test_rules.SUBJECT = Rival()` in a conftest), or a fixture that
+/// substitutes the owner, is outside the test's text: the workspace pass
+/// records it and the widened shapes decline. Control: the same sources with
+/// no such record start a repair.
+#[test]
+fn a_foreign_write_or_fixture_substitution_gets_no_card() -> Result<(), String> {
+    let global = "SUBJECT = Target()\n\n\ndef test_it():\n    assert SUBJECT.total(1)\n";
+    let subclass = "class Sub(Target):\n    pass\n\n\ndef test_it():\n    assert Sub().total(1)\n";
+    let annotated = "def test_it():\n    t: Target = make_target()\n    assert t.total(1)\n";
+    for (label, source) in [
+        ("global", global),
+        ("subclass", subclass),
+        ("annotated", annotated),
+    ] {
+        assert!(
+            outcome(source)?.repair,
+            "control {label}: a repair should start"
+        );
+    }
+    let foreign = |name: &'static str| {
+        move |test: &mut PythonTest| {
+            test.constant_rebinding.foreign_attributes =
+                std::sync::Arc::new(vec![name.to_string()]);
+        }
+    };
+    for (label, source, name) in [
+        ("foreign write of the global", global, "SUBJECT"),
+        ("foreign write of the subclass", subclass, "Sub"),
+        ("foreign write of the class name", annotated, "Target"),
+        ("foreign dynamic write", global, "*"),
+    ] {
+        let outcome = outcome_after(source, foreign(name))?;
+        assert!(!outcome.repair, "{label}: no repair card");
+        assert!(
+            !outcome.classification,
+            "{label}: not bound for classification"
+        );
+    }
+    for (label, source) in [
+        ("global", global),
+        ("subclass", subclass),
+        ("annotated", annotated),
+    ] {
+        let outcome = outcome_after(source, |test| {
+            test.constant_rebinding.fixture_substitution = true;
+        })?;
+        assert!(
+            !outcome.repair,
+            "fixture substitution, {label}: no repair card"
+        );
+    }
+    Ok(())
 }

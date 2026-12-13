@@ -44,6 +44,15 @@ fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method:
     if test.constant_rebinding.assigns_attribute(method) {
         return false;
     }
+    // A write to a double-underscore attribute (`Sub.__getattribute__ = ...`,
+    // `SUBJECT.__class__ = Rival`) can change which function any call runs,
+    // and a fixture or hook that substitutes the owner does the same from
+    // outside the test body.
+    if test.constant_rebinding.assigns_dunder_attribute()
+        || test.constant_rebinding.fixture_substitution
+    {
+        return false;
+    }
     // A class name the test module binds again (`Target = Other` after the
     // import) may name another class at run time (#18806 review).
     let class_locals: Vec<String> = owner_class_locals(test, owner, class)
@@ -51,6 +60,7 @@ fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method:
         .filter(|local| {
             let root = local.split('.').next().unwrap_or(local);
             !test.constant_rebinding.module_rebinds(root)
+                && !test.constant_rebinding.assigns_attribute(root)
         })
         .collect();
     if class_locals.is_empty() {
@@ -93,7 +103,10 @@ fn bound_subclasses(test: &PythonTest, class_locals: &[String], method: &str) ->
                 && module_name_is_stable(test, &subclass.base)
                 && !subclass.defined.iter().any(|defined| defined == method)
                 && !rebinding.rebinds(&subclass.name)
+                // Another file writing `test_module.Sub = ...`.
+                && !rebinding.assigns_attribute(&subclass.name)
                 && !text_binds_name(&test.body_text, &subclass.name)
+                && !binder_head_names(&test.body_text, &subclass.name)
                 && target_statement_count(&test.body_text, &subclass.name) == 0
         })
         .map(|subclass| subclass.name.clone())
@@ -123,9 +136,11 @@ fn constructor_feeds_receiver(test: &PythonTest, constructor: &str, method: &str
             return false;
         }
         construct_result_calls_method(body, idx + construct.len() - 1, method)
-            || binding_target_for_construction(body, idx).is_some_and(|var| {
-                bound_once_by_assignment(test, &var) && contains_attribute_call(body, &var, method)
-            })
+            || (call_ends_statement(body, idx + construct.len() - 1)
+                && binding_target_for_construction(body, idx).is_some_and(|var| {
+                    bound_once_by_assignment(test, &var)
+                        && contains_attribute_call(body, &var, method)
+                }))
     })
 }
 
@@ -138,6 +153,7 @@ fn bound_once_by_assignment(test: &PythonTest, var: &str) -> bool {
             .iter()
             .all(|declaration| declaration.var != var)
         && !binds_other_than_assignment(test, var)
+        && !binder_head_names(&test.body_text, var)
         && !is_parameter(test, var)
 }
 
@@ -155,8 +171,11 @@ fn module_global_receiver(test: &PythonTest, constructors: &[String], method: &s
         constructors.contains(&instance.callee)
             && module_name_is_stable(test, &instance.callee)
             && !rebinding.rebinds(&instance.name)
+            // Another file writing `test_module.SUBJECT = ...`.
+            && !rebinding.assigns_attribute(&instance.name)
             && !is_parameter(test, &instance.name)
             && !text_binds_name(&test.body_text, &instance.name)
+            && !binder_head_names(&test.body_text, &instance.name)
             && target_statement_count(&test.body_text, &instance.name) == 0
             && contains_attribute_call(&test.body_text, &instance.name, method)
     })
@@ -174,13 +193,11 @@ fn annotated_receiver(
     let body = test.body_text.as_str();
     let declarations = annotated_declarations(body);
     declarations.iter().any(|declaration| {
-        declaration
-            .value
-            .as_deref()
-            .is_some_and(|value| !constructs_another_class(value, constructors))
-            && (subclasses.contains(&declaration.annotation)
-                || (class_locals.contains(&declaration.annotation)
-                    && module_name_is_stable(test, &declaration.annotation)))
+        declaration.value.as_deref().is_some_and(|value| {
+            !constructs_another_class(value, constructors) && !value_is_open_or_double(value)
+        }) && (subclasses.contains(&declaration.annotation)
+            || (class_locals.contains(&declaration.annotation)
+                && module_name_is_stable(test, &declaration.annotation)))
             && declarations
                 .iter()
                 .filter(|other| other.var == declaration.var)
@@ -189,8 +206,97 @@ fn annotated_receiver(
             && assignment_count(body, &declaration.var) == 0
             && target_statement_count(body, &declaration.var) == 1
             && !binds_other_than_assignment(test, &declaration.var)
+            && !binder_head_names(body, &declaration.var)
             && !is_parameter(test, &declaration.var)
             && contains_attribute_call(body, &declaration.var, method)
+    })
+}
+
+/// An annotated value this reader will not take as declared: one that
+/// continues on a later line (an open bracket or a trailing backslash, so the
+/// first line does not show what is built) or whose callee is spelled like a
+/// test double (`mocker.create_autospec(Target)`, `make_fake_target()`).
+fn value_is_open_or_double(value: &str) -> bool {
+    let code = value.split('#').next().unwrap_or(value).trim_end();
+    if code.is_empty() || code.ends_with(['(', '[', '{', '\\', ',']) {
+        return true;
+    }
+    let callee = code.split('(').next().unwrap_or(code);
+    let lower = callee.to_ascii_lowercase();
+    ["mock", "spec", "stub", "fake", "patch"]
+        .iter()
+        .any(|double| lower.contains(double))
+}
+
+/// Whether the call opened at `open_paren_idx` is the whole right-hand side:
+/// after its matching `)` the line holds nothing but a comment. `Target.make(1)
+/// if flag else Rival()`, `Sub() or Rival()`, `Sub().child` and
+/// `Target.make(1).wrap()` bind something other than the constructed
+/// instance. A `;` also fails: a second statement on the line is not read.
+fn call_ends_statement(text: &str, open_paren_idx: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut index = open_paren_idx;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let rest = text[index + 1..].lines().next().unwrap_or("").trim();
+                    return rest.is_empty() || rest.starts_with('#');
+                }
+            }
+            quote @ (b'"' | b'\'') => {
+                // Skip a one-line string argument, whose brackets are not
+                // code. A triple-quoted or unterminated one is not lexed.
+                if bytes.get(index + 1) == Some(&quote) && bytes.get(index + 2) == Some(&quote) {
+                    return false;
+                }
+                index += 1;
+                loop {
+                    match bytes.get(index) {
+                        Some(b'\\') => index += 2,
+                        Some(&byte) if byte == quote => break,
+                        Some(b'\n') | None => return false,
+                        Some(_) => index += 1,
+                    }
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Whether a statement head that binds names without `=` spells `name`: a
+/// `for` target list (`for _, t in ...`), an `as` clause (`with c as (a, t)`,
+/// `except E as t`), an `import` list (`from m import a, t`), a `case`
+/// pattern, or `del`/`global`/`nonlocal`. The single-name forms are already
+/// read by the shared binding check; this one reads the whole head so a
+/// tuple or list of names counts too. A head that only reads the name
+/// (`case t.kind:`) also counts, which only makes the readers decline.
+fn binder_head_names(body: &str, name: &str) -> bool {
+    body.lines().any(|line| {
+        let code = line.split('#').next().unwrap_or(line);
+        let trimmed = code.trim_start();
+        let trimmed = trimmed.strip_prefix("async ").unwrap_or(trimmed);
+        let head = if let Some(rest) = trimmed.strip_prefix("for ") {
+            rest.split(" in ").next().unwrap_or(rest)
+        } else if ["import ", "from ", "case ", "del ", "global ", "nonlocal "]
+            .iter()
+            .any(|keyword| trimmed.starts_with(keyword))
+        {
+            trimmed
+        } else if let Some((_, after)) = code.split_once(" as ") {
+            // `with a as x, b as (y, t):` and `except E as t:`: everything
+            // after the first `as` holds every later target.
+            after
+        } else {
+            return false;
+        };
+        contains_identifier(head, name)
     })
 }
 
