@@ -2783,7 +2783,9 @@ before and after, closing `;` included so that no later line continues the
 expression (an ASCII quoted string without escapes, a finite decimal
 number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
 and it is the only `return` of a function or arrow owner, written directly
-in the owner's body, a strong assertion whose subject is exactly one owner
+in the owner's body, and that line is the only line the diff changes in the
+file (a second changed line, such as an earlier `return` the same edit
+removes, can be what the test read), a strong assertion whose subject is exactly one owner
 call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
 for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
 `false` is not a strong assertion at all (rule 9b) and is not read here.
@@ -2791,7 +2793,9 @@ Equal results (`role("bo").length` for `"user"` and `"mate"`,
 `tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
 value the change does not move, so it does not confirm the observation and
 the finding does not read `exposed`. Different results (`.length` for
-`"user"` and `"member"`, `[1]` above) keep the existing credit. So does
+`"user"` and `"member"`, `[1]` above) keep the existing credit, also where
+rule #18185 would lower the projection by its kind alone: the computed pair
+is the stronger reading. So does
 everything this rule does not compute: a returned expression that is not a
 plain literal, an owner with a second `return`, a `return` inside a block, a
 nested function or class, a method, `async` or generator owner, a `finally`,
