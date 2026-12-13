@@ -8926,6 +8926,9 @@ tests = [
   "xtask/src/reports/eval_sweep_check.rs::python_eval_sweep::present_null_receipt_identities_fail_while_absent_discloses_incomplete",
   "xtask/src/reports/eval_sweep_check.rs::python_eval_sweep::run_status_split_pins_which_statuses_count_as_run",
   "xtask/src/reports/eval_sweep_refresh.rs",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::exact_preimage_uses_private_postimage_and_existing_postimage_uses_pin",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_shifted_mixed_and_inconsistent_source_evidence",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_oversized_inputs_and_symlinked_source",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::refuses_without_managed_authorization",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::full_route_refuses_before_any_filesystem_work",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::authorized_route_requires_explicit_binary_and_out",
@@ -8986,6 +8989,7 @@ code = [
   "xtask/src/reports/eval_sweep.rs",
   "xtask/src/reports/eval_sweep_check.rs",
   "xtask/src/reports/eval_sweep_refresh.rs",
+  "xtask/src/reports/eval_sweep_refresh/replay.rs",
   "xtask/src/reports/eval_sweep_refresh/admission.rs",
   "xtask/src/reports/eval_sweep_report.rs"
 ]
@@ -13806,6 +13810,7 @@ tests = [
   "crates/ripr/tests/pub_api_method_entry_reach.rs",
   "crates/ripr/tests/helper_wrapper_reach.rs::qualified_helper_effect_keeps_reach_without_propagation",
   "crates/ripr/tests/helper_wrapper_reach.rs::qualified_hop_above_a_tested_method_keeps_the_lower_forwarder",
+  "crates/ripr/tests/module_qualified_hop_forwarding.rs",
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::method_entry_checks_only_the_prefix_the_test_enters",
   "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs::tests",
   "crates/ripr/tests/one_hop_field_projection.rs",
@@ -13997,6 +14002,8 @@ tests = [
 fixtures = [
   "fixtures/rust_qualified_helper_effect_reach",
   "fixtures/module_reach_control_qualified",
+  "fixtures/rust_module_qualified_hop_forwards_result",
+  "fixtures/rust_module_qualified_hop_reshaped_result_not_credited",
   "fixtures/module_reach_bare_import_control",
   "fixtures/module_reach_cfg_comment_hidden",
   "fixtures/module_reach_include_spaced_shadow",
@@ -19944,6 +19951,7 @@ tests = [
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_is_not_a_whole_operand_keeps_the_ladder_result",
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result",
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand",
+  "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_ends_the_line_is_not_read_as_an_operand",
   "fixtures/typescript_field_comparison_far_input",
   "fixtures/typescript_recursive_comparison_reached_boundary",
   "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_input_where_the_comparisons_differ_keeps_the_credit",

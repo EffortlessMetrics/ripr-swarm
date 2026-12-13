@@ -1073,8 +1073,10 @@ Candidates come from the first non-empty tier:
    or array; #13592) is a node of the same graph: an exported function, or a
    same-module helper it calls within 3 hops, reaches it when every mention of
    the name in the reading function is a read-only use (`X.test(`, `X.exec(`,
-   `X.source`, `X[key]`, `obj[X]`, or the first argument of `replace`,
-   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin).
+   `X.source`, `X[key]`, `obj[X]`, the first argument of `replace`,
+   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin, a
+   bare interpolation `${X}` of an untagged template literal, or an operand of
+   a binary `+`; #12950).
    A parameter, local, destructured or callback binding of the name, an
    alias, a spread, a shorthand property, a returned or passed-along value,
    an assignment, update or mutating method call (`X.lastIndex = 0`,
@@ -1086,9 +1088,14 @@ Candidates come from the first non-empty tier:
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
    also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. A `let` or `var` value is followed under the
-   same module-wide scan, so any later write of it, including a second `var`
-   declaration, leaves no edge (#17783). Limits: an exported value, a value mutated
+   another module may mutate it, except an `export const` whose initializer is
+   a primitive literal (string, number, bigint, boolean, `null`, or a template
+   without interpolation), which holds no state to mutate and cannot be
+   reassigned through an import (#12950). A `let` or `var` value is followed
+   under the same module-wide scan, so any later write of it, including a
+   second `var` declaration, leaves no edge (#17783). A tagged template
+   (``tag`${X}` ``), `X += s`, `X++` and a bare `return X` are not reads.
+   Limits: any other exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1099,8 +1106,10 @@ Candidates come from the first non-empty tier:
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
    (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
-   optional-chained call results and template-literal interpolation
-   (`${X}`).
+   optional-chained call results and a template interpolation that is more
+   than the bare name and not a `+` operand (`${f(X)}`, `${X.length}` is a
+   member read and keeps its edge; `${X + 1}` keeps its edge as a `+`
+   concatenation operand).
    The relation is the same `ModuleEntryCall` and keeps all its limits: no
    direct test of the value, never `exposed`, and a test that never calls a
    reading function stays `no_static_path`. Reach through a factory const's
@@ -3555,6 +3564,13 @@ keys); do not take the next number.
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
 
+- #12950 (module string constant read through `${X}` or `+`):
+  `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
+  `weakly_exposed` reading for the template and concatenation shapes, the
+  full-value assertions (never unreached), and the `no_static_path` controls
+  for an uncalled private reader, a tagged template, a compound assignment and
+  an exported object or `let`.
+
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
   parameter, local, passed-along and unconstructed refusals, module-level
@@ -3769,11 +3785,15 @@ keys); do not take the next number.
   longer unresolve the table; a text that does not parse keeps the
   whole-word check, which refuses them anywhere. A computed member key
   (`globalThis["eval"]`, `globalThis["eval" + ""]`) is a route when a string
-  or template text inside it holds one of the words. `for...of` tables keep
-  the raw-text statement-list and loop-body guards (#12572). Unit
-  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`; fixture
-  `ts_table_row_quoted_words_credited` pins a credited quoted-word title and a
-  refused real `this`.
+  or template text inside it holds one of the words. `for...of` tables parse
+  the test-body statement list and loop-body block when the text parses, with
+  the same whole-word backstop when it does not (#12572). Unit
+  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`,
+  `statement_list_guard_ignores_quoted_with_and_refuses_real_routes`, and
+  `table_loop_tests::loop_title_quoting_with_resolves_rows`; fixtures
+  `ts_table_row_quoted_words_credited` and
+  `ts_table_loop_quoted_words_credited` pin credited quoted words and refused
+  real routes.
 
 - #9683 (rule 11, empty table): `tests/table_loop_tests.rs` pins that an empty
   `const` table holds no assertions and a `let` table does not. Corpus row

@@ -22,11 +22,12 @@
 //!
 //! Files refused by any bound are surfaced by the adapter as named typed
 //! limitations — never silently skipped — with the per-run disclosure
-//! sampled (#5022, `read_limit_disclosure.rs`). Plain IO failures
-//! (unreadable or non-UTF-8 files) are disclosed by the adapter's
-//! diff-scoped read-failure lane, mirroring the TypeScript adapter's #4099
-//! fix: unreadable changed files become named limitations, unreadable
-//! unchanged files count as skipped files.
+//! sampled (#5022, `read_limit_disclosure.rs`). Changed files that cannot
+//! be read receive path-specific limitations. Unchanged files with a declared
+//! encoding are sampled by path and the remaining failures are counted by cause.
+
+mod disclosure;
+mod encoding;
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -82,10 +83,8 @@ impl PythonDiffWalkLimits {
 /// Why a capped read did not produce source text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CappedReadError {
-    /// Metadata/open/decode failure. The adapter owns disclosure for
-    /// unreadable files (the #4099 model); the raw message is kept here so
-    /// the limitation can name the concrete failure.
-    Io(String),
+    /// A metadata, open or source decoding error, distinct from a size limit.
+    Read(SourceReadFailure),
     /// The file's size exceeds the per-file cap.
     OverFileLimit {
         /// The per-file cap that was exceeded, in bytes.
@@ -98,11 +97,42 @@ pub(crate) enum CappedReadError {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SourceReadFailure {
+    Io(String),
+    Encoding {
+        declared: Option<String>,
+        detail: String,
+    },
+}
+
+impl SourceReadFailure {
+    fn detail(&self) -> String {
+        match self {
+            Self::Io(err) => err.clone(),
+            Self::Encoding {
+                declared: Some(name),
+                detail,
+            } => format!(
+                "Python source declares encoding '{name}'. ripr reads UTF-8 Python source and excluded this file ({detail})."
+            ),
+            Self::Encoding {
+                declared: None,
+                detail,
+            } => format!("decode failed: {detail}"),
+        }
+    }
+}
+
 impl CappedReadError {
+    fn io(detail: String) -> Self {
+        Self::Read(SourceReadFailure::Io(detail))
+    }
+
     /// Distinguishable, human-readable reason for limitation disclosure.
     pub(crate) fn reason(&self) -> String {
         match self {
-            Self::Io(err) => format!("read error: {err}"),
+            Self::Read(error) => format!("read error: {}", error.detail()),
             Self::OverFileLimit { limit } => format!(
                 "file_read_capped: file exceeds the {limit}-byte capped read limit ({PYTHON_MAX_FILE_READ_BYTES_ENV})"
             ),
@@ -268,10 +298,8 @@ pub(crate) struct CappedWorkspaceSources {
     /// workspace-budget entry (the first file that tripped it).
     pub(crate) limits: Vec<(std::path::PathBuf, CappedReadError)>,
     /// Plain IO failures (missing file, permission, non-regular file,
-    /// decode error), one per failed file with the raw error message. These
-    /// are NOT read-limit entries: the adapter counts them as skipped files
-    /// and names the ones the diff touches.
-    pub(crate) io_failures: Vec<(std::path::PathBuf, String)>,
+    /// decode error), one per skipped file, with the cause for its recovery.
+    pub(crate) io_failures: Vec<(std::path::PathBuf, SourceReadFailure)>,
 }
 
 /// Read every `files` entry under `root` with a per-file cap and an aggregate
@@ -306,7 +334,7 @@ pub(crate) fn read_workspace_sources_capped(
             // A committed-history diff reads HEAD content for a dirty tracked
             // file under the same caps; a path absent at HEAD is not source.
             crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-                committed_source_capped(&root.join(relative), bytes, file_limit, remaining)
+                committed_source_capped(bytes, file_limit, remaining)
             }
             crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => continue,
         };
@@ -318,14 +346,12 @@ pub(crate) fn read_workspace_sources_capped(
                 sources.insert(relative.clone(), source);
             }
             Err(err) => match err {
-                CappedReadError::OverFileLimit { .. } => {
+                CappedReadError::OverFileLimit { .. }
+                | CappedReadError::OverWorkspaceBudget { .. } => {
                     limits.push((relative.clone(), err));
                 }
-                CappedReadError::OverWorkspaceBudget { .. } => {
-                    limits.push((relative.clone(), err));
-                }
-                CappedReadError::Io(message) => {
-                    io_failures.push((relative.clone(), message));
+                CappedReadError::Read(failure) => {
+                    io_failures.push((relative.clone(), failure));
                 }
             },
         }
@@ -356,12 +382,7 @@ pub(crate) fn scan_source_for(root: &Path, relative: &Path, file_limit: u64) -> 
             ScanSource::Worktree(root.join(relative))
         }
         crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
-            ScanSource::Committed(committed_source_capped(
-                &root.join(relative),
-                bytes,
-                file_limit,
-                u64::MAX,
-            ))
+            ScanSource::Committed(committed_source_capped(bytes, file_limit, u64::MAX))
         }
         crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => ScanSource::Absent,
     }
@@ -382,7 +403,6 @@ impl ScanSource {
 /// Apply the per-file cap, the remaining aggregate budget, and UTF-8
 /// decoding to committed bytes, exactly as a working-tree read would.
 fn committed_source_capped(
-    path: &Path,
     bytes: Vec<u8>,
     file_limit: u64,
     remaining: u64,
@@ -394,9 +414,7 @@ fn committed_source_capped(
     if len > remaining {
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
-    String::from_utf8(bytes)
-        .map(without_utf8_bom)
-        .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))
+    encoding::decode_source(bytes).map(without_utf8_bom)
 }
 
 /// Drop a leading UTF-8 byte-order mark. It is encoding metadata, not source:
@@ -431,10 +449,10 @@ fn read_source_capped(
     budget: Option<&mut u64>,
 ) -> Result<String, CappedReadError> {
     let metadata = std::fs::symlink_metadata(path)
-        .map_err(|err| CappedReadError::Io(format!("inspect {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("inspect {}: {err}", path.display())))?;
     let file_type = metadata.file_type();
     if file_type.is_symlink() || !file_type.is_file() {
-        return Err(CappedReadError::Io(format!(
+        return Err(CappedReadError::io(format!(
             "not a regular file: {}",
             path.display()
         )));
@@ -456,7 +474,7 @@ fn read_source_capped(
         .map_or(file_limit, |remaining| file_limit.min(**remaining));
     file.take(read_limit.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(|err| CappedReadError::Io(format!("read {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("read {}: {err}", path.display())))?;
     if bytes.len() as u64 > file_limit {
         return Err(CappedReadError::OverFileLimit { limit: file_limit });
     }
@@ -467,9 +485,7 @@ fn read_source_capped(
         let remaining = budget.as_ref().map(|remaining| **remaining).unwrap_or(0);
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
-    let text = String::from_utf8(bytes)
-        .map(without_utf8_bom)
-        .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))?;
+    let text = encoding::decode_source(bytes).map(without_utf8_bom)?;
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(text.len() as u64);
     }
@@ -522,22 +538,22 @@ fn open_source_read_no_follow(path: &Path) -> Result<std::fs::File, CappedReadEr
         )
     )))]
     {
-        return Err(CappedReadError::Io(format!(
+        return Err(CappedReadError::io(format!(
             "safe no-follow open unsupported on this target: {}",
             path.display()
         )));
     }
     let file = options
         .open(path)
-        .map_err(|err| CappedReadError::Io(format!("open {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("open {}: {err}", path.display())))?;
     // `File::metadata` describes the opened handle itself (fstat on the fd),
     // so a reparse point or swapped non-regular file is rejected here even
     // when the pre-open path check raced.
     let opened = file
         .metadata()
-        .map_err(|err| CappedReadError::Io(format!("inspect opened {}: {err}", path.display())))?;
+        .map_err(|err| CappedReadError::io(format!("inspect opened {}: {err}", path.display())))?;
     if !opened.file_type().is_file() {
-        return Err(CappedReadError::Io(format!(
+        return Err(CappedReadError::io(format!(
             "not a regular file after open: {}",
             path.display()
         )));
