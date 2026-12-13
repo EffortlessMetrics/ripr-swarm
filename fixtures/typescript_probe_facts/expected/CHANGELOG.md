@@ -1028,17 +1028,6 @@ Command:
 Updated:
 - `expected/human.txt`
 
-## Pending — typescript_probe_facts (52)
-
-Reason:
-RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
-
-Command:
-`cargo xtask goldens bless typescript_probe_facts --reason "..."`
-
-Updated:
-- `expected/check.json`
-
 ## Pending — typescript_probe_facts (53)
 
 Reason:
@@ -1065,6 +1054,17 @@ Updated:
 
 Reason:
 RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_probe_facts (52)
+
+Reason:
+RIPR-SPEC-0088: JavaScript preview check JSON states the same top-level canonical_gap_id its repair route uses, so continue can match the gap (#17343)
 
 Command:
 `cargo xtask goldens bless typescript_probe_facts --reason "..."`
