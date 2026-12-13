@@ -952,6 +952,13 @@ This order is the existing behavior and is normative:
 - L6: `mocked_module` from any related candidate, heuristic ones included;
 - L7: `property_based_test`: an eligible candidate with a `given` or
   `example` decorator and no strong assertion;
+  L6 and L7 limit their own rows, not an independent one. When an
+  eligible candidate is neither substituting (L6) nor property-limited
+  (L7), the finding is first read with the L6 and L7 siblings set aside
+  and keeps that reading only when it is `exposed` (#13633, #17646). Any
+  weaker reading falls back to the full read, where the siblings keep
+  their limit. A sibling whose patch may outlive it (`.start(`) is never
+  set aside;
 - L8: `unresolved_pytest_fixture`: every eligible candidate is a
   pytest test that calls the owner and uses a non-auxiliary fixture in its
   body. The body starts after the colon that ends the test's signature, so
@@ -1231,7 +1238,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    writes, or, for a changed condition, one the owner stores after it;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
-   `len` or a unittest `self.assertX` method; arguments are read from the
+   `len` that neither the test nor its module rebinds, or a unittest
+   `self.assertX` method, nor bind it to another name (`alias = r`, a tuple
+   target, a walrus), #18706; arguments are read from the
    parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
