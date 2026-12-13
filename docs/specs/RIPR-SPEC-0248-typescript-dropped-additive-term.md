@@ -355,7 +355,14 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   any of them), outside strings and comments, and does not spell
   `structuredClone` or `stubGlobal` anywhere, a string included;
 - that property sits directly in the object literal of a `return {` that is at
-  the owner function's top level, not nested in a block, call or inner object;
+  the owner function's top level, not nested in a block, call or inner object,
+  and the literal's closing brace ends the return statement and is followed
+  only by the owner's closing brace (`}[alias]` returns a member, not the
+  object);
+- the owner's module names the owner only directly before a `(` (its function
+  declaration or a call) or directly after `const`, so no alias, assignment,
+  destructuring target or re-export can make the exported name stand for a
+  wrapper;
 - the owner's module declares `key` exactly once, at column zero, as `const key
   = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
   (`Symbol.for("a").toString()` is a string key), with no import or other

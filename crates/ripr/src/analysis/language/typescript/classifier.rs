@@ -15902,7 +15902,7 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         )
         .ok()?,
     );
-    if !ts_module_symbol_const(&module, &key) {
+    if !ts_module_symbol_const(&module, &key) || ts_module_may_rebind_owner(&module, &owner.name) {
         return None;
     }
     let mut observed_through_clone = false;

@@ -134,6 +134,22 @@ fn owner_must_return_the_object_directly_and_only_key_the_symbol() {
     );
     assert_ne!(pattern, OWNER);
     assert!(!ts_owner_returns_symbol_key(&lines(&pattern), 4, "tag"));
+    // The owner returns a member of the literal, not the literal.
+    for tail in [
+        "  }[alias];\n}",
+        "  }.host;\n}",
+        "  } === x;\n}",
+        "  }, 5;\n}",
+    ] {
+        let indexed = OWNER.replace("  };\n}", tail);
+        assert_ne!(indexed, OWNER);
+        assert!(
+            !ts_owner_returns_symbol_key(&lines(&indexed), 4, "tag"),
+            "{tail}"
+        );
+    }
+    let no_semicolon = OWNER.replace("  };\n}", "  }\n}");
+    assert!(ts_owner_returns_symbol_key(&lines(&no_semicolon), 4, "tag"));
     let in_block = OWNER.replace("  return {", "  if (x) {\n  return {");
     assert!(!ts_owner_returns_symbol_key(&lines(&in_block), 5, "tag"));
 }
@@ -222,6 +238,31 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
     assert!(!bound(&initializer, 4, "    [tag]: later,"));
     // A line that is not a keyed property at all.
     assert!(!bound(OWNER, 4, "    host: input,"));
+}
+
+#[test]
+fn a_module_that_can_rebind_the_owner_refuses() {
+    let rebinds = |module: &str| ts_module_may_rebind_owner(module, "parse");
+    assert!(!rebinds(
+        "export function parse(input: string) {\n  return parse(input);\n}\n"
+    ));
+    assert!(!rebinds(
+        "export const parse = (input: string) => input;\nparse(1);\n"
+    ));
+    assert!(!rebinds(
+        "function parse(x) {}\n// parse = other\nconst s = \"parse\";\n"
+    ));
+    for refused in [
+        "function parse(x) {}\nconst orig = parse;\n",
+        "function parse(x) {}\n[parse] = [wrapper];\n",
+        "function parse(x) {}\nparse = wrapper;\n",
+        "let parse = (x) => x;\n",
+        "function parse(x) {}\nexport { parse };\n",
+        "function parse(x) {}\nexport default parse;\n",
+        "function other(x) {}\n",
+    ] {
+        assert!(rebinds(refused), "{refused}");
+    }
 }
 
 #[test]

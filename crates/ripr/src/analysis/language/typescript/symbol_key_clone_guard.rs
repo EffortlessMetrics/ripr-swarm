@@ -209,6 +209,9 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
 /// read (`x[ident]`), a parameter, a local binding or an alias refuses, and
 /// so does any mention before the returned literal opens (an array-pattern
 /// parameter `[ident]: T[]` has the same spelling as a computed key).
+/// The literal's closing brace must end the return statement and be followed
+/// only by the owner's closing brace, so the owner cannot return a member of
+/// the literal (`}[alias]`).
 ///
 /// The owner must also hold no `this` word and no `get` or `set` word outside
 /// a member access (`map.get(k)` is a call, `get enabled() { ... }` is an
@@ -274,11 +277,56 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
     let inside_literal = word_positions(&masked, ident)
         .into_iter()
         .all(|at| at > *first_at);
+    // Nothing follows the literal but the end of the return statement and
+    // the owner's closing brace: `}[alias]` or `}.host` returns something
+    // other than the object.
+    let mut depth = 0usize;
+    let mut close = None;
+    for (at, ch) in masked[*first_at..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    close = Some(*first_at + at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let ends_owner = close.is_some_and(|close| {
+        let rest: String = masked[close + 1..]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        rest == "}" || rest == ";}"
+    });
     *first == '{'
         && *second == '{'
         && returns
         && inside_literal
+        && ends_owner
         && *second_at < masked_lines[0].len()
+}
+
+/// `true` when the owner's module can make the exported name stand for
+/// something other than the owner: `owner` is named anywhere outside strings
+/// and comments other than directly before a `(` (its declaration as a
+/// function, or a call) or directly after `const`. An alias (`const orig =
+/// parse`), an assignment or a destructuring target (`[parse] = [wrapper]`)
+/// and a re-export answer `true`; so does a module that never names it.
+pub(crate) fn ts_module_may_rebind_owner(module_source: &str, owner: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(module_source);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mentions = word_positions(&masked, owner);
+    mentions.is_empty()
+        || mentions.into_iter().any(|at| {
+            let called = masked[at + owner.len()..].trim_start().starts_with('(');
+            let declared_const =
+                masked[..at].trim_end().rsplit(|c: char| !is_word(c)).next() == Some("const");
+            !(called || declared_const)
+        })
 }
 
 /// `true` when every name the property value on `line_text` reads is bound
