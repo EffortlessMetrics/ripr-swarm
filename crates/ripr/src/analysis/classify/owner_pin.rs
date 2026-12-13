@@ -5614,6 +5614,22 @@ impl ClosedFieldInput {
         .map(Box::new)
     }
 
+    /// The field's two versions against the old owner rebuilt from the diff:
+    /// the old field line is that owner's own line, which must end the
+    /// initializer (#19190 review: a wrapped old initializer is not read).
+    fn read_old_owner(&self, old_owner: &str) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field_from_old_owner(
+            &self.definition,
+            old_owner,
+            &self.name,
+            self.changed_line,
+            &self.before,
+            &self.field,
+            &self.field_ty,
+        )
+        .map(Box::new)
+    }
+
     /// Whether the field's new version reads in the closed subset.
     fn after_reads(&self) -> bool {
         super::owner_value::ClosedChange::field_after_reads(
@@ -5974,7 +5990,7 @@ impl OwnerReturnPin {
             let had_reading = gate.closed.is_some();
             gate.closed = old_owner
                 .zip(gate.closed_input.as_ref())
-                .and_then(|(old, input)| input.read(old));
+                .and_then(|(old, input)| input.read_old_owner(old));
             gate.old_owner_unknown = gate.closed.is_none()
                 && match old_owner {
                     // The old owner is shown: only a pin whose mixed reading

@@ -386,3 +386,137 @@ index 1111111..2222222 100644
     }
     Ok(())
 }
+
+/// Runs `patch` against the new `lib` and returns the class of the `minor:`
+/// field finding on `line`, after checking its expression is `expression`.
+fn class_of(
+    lib: &str,
+    patch: &str,
+    line: usize,
+    expression: &str,
+) -> Result<ExposureClass, String> {
+    let repo = TempRepo::create(lib, patch)?;
+    let field = repo.field_at(line)?;
+    assert_eq!(
+        field.probe.expression, expression,
+        "premise: the subject is the changed field line: {field:?}"
+    );
+    Ok(field.class)
+}
+
+/// Review of #19190 (Devin, round 4): the old initializer was wrapped
+/// (`minor: k` over `+ 4,`) and the diff pairs its first line with the new
+/// field line. Real values: old `1 + 4` = 5, new `3 + 2` = 5. Reading only
+/// the old first line through the old `let` gives 1, so a pin of 1, which
+/// fails on both versions, looked like the old value. The rebuilt old line
+/// must end its initializer, or the pin is refused; the mixed reading (3)
+/// is refused too.
+#[test]
+fn a_wrapped_old_initializer_is_not_read_as_the_old_value() -> Result<(), String> {
+    for pinned in [1, 3] {
+        let lib = source("let k = 3;", "k + 2", &pin(pinned)).replacen(
+            "        minor: k + 2,\n",
+            "        minor: k + 2,\n        // note\n",
+            1,
+        );
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,8 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let k = 1;
++    let k = 3;
+     Version {
+         major,
+-        minor: k
+-            + 4,
++        minor: k + 2,
++        // note
+         patch,
+     }
+";
+        assert_eq!(
+            class_of(&lib, patch, 12, "minor: k + 2")?,
+            ExposureClass::WeaklyExposed,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}
+
+/// Review of #19190 (Devin, round 4): a comment added directly under the
+/// changed field joins its replacement block (one line removed, two added),
+/// which pairs nothing by position. The block's one removed line is still
+/// the field's old line and the comment sits after the field line, so the
+/// exact reading holds: 3 (old) is credited, 7 (neither) is refused.
+#[test]
+fn a_comment_added_directly_under_the_field_keeps_the_exact_reading() -> Result<(), String> {
+    for (pinned, expected) in [
+        (3, ExposureClass::Exposed),
+        (7, ExposureClass::WeaklyExposed),
+    ] {
+        let lib = source("let k = 2;", "k", &pin(pinned)).replacen(
+            "        minor: k,\n",
+            "        minor: k,\n        // note\n",
+            1,
+        );
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,8 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+     let k = 2;
+     Version {
+         major,
+-        minor: k + 1,
++        minor: k,
++        // note
+         patch,
+     }
+";
+        assert_eq!(
+            class_of(&lib, patch, 12, "minor: k")?,
+            expected,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}
+
+/// Review of #19190 (Devin, round 4): a comment deleted directly above the
+/// unchanged signature is placed by the diff at the signature line, but it
+/// was never part of the owner. The exact reading holds: 3 (old) is
+/// credited, 7 (neither) is refused.
+#[test]
+fn a_comment_deleted_above_the_signature_keeps_the_exact_reading() -> Result<(), String> {
+    for (pinned, expected) in [
+        (3, ExposureClass::Exposed),
+        (7, ExposureClass::WeaklyExposed),
+    ] {
+        let lib = source("let k = 2;", "k", &pin(pinned));
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,9 +7,8 @@ pub struct Version {
+ 
+-// Constructor.
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+     let k = 2;
+     Version {
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }
+";
+        assert_eq!(
+            class_of(&lib, patch, 12, "minor: k")?,
+            expected,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}

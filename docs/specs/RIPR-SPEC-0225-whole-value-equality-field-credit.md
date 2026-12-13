@@ -590,7 +590,15 @@ rejected alternative. Any can be reversed later without touching the rest.
     The refusal does not depend on the mixed reading existing: an old field
     line naming a `let` only the old owner has (`let j = 1; minor: j + 1` to
     `let k = 2; let _unused = 0; minor: k`) reads nothing mixed and is
-    refused too (review round 2). This deliberately
+    refused too (review round 2). Three diff shapes are read as their
+    meaning, not their coordinates (review round 4): the rebuilt old field
+    line must end its initializer on that line and match the probe's old
+    text, so the first line of a wrapped old initializer (`minor: k` over
+    `+ 4,`) is never read as the old value; a block that removes one line
+    and whose first added line is the field line (a comment added directly
+    under the field) pairs that removed line with the field; and an unpaired
+    removed line the diff places at the owner's first line was deleted above
+    the owner (a comment over the signature) and is not counted. This deliberately
     over-refuses: `let k = 1; minor: k + 1` to `let k = 2; let _unused = 0;
     minor: k` stays `weakly_exposed` for pins 9, 1 and 3, and also for pin 2
     (equal on both versions), and an honest pin (before 5, after 3, pin 5)
@@ -730,13 +738,15 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (eight
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (eleven
   public-path tests: old-value credit, refused unpinned values, the
   equal-valued rewrite's class, unshown old owners including an old-only
-  `let` and a pure deletion above the field, and a line inserted after the
-  field keeping the exact reading;
-  disabling the unshown refusal or the prefix limit makes its own test
-  fail), `an_old_field_line_reads_through_the_old_let` in
+  `let` and a pure deletion above the field, a wrapped old initializer, and
+  lines inserted after the field, directly under it, or deleted above the
+  signature keeping the exact reading; disabling any one of the unshown
+  refusal, the prefix limit, the unpaired-removal check, the source-line
+  old read, the field-block pairing or the above-signature exception makes
+  its own test fail), `an_old_field_line_reads_through_the_old_let` in
   `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
   `fixtures/whole_value_earlier_let_mixed_pin`,
   `fixtures/whole_value_earlier_let_unshown_old_pin` and

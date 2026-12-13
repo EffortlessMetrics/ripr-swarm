@@ -1237,6 +1237,20 @@ fn owner_old_body(
     }
     // One pass over the file builds every positional pairing.
     let counterparts = changed.replacement_counterparts();
+    // #19190 review: a block whose first added line is the field line and
+    // that removes one line (`minor: k + 1,` -> `minor: k,` + `// note`)
+    // pairs nothing positionally, yet its one removed line is the field's
+    // old line and its other added lines come after the field line, which
+    // the reader never reads. Any other uneven block in the prefix stays
+    // unknown.
+    let field_block_old =
+        changed
+            .uneven_replacement_blocks()
+            .into_iter()
+            .find_map(|(added, removed)| match removed.as_slice() {
+                [old] if added.first() == Some(&line) => Some(*old),
+                _ => None,
+            });
     let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
     let mut paired: std::collections::BTreeSet<*const crate::analysis::diff::ChangedLine> =
         std::collections::BTreeSet::new();
@@ -1245,7 +1259,10 @@ fn owner_old_body(
         .iter()
         .filter(|added| inside(added.new_side_line))
     {
-        let Some(old) = counterparts.get(&added.new_side_line).copied() else {
+        let positional = counterparts.get(&added.new_side_line).copied();
+        let Some(old) =
+            positional.or_else(|| field_block_old.filter(|_| added.new_side_line == line))
+        else {
             // An added line after the field line may be an insertion; one in
             // the prefix leaves the old owner unknown.
             if in_prefix(added.new_side_line) {
@@ -1266,11 +1283,17 @@ fn owner_old_body(
         }
     }
     // Every removed line placed in the prefix was paired with an added line.
+    // A removed line the diff places at the owner's first line and nothing
+    // pairs was deleted above that line (a comment over an unchanged
+    // signature), so it was never part of the owner and is not counted.
     if !changed
         .removed_lines
         .iter()
         .filter(|removed| in_prefix(removed.new_side_line))
-        .all(|removed| paired.contains(&std::ptr::from_ref(removed)))
+        .all(|removed| {
+            paired.contains(&std::ptr::from_ref(removed))
+                || removed.new_side_line == owner.start_line
+        })
     {
         return None;
     }

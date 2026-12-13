@@ -624,6 +624,67 @@ impl ClosedChange {
         {
             return None;
         }
+        Self::read_field_pair(
+            definition,
+            old_definition,
+            name,
+            changed_line,
+            (before, false),
+            field,
+            field_ty,
+        )
+    }
+
+    /// [`Self::read_field_over`] for an `old_definition` rebuilt from the
+    /// diff (#19190). The old field line is the rebuilt owner's own line at
+    /// `changed_line`, held like a source line to ending its initializer on
+    /// that line: the probe's `before` arrives with its trailing comma
+    /// stripped, so the first line of a wrapped old initializer (`minor: k`
+    /// over `+ 4,`) would otherwise read as a whole value. The rebuilt line
+    /// must also be `before` itself, or the positional pairing and the
+    /// probe disagree on which old line the field had.
+    pub(super) fn read_field_from_old_owner(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        before: &str,
+        field: &str,
+        field_ty: &str,
+    ) -> Option<Self> {
+        let old_line = old_definition.lines().nth(changed_line)?;
+        let bare = |line: &str| line.trim().trim_end_matches(',').trim_end().to_string();
+        if before.trim().is_empty()
+            || before.contains('\n')
+            || bare(old_line) != bare(before)
+            || definition.lines().count() != old_definition.lines().count()
+        {
+            return None;
+        }
+        Self::read_field_pair(
+            definition,
+            old_definition,
+            name,
+            changed_line,
+            (old_line, true),
+            field,
+            field_ty,
+        )
+    }
+
+    /// Both versions of the field: the new one from `definition`'s
+    /// `changed_line`, the old one from `old_line` read through
+    /// `old_definition`'s earlier statements (`old_line.1`: whether that
+    /// line is a source line that must end its initializer).
+    fn read_field_pair(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        old_line: (&str, bool),
+        field: &str,
+        field_ty: &str,
+    ) -> Option<Self> {
         let after_line = definition.lines().nth(changed_line)?;
         Some(Self {
             after: scalar_field_owner(
@@ -639,8 +700,8 @@ impl ClosedChange {
                 old_definition,
                 name,
                 changed_line,
-                before,
-                false,
+                old_line.0,
+                old_line.1,
                 field,
                 field_ty,
             )?,
