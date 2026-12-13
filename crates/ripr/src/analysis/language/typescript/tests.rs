@@ -16355,6 +16355,80 @@ fn spec_0027_guard_without_comparison_is_not_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #19531: only the two strong-but-untied readings carry the marker that
+/// demotes them to a possible gap: an unrecognised line shape and an
+/// unwitnessed boundary with no named input. A boundary whose missing input
+/// is named, and a reading the related test discriminates, do not. The
+/// change-specific-reason control is the unchanged `warning` golden
+/// `typescript_vitest_ternary_boundary_off_input`.
+#[test]
+fn untied_strong_oracle_marker_only_on_the_two_untied_readings() -> Result<(), String> {
+    let marker = |finding: &Finding| {
+        finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix(crate::domain::UNTIED_STRONG_ORACLE_PREFIX))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let tests = [exact_value_test("parseLimit", "parseLimit('10')", "10")];
+
+    let shape = classify_boundary_line("parseLimit", "  n.value", &tests)?;
+    assert_eq!(shape.class, ExposureClass::WeaklyExposed);
+    assert!(
+        shape
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("does not recognise the shape of the changed line"),
+        "fixture subject: {}",
+        shape.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&shape), ["line_shape_unrecognised"]);
+    assert!(crate::domain::is_untied_strong_oracle(&shape));
+
+    let guard = classify_boundary_line("parseLimit", "  if (Number.isNaN(n)) {", &tests)?;
+    assert_eq!(guard.class, ExposureClass::WeaklyExposed);
+    assert!(
+        guard
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("boundary is not statically witnessed"),
+        "fixture subject: {}",
+        guard.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&guard), ["boundary_unwitnessed"]);
+
+    // A named missing boundary input is a signal-carrying reading.
+    let other = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, 'silver')",
+        "95",
+    )];
+    let named = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &other)?;
+    assert_eq!(named.class, ExposureClass::WeaklyExposed);
+    assert!(
+        !named.activation.missing_discriminators.is_empty(),
+        "fixture subject: {:?}",
+        named.ripr.reveal.discriminate.summary
+    );
+    assert!(marker(&named).is_empty(), "{:?}", named.evidence);
+
+    // Discriminated: exposed, no marker.
+    let gold = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, \"gold\")",
+        "90",
+    )];
+    let exposed = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &gold)?;
+    assert_eq!(exposed.class, ExposureClass::Exposed);
+    assert!(marker(&exposed).is_empty(), "{:?}", exposed.evidence);
+    Ok(())
+}
+
 /// RIPR-SPEC-0027: an ambiguous-fallback shape is never `exposed`, and
 /// punctuation- or comment-only added lines produce no probe at all.
 #[test]
