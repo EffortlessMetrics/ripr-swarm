@@ -856,3 +856,14 @@ fn only_an_adjacent_angle_or_an_attribute_brace_makes_a_tag_slash() {
     ));
     assert!(permits_after("  const a = <br/>;", &["5", "true"]));
 }
+
+#[test]
+fn a_keyword_before_a_tag_slash_withholds() {
+    for before in [
+        "  const e = <Foo of/>; enabled = false; const r = 1/2;",
+        "  const e = <Foo of/>;",
+        "  const ok = (() => { return />'/.test('a'); })(); enabled = false; // it's",
+    ] {
+        assert!(!permits_after(before, &["5", "true"]), "{before}");
+    }
+}

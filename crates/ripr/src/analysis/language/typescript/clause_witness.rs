@@ -238,6 +238,11 @@ fn lex_code(text: &str) -> (String, bool) {
         // (after a name or a quote, `/` already divides).
         let closing_tag = (previous == Some(b'<') && out.last() == Some(&b'<'))
             || (next == Some(b'>') && previous == Some(b'}'));
+        // `<Foo of/>` and `return />/` look alike: a keyword before `/>`
+        // could end a tag or start a regex, so the scan cannot tell.
+        if byte == b'/' && next == Some(b'>') && ends_in_operator_word(&out) {
+            lost = true;
+        }
         let opens_regex = byte == b'/'
             && !postfix
             && !closing_tag
