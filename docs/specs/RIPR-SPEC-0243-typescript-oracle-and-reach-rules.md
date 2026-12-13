@@ -58,6 +58,8 @@ Linked issues:
 - #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
 - #17137 (a value keyword shared by the changed value and an unrelated call
   argument is not a changed token)
+- #17417 (an added input-conditional alternative needs a tested input that
+  activates it)
 
 Linked PRs:
 
@@ -231,7 +233,7 @@ registers nothing until it is called, and its assertions name the owner only
 through a parameter. Each top-level call `factory("sum", sumAll);` reads as
 the factory's statements with every parameter replaced by its argument, as if
 written out at that point (the line reported is the call's). It expands only
-when all of these hold, and otherwise the call registers nothing as before:
+when all of the following conditions hold:
 
 - the factory is a non-async, non-generator declaration whose parameters are
   distinct plain names (no default, rest or destructuring) and whose body is
@@ -252,6 +254,16 @@ when all of these hold, and otherwise the call registers nothing as before:
   and the body has no bare `/` (a regex or division), so the renaming never
   changes an expected value or a title;
 - the file contains no `\u` escape, and at most eight calls expand per file.
+
+A local Vitest table helper can supply a related-test location without expanding
+its rows (#18542). The file must call the helper directly with an imported
+function. A `describe` callback must iterate the supplied table and register an
+active `it` or `test` whose callback calls that function parameter. The reader
+accepts a table used directly or normalized with `Object.entries(...).map(...)`.
+Rebinding the function, replacing the table with an unrelated value, or passing
+the table to an unknown function withholds the relation. The report groups the
+dynamic registrations at the helper call line and leaves their oracle strength
+unknown.
 
 The file-level passes follow the expansion rather than the declaration. A
 committed snapshot (RIPR-SPEC-0258) counts the file's snapshot calls with each
@@ -890,20 +902,31 @@ strong:
   signature differs) whose second argument is a regex literal anchored
   with `^` and `$`, with no unescaped `|` outside a character class and
   no repeated wildcard (`.`, a character class, an escaped class such as
-  `\S`, or a group followed by `*`, `+` or `{`), or an all-literal object
-  whose top-level `message` is a string literal.
+  `\S`, or a group followed by `*`, `+` or `{`), an all-literal object
+  whose top-level `message` is a string literal, or a built-in error
+  instance `new <Class>("<literal>")` (`Error`, `TypeError`, `RangeError`,
+  `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`) with exactly
+  one string-literal argument. `node:assert` compares an `Error` instance
+  payload's `name` and `message` with deep strict equality, so the instance
+  reads as `{ name: "<Class>", message: "<literal>" }`. A user class
+  instance (its constructor may rewrite the message), an instance without
+  a message or with a second argument stay broad. (Amended 2026-12-09,
+  #17576: the instance form.)
 - AVA `t.throws` or `t.throwsAsync` (the test callback's first parameter of
   a test registered through AVA's own `test` import, `import test from "ava"`
   or `import { test } from "ava"`; tape and uvu give `t.throws` a different
   expectation contract) whose second argument is an object holding exactly
-  one property, a plain `message` with a string literal value (a duplicate
-  key keeps the last value in JavaScript, so a second `message` is refused).
+  one plain `message` property with a string literal value (a duplicate
+  key keeps the last value in JavaScript, so a second `message` is refused)
+  and, optionally, one plain `instanceOf` property naming a PascalCase
+  class (amended 2026-12-09, #17576).
   AVA compares `message` by equality, as `node:assert` does. The first
   argument must be a plain function for `t.throws` and an async function for
   `t.throwsAsync`, a `t.throwsAsync` credits only when awaited or returned to
   the runner (a bare call can outlive the test), and every mention of the receiver in the test body must be
   a `t.method(...)` call, so a shadowed receiver or a replaced matcher never
-  credits. Any other field (`instanceOf`, `is`, `name`, `code`), a spread, a
+  credits. Any other field (`is`, `name`, `code`, `any`), an `instanceOf`
+  without a `message`, a spread, a
   computed, shorthand or method `message`, a regex or non-literal `message`,
   a missing expectation, a promise argument and `t.notThrows` /
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
@@ -913,8 +936,21 @@ change, a chai string (also the message of a chai class and message
 check) must be a substring of exactly one of the old and new messages (as
 rule 4 assembles them). A chai class and message check on `Error`, the
 ancestor of every thrown class, credits only through its message. An object `message` must equal
-exactly one of them, and no other `throw` statement or `reject(...)` call in
-the owner may throw that message: one that holds it as a literal, builds a
+exactly one of them; when rule 4 reads the message as text around
+interpolation holes that both sides fill from the same expressions, the
+object `message` credits when it can be the whole message of exactly one
+side (as an anchored Jest regex does, #17576). An object or instance whose
+class check (`name`, the instance class) names neither side's built-in
+class fails on both versions and does not credit; so does an AVA
+`instanceOf` naming a built-in class other than `Error` that neither side
+throws. When the change keeps
+the same thrown message on both sides (`new TypeError("x")` to `new
+RangeError("x")`), only the class check can separate the versions: a
+`name` or instance class credits when it names exactly one side's built-in
+class, an AVA `instanceOf` credits only for a built-in sibling swap that
+names one side (AVA tests `instanceof`), and a payload with no class check
+does not credit (#17576). No other `throw` statement or `reject(...)` call in
+the owner may throw the message an object or instance pins: one that holds it as a literal, builds a
 message from a template or a `+` concatenation that could form it, or holds
 no literal at all (a forwarded error, a message read from a name) lets the
 test pass on both versions without reaching the changed line, so it reads
@@ -1076,18 +1112,24 @@ Candidates come from the first non-empty tier:
    counts as none of the factory's own calls, and a named CommonJS
    export binds its module binding, never the inline whole-export function that
    shares its name), a class name
-   the file declares more than once, and static methods
-   contribute no edge. A test that replaces the changed method or a method on
-   the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
-   a prototype, `defineProperty`; the gate does not track which object a
+   the file declares more than once, decorated methods, methods of a decorated
+   class and static methods contribute no edge. A literal bracket write to
+   `this` or a named key in an object literal copied by `Object.assign(this, ...)`
+   can replace either endpoint. A read through brackets or a copy from
+   `this` to another target keeps the edge (#9942).
+   A test that replaces the changed method or a method on the chain
+   (a fabricating `spyOn`, including one in a hook in that file, an assignment
+   on any receiver, `delete` on a prototype, `defineProperty`; the gate does not track which object a
    receiver names, so an assignment on an unrelated object withholds too) is not related through the chain; a bare
    call-through spy is. The relation stays weak and never reads `exposed`.
    A module-level non-function `const` (regex, string, symbol, lookup object
    or array; #13592) is a node of the same graph: an exported function, or a
    same-module helper it calls within 3 hops, reaches it when every mention of
    the name in the reading function is a read-only use (`X.test(`, `X.exec(`,
-   `X.source`, `X[key]`, `obj[X]`, or the first argument of `replace`,
-   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin).
+   `X.source`, `X[key]`, `obj[X]`, the first argument of `replace`,
+   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin, a
+   bare interpolation `${X}` of an untagged template literal, or an operand of
+   a binary `+`; #12950).
    A parameter, local, destructured or callback binding of the name, an
    alias, a spread, a shorthand property, a returned or passed-along value,
    an assignment, update or mutating method call (`X.lastIndex = 0`,
@@ -1099,9 +1141,14 @@ Candidates come from the first non-empty tier:
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
    also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. A `let` or `var` value is followed under the
-   same module-wide scan, so any later write of it, including a second `var`
-   declaration, leaves no edge (#17783). Limits: an exported value, a value mutated
+   another module may mutate it, except an `export const` whose initializer is
+   a primitive literal (string, number, bigint, boolean, `null`, or a template
+   without interpolation), which holds no state to mutate and cannot be
+   reassigned through an import (#12950). A `let` or `var` value is followed
+   under the same module-wide scan, so any later write of it, including a
+   second `var` declaration, leaves no edge (#17783). A tagged template
+   (``tag`${X}` ``), `X += s`, `X++` and a bare `return X` are not reads.
+   Limits: any other exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1112,8 +1159,10 @@ Candidates come from the first non-empty tier:
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
    (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
-   optional-chained call results and template-literal interpolation
-   (`${X}`).
+   optional-chained call results and a template interpolation that is more
+   than the bare name and not a `+` operand (`${f(X)}`, `${X.length}` is a
+   member read and keeps its edge; `${X + 1}` keeps its edge as a `+`
+   concatenation operand).
    The relation is the same `ModuleEntryCall` and keeps all its limits: no
    direct test of the value, never `exposed`, and a test that never calls a
    reading function stays `no_static_path`. Reach through a factory const's
@@ -1538,10 +1587,21 @@ Amended 2026-10-19 (decision 15): a default import is also the receiver of
 `local.name(...)` when the owner module's one `export default { ... }`
 object holds the top-level function (or `const` arrow function; a `let` or
 `var` arrow can be rebound in a nested scope and stays unreached) `name` under
-its own name (`{ name }` or
-`{ name: name }`). The object must be made only of such plain entries; a
-spread, computed key, method, getter, renamed entry or duplicate key leaves
-every owner unmarked, and so does a top-level name declared more than once.
+its own name (`{ name }` or `{ name: name }`) or a distinct, static key
+(`{ publicKey: name }`, #17493). Only the exported key names a member call
+on the default import. The object may also be a file-local `const` used
+by `export default`, or the single object literal passed to
+`Object.assign` on a local function. The resulting callable and target may be called directly. An ambiguous
+target, rebound or escaped object, shadowed `Object`, or special function
+property withholds the relation. A spread, computed key, method, getter,
+explicit `__proto__` initializer or duplicate key leaves every owner unmarked, as does a
+top-level name declared more than once. If a test calls a renamed key bound
+to the changed owner but also uses the object elsewhere, the call supplies a
+possible import path only. Its assertions cannot establish exposure. Erased
+type references have no effect on runtime member stability. For a compound
+returned comparison, a strict assertion on the whole renamed call witnesses
+a one-line replacement when its literal inputs produce different old and new
+results and its expected value equals exactly one of them (#17493).
 A sibling member called as `local.other()` could replace the owner before
 the asserted call (#13694 review), so each owner records the siblings whose
 declaration is unsafe: it contains `this`, `import(...)`, `import.meta`, a
@@ -1573,10 +1633,13 @@ the barrel resolves to another module is not a binding of the owner's module;
 one whose chain is ambiguous, cyclic or over-deep counts as reaching every
 module the graph does, and mocks are ignored, so the barrel reading can only
 over-withhold.
+An inline `createRequire(import.meta.url)('../src/utils')` also counts when
+the factory is a named value import from `node:module` or `module`, including
+an imported alias. The literal resolves from the test file. A different
+factory, an alternate base, or a dynamically computed path establishes no
+second module identity through this rule.
 Known limits: a second binding whose source the import resolver cannot match
-to any workspace module, an inline loader call such as
-`createRequire(import.meta.url)('../src/utils')` (only the callees `import`,
-`require`, `requireActual` and `importActual` are read as loads), and a sibling that reaches the module only through a
+to any workspace module and a sibling that reaches the module only through a
 path alias such as `@/utils` (only sources starting with `.` count as possibly
 self-reachable), are not covered. The test file must use `local` for nothing but direct
 calls `local.member(` (any number of distinct members, each credited only to
@@ -1646,6 +1709,18 @@ leaves both live. Instance fields and the repeated-class-name guard read such a
 class under the property name, not its inner id, and its `#private` methods
 (like those of `module.exports = class`) are owners whose changed lines reach
 owner lookup, as for a declared class.
+
+Amended 2026-12-11 (#18258): a named export slot can bind a declared class
+other than the one of the same name (`class Cart {} class Other {}` followed by
+`exports.Cart = Other;` or `module.exports = { Cart: Other };`). A test that
+imports `Cart` then constructs `Other`, so its calls relate to `Other`'s
+methods, not to those of the class declared as `Cart`. The redirect holds only
+for a closed module body (inert class and function declarations, then one plain
+export write) and when `Other` has no constructor or one that only stores its
+parameters or literals on `this` under keys no method shares; a constructor
+that could return another object or rewrite the prototype gets no redirect. A
+mocked or replaced import, or a module whose exports are ambiguous, gets none
+either.
 
 **Rule 28. A class method that a field of the same key shadows relates to no
 test (#16306).** A class field is defined on each instance when it is
@@ -2124,6 +2199,50 @@ operators over boolean values, the rule 18 `Math` helpers and the `String` /
 literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
+
+**An added input-conditional alternative needs a tested input that activates
+it (#17417).** When the new changed line is the old one with one inserted span,
+and that span is either a plain string element of an array literal that a
+search method reads (`some`, `includes`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `indexOf`, `lastIndexOf`; for the four index-returning
+searches only an element appended at the end, because a leading or middle
+element shifts the position every later element returns, #18678), or one
+whole appended
+`.replace(pattern, value)` / `.replaceAll(pattern, value)` call, the change
+alters the owner's result only for an input the added alternative matches:
+`["./", "../"]` gaining `".../"` before `.some((p) => s.startsWith(p))` matters
+only for an input holding `.../`, and an appended `.replace(/~/g, "&#126;")`
+only for an input holding `~`. An exact assertion on any other input passes on
+both versions, so an `exposed` value-seam result reads `weakly_exposed` and the
+missing evidence names the added alternative and the activating text, unless a
+related strong assertion of an oracle relation calls the owner with an
+activating input. The activating text is the added element's content, a string
+pattern's content, a regex body of literal characters (escaped punctuation
+allowed, matched case-insensitively under `i`), or any one character of a
+single literal character class; any other pattern (`/\s+/`, a range, a
+quantifier) has no readable activating text and is never witnessed. The
+witness is a read owner-call argument that holds the activating text; when an
+argument is not a closed literal (a table row such as `t.input`, a variable)
+or the call's arguments are not read, a test file that holds the activating
+text outside its import and `require` lines also witnesses it, since a table
+row may supply it. Owner calls whose arguments are all closed literals and
+none holds the text are no witness. The withdrawn finding names no
+changed-value target shape and withholds the repair packet: another exact
+assertion on a tested input would not tell the versions apart. Only additions
+are read: a dropped element or replace is observed by any tested input it
+matched, which is a different witness. An element that is not a plain string
+literal, an array that is returned or mapped rather than searched, an
+appended call that is not a replace, and an added `&&` / `||` operand (the
+#16969 rule) keep the ladder verdict. A callback search (`some`, `find`,
+`findIndex`, `findLast`, `findLastIndex`) is read only when the callback is a
+one-parameter arrow whose body is `X.startsWith(p)`, `X.endsWith(p)`,
+`X.includes(p)`, `X === p` or `p === X`, with `X` a name or member path that
+does not mention the element `p`: only then is the callback true for an
+element just when the input holds it. A reversed test (`(p) =>
+p.startsWith(s)`), a call on the input (`s.toLowerCase().includes(p)`) or any
+other callback can let the added element win for an input that does not hold
+it, where an existing assertion already tells the versions apart, so those
+keep the ladder verdict. The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -3568,6 +3687,13 @@ keys); do not take the next number.
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
 
+- #12950 (module string constant read through `${X}` or `+`):
+  `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
+  `weakly_exposed` reading for the template and concatenation shapes, the
+  full-value assertions (never unreached), and the `no_static_path` controls
+  for an uncalled private reader, a tagged template, a compound assignment and
+  an exported object or `let`.
+
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
   parameter, local, passed-along and unconstructed refusals, module-level
@@ -3782,11 +3908,15 @@ keys); do not take the next number.
   longer unresolve the table; a text that does not parse keeps the
   whole-word check, which refuses them anywhere. A computed member key
   (`globalThis["eval"]`, `globalThis["eval" + ""]`) is a route when a string
-  or template text inside it holds one of the words. `for...of` tables keep
-  the raw-text statement-list and loop-body guards (#12572). Unit
-  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`; fixture
-  `ts_table_row_quoted_words_credited` pins a credited quoted-word title and a
-  refused real `this`.
+  or template text inside it holds one of the words. `for...of` tables parse
+  the test-body statement list and loop-body block when the text parses, with
+  the same whole-word backstop when it does not (#12572). Unit
+  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`,
+  `statement_list_guard_ignores_quoted_with_and_refuses_real_routes`, and
+  `table_loop_tests::loop_title_quoting_with_resolves_rows`; fixtures
+  `ts_table_row_quoted_words_credited` and
+  `ts_table_loop_quoted_words_credited` pin credited quoted words and refused
+  real routes.
 
 - #9683 (rule 11, empty table): `tests/table_loop_tests.rs` pins that an empty
   `const` table holds no assertions and a `let` table does not. Corpus row
@@ -3942,6 +4072,22 @@ keys); do not take the next number.
   `a_braceless_arm_no_test_input_enters_withdraws_exposed` and
   `a_braceless_arm_some_test_input_can_enter_keeps_exposed` are the
   production-path positive and negative.
+- #17978: a first-level `if (c)` before the changed line whose arm always
+  leaves the function is one more condition of the same rule, needed false: a
+  call whose literal inputs make `c` hold returns or throws before the line.
+  Only a plain `if` directly in the function body is read (`if (c) { ..;
+  return x; }`, or the braceless `if (c) return x;`), and only when the last
+  statement at the arm's own level is a `return` or `throw`. An `else if`
+  arm, an arm that ends in a nested block or an object literal, a guard inside
+  a loop or `try`, a changed line inside a nested function, and a changed line
+  that declares a `function` (which is hoisted above the exit) read no
+  condition, and a parameter the body rewrites is not the argument, so each
+  keeps the verdict. The finding then says the line runs only past the early
+  exit rather than naming an enclosing guard.
+  `crates/ripr/tests/typescript_early_exit_before_change.rs` holds the
+  production-path positives and negatives, with the fixtures
+  `typescript_early_exit_taken_before_change` and
+  `typescript_early_exit_passed_before_change`.
 - #8569: a line inside a lone `case <literal>:` clause of `switch (identifier)`
   reads `identifier === literal` when the clause above ends in `break`,
   `return`, `throw` or `continue`, so only dispatch can enter it. Stacked
@@ -3952,6 +4098,23 @@ keys); do not take the next number.
   and `a_switch_clause_no_test_input_selects_withdraws_exposed` and
   `a_switch_clause_some_test_input_can_select_keeps_exposed` are the
   production-path positive and negative.
+- #17978: the same rule reads two more guard operands from a literal
+  argument. `p.length` is the length of a text literal argument made of ASCII
+  characters, wherever the guard sits, as long as the body never rewrites
+  `p`; for an array literal argument without a spread or a hole it is the
+  element count, read only at a first-level guard that nothing but inert
+  declarations precedes, because the body could grow or shrink the array
+  before a later guard. An array, object or function literal argument is
+  truthy, is never strictly equal to a primitive literal, and is never loosely
+  equal to `null` or `undefined`; other loose comparisons coerce and stay
+  unread. A non-literal argument, a rewritten parameter and every other member
+  read keep the verdict.
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
+  production-path positives and negatives, with the fixture pairs
+  `typescript_text_length_guard_skipped_input` /
+  `typescript_text_length_guard_entered_input` and
+  `typescript_null_guard_object_argument` /
+  `typescript_null_guard_null_argument`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
@@ -4272,6 +4435,23 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #17417 (added input-conditional alternative):
+  `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
+  pins the reader (appended, leading and middle elements, literal regex,
+  character-class and string replace patterns, the unreadable pattern, and
+  the returned, mapped, non-literal, dropped, non-replace and `||` refusals);
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on the
+  issue shapes (an added search element and an appended replace), each
+  `weakly_exposed` and not packet-ready with no activating input and `exposed`
+  with an activating literal, and on a table test whose rows do and do not
+  hold the added text. Fixtures
+  `typescript_vitest_added_search_element_unactivated`,
+  `typescript_vitest_appended_replace_unactivated` and the controls
+  `typescript_vitest_added_search_element_activated_control` and
+  `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
+  in an `indexOf` search keeps `exposed` under an exact index assertion) pin
+  the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
   pins the reader (both kept arms, argument and arrow positions, nested
@@ -4417,6 +4597,12 @@ keys); do not take the next number.
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
+- #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
+  reads the added alternative (`ts_added_alternative`) and its witness
+  (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
+  `classifier.rs` withdraws the credit and marks the verdict
+  `input_not_shown`, which leaves `missing_discriminators` empty so the
+  repair packet stays withheld.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

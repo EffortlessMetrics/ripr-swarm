@@ -86,7 +86,7 @@ JavaScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  JavaScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; add an exact payload to `toThrow` (string, object, or class reference) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  JavaScript preview advisory: broad error evidence does not establish the missing check `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
