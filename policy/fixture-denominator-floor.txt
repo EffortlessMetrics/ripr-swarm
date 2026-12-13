@@ -1118,6 +1118,22 @@ case fixtures/gap-decision-ledger/corpus.json#static_unknown_report_only
 case fixtures/gap-decision-ledger/corpus.json#suppressed_gap_not_zero
 case fixtures/gap-decision-ledger/corpus.json#unknown_gap_needs_human_design
 case fixtures/gap-decision-ledger/corpus.json#waived_gap_not_zero
+case fixtures/go-judged-corpus/manifest.json#assembly-boundary
+case fixtures/go-judged-corpus/manifest.json#build-exclusion
+case fixtures/go-judged-corpus/manifest.json#cgo-boundary
+case fixtures/go-judged-corpus/manifest.json#complete-zero
+case fixtures/go-judged-corpus/manifest.json#direct-exact
+case fixtures/go-judged-corpus/manifest.json#dynamic-subtest
+case fixtures/go-judged-corpus/manifest.json#equivalent-clamp
+case fixtures/go-judged-corpus/manifest.json#external-visibility
+case fixtures/go-judged-corpus/manifest.json#go-cmp
+case fixtures/go-judged-corpus/manifest.json#interface-dispatch
+case fixtures/go-judged-corpus/manifest.json#opaque-helper
+case fixtures/go-judged-corpus/manifest.json#partial-source
+case fixtures/go-judged-corpus/manifest.json#policy-threshold
+case fixtures/go-judged-corpus/manifest.json#sibling-switch-row
+case fixtures/go-judged-corpus/manifest.json#testify
+case fixtures/go-judged-corpus/manifest.json#wrong-owner
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_actionable_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_already_observed_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_dynamic_dispatch_real_exporter_eval
@@ -2134,6 +2150,7 @@ golden fixtures/rust_transitive_reach_test_helper_chain/expected human-full.txt 
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_unrelated_neighbour/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
+golden fixtures/rust_twin_collection_read_helper_built/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_literal_control/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_self_computed/expected human-full.txt human.txt
 golden fixtures/rust_uncalled_owner_same_file_tests/expected human.txt
@@ -2292,6 +2309,8 @@ golden fixtures/typescript_conditional_assertion_credit/expected human.txt
 golden fixtures/typescript_constructor_callback_no_path/expected human.txt
 golden fixtures/typescript_disabled/expected human.txt
 golden fixtures/typescript_dynamic_assertion_unresolved/expected human-full.txt human.txt
+golden fixtures/typescript_early_exit_passed_before_change/expected human-full.txt human.txt
+golden fixtures/typescript_early_exit_taken_before_change/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_alias/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_derived_values/expected human-full.txt human.txt
 golden fixtures/typescript_effect_owner_result_local_alias/expected human-full.txt human.txt
@@ -2326,6 +2345,8 @@ golden fixtures/typescript_negated_identity_pin/expected human.txt
 golden fixtures/typescript_negated_t_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_nested_private_method_partial/expected human-full.txt human.txt
 golden fixtures/typescript_nonliteral_loop_test/expected human.txt
+golden fixtures/typescript_null_guard_null_argument/expected human-full.txt human.txt
+golden fixtures/typescript_null_guard_object_argument/expected human-full.txt human.txt
 golden fixtures/typescript_oracle_helper_gated/expected human.txt
 golden fixtures/typescript_owner_file_match/expected human.txt
 golden fixtures/typescript_owner_kinds/expected human.txt
@@ -2377,10 +2398,13 @@ golden fixtures/typescript_t_truthy_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_t_unknown_method_no_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_t_wrong_receiver_no_oracle/expected human-full.txt human.txt
 golden fixtures/typescript_tape_equal_oracle/expected human-full.txt human.txt
+golden fixtures/typescript_text_length_guard_entered_input/expected human-full.txt human.txt
+golden fixtures/typescript_text_length_guard_skipped_input/expected human-full.txt human.txt
 golden fixtures/typescript_then_function_scoped_var_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_then_inline_receiver_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_tothrow_exact_oracle/expected human.txt
 golden fixtures/typescript_trailing_setup_hook_argument/expected human-full.txt human.txt
+golden fixtures/typescript_tsc_outdir_committed_emit_control/expected human-full.txt human.txt
 golden fixtures/typescript_tsx_preview/expected human.txt
 golden fixtures/typescript_typeof_kind_exposed/expected human.txt
 golden fixtures/typescript_typeof_kind_gap/expected human.txt

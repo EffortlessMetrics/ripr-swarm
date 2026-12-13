@@ -21,7 +21,7 @@ Linked plan:
 Linked issues:
 
 - #7858 (fields of a returned array element; decision 9)
-- #18826 (exact `Display` rendering of the built value; decision 13)
+- #18826 (exact `Display` rendering of the built value; decision 14)
 
 Linked PRs:
 
@@ -547,7 +547,27 @@ rejected alternative. Any can be reversed later without touching the rest.
     at the test's input. Known limit: an owner whose initializer reads a
     local, or a test that reaches the owner through a helper, keeps the gap.
 
-13. **An exact `Display` rendering of the built value (2026-12-10,
+13. **A positional read of an unchanged tuple-struct operand (2026-12-10,
+    #18866).** `impl Size { fn kb(n: u64) -> Size { Size(n * 1024, n + 1) } }`
+    (was `n`) read `return_value` `exposed` for
+    `assert_eq!(Size::kb(2).0, 2048)`: the type name `Size` in the
+    assertion's call path shared a token with the changed line. Operand `0`
+    holds the same value on both versions, so the test passes on both.
+    Adopted: for a `return_value` probe whose old and new lines are each one
+    call of the same constructor path, `Self` or the owner's impl type, with
+    the same two or more operands, the positions whose token text differs
+    are the changed operands
+    (`tuple_operand_read::changed_tuple_operands`). An assertion whose
+    compared operands call the owner at least once and read every such call
+    at once through `.K` for an unchanged `K`
+    (`tuple_operand_read::reads_only_unchanged_operands`) gives up its token
+    confirmation, and the finding keeps `weakly_exposed`. A read of a changed
+    operand, the result compared whole, a method or helper applied to it, a
+    bound result, a free-function owner and every other constructor shape
+    keep their earlier reading. Rejected: following a `let` binding of the
+    result here, which today reads `weakly_exposed` without this gate.
+    Known limit: a free function returning a tuple struct is not read.
+14. **An exact `Display` rendering of the built value (2026-12-10,
     #18826).** `assert_eq!(format!("{}", T::new(1, 2, 3)), "1.2.3")` (or
     the same through a plain non-`mut` `let name = T::new(..);` whose name
     the test mentions only in the binding and in that one assertion) pins a changed integer field when all of
@@ -750,7 +770,12 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   fixtures `fixtures/rust_err_variant_field_whole_equality` (credited) and
   `fixtures/rust_err_variant_field_whole_equality_other_variant` (control),
   with their honesty-corpus rows.
-- Decision 13: `crates/ripr/tests/display_field_pin.rs` (the exact
+- Decision 13: the unit tests in
+  `crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs`; fixture
+  `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
+  control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
+  their honesty-corpus cases.
+- Decision 14: `crates/ripr/tests/display_field_pin.rs` (the exact
   `format!("{}")`, reversed and `let`-bound renderings read
   `exposed`, and so do escaped-brace templates and the new-side rendering;
   an expected text equal to neither rendering, a template without the field,
@@ -784,7 +809,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   adds `expected_item_literal` in `expected_binding.rs`, covered by
   `an_expected_helper_or_default_base_reads_as_its_literal`.
 
-- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 13's
+- `crates/ripr/src/analysis/classify/owner_pin/display_field.rs`: decision 14's
   formatter reading and exact rendering (`display_pin`, `DisplayPin::pins_rendering`), consumed by
   `establish_whole_value_field` and `admits_candidate` in `owner_pin.rs`.
 
@@ -792,6 +817,9 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   (`observes_returned_element_field`), consumed in
   `crates/ripr/src/analysis/classifier/evidence.rs` where it clears the
   `FieldValue` missing discriminator next to reveal's owner-pin credit.
+- `crates/ripr/src/analysis/classify/reveal/tuple_operand_read.rs`: decision 13,
+  consumed by the token-confirmation narrowing in
+  `crates/ripr/src/analysis/classify/reveal.rs`.
 
 ## Metrics
 

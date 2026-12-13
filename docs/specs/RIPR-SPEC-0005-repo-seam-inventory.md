@@ -101,6 +101,13 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
+when the owner's `impl` is not a root item of the test's file and that file
+declares its own root `struct`, `enum` or `union` of the name (#18930): a
+root item shadows any glob import, so the head is the file's type and the
+test never runs the owner. A file that also names the type in a non-glob
+`use` keeps the existing reading, since such an import can only sit in a
+nested module. The rule only withholds the direct relation.
 Bare generic annotations retain function-pointer, associated-type and
 const-expression arguments; punctuation inside those arguments cannot truncate
 the type or hide a qualified trailing path.
@@ -645,7 +652,12 @@ headline seam-native unresolved-gap count.
 
 ## Test Mapping
 
-Tests for this spec will be added as the implementation work items land:
+The inventory tests check identity across line endings and traversal order.
+
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::inventory_seam_ids_are_stable_across_crlf_and_lf_line_endings`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::given_same_files_in_different_walk_order_when_repo_inventory_runs_then_seam_ids_are_stable`
+
+The original work items grouped tests by concern.
 
 - `analysis/repo-seam-model-v1`: unit tests for `SeamId` stability,
 `SeamKind` round-trips, `RequiredDiscriminator` construction.
@@ -709,12 +721,15 @@ value grip.
 - `analysis/repo-ripr-classification-v1`: tests for `SeamGripClass`
 classification rules and headline mapping.
 - Weak grip requires established activation:
-  `seam_classification.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
+  `crates/ripr/src/analysis/seam_classification/tests.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
   pins both directions of the rule, and
   `test_grip_evidence/tests.rs::boundary_with_unobserved_activation_is_activation_unknown_and_keeps_its_hint`
   pins it end to end from source.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/seams.rs` defines seam evidence.
+- `crates/ripr/src/analysis/seam_inventory.rs` builds the inventory.
 
 Planned implementation work items (historical; retired from `.ripr/goals/active.toml` in #1701):
 
