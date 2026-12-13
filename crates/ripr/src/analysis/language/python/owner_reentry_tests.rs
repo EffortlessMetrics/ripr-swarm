@@ -7,7 +7,7 @@
 //! withdrawn.
 
 use super::classify::classify_change_with_source;
-use super::owner_reentry::calls_owner;
+use super::owner_reentry::{CallForm, call_forms};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{ExposureClass, Finding};
 use std::path::Path;
@@ -164,7 +164,7 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
         "        return 3",
         "from src.lib import walk\n\n\ndef test_walk():\n    assert walk(5) == 5\n",
         "walk(n + 1)",
-        "n",
+        "4",
     ),
     (
         "truthiness_direct_recursion",
@@ -231,12 +231,39 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
     ),
     (
         "constructor_cycle",
-        "class Money:\n    def __init__(self, cents):\n        self.cents = {BACK}\n\n    def scale(self, n):\n        if n > 100:\n            return 0\n        if n == 7:\n            return Money(1).cents\n        return n\n",
+        "class Money:\n    def __init__(self, cents):\n        self.cents = {BACK}\n\n    def scale(self, n):\n        if n > 100:\n            return 0\n        if n == 7:\n            return Money(0).cents\n        return n\n",
         6,
         "        if n >= 100:",
-        "from src.lib import Money\n\n\ndef test_scale():\n    assert Money(1).scale(5) == 5\n    assert Money(1).scale(500) == 0\n",
+        "from src.lib import Money\n\n\ndef test_scale():\n    assert Money(1).scale(5) == 5\n    assert Money(1).scale(500) == 0\n    assert Money(1).scale(7) == 100\n",
         "cents if cents else self.scale(100)",
-        "cents",
+        "cents if cents else 100",
+    ),
+    (
+        "same_name_called_on_other_receivers_no_cycle",
+        "class Base:\n    def get(self, n):\n        return self._d.get(n, n)\n\n\nclass Cache(Base):\n    def get(self, n):\n        if n > 100:\n            return {BACK}\n        return self._d.get(n, 1)\n",
+        8,
+        "        if n >= 100:",
+        "from src.lib import Cache\n\n\ndef test_get():\n    assert Cache().get(5) == 1\n    assert Cache().get(500) == 500\n",
+        "super().get(n)",
+        "n",
+    ),
+    (
+        "helper_local_named_like_the_owner_no_cycle",
+        "def total(n):\n    if n > 100:\n        return 0\n    return {BACK}\n\n\ndef helper(n):\n    total = n  # total(n) is the caller\n    return total\n",
+        2,
+        "    if n >= 100:",
+        "from src.lib import total\n\n\ndef test_total():\n    assert total(5) == 5\n    assert total(500) == 0\n",
+        "helper(n)",
+        "n",
+    ),
+    (
+        "method_calls_a_builtin_it_is_named_after_no_cycle",
+        "class Reading:\n    def round(self, n):\n        \"\"\"round(n) rounds.\"\"\"\n        if n > 100:\n            return 0\n        return {BACK}\n",
+        4,
+        "        if n >= 100:",
+        "from src.lib import Reading\n\n\ndef test_round():\n    assert Reading().round(5) == 5\n    assert Reading().round(500) == 0\n",
+        "round(n, 0)",
+        "n",
     ),
 ];
 
@@ -251,6 +278,9 @@ const NO_CYCLE: &[&str] = &[
     "same_name_in_another_class_no_cycle",
     "super_and_other_receiver_no_cycle",
     "builds_own_class_with_a_sibling_caller_no_cycle",
+    "same_name_called_on_other_receivers_no_cycle",
+    "helper_local_named_like_the_owner_no_cycle",
+    "method_calls_a_builtin_it_is_named_after_no_cycle",
 ];
 
 fn classes(rule: &str) -> Result<(ExposureClass, ExposureClass), String> {
@@ -322,12 +352,11 @@ fn the_boundary_reason_names_the_second_run() -> Result<(), String> {
 }
 
 #[test]
-fn a_walk_past_its_budget_counts_as_a_call_back() -> Result<(), String> {
-    // `fee` reaches `step0`, each step the next, and the last returns a
-    // number. `lonely` calls `fee` but nothing reaches it.
+fn a_walk_past_its_budget_leaves_the_gap() -> Result<(), String> {
+    // `fee` calls `step0`, each step the next, and the last calls `fee`.
     let chain = |steps: usize, last: &str| {
         let mut source = String::from(
-            "def fee(n):\n    if n == 0:\n        return step0()\n    if n > 100:\n        return 2\n    return 1\n\n\ndef lonely():\n    return fee(100)\n",
+            "def fee(n):\n    if n == 0:\n        return step0()\n    if n > 100:\n        return 2\n    return 1\n",
         );
         for step in 0..steps {
             let next = if step + 1 == steps {
@@ -343,43 +372,54 @@ fn a_walk_past_its_budget_counts_as_a_call_back() -> Result<(), String> {
     let class = |source: &str| {
         classify_edit(source, 4, "    if n >= 100:", tests).map(|finding| finding.class)
     };
-    // A short chain that comes back is a cycle; one that does not is none,
-    // whatever `lonely` does.
     assert_eq!(class(&chain(3, "fee(100)"))?, ExposureClass::Exposed);
+    assert_eq!(class(&chain(60, "fee(100)"))?, ExposureClass::Exposed);
     assert_eq!(class(&chain(3, "2"))?, ExposureClass::WeaklyExposed);
-    // Past the budget the walk stops reading and withdraws the gap, though
-    // this chain never comes back.
-    assert_eq!(class(&chain(80, "2"))?, ExposureClass::Exposed);
+    // Past the budget the walk stops reading: the cycle is real, and the
+    // earlier reading stays.
+    assert_eq!(class(&chain(80, "fee(100)"))?, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
 #[test]
-fn only_a_call_on_the_owner_itself_is_its_own_call() {
-    for (line, class, expected) in [
-        ("    return 1 + count(n + 1)", None, true),
-        ("        return self.update(n - 1)", Some("Cache"), true),
-        ("        return cls.build (n)", Some("Cache"), true),
-        ("        return Cache.update(self, 1)", Some("Cache"), true),
-        ("def count(n):", None, false),
-        ("    async def update(self, n):", Some("Cache"), false),
-        ("        return super().update(n)", Some("Cache"), false),
-        ("        return self._d.update(n)", Some("Cache"), false),
+fn a_call_form_names_the_function_it_calls() {
+    for (line, name, expected) in [
+        ("    return 1 + count(n + 1)", "count", vec![CallForm::Bare]),
         (
-            "        return self.inner.self.update(n)",
-            Some("Cache"),
-            false,
+            "        return self.update(n - 1)",
+            "update",
+            vec![CallForm::On("self")],
         ),
-        ("        return recount(n)", None, false),
-        ("        return count_all(n)", None, false),
-        ("        total = count", None, false),
+        (
+            "        return cls.build (n)",
+            "build",
+            vec![CallForm::On("cls")],
+        ),
+        (
+            "        return Cache.update(self, 1)",
+            "update",
+            vec![CallForm::On("Cache")],
+        ),
+        ("def count(n):", "count", vec![]),
+        ("    async def update(self, n):", "update", vec![]),
+        (
+            "def count(n): return count(n - 1)",
+            "count",
+            vec![CallForm::Bare],
+        ),
+        ("        return super().update(n)", "update", vec![]),
+        ("        return self._d.update(n)", "update", vec![]),
+        ("        return rows[0].update(n)", "update", vec![]),
+        ("        return recount(n)", "count", vec![]),
+        ("        return count_all(n)", "count", vec![]),
+        ("        total = count", "count", vec![]),
+        (
+            "    x = é.count(1) + “”.count(2)",
+            "count",
+            vec![CallForm::On("é")],
+        ),
+        ("    return dict(count=1)", "count", vec![]),
     ] {
-        let name = if line.contains("build") {
-            "build"
-        } else if line.contains("update") {
-            "update"
-        } else {
-            "count"
-        };
-        assert_eq!(calls_owner(line, name, class), expected, "{line}");
+        assert_eq!(call_forms(line, name), expected, "{line}");
     }
 }

@@ -2721,22 +2721,22 @@ def fallback():
 the same case: `count(5)` over `1 + count(n + 1)` meets every value up to the
 stop condition.
 
-Two textual readings of the owner's file mark such an owner
-(`owner_reentry.rs`); both stay inside that file.
+A textual reading of the owner's file marks such an owner
+(`owner_reentry.rs`): the owner calls itself, or it calls, directly or through
+other functions of the file, a function that calls it. Only a call spelled as
+code counts, not one in a string or a comment, and only in a form that names
+the called function:
 
-- The owner calls itself: its lines spell its name followed by `(`, bare or
-  after `self.`, `cls.` or its class name. `super().name(` and a call on
-  another receiver (`self._items.get(`) are other functions.
-- A function of the file that the owner reaches mentions the owner. An edge is
-  a whole-word mention of a function's name on the mentioning function's
-  lines, comments and strings included. A mention of a class reaches only
-  `__init__`, `__new__` and `__post_init__`. The name a `def` or `class`
-  header declares is not a mention, so two functions that share a name do not
-  reach each other. The walk visits at most 64 functions and answers "yes"
-  past that.
+- a function outside a class: its bare name followed by `(`;
+- a method: `Class.name(` anywhere, or `self.name(` / `cls.name(` in a method
+  of the same class;
+- `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
 
-A function that only calls the owner, with no way back from the owner to it,
-is not a cycle and changes nothing. The mark is found per classification and
+`super().name(`, a call on any other receiver (`self._items.get(`) and a bare
+call inside a method to a name the method shares (`round(self.v)`) name other
+functions. A function that only calls the owner, with no call path from the
+owner to it, is not a cycle and changes nothing. A walk that visits more than
+64 functions stops and answers "no". The mark is found per classification and
 is not stored with the file's facts.
 
 For a marked owner:
@@ -2748,7 +2748,7 @@ For a marked owner:
   unresolved instead, with the reason that the owner may run again inside a
   test call, and names no input. A call read on the boundary still credits. A
   miss that names no input (a predicate the rule cannot read, a test call it
-  could not place) still fails closed;
+  could not place) and a changed `!=` comparison stay as they are;
 - the membership rule, which otherwise tolerates an unread test call and says
   so, declines;
 - the changed `match` alternatives rule declines when no test call witnesses
@@ -2762,19 +2762,20 @@ witness, the entered-guard credit, and the changed range header rule (#12948),
 which reports an unknown and keeps doing so.
 
 Limits, all of which leave the earlier reading in place: a cycle through
-another module; a lambda or an alias bound at module scope, on the instance or
-on the class; the owner handed on as a value (`apply(fee, 100)`); a method
+another module; a call through an alias, a lambda, a stored attribute or a
+base class; the owner handed on as a value (`apply(fee, 100)`); a method
 Python calls for an operator or a builtin (`self + x`, `len(self)`); recursion
-through another object (`self.left.depth()`); a decorator that calls the
-function again.
+through another object (`self.left.depth()`); a call inside an f-string; a
+decorator that calls the function again; a cycle longer than the walk's
+budget.
 
 Tests:
 `owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,
 `owner_reentry_tests.rs::a_caller_that_closes_no_cycle_leaves_the_gap`,
 `owner_reentry_tests.rs::the_range_rule_keeps_its_unknown`,
 `owner_reentry_tests.rs::the_boundary_reason_names_the_second_run`,
-`owner_reentry_tests.rs::a_walk_past_its_budget_counts_as_a_call_back` and
-`owner_reentry_tests.rs::only_a_call_on_the_owner_itself_is_its_own_call`.
+`owner_reentry_tests.rs::a_walk_past_its_budget_leaves_the_gap` and
+`owner_reentry_tests.rs::a_call_form_names_the_function_it_calls`.
 
 ## Nested Route-Client Fixture Amendment (#14141)
 

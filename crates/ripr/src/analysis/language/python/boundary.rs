@@ -325,16 +325,21 @@ pub(super) fn python_boundary_evidence(
     // names an input to add is withdrawn: a call read on the boundary still
     // credits, and a predicate or a test input the reader could not place
     // (no input named) still fails closed.
+    // A changed `!=` is credited only on a read difference and stays as it
+    // is.
+    let condition = predicate_condition(line_text);
+    let changed_inequality =
+        relational_operators(&condition).is_empty() && condition.contains("!=");
     if evidence.activation == BoundaryActivation::Missing
         && evidence.discriminator.is_some()
+        && !changed_inequality
         && owner.term_facts.runs_beyond_test_calls()
     {
         evidence.activation = BoundaryActivation::Unresolved;
         evidence.discriminator = None;
         evidence.reason = format!(
             "`{}` may run again inside a test call (it calls itself, or a function of its file calls it back), so the arguments the tests pass may not be every value the changed condition `{}` sees",
-            owner.qualified_name,
-            predicate_condition(line_text)
+            owner.qualified_name, condition
         );
     }
     Some(evidence)

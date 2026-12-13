@@ -3,7 +3,7 @@
 //! The activation rules read the strong test calls of an owner as the inputs
 //! its changed line sees. That holds only while every run of the owner starts
 //! at a test call. A function that calls itself, or a function of the same
-//! file that the owner reaches and that mentions the owner, can run the
+//! file that the owner calls and that calls the owner back, can run the
 //! changed line with a value no test call spells:
 //!
 //! ```python
@@ -21,32 +21,54 @@
 //! `fee(0)` evaluates `n > 100` at `n == 100`, so a test that calls only
 //! `fee(0)`, `fee(5)` and `fee(500)` still tells `>` from `>=`.
 //!
-//! The reading is textual and stays inside one file.
+//! The reading is textual, stays inside one file and counts only a call
+//! spelled as code (not in a string or a comment) in a form that names the
+//! called function:
 //!
-//! - The owner calls itself when its lines spell its name followed by `(`,
-//!   bare or after `self.`, `cls.` or its class name. `super().name(` and a
-//!   call on another receiver (`self._items.get(`) are other functions.
-//! - An edge to another function is a whole-word mention of its name on the
-//!   mentioning function's lines, comments and strings included. A mention of
-//!   a class reaches only what building an instance runs: `__init__`,
-//!   `__new__` and `__post_init__`. The name in a `def` or `class` header is
-//!   not a mention, so two functions that share a name do not reach each
-//!   other.
+//! - a function outside a class: its bare name followed by `(`;
+//! - a method: `Class.name(` anywhere, or `self.name(` / `cls.name(` in a
+//!   method of the same class;
+//! - `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
 //!
-//! Not seen: a cycle through another module; a lambda or an alias bound at
-//! module scope, on the instance or on the class; the owner handed on as a
-//! value (`apply(fee, 100)`); a method Python calls for an operator or a
-//! builtin (`self + x`, `len(self)`); recursion through another object
-//! (`self.left.depth()`); a decorator that calls the function again.
+//! `super().name(`, a call on any other receiver (`self._items.get(`) and a
+//! bare call inside a method to a name the method shares (`round(self.v)`)
+//! name other functions. A walk that visits more than 64 functions stops and
+//! answers "no".
+//!
+//! Not seen, so the earlier reading stays: a cycle through another module; a
+//! call through an alias, a lambda, a stored attribute or a base class; the
+//! owner handed on as a value (`apply(fee, 100)`); a method Python calls for
+//! an operator or a builtin (`self + x`, `len(self)`); recursion through
+//! another object (`self.left.depth()`); a call inside an f-string; a
+//! decorator that calls the function again.
 
 use super::PythonOwner;
-use super::module_constants::mentions_identifier;
+use super::related_tests::PythonHiddenCode;
+use crate::domain::OwnerKind;
 
-/// How many functions the walk visits before it stops and answers "yes".
+/// How many functions the walk visits before it stops and answers "no".
 const REENTRY_WALK_BUDGET: usize = 64;
 
 /// What building an instance of a class runs.
 const CONSTRUCTION_METHODS: &[&str] = &["__init__", "__new__", "__post_init__"];
+
+fn is_word(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// `source` with every string and comment blanked, line breaks kept.
+fn code_only(source: &str) -> String {
+    let mut hidden = PythonHiddenCode::new(source);
+    let mut code = String::with_capacity(source.len());
+    for (offset, ch) in source.char_indices() {
+        if ch != '\n' && hidden.hides(offset) {
+            code.push(' ');
+        } else {
+            code.push(ch);
+        }
+    }
+    code
+}
 
 /// `line` without the name a `def` or `class` header declares.
 fn without_declared_name(line: &str) -> &str {
@@ -54,45 +76,63 @@ fn without_declared_name(line: &str) -> &str {
     let code = code.strip_prefix("async ").map_or(code, str::trim_start);
     for keyword in ["def ", "class "] {
         if let Some(rest) = code.strip_prefix(keyword) {
-            let rest = rest.trim_start();
-            let name_len = rest
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .unwrap_or(rest.len());
-            return &rest[name_len..];
+            return rest.trim_start().trim_start_matches(is_word);
         }
     }
     line
 }
 
-/// Whether `line` calls `name` as the owner itself: bare, or on `self`,
-/// `cls` or `class_name`.
-pub(super) fn calls_owner(line: &str, name: &str, class_name: Option<&str>) -> bool {
+/// How a call names what it calls.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum CallForm<'a> {
+    /// `name(`.
+    Bare,
+    /// `receiver.name(`, where the receiver is one plain name.
+    On(&'a str),
+}
+
+/// The forms in which code line `line` calls `name`. A call on a longer
+/// receiver (`a.b.name(`, `super().name(`) has no form.
+pub(super) fn call_forms<'a>(line: &'a str, name: &str) -> Vec<CallForm<'a>> {
+    if name.is_empty() {
+        return Vec::new();
+    }
     let line = without_declared_name(line);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
-    line.match_indices(name).any(|(start, _)| {
-        let before = &line[..start];
-        let after = &line[start + name.len()..];
-        if after.chars().next().is_some_and(is_word) || !after.trim_start().starts_with('(') {
-            return false;
-        }
-        match before.strip_suffix('.') {
-            None => !before.chars().next_back().is_some_and(is_word),
-            Some(receiver) => {
-                let receiver_start = receiver
-                    .rfind(|ch: char| !is_word(ch))
-                    .map_or(0, |index| index + 1);
-                let before_receiver = &receiver[..receiver_start];
-                let receiver = &receiver[receiver_start..];
-                !before_receiver.ends_with('.')
-                    && (receiver == "self" || receiver == "cls" || Some(receiver) == class_name)
+    line.match_indices(name)
+        .filter_map(|(start, _)| {
+            let before = &line[..start];
+            let after = &line[start + name.len()..];
+            if after.chars().next().is_some_and(is_word) || !after.trim_start().starts_with('(') {
+                return None;
             }
-        }
-    })
+            let Some(receiver_end) = before.strip_suffix('.') else {
+                return (!before.chars().next_back().is_some_and(is_word))
+                    .then_some(CallForm::Bare);
+            };
+            let before_receiver = receiver_end.trim_end_matches(is_word);
+            let receiver = &receiver_end[before_receiver.len()..];
+            let plain = !receiver.is_empty()
+                && !before_receiver.ends_with('.')
+                && !before_receiver.ends_with(')')
+                && !before_receiver.ends_with(']');
+            plain.then_some(CallForm::On(receiver))
+        })
+        .collect()
+}
+
+/// The class a method belongs to.
+fn class_of(function: &PythonOwner) -> Option<&str> {
+    matches!(
+        function.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    )
+    .then(|| function.qualified_name.rsplit('.').nth(1))
+    .flatten()
 }
 
 /// Whether the owner can run again inside one call: it calls itself, or a
-/// function of its file that it reaches mentions it. False without the
-/// source.
+/// function of its file that it calls, directly or through others, calls it.
+/// False without the source.
 pub(super) fn runs_again_in_its_file(
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -101,27 +141,51 @@ pub(super) fn runs_again_in_its_file(
     let Some(source) = source else {
         return false;
     };
-    if owner.is_module_owner() {
+    // The name appears once, in the owner's `def`: nothing calls it.
+    if owner.is_module_owner()
+        || owner.name.is_empty()
+        || source.match_indices(owner.name.as_str()).nth(1).is_none()
+    {
         return false;
     }
-    let class_name = owner
-        .qualified_name
-        .rsplit('.')
-        .nth(1)
-        .filter(|_| owner.owner_kind != Some(crate::domain::OwnerKind::Function));
-    let owner_lines = || {
-        source
-            .lines()
-            .skip(owner.start_line.saturating_sub(1))
-            .take(owner.end_line.saturating_sub(owner.start_line) + 1)
+    let code = code_only(source);
+    let lines: Vec<&str> = code.lines().collect();
+    let inside_owner = |line: usize| owner.start_line <= line && line <= owner.end_line;
+    // Whether `caller` calls `callee` on its own lines. A function that
+    // encloses the owner is read without the owner's lines.
+    let calls = |caller: &PythonOwner, callee: &PythonOwner| {
+        let encloses_owner = !std::ptr::eq(caller, owner)
+            && caller.start_line <= owner.start_line
+            && owner.end_line <= caller.end_line;
+        let callee_class = class_of(callee);
+        let same_class = callee_class.is_some() && callee_class == class_of(caller);
+        let constructs =
+            callee_class.filter(|_| CONSTRUCTION_METHODS.contains(&callee.name.as_str()));
+        (caller.start_line..=caller.end_line).any(|line| {
+            if encloses_owner && inside_owner(line) {
+                return false;
+            }
+            let Some(text) = line.checked_sub(1).and_then(|index| lines.get(index)) else {
+                return false;
+            };
+            call_forms(text, &callee.name)
+                .iter()
+                .any(|form| match form {
+                    CallForm::Bare => callee_class.is_none(),
+                    CallForm::On(receiver) => {
+                        Some(*receiver) == callee_class
+                            || (same_class && matches!(*receiver, "self" | "cls"))
+                    }
+                })
+                || constructs.is_some_and(|class| call_forms(text, class).contains(&CallForm::Bare))
+        })
     };
-    if owner_lines().any(|line| calls_owner(line, &owner.name, class_name)) {
+    if calls(owner, owner) {
         return true;
     }
     // Functions and methods of the file outside the owner's own lines. The
-    // owner's nested functions are part of its lines. A function with no
-    // kind is a class or the module scope, whose lines belong to the
-    // functions inside it.
+    // owner's nested functions are part of its lines. A class has no kind;
+    // its lines belong to its methods.
     let others: Vec<&PythonOwner> = owners
         .iter()
         .filter(|other| {
@@ -131,51 +195,26 @@ pub(super) fn runs_again_in_its_file(
                 && other.file == owner.file
         })
         .collect();
-    if others.is_empty() {
+    // Most owners are called by no other function of their file.
+    let calls_owner: Vec<bool> = others.iter().map(|other| calls(other, owner)).collect();
+    if !calls_owner.contains(&true) {
         return false;
     }
-    let lines: Vec<&str> = source.lines().collect();
-    let inside_owner = |line: usize| owner.start_line <= line && line <= owner.end_line;
-    // Whether `function` mentions `name` on its own lines. A function that
-    // encloses the owner is read without the owner's lines.
-    let span_mentions = |function: &PythonOwner, name: &str| {
-        let encloses_owner = !std::ptr::eq(function, owner)
-            && function.start_line <= owner.start_line
-            && owner.end_line <= function.end_line;
-        (function.start_line..=function.end_line).any(|line| {
-            !(encloses_owner && inside_owner(line))
-                && line
-                    .checked_sub(1)
-                    .and_then(|index| lines.get(index))
-                    .is_some_and(|text| mentions_identifier(without_declared_name(text), name))
-        })
-    };
-    // Most owners are mentioned by no other function, which settles it in one
-    // pass over those functions' lines.
-    if !others.iter().any(|other| span_mentions(other, &owner.name)) {
-        return false;
-    }
-    let reaches = |from: &PythonOwner, to: &PythonOwner| {
-        span_mentions(from, &to.name)
-            || (CONSTRUCTION_METHODS.contains(&to.name.as_str())
-                && to
-                    .qualified_name
-                    .rsplit('.')
-                    .nth(1)
-                    .is_some_and(|class| span_mentions(from, class)))
-    };
     let mut visited = vec![false; others.len()];
     let mut queue: Vec<&PythonOwner> = vec![owner];
     let mut walked = 0usize;
     while let Some(current) = queue.pop() {
         for (index, other) in others.iter().enumerate() {
-            if visited[index] || !reaches(current, other) {
+            if visited[index] || !calls(current, other) {
                 continue;
             }
             visited[index] = true;
-            walked += 1;
-            if walked > REENTRY_WALK_BUDGET || span_mentions(other, &owner.name) {
+            if calls_owner[index] {
                 return true;
+            }
+            walked += 1;
+            if walked > REENTRY_WALK_BUDGET {
+                return false;
             }
             queue.push(other);
         }

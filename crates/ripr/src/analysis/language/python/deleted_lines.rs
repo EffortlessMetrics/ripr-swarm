@@ -141,6 +141,11 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
         let Some(owner) = owner else {
             continue;
         };
+        // The classification below gets no source, so an owner that runs
+        // again inside a call is marked here from the new file, before the
+        // old-side view copies it (#19548).
+        let run_again = super::owner_reentry::marked_if_run_again(owner, owners, new_source);
+        let owner = run_again.as_ref().unwrap_or(owner);
         // Evidence names the projected new-side coordinate, as the Rust
         // adapter records it; only the owner comes from a live neighbour.
         // A deleted decorator sits above the body, so no guard or membership
@@ -157,13 +162,10 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
                 )
             })
             .flatten();
-        // The classification below gets no source, so the owner that runs
-        // again inside a call is marked here from the new file (#19548).
-        let run_again = super::owner_reentry::marked_if_run_again(owner, owners, new_source);
         let site = ChangeSite {
             file: &changed.path,
             line: removed.new_side_line,
-            owner: run_again.as_ref().unwrap_or(owner),
+            owner,
             old_guard,
             deleted_membership: old_side
                 .source
