@@ -1470,6 +1470,11 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
+            if scope.block_value_bound.contains(name) {
+                // Every bare mention runs a block's `const`, `static` or
+                // tuple `struct` of the name (#14087).
+                return Matches::elsewhere();
+            }
             if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
@@ -3529,6 +3534,7 @@ fn call_site_offsets(
     with_methods: bool,
 ) -> Vec<(Option<Vec<String>>, bool, usize)> {
     let masked = mask_comments_and_strings(body);
+    let name = name.strip_prefix("r#").unwrap_or(name);
     let mut calls = Vec::new();
     for (start, _) in masked.match_indices(name) {
         let end = start + name.len();
@@ -3542,7 +3548,8 @@ fn call_site_offsets(
         if !(tail.starts_with('(') || tail.starts_with("::<")) {
             continue;
         }
-        let head = masked[..start].trim_end();
+        // `r#render(..)` calls `render` (#14087).
+        let head = without_raw_prefix(&masked[..start]).trim_end();
         if head.ends_with('.') && !head.ends_with("..") {
             if with_methods {
                 calls.push((Some(Vec::new()), true, start));
@@ -5648,10 +5655,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_value_item(
     // The scopes are memoized per test; most tests declare no such item and
     // stop here.
     identity.name_scopes(test, index).is_some_and(|scopes| {
-        scopes
-            .scopes
-            .iter()
-            .any(|scope| scope.value_items.contains(&owner.name))
+        scopes.scopes.iter().any(|scope| {
+            scope.value_items.contains(&owner.name) || scope.block_value_bound.contains(&owner.name)
+        })
     }) && identity.resolve_test(test, index) == CallTarget::Other
 }
 
@@ -6240,6 +6246,7 @@ impl LocalModules {
 fn value_mentions(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
     let masked = mask_comments_and_strings(body);
     let use_items = use_item_ranges(&masked);
+    let name = name.strip_prefix("r#").unwrap_or(name);
     let mut mentions = Vec::new();
     for (start, _) in masked.match_indices(name) {
         let end = start + name.len();
@@ -6258,7 +6265,7 @@ fn value_mentions(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
         if tail.starts_with('(') || tail.starts_with(':') || is_macro {
             continue;
         }
-        let head = masked[..start].trim_end();
+        let head = without_raw_prefix(&masked[..start]).trim_end();
         if head.ends_with('.')
             || head.ends_with('\'')
             || matches!(
@@ -6385,10 +6392,21 @@ fn head_word(head: &str) -> &str {
     head.get(start..).unwrap_or_default()
 }
 
+/// `text` without a raw-identifier prefix `r#` at its end: the text before
+/// the identifier of `r#render`. Anything else is returned unchanged.
+fn without_raw_prefix(text: &str) -> &str {
+    match text.strip_suffix("r#") {
+        Some(rest) if !rest.chars().next_back().is_some_and(is_ident_char) => rest,
+        _ => text,
+    }
+}
+
 /// The `a::b::` path segments ending `head`, outermost first.
 fn qualifier_before(head: &str) -> Option<Vec<String>> {
-    // A raw identifier (`b::r#render`) is not read: `#` would otherwise
-    // look like a boundary and turn the path into a bare call.
+    // A raw identifier (`b::r#render`, `r#b::render`) names the plain
+    // identifier (#14087); any other `#` is not read, since it would
+    // otherwise look like a boundary and turn the path into a bare call.
+    let head = without_raw_prefix(head);
     if head.ends_with('#') {
         return None;
     }
@@ -6404,17 +6422,13 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
             // A leading `::name` (2015 extern path) spells no module.
             return None;
         }
-        if before
-            .get(..before.len() - word.len())
-            .is_some_and(|rest| rest.ends_with('#'))
-        {
+        let before_word =
+            without_raw_prefix(before.get(..before.len() - word.len()).unwrap_or_default());
+        if before_word.ends_with('#') {
             return None;
         }
         segments.push(word.to_string());
-        rest = before
-            .get(..before.len() - word.len())
-            .unwrap_or_default()
-            .trim_end();
+        rest = before_word.trim_end();
     }
     segments.reverse();
     Some(segments)
