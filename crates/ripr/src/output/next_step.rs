@@ -106,5 +106,18 @@ pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     ))
 }
 
+/// The guidance a finding's own next step leads with when ripr cannot trace a
+/// named edge on a candidate-side finding ([`reconcile_next_step`]): a test
+/// cannot close that limitation. Every surface that would otherwise prescribe a
+/// test takes this one predicate: the agent `stop=` lines (#17221) and the
+/// human closing `Note:` (#17336). A base-side finding never takes it; it is
+/// not a current edit target.
+pub(crate) fn analyzer_limitation_guidance(finding: &Finding) -> Option<String> {
+    if finding.source_currentness.is_base_side() {
+        return None;
+    }
+    unresolved_edge_guidance(finding)
+}
+
 #[cfg(test)]
 mod tests;
