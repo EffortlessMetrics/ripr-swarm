@@ -92,9 +92,12 @@ this repository's license, one per test library or library feature:
   `TestClient`, with route owners whose request client is a conftest fixture
   over the owner's own app, a fixture over another module's `app` on the same
   path, a client built over a factory call, and a fixture built on a second
-  fixture. Each test only asserts the response is not `None`, so every mutant
-  survives and the cases score how the client's application is read, not the
-  oracle (run under Python 3.13.16 and pytest 9.1.1).
+  fixture. The original four cases use a weak response assertion. For
+  `/stock`, a differently named fixture constructs the client over the
+  route owner's app; `test_stock_route` uses an exact body assertion that
+  fails when the stock count changes from five to six. The other cases
+  still score how the client's application is read (run under Python 3.13.16
+  and pytest 9.1.1).
 - `authored-py-pytest-route-factory-exact` and `authored-py-pytest-route-routers`:
   #14144 and #14145. In the first (the framework-free registry), a `client`
   conftest fixture builds its client over `build_app()`, which returns the
