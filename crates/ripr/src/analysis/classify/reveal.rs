@@ -432,6 +432,7 @@ fn reveal_evidence_with_expression(
         None,
         &|_| false,
         &|_, _| false,
+        &|_, _, _| true,
     );
     (
         outcome.observe,
@@ -490,6 +491,7 @@ pub(in crate::analysis) fn reveal_outcome(
     diff_touched: Option<&super::DiffTouchedTests>,
     calls_owner_caller: &dyn Fn(&TestSummary) -> bool,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+    collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealOutcome {
     if related_tests.is_empty() {
         return RevealOutcome {
@@ -523,6 +525,7 @@ pub(in crate::analysis) fn reveal_outcome(
         return_admission,
         arm_selector,
         fresh_field_projection,
+        collection_binding_reaches,
     );
     let complete_proximity_oracles_only = only_proximity_oracles(&analysis.related);
     let owner_calls = owner_call_demoted_rows(probe, related_tests);
@@ -724,6 +727,7 @@ fn effect_observer_confirms(assertion: &OracleFact) -> bool {
 
 fn collection_observer_confirms(
     expression: &str,
+    binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
     count_reads: bool,
     test: &TestSummary,
     assertion: &OracleFact,
@@ -736,7 +740,7 @@ fn collection_observer_confirms(
         receiver,
         &test.body,
         count_reads,
-    )
+    ) && binding_reaches(test, assertion, receiver)
 }
 
 /// RIPR-SPEC-0228: whether `assertion` observes the field collection `path`
@@ -2363,6 +2367,7 @@ fn analyze_related_assertions(
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+    collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
     let probe_tokens = if let Some(fields) = changed_literal_fields(probe) {
         // The diff changed some initializers of a struct literal and left the
@@ -2667,6 +2672,10 @@ fn analyze_related_assertions(
         }
     }
     let override_owner = override_owner.map(|owner| owner.with_setters(&override_setters));
+    // #18866: the operand positions a changed tuple-struct constructor of
+    // the owner's own type moved (`Size(n * 1024, n + 1)` moves `1` only).
+    let tuple_operands = override_owner
+        .and_then(|owner| tuple_operand_read::changed_tuple_operands(probe, owner.impl_type()));
     // RIPR-SPEC-0228: a field-path collection write (`self.log.push(..)`) is
     // observed by a read of that field, never by a shared name alone.
     let field_write = field_collection_write_path(&probe.expression);
@@ -3369,6 +3378,25 @@ fn analyze_related_assertions(
                     )
                     .1;
             }
+            // #18866: an assertion that reaches the owner's tuple-struct
+            // result only through reads of operands the diff left alone
+            // (`Size::kb(2).0` beside a changed operand `1`) compares a value
+            // both versions share. A token it shares with the changed line
+            // (the type name in `Size::kb`) confirms nothing.
+            if has_token_match
+                && tuple_operands
+                    .as_ref()
+                    .zip(match_context.owner_callee)
+                    .is_some_and(|(operands, owner)| {
+                        tuple_operand_read::reads_only_unchanged_operands(
+                            &assertion.text,
+                            owner,
+                            operands,
+                        )
+                    })
+            {
+                has_token_match = false;
+            }
             // #17327: in a test that calls the owner itself, a shared name
             // confirms a value probe only in an assertion that names a call
             // of the owner or a local that may hold its value there
@@ -3541,6 +3569,13 @@ fn analyze_related_assertions(
                             },
                         ) == OwnerValueFlow::Masked
                     });
+                let direct_collection_read = collection_observer_confirms(
+                    &probe.expression,
+                    collection_binding_reaches,
+                    matches!(probe.family, ProbeFamily::CallDeletion),
+                    test,
+                    assertion,
+                );
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -3549,24 +3584,10 @@ fn analyze_related_assertions(
                             && field_write.is_none()
                             && direct_collection_mutation_receiver(&probe.expression).is_none())
                         || field_collection_read
-                        || collection_observer_confirms(
-                            &probe.expression,
-                            matches!(probe.family, ProbeFamily::CallDeletion),
-                            test,
-                            assertion,
-                        ))
+                        || direct_collection_read)
                     && (!confirm_required
                         || (confirms_observation
-                            && (collection_observer_confirms(
-                                &probe.expression,
-                                // #6640: only a deleted push changes how
-                                // many elements the collection holds; a
-                                // changed pushed value does not, so a pure
-                                // count read confirms only CallDeletion.
-                                matches!(probe.family, ProbeFamily::CallDeletion),
-                                test,
-                                assertion,
-                            ) || field_collection_read
+                            && (direct_collection_read || field_collection_read
                                 || collection_argument_read
                                 || out_parameter_confirmed
                                 || recording_double_read
@@ -4227,6 +4248,8 @@ mod owner_selected_expected;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+mod tuple_operand_read;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -5769,7 +5792,7 @@ impl FileUseStatements {
 /// are already masked, so a masked-out `use` inside a string or comment
 /// never appears). Consuming each statement whole keeps a later
 /// same-tuned text inside one import from re-matching.
-fn all_use_statements(masked: &str) -> Vec<String> {
+pub(in crate::analysis::classify) fn all_use_statements(masked: &str) -> Vec<String> {
     let bytes = masked.as_bytes();
     let mut out = Vec::new();
     let mut index = 0usize;

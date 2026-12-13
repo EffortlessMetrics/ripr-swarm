@@ -142,6 +142,13 @@ pub(super) fn commonjs_reexports(
     let mut whole: Vec<(Option<Forward>, usize)> = Vec::new();
     // References to `module`/`exports` the recognized statements account for.
     let mut accounted = 0usize;
+    // The whole write `exports = module.exports = value;` (#18084) also
+    // points the bare `exports` at the new value, so a later bare
+    // `exports.NAME` write lands on the module's exports.
+    let mut exports_rebound_at: Option<usize> = None;
+    // `Object.assign` is the builtin only when the file never binds or
+    // writes `Object`.
+    let object_is_builtin = !uses.bindings.contains_key("Object") && !writes.contains("Object");
     for (position, statement) in body.iter().enumerate() {
         // TypeScript `export = value;` compiles to `module.exports = value;`
         // (#16365): the same whole write, naming neither root, so it adds
@@ -160,7 +167,14 @@ pub(super) fn commonjs_reexports(
                 if assign.operator != AssignmentOperator::Assign {
                     continue;
                 }
-                (export_target(&assign.left), &assign.right)
+                if let Some(value) = rebinding_whole_write(assign) {
+                    // `exports` here; `module` is counted by the whole write.
+                    accounted += 1;
+                    exports_rebound_at = Some(position);
+                    (Some(ExportTarget::Whole), value)
+                } else {
+                    (export_target(&assign.left), &assign.right)
+                }
             }
             _ => continue,
         };
@@ -172,37 +186,29 @@ pub(super) fn commonjs_reexports(
                 match right.get_inner_expression() {
                     Expression::ObjectExpression(object) => {
                         whole.push((None, position));
-                        if object.properties.iter().any(|property| {
-                            matches!(property, ObjectPropertyKind::SpreadProperty(_))
-                        }) {
-                            // A spread can overwrite or add any key.
-                            named.push((String::new(), None, false, position));
-                            continue;
-                        }
-                        for property in &object.properties {
-                            let ObjectPropertyKind::ObjectProperty(property) = property else {
-                                continue;
-                            };
-                            let key = match &property.key {
-                                PropertyKey::StaticIdentifier(identifier) if !property.computed => {
-                                    identifier.name.to_string()
+                        push_object_keys(object, position, &forward_of, &mut named);
+                    }
+                    // `Object.assign(target, { NAME: value, ... })` (#18084)
+                    // returns `target` with each literal key written onto it
+                    // in order, so the keys are named writes of the whole
+                    // value. Whatever `target` holds is no forward. A
+                    // non-literal later argument may hold any key.
+                    Expression::CallExpression(call)
+                        if object_is_builtin && is_object_assign(call) =>
+                    {
+                        whole.push((None, position));
+                        for argument in call.arguments.iter().skip(1) {
+                            match argument {
+                                oxc_ast::ast::Argument::ObjectExpression(object) => {
+                                    push_object_keys(object, position, &forward_of, &mut named);
                                 }
-                                PropertyKey::StringLiteral(literal) => literal.value.to_string(),
-                                _ => {
-                                    named.push((String::new(), None, false, position));
-                                    continue;
-                                }
-                            };
-                            // A `default` key is an ordinary property, not the
-                            // module's whole value.
-                            if key == "default" {
-                                named.push((String::new(), None, false, position));
-                                continue;
+                                _ => named.push((String::new(), None, false, position)),
                             }
-                            let value = (property.kind == PropertyKind::Init && !property.method)
-                                .then(|| forward_of(&property.value, position))
-                                .flatten();
-                            named.push((key, value, false, position));
+                        }
+                        if call.arguments.is_empty()
+                            || matches!(call.arguments[0], oxc_ast::ast::Argument::SpreadElement(_))
+                        {
+                            named.push((String::new(), None, false, position));
                         }
                     }
                     other => whole.push((forward_of(other, position), position)),
@@ -235,7 +241,9 @@ pub(super) fn commonjs_reexports(
     // overlays it. Bare `exports.NAME` never reaches the module's exports
     // once `module.exports` is reassigned.
     named.retain(|(name, _, bare, position)| {
-        name.is_empty() || whole_at.is_none_or(|at| !*bare && *position >= at)
+        name.is_empty()
+            || whole_at
+                .is_none_or(|at| (!*bare || exports_rebound_at == Some(at)) && *position >= at)
     });
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for (name, _, _, _) in &named {
@@ -448,6 +456,82 @@ fn export_target(target: &AssignmentTarget<'_>) -> Option<ExportTarget> {
     };
     let bare = matches!(object.get_inner_expression(), Expression::Identifier(identifier) if identifier.name == "exports");
     (bare || is_module_exports(object)).then_some(ExportTarget::Named { name, bare })
+}
+
+/// The value of `exports = module.exports = value;` (#18084): one statement
+/// that replaces the module's exports and points the bare `exports` at the
+/// same new value. Only that exact order is read; any other write to
+/// `exports` stays unaccounted and refuses the file.
+fn rebinding_whole_write<'b, 'a>(
+    assign: &'b oxc_ast::ast::AssignmentExpression<'a>,
+) -> Option<&'b Expression<'a>> {
+    let AssignmentTarget::AssignmentTargetIdentifier(target) = &assign.left else {
+        return None;
+    };
+    if target.name != "exports" {
+        return None;
+    }
+    let Expression::AssignmentExpression(inner) = assign.right.get_inner_expression() else {
+        return None;
+    };
+    (inner.operator == AssignmentOperator::Assign
+        && matches!(export_target(&inner.left), Some(ExportTarget::Whole)))
+    .then_some(&inner.right)
+}
+
+/// `Object.assign(...)` with a static member callee.
+fn is_object_assign(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(
+        call.callee.get_inner_expression(),
+        Expression::StaticMemberExpression(member)
+            if member.property.name == "assign"
+                && matches!(&member.object, Expression::Identifier(object) if object.name == "Object")
+    ) && !call.optional
+}
+
+/// Each key of an object literal written onto the module's exports, with the
+/// value it forwards. A spread, computed or `default` key may be any name,
+/// so it is recorded as an unreadable (empty) name.
+fn push_object_keys(
+    object: &oxc_ast::ast::ObjectExpression<'_>,
+    position: usize,
+    forward_of: &dyn Fn(&Expression<'_>, usize) -> Option<Forward>,
+    named: &mut Vec<(String, Option<Forward>, bool, usize)>,
+) {
+    if object
+        .properties
+        .iter()
+        .any(|property| matches!(property, ObjectPropertyKind::SpreadProperty(_)))
+    {
+        // A spread can overwrite or add any key.
+        named.push((String::new(), None, false, position));
+        return;
+    }
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) if !property.computed => {
+                identifier.name.to_string()
+            }
+            PropertyKey::StringLiteral(literal) => literal.value.to_string(),
+            _ => {
+                named.push((String::new(), None, false, position));
+                continue;
+            }
+        };
+        // A `default` key is an ordinary property, not the module's whole
+        // value.
+        if key == "default" {
+            named.push((String::new(), None, false, position));
+            continue;
+        }
+        let value = (property.kind == PropertyKind::Init && !property.method)
+            .then(|| forward_of(&property.value, position))
+            .flatten();
+        named.push((key, value, false, position));
+    }
 }
 
 fn is_module_exports_member(member: &oxc_ast::ast::StaticMemberExpression<'_>) -> bool {

@@ -150,12 +150,26 @@ fn a_column_is_never_read_for_a_loop_that_skips_for_another_reason() {
 /// third claims macro cannot be added to some of the places and not others.
 #[test]
 fn every_claims_macro_is_trusted_test_scoped_and_dropped_in_from_claims() {
-    for (name, _) in CLAIMS_MACROS {
-        assert!(TRUSTED_MACRO_NAMES.contains(&name), "{name} is not trusted");
+    for entry in CLAIMS_MACROS {
+        let name = entry.name;
+        assert_eq!(
+            TRUSTED_MACRO_NAMES.iter().filter(|&&n| n == name).count(),
+            1,
+            "{name} must be trusted exactly once"
+        );
         assert_eq!(drop_in_crates(name), CLAIMS_CRATES, "{name} drop-in crate");
         assert!(
             is_test_scoped_trusted_macro(name),
             "{name} is not test-scoped"
+        );
+        assert_eq!(
+            names_candidate_assertion(name),
+            entry.kind == ClaimsMacroKind::PayloadEq,
+            "{name} equality nomination"
+        );
+        assert_eq!(
+            entry.payload_variant.is_some(),
+            entry.kind != ClaimsMacroKind::Variant
         );
     }
     let by_kind = |kind| claims_macro_names(kind).collect::<Vec<_>>();
@@ -177,18 +191,29 @@ fn every_claims_macro_is_trusted_test_scoped_and_dropped_in_from_claims() {
     assert!(is_test_scoped_trusted_macro("expect_file"));
     assert!(!is_test_scoped_trusted_macro("assert_eq"));
     assert!(!is_claims_macro("assert_eq"));
-    // The payload variant exists exactly for the kinds that unwrap one, and
-    // the owner-pin collectors list every equality macro.
-    for (name, kind) in CLAIMS_MACROS {
-        assert_eq!(
-            claims_payload_variant(name).is_some(),
-            kind != ClaimsMacroKind::Variant,
-            "{name} payload variant"
+    for (name, direction) in [
+        ("assert_ok", "Ok"),
+        ("assert_ok_eq", "Ok"),
+        ("assert_some", "Some"),
+        ("assert_some_eq", "Some"),
+    ] {
+        assert_eq!(claims_payload_variant(name), Some(direction));
+    }
+    assert!(names_candidate_assertion("::core::assert_eq"));
+    assert!(names_candidate_assertion("std::debug_assert"));
+    for path in [
+        "claims::assert_ok_eq",
+        "std::assert_some_eq",
+        "other::assert_eq",
+        "assert_err_eq",
+    ] {
+        assert!(
+            !names_candidate_assertion(path),
+            "{path} is not a candidate"
         );
     }
-    for name in claims_macro_names(ClaimsMacroKind::PayloadEq) {
-        assert!(ASSERTION_CANDIDATES.contains(&name), "{name} not collected");
-    }
+    assert_eq!(claims_payload_variant("assert_err_eq"), None);
+    assert!(!TRUSTED_MACRO_NAMES.contains(&"assert_err_eq"));
 }
 
 #[test]
