@@ -1,0 +1,8 @@
+diff --git a/src/m.py b/src/m.py
+--- a/src/m.py
++++ b/src/m.py
+@@ -1,3 +1,3 @@
+ class A:
+     def make(self, n):
+-        return n * 3
++        return n * 4

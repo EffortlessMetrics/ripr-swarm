@@ -12,7 +12,9 @@ The expanded counter update changes to `+=`.
 
 ## Then
 
-The finding remains `weakly_exposed`, with one finding retained.
+The finding is `static_unknown` with the `mocked_module` limit, with one finding
+retained: the test assigns `ignore` over `stats.record_write`, so it never runs
+the changed method (#17969). Before #17969 it read `weakly_exposed`.
 
 ## Must Not
 

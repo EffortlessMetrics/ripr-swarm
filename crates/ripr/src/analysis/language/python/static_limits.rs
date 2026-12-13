@@ -14,6 +14,7 @@ use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
 use super::literal_patch::{literal_patch_calls, without_calls};
+use super::owner_substitution::body_replaces_owner;
 use super::related_tests::{
     HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, PythonRelatedCandidate, PythonRelationKind,
     body_calls_owner, body_exercises_dunder_protocol, dunder_method_class,
@@ -330,8 +331,15 @@ pub(super) fn static_limit_for_focused_change(
         .filter(|candidate| {
             test_has_mocked_module(candidate.test)
                 || candidate.test.constant_rebinding.fixture_substitution
+                || body_replaces_owner(candidate.test, owner)
         })
     {
+        // A body that replaces the owner itself asserts on the stand-in
+        // (#17969); no literal stand-in reading applies to it.
+        if body_replaces_owner(candidate.test, owner) {
+            mocked = true;
+            continue;
+        }
         match literal_patch_calls(
             candidate.test,
             owner,

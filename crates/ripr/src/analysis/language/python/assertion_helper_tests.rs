@@ -255,19 +255,27 @@ fn a_same_file_assertion_helper_refuses_definition_time_calls() -> Result<(), St
 
 #[test]
 fn a_same_file_assertion_helper_refuses_receiver_or_field_modification() -> Result<(), String> {
-    for body in [
-        "stats.record_write = ignore\n    stats.record_write()",
-        "stats.__setattr__('record_write', ignore)\n    stats.record_write()",
-        "stats.record_write()\n    stats.writes = 0",
+    // A body that assigns a stand-in over the changed method never runs it:
+    // the `mocked_module` limit names that (#17969). A body that resets the
+    // written field keeps the weak reading.
+    for (body, class) in [
+        (
+            "stats.record_write = ignore\n    stats.record_write()",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "stats.__setattr__('record_write', ignore)\n    stats.record_write()",
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "stats.record_write()\n    stats.writes = 0",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         let source = format!(
             "from src.stats import Stats\n\n{HELPER}\ndef ignore():\n    pass\n\ndef test_writes():\n    stats = Stats()\n    {body}\n    check_writes(stats, 0)\n"
         );
-        assert_eq!(
-            finding(&source)?.class,
-            ExposureClass::WeaklyExposed,
-            "{source}"
-        );
+        assert_eq!(finding(&source)?.class, class, "{source}");
     }
     for replacement in [
         "Stats.record_write = ignore",
