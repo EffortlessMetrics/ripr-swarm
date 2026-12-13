@@ -27,7 +27,7 @@ use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
 };
-use crate::domain::{OracleStrength, OwnerKind, StaticLimitKind};
+use crate::domain::{OracleStrength, OwnerKind, PYTHON_PYTEST_COLLECTION_LIMIT, StaticLimitKind};
 use rustpython_parser::ast::{self, Expr};
 
 pub(super) const IMPORTED_NAME_LIMIT_EVIDENCE: &str =
@@ -38,6 +38,25 @@ pub(super) struct PythonStaticLimit {
     pub(super) kind: StaticLimitKind,
     pub(super) evidence: String,
     pub(super) missing: String,
+}
+
+/// Collection controls share the activation limit kind with decorators. Keep
+/// their own diagnosis so the detailed report can recommend checking discovery.
+fn collection_control_missing(test: &str, control: &str) -> Option<String> {
+    control
+        .strip_prefix("pytest.collection(")?
+        .strip_suffix(')')?;
+    let (cause, next) = PYTHON_PYTEST_COLLECTION_LIMIT;
+    let detail = match control {
+        UNEVALUATED_CONFTEST => format!(
+            "A `conftest.py` above `{test}` sets an ignore list or collection hook in a form the adapter cannot evaluate. Inspect that conftest to see which tests it excludes."
+        ),
+        COLLECT_IGNORE => format!(
+            "A `collect_ignore` or `collect_ignore_glob` entry in `conftest.py` may exclude `{test}`. Inspect that entry or add an independent collected test."
+        ),
+        _ => format!("The collection control `{control}` applies to `{test}`. {next}"),
+    };
+    Some(format!("{cause} {detail}"))
 }
 
 /// The static limit for a changed line without its old text. Callers that
@@ -302,22 +321,12 @@ pub(super) fn static_limit_for_focused_change(
                 "static_limit decorator_indirection: test activation for `{}` is controlled by `{decorator}`",
                 test.qualified_name
             ),
-            missing: if decorator == UNEVALUATED_CONFTEST {
-                format!(
-                    "Static limit `decorator_indirection`: a `conftest.py` above related test `{}` sets `collect_ignore`, `collect_ignore_glob` or a collection hook in a form the Python preview adapter does not evaluate, so static evidence does not establish that pytest collects the test. Inspect that conftest, or give the ignore list as plain string literals.",
-                    test.qualified_name
-                )
-            } else if decorator == COLLECT_IGNORE {
-                format!(
-                    "Static limit `decorator_indirection`: a `conftest.py` `collect_ignore` / `collect_ignore_glob` entry (possibly behind a conditional) may exclude related test `{}`, so static evidence does not establish that pytest collects it. Add an independent collected test or inspect the conftest.",
-                    test.qualified_name
-                )
-            } else {
+            missing: collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
                 format!(
                     "Static limit `decorator_indirection`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
                     test.qualified_name
                 )
-            },
+            }),
         });
     }
     // A mocked test keeps the limit unless its substitutions are literal
