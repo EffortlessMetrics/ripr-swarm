@@ -435,8 +435,16 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   navigation retain their own eligibility and ranking. The TypeScript repair
   preview can still identify a place to add the missing assertion when no
   existing assertion supplies a headline.
-  For a modeled Python predicate, the credited assertion must contain the
-  located call at the edited boundary. A name-only or file-only preview
+  For a modeled Python predicate, the credited assertion must observe the
+  located call at the edited boundary directly or through a once-bound
+  result local (#17225). Parameter cases from a
+  single source call share its original statement, even when the boundary
+  value appears in a later case. Multiple calls on one line remain ambiguous.
+  A lone test that discards the located boundary call and asserts on a
+  different input cannot supply the headline. For Python namesakes, qualify
+  an uncertain relation with the file and test start line so it affects only
+  the corresponding row. Legacy name-only evidence remains conservative.
+  A name-only or file-only preview
   relation remains navigational even when the legacy row omits a domain
   relation. Artifact replay preserves a unique observer’s source identity
   and abstains when that identity is ambiguous.
@@ -630,7 +638,8 @@ changed line, not its strongest assertion overall (#5572):
    effects admit every shape, with one exception (#17974): when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
-   `yield` or `await` in that text, and the statement is not inside a loop,
+   unpacking target such as `a, b = value`, `yield` or `await` in that text,
+   and the statement is not inside a loop,
    `try`, `with` or `match`), an exception assertion pins a raise that ended
    the call before the changed statement ran, and is not kept. A changed
    line outside a function, or source that does not parse, keeps every
