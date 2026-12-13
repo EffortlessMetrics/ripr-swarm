@@ -207,7 +207,13 @@ fn a_second_import_binding_of_the_owner_is_read_too() -> Result<(), String> {
 
 #[test]
 fn an_imported_undefined_keeps_exposed() -> Result<(), String> {
-    let header = format!("{HEADER}import undefined from './truthy';\n");
+    // `vitest` passes the import check, so the classifier reaches the
+    // imported-`undefined` guard (CodeRabbit on #18310).
+    let header = HEADER.replace(
+        "import { expect, test } from 'vitest';",
+        "import { expect, test, expect as undefined } from 'vitest';",
+    );
+    assert_ne!(header, HEADER);
     let finding = finding_with(
         "jsx-arm-imported-undefined",
         BTN,
@@ -233,5 +239,16 @@ fn an_element_read_for_its_type_by_a_computed_key_is_not_withdrawn() -> Result<(
         "  const C = (<Btn /> as any)['ty' + 'pe'];\n  expect(render(<C loading />).container.textContent).toBe('wait');",
     )?;
     assert_ne!(finding.class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn an_escaped_identifier_in_the_test_body_keeps_exposed() -> Result<(), String> {
+    let finding = finding(
+        "jsx-arm-escaped-undefined",
+        BTN,
+        "  const undef\\u0069ned = true;\n  expect(render(<Btn loading={undefined} />).container.textContent).toBe('go');",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }

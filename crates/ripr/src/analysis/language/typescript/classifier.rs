@@ -13796,6 +13796,11 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
         {
             return None;
         }
+        // An escaped identifier (`undef\u0069ned`) binds a name the
+        // byte-matching checks below cannot see (CodeRabbit on #18310).
+        if test.body_text.contains("\\u") {
+            return None;
+        }
         if names
             .iter()
             .chain([&"undefined"])

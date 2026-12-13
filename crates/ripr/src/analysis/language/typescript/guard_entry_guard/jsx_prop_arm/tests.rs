@@ -342,3 +342,15 @@ fn an_element_selecting_the_arm_vetoes_in_either_order() -> Result<(), &'static 
     );
     Ok(())
 }
+
+#[test]
+fn an_escape_or_type_argument_in_the_owner_is_refused() {
+    // An escape spells the prop the count cannot see.
+    let escaped = "export const Btn = ({ loading }: P) => {\n  load\\u0069ng = true;\n  return (\n  <button>{loading ? 'busy' : 'go'}</button>\n  );\n};";
+    assert_eq!(arm(escaped, NEW, OLD), None, "an escaped write");
+    let plain = escaped.replace("  load\\u0069ng = true;\n", "");
+    assert!(arm(&plain, NEW, OLD).is_some(), "the same owner without it");
+    // A type argument's commas are not pattern items.
+    let typed = "export const Btn = ({ caption = make<string, loading, boolean>() }: P) => (\n  <button>{loading ? 'busy' : 'go'}</button>\n);";
+    assert_eq!(arm(typed, NEW, OLD), None, "a type argument");
+}

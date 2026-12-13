@@ -315,6 +315,12 @@ fn owner_binds_prop_plainly(owner_source: &str, prop: &str, source_type: SourceT
     let Some(pattern) = masked.get(pattern_start..*start + leading + close) else {
         return false;
     };
+    // A type argument in a default (`make<string, loading>()`) holds commas
+    // `split_items` does not track, and an escape can spell the prop
+    // (CodeRabbit on #18310).
+    if pattern.contains('<') || pattern.contains('\\') {
+        return false;
+    }
     let mut binds = 0usize;
     for item in split_items(pattern) {
         let item = item.trim();
@@ -325,7 +331,12 @@ fn owner_binds_prop_plainly(owner_source: &str, prop: &str, source_type: SourceT
             return false;
         }
     }
-    binds == 1 && word_count(&masked[ranges.close + 1..], prop) == 1
+    // A backslash in code can spell the prop by an escape
+    // (`load\u0069ng = true`) the word count cannot see (CodeRabbit on
+    // #18310); string text is masked, so only code and regex escapes refuse.
+    binds == 1
+        && !masked[ranges.close + 1..].contains('\\')
+        && word_count(&masked[ranges.close + 1..], prop) == 1
 }
 
 /// Top-level comma-separated items of a destructuring pattern.
