@@ -623,6 +623,62 @@ fn generated_config_is_unchanged_without_markers() -> Result<(), String> {
     Ok(())
 }
 
+/// #17342: the user-facing template carries no internal spec or campaign ids.
+#[test]
+fn generated_config_carries_no_internal_ids() {
+    let body = generated_init_config();
+    for banned in ["RIPR-SPEC-", "Campaign", "#1379"] {
+        assert!(
+            !body.contains(banned),
+            "template mentions {banned:?}:\n{body}"
+        );
+    }
+    // The supported-language hint and the TypeScript block remain.
+    assert!(body.contains("# Valid values: rust, typescript, javascript"));
+    assert!(body.contains("# [typescript]\n"));
+}
+
+/// #17342: `--agents` alone adds agent instructions without creating a
+/// missing ripr.toml (which would pin every built-in default). `--mcp` or
+/// `--ci` beside it keep their documented config creation, and an existing
+/// config is still reported as left unchanged, with or without `--force`.
+#[test]
+fn agents_only_plan_does_not_create_a_missing_config() -> Result<(), String> {
+    let root = temp_root("agents-only-no-config")?;
+    let agents = || InitOptions {
+        agents: vec![crate::cli::commands_options::InitAgent::Claude],
+        ..options(&root)
+    };
+    let plan = init_plan(&agents())?;
+    assert!(
+        plan.iter()
+            .all(|target| !target.path.ends_with(CONFIG_FILE_NAME)),
+        "agents-only plan must not create ripr.toml"
+    );
+    assert_eq!(plan.len(), 1);
+    assert!(plan[0].path.ends_with("CLAUDE.md"));
+    assert_eq!(plan[0].action, InitAction::Create);
+
+    let with_mcp = init_plan(&InitOptions {
+        mcp: true,
+        ..agents()
+    })?;
+    assert_eq!(with_mcp[0].path, root.join(CONFIG_FILE_NAME));
+    assert_eq!(with_mcp[0].action, InitAction::Create);
+
+    write(
+        &root.join(CONFIG_FILE_NAME),
+        "[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    for force in [false, true] {
+        let kept = init_plan(&InitOptions { force, ..agents() })?;
+        assert_eq!(kept[0].path, root.join(CONFIG_FILE_NAME));
+        assert_eq!(kept[0].action, InitAction::LeaveUnchanged, "force={force}");
+    }
+    std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
 /// Python and TypeScript markers in a build with only `lang-typescript`:
 /// the warning must describe the list actually generated.
 #[cfg(all(not(feature = "lang-python"), feature = "lang-typescript"))]

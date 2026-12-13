@@ -712,3 +712,59 @@ fn an_alias_imported_through_keeps_repo_mode_partial_but_a_direct_import_does_no
     );
     Ok(())
 }
+
+#[test]
+fn a_runner_included_test_file_is_a_test_in_repo_mode_as_in_diff_mode() -> Result<(), String> {
+    // #17705: a file only a runner config's `include` names is a test in both
+    // modes. Before the fix repo mode counted it as production code.
+    let root = ts_unique_tempdir("repo-runner-include")?;
+    ts_write_file(
+        &root.join("vitest.config.ts"),
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'] } });\n",
+    )?;
+    ts_write_file(&root.join("src/lib.ts"), TS_SRC)?;
+    ts_write_file(
+        &root.join("src/tests.ts"),
+        "import { classify } from \"./lib\";\nimport { it, expect } from \"vitest\";\nit(\"is positive\", () => {\n  expect(classify(5)).toBe(1);\n});\n",
+    )?;
+    let input = repo::select_repo_input(
+        &root,
+        800,
+        ts_workspace_file_limit(),
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+        &crate::config::TypescriptLanguageConfig::default(),
+    );
+    let files: Vec<PathBuf> = vec![
+        PathBuf::from("vitest.config.ts"),
+        PathBuf::from("src/lib.ts"),
+        PathBuf::from("src/tests.ts"),
+    ];
+    let read = read_workspace_sources_capped(
+        &root,
+        &files,
+        ts_file_read_limit(),
+        ts_workspace_read_budget(),
+    );
+    let result = run(&root, 800);
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    assert_eq!(input.production, vec![PathBuf::from("src/lib.ts")]);
+    assert_eq!(input.tests, vec![PathBuf::from("src/tests.ts")]);
+    // Diff mode's predicate names the same file.
+    let diff_mode =
+        runner_test_include::runner_included_test_files(&files, &read.sources, is_test_file);
+    assert!(diff_mode.contains("src/tests.ts"), "{diff_mode:?}");
+    assert_eq!(
+        result.production_files, 1,
+        "the test file is not production"
+    );
+    assert!(
+        result
+            .findings
+            .iter()
+            .all(|f| f.probe.location.file == Path::new("src/lib.ts")),
+        "a runner-included test never seeds production findings"
+    );
+    Ok(())
+}

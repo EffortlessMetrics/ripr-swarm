@@ -1892,7 +1892,9 @@ jobs:
               observed = [row['fullTitle'] for row in report.get('passes', [])]
               stats = report.get('stats', {})
               if len(observed) != len(expected) or set(observed) != expected:
-                  raise SystemExit('fixture producer PASS is missing native process controls')
+                  missing = sorted(expected - set(observed))
+                  unexpected = sorted(set(observed) - expected)
+                  raise SystemExit(f'fixture producer PASS does not match the pinned native process controls; pinned but not passing: {missing}; passing but not pinned: {unexpected}; observed {len(observed)} for {len(expected)} expected')
               expected_pending = {
                   "Fixture producer process observation reports stopped when procfs reads ESRCH after a successful native probe",
                   "Fixture producer process observation rechecks missing procfs evidence in the native namespace",
@@ -1909,7 +1911,8 @@ jobs:
                   unexpected = sorted(set(pending) - expected_pending)
                   raise SystemExit(f'fixture producer PASS skipped an unexpected set of POSIX-only controls; not pending: {missing}; newly pending: {unexpected}; observed {len(pending)} for {len(expected_pending)} expected')
               if any(stats.get(key) != value for key, value in {'tests': 40, 'passes': 32, 'failures': 0, 'pending': 8}.items()):
-                  raise SystemExit('fixture producer PASS has an unexpected Windows denominator')
+                  observed_stats = {key: stats.get(key) for key in ['tests', 'passes', 'failures', 'pending']}
+                  raise SystemExit(f'fixture producer PASS has an unexpected Windows denominator: observed {observed_stats}')
               print('Verified 32 native process/setup controls; eight POSIX-only controls (three adapter, four procfs observation, one developer setup ESRCH) are pending.')
           PY
 

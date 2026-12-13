@@ -324,11 +324,16 @@ pub(super) fn verify_consumed_paths(
     paths: &[PathBuf],
     surface: &str,
 ) -> Result<(), AttemptFailure> {
-    if let Some(drift) = producers
-        .consumed_sources
-        .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
-            std::fs::read(root.join(relative)).ok()
-        })
+    if let Some(drift) =
+        producers
+            .consumed_sources
+            .first_drift(paths.iter().map(PathBuf::as_path), |relative| {
+                // A checkout can hold a FIFO or a device at a source path, so the
+                // custody re-read takes the repository-file reader: it reads a
+                // regular file only and refuses anything else instead of
+                // blocking the adapter on `open` forever (#19222).
+                crate::bounded_input::read_repository_file_bytes(root.join(relative)).ok()
+            })
     {
         return Err(AttemptFailure::new(
             CODE_STALE_SNAPSHOT,
@@ -935,6 +940,16 @@ impl WorkspaceSession {
         let mcp_detail_routes = mcp_detail_routes(&card_value, &item_canonical_id);
         let finding_guidance =
             card_is_not_ready(&card_value).then(|| super::gaps::finding_guidance(item));
+        // A ready card's own next action is a CLI command, and every
+        // `mcp_detail_routes` entry is an evidence read. The MCP step that
+        // starts the repair is ripr_prepare_repair on this item: name it, only
+        // when readiness is explicitly true (fail-closed, like the guidance).
+        let repair_route = (!card_is_not_ready(&card_value)).then(|| {
+            json!({
+                "tool": "ripr_prepare_repair",
+                "arguments": { "canonical_id": item_canonical_id },
+            })
+        });
         let mut document = json!({
             "schema_version": REPAIR_CARD_SCHEMA_VERSION,
             "snapshot_id": snapshot_id,
@@ -959,6 +974,9 @@ impl WorkspaceSession {
         });
         if let Some(guidance) = finding_guidance {
             document["finding_guidance"] = guidance;
+        }
+        if let Some(route) = repair_route {
+            document["repair_route"] = route;
         }
         if !mcp_detail_routes.is_empty() {
             document["mcp_detail_routes"] = Value::Array(mcp_detail_routes);
