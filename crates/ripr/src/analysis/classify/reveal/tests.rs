@@ -8928,6 +8928,129 @@ fn whole_field_compares_helpers_in_both_operand_orders() {
     }
 }
 
+/// #19097: a helper that runs the owner hides inside a struct-literal field
+/// initialiser, a turbofish wrapper call or a whole-receiver comparison; the
+/// compared side still moves with the changed write. Literal-only wrappers
+/// and helpers that never reach the owner stay independent.
+#[test]
+fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), String> {
+    for (setup, left, other, dependent) in [
+        (
+            "",
+            "c.items",
+            "Bag { items: make_bag(20).items }.items",
+            true,
+        ),
+        ("", "c.items", "Wrapper { v: make_bag(20).items }.v", true),
+        (
+            "",
+            "c.items",
+            "Wrapper::<u32> { v: make_bag(20).items }.v",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<_, ()>(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Result::<_, ()>::Ok(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<Vec<u32>, ()>(make_bag(20).items).unwrap()",
+            true,
+        ),
+        ("", "c", "Bag { items: make_bag(20).items }", true),
+        ("", "&c", "&Bag { items: make_bag(20).items }", true),
+        ("let d = Bag { items: make_bag(20).items };", "c", "d", true),
+        ("let mut d = Bag::new(); d.add(20);", "c", "d", true),
+        ("", "c.items", "Bag { items: vec![21] }.items", false),
+        ("", "c.items", "Wrapper { v: vec![21] }.v", false),
+        ("", "c.items", "Ok::<_, ()>(vec![21]).unwrap()", false),
+        ("", "c.items", "Bag { items: free_items(21) }.items", false),
+        ("", "c", "Bag { items: vec![21] }", false),
+        ("", "&c", "&Bag { items: vec![21] }", false),
+    ] {
+        for (first, second) in [(left, other), (other, left)] {
+            let assertion = format!("assert_eq!({first}, {second});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5,
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "free_items" {
+                    return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            let reads = assertion_field_collection_reads(&assertion, "items", true, true);
+            let owner =
+                OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+            assert_eq!(
+                field_collection_compared_side_owner_dependent(
+                    "items",
+                    &reads,
+                    owner,
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                dependent,
+                "{setup} {assertion}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #19097: a turbofish generic list is one argument group, so its comma
+/// does not split an assertion operand; a `->` inside it does not close it.
+#[test]
+fn turbofish_generic_commas_do_not_split_arguments() {
+    for (text, expected) in [
+        (
+            "c.items, Ok::<_, ()>(x).unwrap()",
+            vec!["c.items", "Ok::<_, ()>(x).unwrap()"],
+        ),
+        (
+            "Result::<_, ()>::Ok(x).unwrap(), c.items",
+            vec!["Result::<_, ()>::Ok(x).unwrap()", "c.items"],
+        ),
+        ("f::<Vec<u8>, ()>(), 1", vec!["f::<Vec<u8>, ()>()", "1"]),
+        (
+            "g::<fn() -> u8, u8>(), 2",
+            vec!["g::<fn() -> u8, u8>()", "2"],
+        ),
+        ("a < b, c > d", vec!["a < b", "c > d"]),
+        (
+            "x :: < u8 , u16 > ( ), 3",
+            vec!["x :: < u8 , u16 > ( )", "3"],
+        ),
+    ] {
+        assert_eq!(split_top_level_arguments(text), Some(expected), "{text}");
+    }
+}
+
 /// #18003: judge whether `binding` is independent of the owner `add` at the
 /// last line of a test body, with `lib` standing for the crate's functions.
 fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {

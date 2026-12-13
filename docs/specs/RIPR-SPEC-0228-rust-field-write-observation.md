@@ -186,7 +186,13 @@ found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
 fed when it is built any other way. For whole-field equality, an inline helper result or a local
 initialized from the result’s field must also be independent of the owner.
-Both operand orders use the same rule (#18413). Fail closed (#18003): when one compared
+Both operand orders use the same rule (#18413). A helper result
+wrapped in a struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`)
+or a wrapper call (`Ok::<_, ()>(make_bag(20)).unwrap().items`) is the same
+operand, and a whole receiver compared as one value (`assert_eq!(c, Bag { .. })`)
+is judged the same way; the whole-object effect observer applies this rule
+too, so it cannot credit what the field read refuses. A turbofish generic
+list is one argument group, so its comma does not split the operands (#19097). Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
