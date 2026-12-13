@@ -1222,8 +1222,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    clause or earlier return (`if big: return self.total` before the store)
    cannot see it, and a `return` that is a direct child of the loop body
    ends the iteration, so it never carries. Outside a shared loop, a read in
-   the other branch of an `if` that holds the store (its `else` or an
-   `elif`) does not carry either, since one call runs one branch. The
+   another branch of an `if` that holds the store (its `else` or an
+   `elif`), another `case` of a `match`, or another handler or the `else`
+   of a `try` does not carry either, since one call runs one of them. The
    statement holding the changed line decides whether it is a store, so a
    continuation line of a wrapped store (`self.total += (` / `amount * 3` /
    `)`) or a one-line `if x: self.f = v` is one too. The owner is
@@ -1242,8 +1243,11 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    whose callee names `setattr`, `patch` or `monkeypatch` with a string
    constant whose last dotted segment is the method
    (`patch.object(c, "add")` over several lines, `mocker.patch("pkg.C.add")`),
-   or a `@patch(...)` decorator naming it, withholds. An owner or test body
-   that cannot be parsed withholds (credit removed only).
+   or a `@patch(...)` decorator naming it, withholds. A test body that cannot
+   be parsed withholds; an owner that cannot be parsed withholds when the
+   changed line's own text is a field store (credit removed only). A store
+   line with several targets keeps its credit when any of their fields
+   reaches the result.
 10. **Changed elements match whole literals.** For a dict or list literal
     change, a changed value is observed only when it appears in the
     assertion as a whole literal token: a number not adjacent to a digit,

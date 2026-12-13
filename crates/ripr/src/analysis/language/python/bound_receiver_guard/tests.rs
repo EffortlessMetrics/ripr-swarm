@@ -488,3 +488,51 @@ fn a_local_rebound_by_a_loop_walrus_or_tuple_target_does_not_carry() -> Result<(
     assert!(!withholds_at(&source, store)?);
     Ok(())
 }
+
+#[test]
+fn a_store_in_a_match_case_or_try_branch_is_judged_against_its_branches() -> Result<(), String> {
+    // Review round 4: a `match` case is a suite of the owner, and a `try`'s
+    // handlers and `else` exclude each other.
+    let store = "self.total += amount * 3";
+    let source = ledger_with(
+        "        match amount:\n            case 1:\n                self.total += (\n                    amount * 3\n                )\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, "amount * 3")?);
+    assert_withheld(&ledger_at(
+        &source,
+        "amount * 3",
+        "    c = Ledger()\n    assert c.add(1) == 1",
+    )?);
+    let source = ledger_with(
+        "        match amount:\n            case 1:\n                self.total += amount * 3\n            case _:\n                return self.total\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    let source = ledger_with(
+        "        try:\n            v = int(amount)\n        except ValueError:\n            self.total += amount * 3\n        else:\n            return self.total\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    assert_withheld(&ledger_at(
+        &source,
+        store,
+        "    c = Ledger()\n    assert c.add('x') == 'x'",
+    )?);
+    let source = ledger_with(
+        "        try:\n            v = int(amount)\n        except ValueError:\n            self.total += amount * 3\n        except TypeError:\n            return self.total\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    // Controls: a return after the `match` or `try`, or a store in the `try`
+    // body read by a handler, sees the store.
+    for extra in [
+        "        match amount:\n            case 1:\n                self.total += amount * 3\n            case _:\n                pass\n        return self.total\n",
+        "        try:\n            self.total += amount * 3\n            v = int(amount)\n        except ValueError:\n            return self.total\n",
+        "        try:\n            v = int(amount)\n        except ValueError:\n            self.total += amount * 3\n        return self.total\n",
+    ] {
+        let source = ledger_with(extra, "        return amount\n");
+        assert!(!withholds_at(&source, store)?, "{extra}");
+    }
+    Ok(())
+}

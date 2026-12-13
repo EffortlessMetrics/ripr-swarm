@@ -23,8 +23,8 @@
 //!    its assignment) starts after the store in source order or in the same
 //!    loop (a later iteration reads what an earlier one stored; a `return`
 //!    that is a direct child of the loop body ends the iteration and never
-//!    carries), and outside a shared loop not in the other branch of an `if`
-//!    holding the store: a guard clause, an earlier return or an `else`
+//!    carries), and outside a shared loop not in another branch of an `if`,
+//!    `match` or `try` (handlers and `else`) holding the store: a guard clause, an earlier return or an `else`
 //!    return cannot see the store. A local rebound by a second or non-plain
 //!    assignment, a `for`/`with` header or a walrus does not carry.
 //!    A store a test reads back through the
@@ -219,14 +219,14 @@ fn suite_lines(suite: &[Stmt], line_of: &dyn Fn(usize) -> usize) -> Option<(usiz
 }
 
 /// Control facts of an owner body: the line ranges of loop bodies, the start
-/// lines of `return` statements that are direct children of one, and the
-/// `(body, orelse)` line ranges of each `if` (one call runs at most one of
-/// them).
+/// lines of `return` statements that are direct children of one, and groups
+/// of suites one call runs at most one of: an `if` body and its `else`, the
+/// cases of a `match`, and a `try`'s handlers and its `else`.
 #[derive(Default)]
 struct ControlContext {
     loops: Vec<(usize, usize)>,
     direct_returns: BTreeSet<usize>,
-    branches: Vec<((usize, usize), (usize, usize))>,
+    branches: Vec<Vec<(usize, usize)>>,
     /// Local names a `for`/`with` header, a walrus, a non-plain or augmented
     /// target, or a second assignment binds: flow through them is not read.
     rebound: BTreeSet<String>,
@@ -234,13 +234,19 @@ struct ControlContext {
 
 fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut ControlContext) {
     for statement in body {
-        if let Stmt::If(stmt) = statement
-            && let (Some(then_lines), Some(else_lines)) = (
-                suite_lines(&stmt.body, line_of),
-                suite_lines(&stmt.orelse, line_of),
-            )
-        {
-            context.branches.push((then_lines, else_lines));
+        let exclusive_suites: Vec<&[Stmt]> = match statement {
+            Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::Match(stmt) => stmt.cases.iter().map(|case| &case.body[..]).collect(),
+            Stmt::Try(stmt) => try_exclusive_suites(&stmt.handlers, &stmt.orelse),
+            Stmt::TryStar(stmt) => try_exclusive_suites(&stmt.handlers, &stmt.orelse),
+            _ => Vec::new(),
+        };
+        let group: Vec<(usize, usize)> = exclusive_suites
+            .into_iter()
+            .filter_map(|suite| suite_lines(suite, line_of))
+            .collect();
+        if group.len() > 1 {
+            context.branches.push(group);
         }
         let loop_body = match statement {
             Stmt::For(stmt) => Some(&stmt.body),
@@ -404,17 +410,18 @@ fn field_reaches_result(
         }
     }
     // A statement carries the store only when it starts after the store in
-    // source order and not in the other branch of an `if` holding the store
-    // (one call runs only one branch), or sits in a loop body with it (a
+    // source order and not in another branch of an `if`, `match` or `try`
+    // holding the store (one call runs only one of them), or sits in a loop body with it (a
     // later iteration reads what an earlier one stored) and is not a
     // loop-body `return`, which ends the iteration before the store can run
     // again. Anything else (a guard clause, an earlier return, an `else`
     // return) cannot see the store.
     let exclusive = |first: usize| {
-        context.branches.iter().any(|&(then_lines, else_lines)| {
-            let within = |(start, end): (usize, usize), at: usize| (start..=end).contains(&at);
-            (within(then_lines, changed_line) && within(else_lines, first))
-                || (within(else_lines, changed_line) && within(then_lines, first))
+        let within = |(start, end): (usize, usize), at: usize| (start..=end).contains(&at);
+        context.branches.iter().any(|group| {
+            let store_suite = group.iter().position(|&lines| within(lines, changed_line));
+            let read_suite = group.iter().position(|&lines| within(lines, first));
+            matches!((store_suite, read_suite), (Some(a), Some(b)) if a != b)
         })
     };
     let carries = |first: usize, direct_return: bool| {
@@ -498,6 +505,20 @@ fn target_names<'a>(target: &'a Expr, names: &mut Vec<&'a str>) -> bool {
     plain
 }
 
+/// A `try`'s handlers and its `else`: one call runs at most one of them (the
+/// `try` body and `finally` may run with any).
+fn try_exclusive_suites<'a>(
+    handlers: &'a [ast::ExceptHandler],
+    orelse: &'a [Stmt],
+) -> Vec<&'a [Stmt]> {
+    let mut suites: Vec<&[Stmt]> = handlers
+        .iter()
+        .map(|ast::ExceptHandler::ExceptHandler(handler)| &handler.body[..])
+        .collect();
+    suites.push(orelse);
+    suites
+}
+
 /// The nested suites of a compound statement (empty for a nested function or
 /// class, whose bodies are not this owner's flow); `None` for a leaf.
 fn compound_suites(statement: &Stmt) -> Option<Vec<&[Stmt]>> {
@@ -526,6 +547,7 @@ fn compound_suites(statement: &Stmt) -> Option<Vec<&[Stmt]>> {
             suites.push(&stmt.finalbody);
             suites
         }
+        Stmt::Match(stmt) => stmt.cases.iter().map(|case| &case.body[..]).collect(),
         Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => Vec::new(),
         _ => return None,
     })
