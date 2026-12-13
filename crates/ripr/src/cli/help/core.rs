@@ -1,6 +1,7 @@
 pub(super) const INIT_HELP: &str = r#"Write an optional repo policy file (ripr.toml) and, with --ci, a non-blocking advisory CI preset.
 
-Usage: ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents claude|codex|cursor|all] [--dry-run] [--force]
+Usage: ripr init [--root PATH] [--ci github|gitlab] [--mcp]
+                 [--agents claude|codex|cursor|all] [--dry-run] [--force]
 
 `ripr init` is optional. It writes the built-in defaults to a repo-local
 ripr.toml so teams can commit, review, and tune policy. Missing ripr.toml is
@@ -77,7 +78,8 @@ target, languages.*.handwritten_files) must each name a file under the root.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
-Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE] [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
+Usage: ripr pilot [--root PATH] [--base REV] [--out PATH] [--mode MODE]
+                  [--max-seams N] [--timeout-ms MS] [--format FORMAT] [--quiet]
 
 Options:
   --root PATH       Workspace root. Defaults to the current directory, then
@@ -95,7 +97,8 @@ Options:
                     30000; when the default passes, the same run continues for up to
                     240000 more (270000 ms total from start, plus up to about 5 s of
                     cancel grace before the partial summary is written). An explicit value
-                    is a hard limit with no extension.
+                    is a hard limit with no extension. Milliseconds, unlike
+                    `ripr check --timeout SECS`; 0 is refused.
   --format FORMAT   human (default) or json. `--format json` writes the same
                     pilot-summary.json document to stdout and suppresses the
                     human terminal; packet files are still written.
@@ -164,7 +167,8 @@ run reads as success.
 "#;
 pub(super) const OUTCOME_HELP: &str = r#"Compare before/after static evidence after adding a focused test.
 
-Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json] [--out PATH]
+Usage: ripr outcome --before PATH --after PATH [--format md|markdown|text|json]
+                    [--out PATH]
 
 Options:
   --before PATH    Static snapshot before the focused test: repo exposure or check JSON.
@@ -199,11 +203,10 @@ pub(super) const CHECK_HELP_SHORT: &str = r#"Analyze the current diff and name t
 Usage: ripr check [OPTIONS] [PATH...]
 
 Common options:
-  --base REV        Compare against this revision; when omitted, ripr uses
-                    the origin/HEAD ref, then origin/main, origin/master, main, master.
+  --base REV        Compare against this revision. Default: the origin/HEAD
+                    ref, then origin/main, origin/master, main, master.
   --diff PATH       Read a diff file instead of running git diff (`-` = stdin).
-  --worktree        Include staged and unstaged tracked edits (already the
-                    default when the tree has them).
+  --worktree        Include staged and unstaged tracked edits (default if any).
   --committed       Compare committed history only (base...HEAD).
   --format FORMAT   human (default); human-full lists every finding with
                     drill-in commands; json (or --json) for scripts and CI;
@@ -211,23 +214,23 @@ Common options:
                     agent gives compact triage; github/sarif for annotations.
   --mode MODE       instant, draft (default), fast (same as draft), deep, or
                     ready: how much is indexed (never changes a class).
-  --root PATH       Workspace root. Defaults to the current directory, then
-                    walks up to the enclosing workspace or package, or the git
-                    top level (never past the repository); `--root .` pins
-                    this directory.
-  --quiet           Suppress stderr progress; known seam totals as processed_n_of_total.
-                    Unknown totals show no percentage or ETA, and progress makes no speed claim.
-  --timeout SECS    Analysis-worker budget (600s default; 0 off; repo formats skip).
-                    Pre-worker git/post-run rendering outside; in-worker git diff
-                    load counts against it (each git call has its own timeout). Raise/disable on analysis_timeout.
-Exit status: 0 for a completed run, including findings that are `exposed` or weak.
-`unsupported_input` reports exit 2, as do usage errors. Do not build
-a CI gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
+  --root PATH       Workspace root. Default: the current directory, then walks
+                    up to the enclosing workspace or package, or the git top
+                    level (never past the repository); `--root .` pins it.
+  --quiet           Hide progress lines on stderr. Progress never shows a
+                    percentage or ETA for an unknown total, nor a speed claim.
+  --timeout SECS    Seconds for analysis (default 600, 0 = none; repo-wide
+                    formats ignore it). Loading the diff counts; each git call
+                    has its own timeout. If it times out, raise it or pass 0.
+Exit status: 0 for a completed run, including findings that are `exposed` or
+weak. `unsupported_input` reports exit 2, as do usage errors. Do not build a CI
+gate on check's exit code; run `ripr gate evaluate` (exit 3 on `blocked`).
 Examples:
-  ripr check [src/lib.rs]   (a PATH keeps only that changed file, like --path)
-  ripr check --base origin/main --json --quiet   (--json on a pipe is already quiet; --quiet also silences a terminal)
-More:
-  ripr check --help --all   Every option (--path/--exclude too), format, and env var.
+  ripr check src/lib.rs     Only that changed file (same as --path).
+  ripr check --base origin/main --json --quiet
+                            --json on a pipe is already quiet; --quiet also
+                            silences a terminal.
+More: `ripr check --help --all` lists every option, format and env variable.
 "#;
 pub(super) const CHECK_HELP: &str = r#"Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
 
@@ -594,7 +597,8 @@ selects one finding to start from and prints the explain, context and repair
 commands. `ripr diff` lists every changed file and finding without that
 selection, in its own `ripr_diff` JSON schema.
 
-Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE] [--format FORMAT] [--json]
+Usage: ripr diff [--root PATH] [--base REV] [--head REV] [--mode MODE]
+                 [--format FORMAT] [--json]
 
 Options:
   --root PATH              Workspace root. Defaults to the current directory, then
@@ -605,9 +609,14 @@ Options:
                            origin/main, origin/master, main, and master.
   --head REV               Head revision for git diff. Defaults to HEAD.
   --mode MODE              instant, draft, fast, deep, or ready. Defaults to draft.
-  --format FORMAT          human, text, md, markdown, or json. Defaults to human.
+  --format FORMAT          human or json. Defaults to human. text, md and
+                           markdown are accepted aliases for the same plain-text
+                           human report; none of them renders Markdown.
   --json                   Shortcut for --format json.
   --no-unchanged-tests     Limit the index to changed Rust files.
+
+ripr diff reads committed history only (the base...head range); uncommitted
+edits are not analyzed. For a working tree with edits, use `ripr check`.
 
 The diff report emits changed files, changed seams, static evidence for those
 seams, the diff runtime status, an explicit full-repo-limited context
@@ -624,7 +633,12 @@ Exit status:
 "#;
 pub(super) const EXPLAIN_HELP: &str = r#"Print why ripr flagged a specific change.
 
-Usage: ripr explain [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] [--format human|agent] [--quiet] [--at] <finding-id|file:line>
+Usage: ripr explain [--root PATH] [--base REV]
+                    [--worktree|--committed|--diff PATH] [--from PATH]
+                    [--path GLOB] [--exclude GLOB] [--mode MODE]
+                    [--no-unchanged-tests] [--perl-facts PATH]
+                    [--suppression-policy PATH] [--format human|agent] [--quiet]
+                    [--at] <finding-id|file:line>
 
 Options:
   --at <finding-id|file:line>
@@ -707,7 +721,14 @@ Output is always JSON; `--json` is accepted and changes nothing.
 `--format json-compact` removes JSON whitespace. To read the same finding as
 prose, run `ripr explain` with the same selector.
 
-Usage: ripr context [--root PATH] [--base REV] [--worktree|--committed|--diff PATH] [--from PATH] [--path GLOB] [--exclude GLOB] [--mode MODE] [--no-unchanged-tests] [--perl-facts PATH] [--suppression-policy PATH] (--at <finding-id|file:line> | --finding ID) [--max-related-tests N] [--json|--format json|json-compact] [--quiet]
+Usage: ripr context [--root PATH] [--base REV]
+                    [--worktree|--committed|--diff PATH] [--from PATH]
+                    [--path GLOB] [--exclude GLOB] [--mode MODE]
+                    [--no-unchanged-tests] [--perl-facts PATH]
+                    [--suppression-policy PATH]
+                    (--at <finding-id|file:line> | --finding ID)
+                    [--max-related-tests N] [--json|--format json|json-compact]
+                    [--quiet]
 
 Options:
   --at <finding-id|file:line>
@@ -829,7 +850,8 @@ To keep it, add that line to your shell startup file (for example ~/.bashrc,
 "#;
 pub(super) const DOCTOR_HELP: &str = r#"Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
+Usage: ripr doctor [--root PATH] [--json] [--timings]
+                   [--profile analysis|source-build]
 
 Options:
   --root PATH   Workspace to diagnose. Defaults to the root `ripr check` would

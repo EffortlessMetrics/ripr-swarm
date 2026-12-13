@@ -85,12 +85,17 @@ pub(crate) fn local_macro_calls(source: &str) -> Vec<LocalMacroCall> {
     let Some(parse) = parse_clean_source_file(source) else {
         return Vec::new();
     };
-    let root = parse.tree();
+    local_macro_calls_in(&parse.tree(), &LineIndex::new(source))
+}
+
+pub(super) fn local_macro_calls_in(
+    root: &ast::SourceFile,
+    lines: &LineIndex,
+) -> Vec<LocalMacroCall> {
     let (definitions, imported) = definitions(root.syntax());
     if definitions.is_empty() {
         return Vec::new();
     }
-    let lines = LineIndex::new(source);
     let mut calls = Vec::new();
     for call in root.syntax().descendants().filter_map(ast::MacroCall::cast) {
         let Some(name) = call.path().map(|path| path.syntax().text().to_string()) else {
