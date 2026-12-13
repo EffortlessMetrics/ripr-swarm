@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_other_function (2)
+
+Reason:
+RIPR-SPEC-0243: node:assert payload advice wording from #18776 (#18869)
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
