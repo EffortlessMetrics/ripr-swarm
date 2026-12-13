@@ -38,16 +38,22 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
     ) || assertion.compares_reference_identity
 }
 
-/// Index of the first test whose exact assertion distinguishes the two
-/// one-line returns when a predicate has no single readable boundary.
-/// The asserted call must supply literal inputs, and the expected value
-/// must equal exactly one result. Count every candidate before filtering
-/// so this index also identifies the corresponding related-test row.
+/// Assertions of an oracle-eligible related test that strictly compare
+/// the whole result of an owner call whose literal arguments make the
+/// changed one-line `return` evaluate to a different value before and after
+/// the edit, with the expected literal equal to exactly one of the two, so
+/// the assertion passes on one version and fails on the other. An unparsed
+/// predicate may use any resolved import. A returned-value observation here
+/// requires a call through an authenticated renamed default property.
+///
+/// The second value is the index in `candidates` of the first test holding
+/// such an assertion.
 #[allow(
     clippy::too_many_arguments,
     reason = "structurally distinct finding inputs; bundling them would allocate"
 )]
-pub(crate) fn ts_changed_return_observer_index(
+fn separating_pins_and_first_observer(
+    family: &ProbeFamily,
     line: usize,
     line_text: &str,
     old_line_text: Option<&str>,
@@ -56,21 +62,26 @@ pub(crate) fn ts_changed_return_observer_index(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> Option<usize> {
+) -> (PinFacts, Option<usize>) {
+    let mut facts = PinFacts::default();
+    let mut first_observer = None;
     if !single_line_replacement
         || !matches!(
             owner.owner_kind,
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
     {
-        return None;
+        return (facts, first_observer);
     }
-    let (old_expression, new_expression) =
-        plain_changed_return(line, line_text, old_line_text, owner, workspace_root)?;
+    let Some((old_expression, new_expression)) =
+        plain_changed_return(line, line_text, old_line_text, owner, workspace_root)
+    else {
+        return (facts, first_observer);
+    };
     if !changed_return_runs_unconditionally(line, owner, workspace_root)
         || !changed_return_is_first_statement(line, owner, workspace_root)
     {
-        return None;
+        return (facts, first_observer);
     }
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
     // globals and cannot see a module binding that rebinds one, so a grant
@@ -80,7 +91,7 @@ pub(crate) fn ts_changed_return_observer_index(
             .any(|token| matches!(token, "String" | "JSON" | "Math"))
     };
     if mentions_global(old_expression) || mentions_global(new_expression) {
-        return None;
+        return (facts, first_observer);
     }
     let separates = |assertion: &TypeScriptAssertion| {
         matches!(assertion.oracle_kind, OracleKind::ExactValue)
@@ -93,6 +104,8 @@ pub(crate) fn ts_changed_return_observer_index(
                 .as_deref()
                 .is_some_and(|expected| is_scalar_literal(expected.trim()))
     };
+    // Every candidate is counted before filtering, so the index also names
+    // the corresponding related-test row.
     for (index, candidate) in candidates
         .iter()
         .enumerate()
@@ -113,18 +126,42 @@ pub(crate) fn ts_changed_return_observer_index(
         if code.contains(".resolves") || code.contains(".rejects") {
             continue;
         }
-        let receivers =
-            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-        // A bare `f(...)` is the owner only when this file imports `f` by
-        // name from the owner's module.
-        let bare_is_owner = test.imports_in_file.iter().any(|import| {
-            !import.namespace
-                && import.local == owner.name
-                && import.imported.as_deref() == Some(owner.name.as_str())
-                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-        });
-        let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
-        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        let member_calls = renamed_default_member_calls(test, owner, alias_map, workspace_root);
+        let mut aliases: Vec<_> = member_calls.iter().map(String::as_str).collect();
+        let mut names = aliases.clone();
+        let mut receivers = Vec::new();
+        let mut bare_is_owner = false;
+        if *family == ProbeFamily::Predicate {
+            // The unparsed predicate witness also accepts its usual imports.
+            receivers =
+                unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+            bare_is_owner = test.imports_in_file.iter().any(|import| {
+                !import.namespace
+                    && import.local == owner.name
+                    && import.imported.as_deref() == Some(owner.name.as_str())
+                    && import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+            });
+            aliases.extend(import_alias_owner_locals(
+                test,
+                owner,
+                alias_map,
+                workspace_root,
+            ));
+            names.extend(ts_owner_call_names(
+                candidate,
+                owner,
+                alias_map,
+                workspace_root,
+            ));
+        } else if names.is_empty() {
+            continue;
+        }
         for assertion in test.assertions.iter().filter(|a| separates(a)) {
             let Some(expected) = assertion.expected_value_or_variant.as_deref() else {
                 continue;
@@ -162,11 +199,80 @@ pub(crate) fn ts_changed_return_observer_index(
                 expected.trim(),
             ) == Some(true)
             {
-                return Some(index);
+                facts.credit(&test.file, assertion);
+                first_observer.get_or_insert(index);
+                if *family == ProbeFamily::Predicate {
+                    // The predicate decision only needs one boundary witness.
+                    return (facts, first_observer);
+                }
             }
         }
     }
-    None
+    (facts, first_observer)
+}
+
+/// The pins of [`separating_pins_and_first_observer`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_separating_pins(
+    family: &ProbeFamily,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> PinFacts {
+    separating_pins_and_first_observer(
+        family,
+        line,
+        line_text,
+        old_line_text,
+        single_line_replacement,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
+    .0
+}
+
+/// Index of the first test whose exact assertion distinguishes the two
+/// one-line returns when a predicate has no single readable boundary.
+/// The asserted call must supply literal inputs, and the expected value
+/// must equal exactly one result. `Some` exactly when
+/// [`ts_changed_return_separating_pins`] credits a pin for the predicate
+/// family, so the witness decision and the named observer cannot disagree.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_observer_index(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<usize> {
+    separating_pins_and_first_observer(
+        &ProbeFamily::Predicate,
+        line,
+        line_text,
+        old_line_text,
+        single_line_replacement,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
+    .1
 }
 
 /// Whether the changed `return` is the owner's first statement: only
