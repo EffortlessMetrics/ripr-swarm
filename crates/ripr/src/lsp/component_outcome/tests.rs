@@ -255,15 +255,14 @@ fn status_payload_names_component_state_kind_and_recovery() -> Result<(), String
         "causal_projection_unusable",
         "parse canonical delta failed",
         true,
-        "run ripr check to regenerate the causal delta artifact",
+        "remove the optional canonical delta file",
     );
     let payload = outcome.status_payload(Some("snapshot:7"), &ClientFeatureProfile::unsupported());
     if payload["component"].as_str() != Some("causal_projection")
         || payload["state"].as_str() != Some("failed")
         || payload["kind"].as_str() != Some("causal_projection_unusable")
         || payload["findings_trustworthy"].as_bool() != Some(true)
-        || payload["recovery"].as_str()
-            != Some("run ripr check to regenerate the causal delta artifact")
+        || payload["recovery"].as_str() != Some("remove the optional canonical delta file")
         || payload["snapshot_identity"].as_str() != Some("snapshot:7")
     {
         return Err(format!("unexpected status payload: {payload}"));
@@ -541,5 +540,25 @@ fn deferred_and_unavailable_states_have_distinct_strings() {
     assert_ne!(
         ComponentState::Failed.as_str(),
         ComponentState::Limited.as_str()
+    );
+}
+
+/// #18061: the seam warning has no recovery field, and a stale-delta notice
+/// with two commit ids outruns the 240-character cut. The recovery leads so
+/// the cut cannot drop it.
+#[test]
+fn seam_warning_keeps_the_recovery_before_long_identities() {
+    let commit = "a".repeat(40);
+    let warning = format!(
+        "canonical delta target/ripr/pr/canonical-delta.json ignored: it records head {commit} (base {commit}); this run analyzes head {commit}; regenerate it"
+    );
+    let bounded = super::bounded_message_with_recovery(
+        crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+        &warning,
+    );
+    assert!(bounded.chars().count() <= 240, "{bounded}");
+    assert!(
+        bounded.starts_with(crate::app::causal_projection::CANONICAL_DELTA_RECOVERY),
+        "{bounded}"
     );
 }

@@ -78,6 +78,8 @@ fn loader_reads_versioned_delta_and_preserves_non_causal_classes() -> Result<(),
         &path,
         r#"{
               "schema_version":"0.1",
+              "base":{"commit":"1111111111111111111111111111111111111111"},
+              "head":{"commit":"2222222222222222222222222222222222222222"},
               "coverage":{"ambiguous_items":0,"unknown_items":0},
               "deltas":[
                 {"canonical_gap_id":"gap:introduced","delta_attribution":"introduced_by_change"},
@@ -86,7 +88,22 @@ fn loader_reads_versioned_delta_and_preserves_non_causal_classes() -> Result<(),
             }"#,
     )
     .map_err(|error| format!("write fixture: {error}"))?;
-    let authority = CausalDeltaAuthority::load(&root)?.ok_or("expected authority")?;
+    let subject = CausalDeltaSubject::new(
+        "2222222222222222222222222222222222222222",
+        Some("1111111111111111111111111111111111111111".to_string()),
+    );
+    let stale_subject = CausalDeltaSubject::new(
+        "3333333333333333333333333333333333333333",
+        Some("1111111111111111111111111111111111111111".to_string()),
+    );
+    // #18061: the same file read for another head never becomes authority.
+    match CausalDeltaAuthority::load(&root, Some(&stale_subject))? {
+        CanonicalDeltaLoad::NotApplicable(reason) if reason.contains("3333333") => {}
+        other => return Err(format!("stale delta must not load as authority: {other:?}")),
+    }
+    let authority = CausalDeltaAuthority::load(&root, Some(&subject))?
+        .loaded()
+        .ok_or("expected authority")?;
     if !CausalDeltaAuthority::allows_blocking(authority.attribution_for(Some("gap:introduced"))) {
         return Err("introduced class was not accepted by gate authority".to_string());
     }
