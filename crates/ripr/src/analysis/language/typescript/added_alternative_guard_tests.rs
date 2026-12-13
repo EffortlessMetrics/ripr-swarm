@@ -2,6 +2,9 @@
 
 use super::added_alternative_guard::*;
 
+/// Appended needles and whether they compare case-insensitively.
+type ActivatingSet = (Option<Vec<String>>, bool);
+
 fn needles(old: &str, new: &str) -> Option<Vec<String>> {
     ts_added_alternative(old, new).and_then(|found| found.needles)
 }
@@ -328,7 +331,7 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
                 .collect::<Vec<_>>(),
         )
     };
-    let cases: &[(&str, &str, (Option<Vec<String>>, bool))] = &[
+    let cases: &[(&str, &str, ActivatingSet)] = &[
         // #17589: `"&amp;"` writes the `;` the appended call removes, so an
         // input holding `&` activates it too.
         (
