@@ -430,7 +430,7 @@ were missed 8.4% and 14.2% of the time, against 7.2% for `exposed`, 17.1% for
 the corpus and 24-25% for weak readings that name a missing input or have no
 strong assertion. The shared effective severity shows a configured `warning`
 for them as `note` (human digest and full render, `ripr explain`, GitHub
-annotations, SARIF), `Start here` ranks them behind every other gap and
+annotations, SARIF, LSP finding diagnostics), `Start here` ranks them behind every other gap and
 unknown of the same file role and preview tier (those keys still lead) and
 ahead of `exposed`, and the check-JSON budget and the `Hidden:` window use the
 same order. Class, counts, the JSON `severity` field and gate decisions are
