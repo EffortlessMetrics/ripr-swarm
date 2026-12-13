@@ -56,6 +56,7 @@ mod fallible_check;
 mod fixture_receiver;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
+mod persisted_macro_scan;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -63,6 +64,7 @@ mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
 mod unseen_member;
+mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -80,7 +82,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
-use crate::analysis::facts::drop_in::DropInManifests;
+use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests};
 use crate::analysis::facts::expanded_assertion_view;
 use crate::analysis::facts::member_crates::LibraryExportSummary;
 use crate::analysis::facts::{
@@ -95,7 +97,7 @@ use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
     RootShadow, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome, cfg_if_module_name,
-    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
+    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
     empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
     is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
     owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
@@ -171,6 +173,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// Per test file: whether the owner's trait is in scope. The trait is
     /// fixed per pin and the scan masks the whole file, so it runs once.
     trait_scope_by_file: SyncMemo<BTreeMap<PathBuf, bool>>,
+    /// #17762: whether the owner's trait is declared exactly once, at the
+    /// top level of the owner crate's root file (one workspace scan per pin).
+    root_glob_trait: SyncMemo<Option<bool>>,
     /// Same-named module-level rivals in the owner's package, settled per
     /// test by the call's spelled path (#6544). `None` when there are none.
     /// Shared per analysis run with the relation stage's identity (#7716).
@@ -1642,6 +1647,44 @@ impl OwnerPinSyntax {
             .get_or_build(file, || index.execution_context(file))
     }
 
+    /// An unresolved macro-use declaration may bind every assertion name.
+    /// For an invisible-change reading only, follow declarations to indexed
+    /// module files whose binding sites this same scan examines (#17911).
+    pub(in crate::analysis) fn input_assertion_rebinding(
+        &self,
+        index: &RustIndex,
+    ) -> super::infection::InputAssertionRebinding {
+        *index
+            .call_identity_memos
+            .input_assertion_rebinding
+            .get_or_init(|| {
+                // The invisible-change reading also reads nested literal `matches!` (#15414).
+                let names = [
+                    "assert",
+                    "debug_assert",
+                    "assert_eq",
+                    "assert_ne",
+                    "matches",
+                ];
+                let possible = super::activation::macro_names_rebound(index, &names);
+                let resolved = |path: &Path, line: usize, declaration: &str| {
+                    module_declaration_resolved(
+                        self.resolved_module_declarations(index),
+                        index,
+                        path,
+                        line,
+                        declaration,
+                    )
+                };
+                let after_module_resolution =
+                    possible && super::activation::rebound_scan(index, &names, &resolved);
+                super::infection::InputAssertionRebinding {
+                    possible,
+                    after_module_resolution,
+                }
+            })
+    }
+
     /// Every out-of-line `mod name;` the module composition resolved to an
     /// indexed file, keyed by declaring file, line and declaration text.
     fn resolved_module_declarations(
@@ -2596,9 +2639,10 @@ impl OwnerPinSyntax {
         match refusal {
             AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition)) => {
                 match value_guard_subject(&condition, &assertion.text) {
-                    Some(subject) => AssertionRefusal::ValueGuard {
+                    Some((subject, fires_at_expected)) => AssertionRefusal::ValueGuard {
                         condition,
                         subject: subject.to_string(),
+                        fires_at_expected,
                     },
                     None => {
                         AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition))
@@ -2918,8 +2962,9 @@ impl OwnerPinSyntax {
     /// synthetic source. `ambiguous` already holds what the workspace and
     /// the holding file may rebind (conservative: that file's items are not
     /// in the example's scope, but its exported macros may be). The
-    /// example's own bindings are added on top; no module of it resolves
-    /// and no drop-in crate is verified for it, so each stays broad. A
+    /// example's own bindings are added on top. Only its claims imports can
+    /// use registry-package proof from the holding target. Other drop-ins
+    /// and unresolved modules keep their conservative binding refusal. A
     /// `std::`/`core::`-rooted `assert_eq!` needs root proof this path does
     /// not establish for the example's crate, so it refuses.
     fn doctest_refusal(
@@ -2937,7 +2982,15 @@ impl OwnerPinSyntax {
                 index.macro_scope_crates(),
                 &context_macros,
                 &|_, _| false,
-                &|_| false,
+                &|krate| {
+                    krate == "claims"
+                        && macro_root_verified_in_contexts(
+                            &test.file,
+                            DOCTEST_CLAIMS_ROOT,
+                            index,
+                            self.target_roots(index),
+                        )
+                },
             )
             .into_iter()
             .map(|(name, _)| name),
@@ -4233,8 +4286,15 @@ pub(in crate::analysis) enum AssertionRefusal {
     /// whose condition compares `subject` (the call the assertion compares)
     /// with a literal and does not hold for the value the assertion
     /// expects: the assertion runs for that value, and whether it runs for
-    /// another depends on a value ripr does not evaluate.
-    ValueGuard { condition: String, subject: String },
+    /// another depends on a value ripr does not evaluate. With
+    /// `fires_at_expected`, the condition is `subject == e` instead (#7044):
+    /// it returns only at the expected value, so every wrong value reaches
+    /// the assertion, which ripr still does not evaluate.
+    ValueGuard {
+        condition: String,
+        subject: String,
+        fires_at_expected: bool,
+    },
     /// A sole expected-panic matches assertion can invert its check, but
     /// another panic in its owner, arguments or destructor is unresolved.
     ExpectedPanicUnresolved,
@@ -4440,8 +4500,19 @@ impl AssertionRefusal {
                     "the test's source changed while ripr was reading it".into()
                 }
             },
-            Self::ValueGuard { condition, subject } => format!(
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: false,
+            } => format!(
                 "an earlier `if {condition} {{ return; }}` spares the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
+            ),
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: true,
+            } => format!(
+                "an earlier `if {condition} {{ return; }}` returns only at the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
             ),
             Self::ExpectedPanicUnresolved => "the expected-panic matches check has an unresolved panic source or expected diagnostic, which ripr cannot establish".into(),
             Self::MacroBinding {
@@ -5004,6 +5075,11 @@ fn scan_macro_sites(
         }
     }
     let names = assertion_context_macros();
+    // #11613: a stored scan of the same text replays instead of reparsing.
+    let reuse = index
+        .drop_in_manifests
+        .root()
+        .map(persisted_macro_scan::macro_site_scan_cache);
     let scan_file = |(path, source, candidates): &MacroScanFile<'_>| {
         // Composition established that this parser-refused text cannot be
         // compiled. Its fallback cannot make a real test's macro ambiguous.
@@ -5025,7 +5101,8 @@ fn scan_macro_sites(
                 .copied()
                 .filter(|name| candidates.is_none_or(|c| c.may_bind(name)))
                 .collect();
-            let (union, singleton) = trusted_macro_binding_site_sets(
+            let (union, singleton) = persisted_macro_scan::trusted_macro_binding_site_sets_reused(
+                reuse.as_deref(),
                 source,
                 index.macro_scope_crates(),
                 &names,
@@ -5741,6 +5818,20 @@ pub(in crate::analysis) fn returned_closure_pin_required(
 }
 
 impl OwnerReturnPin {
+    /// #18860: a call a derived pin (a rendered template, an exact integer
+    /// projection, a one-element `vec![call][0]`) reads through is the call's
+    /// own value, so it separates the two versions exactly where the bare
+    /// call does. The bare-call fold refuses a literal call at which the old
+    /// and new owner agree (`weight(0)` under `input * 2` and `input * 3`);
+    /// the same fold refuses the derived pin here. Withhold-only: an unknown
+    /// fold, or no recorded baseline, keeps the pin.
+    fn derived_call_is_visible(&self, call: &str) -> bool {
+        !self
+            .pointer_return_change
+            .as_ref()
+            .is_some_and(|change| change.is_invisible_at_call(call))
+    }
+
     /// #15345: the call text the closed owner subset evaluates. An admitted
     /// associated `T::name(..)` call is read as the bare `name(..)` it
     /// resolves to, so a value neither version computes is refused for an
@@ -5905,6 +5996,11 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        // #6900: a crate's own binding of a trusted macro name the owner
+        // invokes may hide a `return`, so no return path is established.
+        if owner_trusted_macro_may_be_rebound(owner, index) {
+            return None;
+        }
         if matches!(probe.family, ProbeFamily::FieldConstruction) {
             // A `clone` owner is #6692's alone: which `Clone` impl a call
             // runs is that path's question, not one this one asks.
@@ -6096,6 +6192,20 @@ impl OwnerReturnPin {
         }) {
             return None;
         }
+        // #17872: a value-collapsing call around the changed part of the
+        // tail can return one value for both versions at the pinned input.
+        if matches!(
+            path,
+            ReturnPathGate::Any | ReturnPathGate::FallbackReceiver(_)
+        ) && probe.family == ProbeFamily::ReturnValue
+            && value_collapse::change_may_collapse_unproven(
+                owner,
+                &probe.expression,
+                probe.before.as_deref(),
+            )
+        {
+            return None;
+        }
         if matches!(path, ReturnPathGate::ClosedGuardReturn { .. })
             && !owner_file_keeps_integer_names(owner, index)
         {
@@ -6185,6 +6295,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
             guard_operands,
@@ -6316,6 +6427,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6454,6 +6566,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6561,6 +6674,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6748,6 +6862,72 @@ impl OwnerReturnPin {
                     .flatten()
             }),
         }
+    }
+
+    /// #19142: `helper(owner(1, 2))` compared with a literal, where `helper`
+    /// is one uniquely resolved same-file free integer function the closed
+    /// subset reads. Returns the inner owner call with its shape and the
+    /// owner-level value the literal stands for, so every gate below reads
+    /// the pin as the bare call. Only a plain-tail integer owner whose two
+    /// versions the closed reader runs qualifies, and only where the helper
+    /// tells the two versions' values apart (see
+    /// `ClosedChange::through_helper_value`). Anything else is `None`.
+    fn helper_wrapped_pin<'a>(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        spelling: &str,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        operands: [&'a str; 2],
+    ) -> Option<(CallShape<'a>, &'a str, String)> {
+        let closed = self.closed_owner.as_ref()?;
+        // Only the plain `assert_eq!` reads through a helper: every other
+        // spelling keeps its reading unchanged.
+        let owner_type = closed.fixed_width_return_type()?;
+        if !(spelling == "assert_eq"
+            && matches!(self.call, PinCall::Bare)
+            && matches!(self.path, ReturnPathGate::Any)
+            && self.returns_integer
+            && !self.awaited
+            && (test.start_line..=test.end_line).contains(&assertion.line))
+        {
+            return None;
+        }
+        [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+            let operand = operands[at].trim();
+            let name_end = operand.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))?;
+            let helper_name = &operand[..name_end];
+            let inner = operand[name_end..]
+                .strip_prefix('(')?
+                .strip_suffix(')')?
+                .trim();
+            if helper_name.is_empty()
+                || helper_name == self.name
+                || helper_name.starts_with(|ch: char| ch.is_ascii_digit())
+            {
+                return None;
+            }
+            let shape = self.awaited_call_shape(None, inner, &self.name)?;
+            if !matches!(shape, CallShape::Bare) {
+                return None;
+            }
+            // The wrapped call is the only mention of the helper and of the
+            // owner in the whole test: another assertion could contradict the
+            // pin, and nothing here reads one through the helper.
+            let masked = mask_comments_and_strings(&test.body);
+            if whole_word_offsets(&masked, helper_name).len() != 1
+                || whole_word_offsets(&masked, &self.name).len() != 1
+            {
+                return None;
+            }
+            let helper =
+                unique_same_file_integer_helper(test, helper_name, owner_type, index, syntax)?;
+            let reader = super::owner_value::ClosedOwner::read(&helper.body, helper_name)?;
+            let owner_expected =
+                closed.through_helper_value(&self.name, inner, &reader, operands[other])?;
+            Some((shape, inner, owner_expected))
+        })
     }
 
     pub(in crate::analysis) fn admits(
@@ -7026,6 +7206,7 @@ impl OwnerReturnPin {
         }
         probe.selected.set(substituted.is_some());
         let substituted_expected;
+        let helper_expected: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -7179,6 +7360,7 @@ impl OwnerReturnPin {
                 .then(|| {
                     [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                         helper_arguments::rendered_template_call(operands[at], operands[other])
+                            .filter(|call| self.derived_call_is_visible(call))
                             .and_then(|call| {
                                 let shape =
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
@@ -7198,6 +7380,7 @@ impl OwnerReturnPin {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 exact_integer_projection(operands[at], operands[other])
                                     .filter(|_| !ord_method_rebindable(operands[at], test, index))
+                                    .filter(|call| self.derived_call_is_visible(call))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7219,6 +7402,7 @@ impl OwnerReturnPin {
                         .then(|| {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 single_element_index(operands[at])
+                                    .filter(|call| self.derived_call_is_visible(call))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7244,6 +7428,8 @@ impl OwnerReturnPin {
                     _ => None,
                 }
             });
+            let helper_wrapped =
+                self.helper_wrapped_pin(test, assertion, spelling, index, syntax, operands);
             match (
                 self.awaited_call_shape(poll_context, operands[0], &self.name),
                 self.awaited_call_shape(poll_context, operands[1], &self.name),
@@ -7262,6 +7448,15 @@ impl OwnerReturnPin {
                     };
                     unwrapped = true;
                     pair
+                }
+                // #19142: `helper(owner(..))` through one same-file integer
+                // helper, read as the bare call's owner-level value.
+                (None, None, None) if helper_wrapped.is_some() => {
+                    let Some((call, inner, owner_expected)) = helper_wrapped else {
+                        return false;
+                    };
+                    helper_expected = owner_expected;
+                    (call, helper_expected.as_str(), Some(inner))
                 }
                 // #6974: `let result = owner(..); assert_eq!(result, 7);`.
                 // Only a test that names the owner outside this assertion
@@ -8245,12 +8440,147 @@ impl OwnerReturnPin {
         if let Some(known) = self.trait_scope_by_file.borrow().get(&test.file) {
             return *known;
         }
-        let in_scope = trait_in_scope(source, trait_name, index);
+        let in_scope = trait_in_scope(source, trait_name, index)
+            || self.crate_root_glob_delivers_trait(test, source, trait_name, index);
         self.trait_scope_by_file
             .borrow_mut()
             .insert(test.file.clone(), in_scope);
         in_scope
     }
+
+    /// #17762: a test's `use <owner crate>::*;` brings the owner's trait
+    /// into scope when that trait is declared at the top level of the
+    /// owner's crate-root file, so `W(14).a(16)` resolves to `impl T2 for W`
+    /// the way the same call to an inherent method does. Fail-closed: the
+    /// glob must be exactly the owner crate's root, the trait name must be
+    /// declared nowhere else in the workspace, and a trait in a submodule
+    /// (which the root glob does not deliver unless re-exported) is refused.
+    fn crate_root_glob_delivers_trait(
+        &self,
+        test: &TestSummary,
+        test_source: &str,
+        trait_name: &str,
+        index: &RustIndex,
+    ) -> bool {
+        // An explicit import of a foreign item with the trait's name shadows
+        // the glob's, so the call may bind to that other trait.
+        if file_imports_foreign_callee_name(test_source, trait_name, &index.package_names) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(test_source);
+        let glob_of_owner_root =
+            super::reveal::all_use_statements(&masked)
+                .iter()
+                .any(|statement| {
+                    let statement = statement.trim();
+                    let statement = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+                    statement
+                        .strip_prefix("use")
+                        .map(str::trim)
+                        .and_then(split_glob_prefix)
+                        .is_some_and(|(first, rest)| {
+                            rest.is_empty()
+                                && self
+                                    .binding(index.doctest_source(test).is_some())
+                                    .krate_root_names_owner_crate(
+                                        first,
+                                        &test.file,
+                                        test_source,
+                                        index,
+                                    )
+                        })
+                });
+        if !glob_of_owner_root {
+            return false;
+        }
+        if let Some(known) = *self.root_glob_trait.borrow() {
+            return known;
+        }
+        let declared = self.trait_declared_once_at_owner_root(trait_name, index);
+        *self.root_glob_trait.borrow_mut() = Some(declared);
+        declared
+    }
+
+    /// The trait is declared exactly once in the workspace, at brace depth 0
+    /// of the owner crate's root file, and nowhere nested (#17762).
+    fn trait_declared_once_at_owner_root(&self, trait_name: &str, index: &RustIndex) -> bool {
+        let root = composed_root(&self.owner_file, index);
+        let mut declared_at_root = false;
+        for (file, facts) in index.files().iter() {
+            let declarations = top_level_trait_declarations(&facts.source, trait_name);
+            if declarations.nested > 0 || declarations.top_level > 1 {
+                return false;
+            }
+            if declarations.top_level == 1 {
+                // The glob reaches only a plain `pub` trait; a private or
+                // `pub(crate)` root trait is not imported into a test crate.
+                if *file != root || !declarations.public {
+                    return false;
+                }
+                declared_at_root = true;
+            }
+        }
+        declared_at_root
+    }
+}
+
+/// How often a source declares a trait: at brace depth 0, and anywhere
+/// deeper (an inline module or a function body). `public` records whether
+/// every depth-0 declaration is plain `pub` (optionally `pub unsafe`).
+struct TraitDeclarations {
+    top_level: usize,
+    nested: usize,
+    public: bool,
+}
+
+fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarations {
+    let masked = mask_comments_and_strings(source);
+    let mut declarations = TraitDeclarations {
+        top_level: 0,
+        nested: 0,
+        public: true,
+    };
+    for offset in whole_word_offsets(&masked, "trait") {
+        let names_trait = masked[offset + "trait".len()..]
+            .trim_start()
+            .strip_prefix(trait_name)
+            .is_some_and(|after| {
+                !after.starts_with(|character: char| {
+                    character.is_ascii_alphanumeric() || character == '_'
+                })
+            });
+        if !names_trait {
+            continue;
+        }
+        let depth = masked[..offset]
+            .chars()
+            .fold(0i32, |depth, character| match character {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            });
+        if depth == 0 {
+            declarations.top_level += 1;
+            declarations.public &= declared_plain_pub(&masked[..offset]);
+        } else {
+            declarations.nested += 1;
+        }
+    }
+    declarations
+}
+
+/// Whether the text before a `trait` keyword ends in a plain `pub`
+/// visibility, allowing one `unsafe` between them. `pub(crate)` and a
+/// missing visibility both answer false.
+fn declared_plain_pub(before: &str) -> bool {
+    let before = before.trim_end();
+    let before = before
+        .strip_suffix("unsafe")
+        .filter(|rest| rest.ends_with(char::is_whitespace))
+        .map_or(before, str::trim_end);
+    before.strip_suffix("pub").is_some_and(|rest| {
+        !rest.ends_with(|character: char| character.is_ascii_alphanumeric() || character == '_')
+    })
 }
 
 /// Identity-only view shared by return pins and targeted owner selection.
@@ -10817,6 +11147,112 @@ fn is_bounded_macro(name: &str) -> bool {
         && !matches!(name, "include_bytes" | "include_str")
 }
 
+/// #6900: whether a trusted non-returning macro the owner body invokes
+/// (`vec!`, `format!`, ..) may be rebound where the owner is compiled.
+/// [`has_unbounded_macro`] trusts those names by spelling alone, so a
+/// crate's own `macro_rules! vec` that expands to `return` would hide a
+/// second source of the pinned value. A binding site counts when it is
+/// scoped around the owner in the owner's file, or unscoped in a file that
+/// shares a crate root with the owner's file; a file with no established
+/// module context shares every crate (fails closed).
+fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let masked = mask_comments_and_strings(&owner.body);
+    let names: BTreeSet<&str> = macro_invocations(&masked)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| is_bounded_macro(name))
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let owner_roots = OnceCell::new();
+    let mut relevant = owner_macro_binding_sites(index)
+        .iter()
+        .filter(|site| names.contains(site.name.as_str()));
+    relevant.any(|site| match site.site.scope {
+        Some((first, last)) => {
+            site.file == owner.file && first <= owner.end_line && owner.start_line <= last
+        }
+        None => {
+            let owner_roots = owner_roots.get_or_init(|| {
+                index
+                    .execution_context(&owner.file)
+                    .map(|context| context.roots)
+            });
+            match (owner_roots, &site.roots) {
+                (Some(owner_roots), Some(roots)) => !roots.is_disjoint(owner_roots),
+                _ => true,
+            }
+        }
+    })
+}
+
+/// One workspace binding site of a trusted non-returning macro name, with
+/// the crate roots of its file's module context (`None` when the context is
+/// not established), resolved once per index.
+pub(super) struct OwnerMacroBindingSite {
+    file: PathBuf,
+    name: String,
+    site: MacroBindingSite,
+    roots: Option<BTreeSet<PathBuf>>,
+}
+
+/// Every workspace binding site of a trusted non-returning macro name, with
+/// its file and name. Memoized per index. Module declarations resolve
+/// through the composition's approved parents, so a `#[macro_use] mod m;`
+/// adds no unseen binding; an unresolved one stays ambiguous for every name.
+fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
+    index
+        .call_identity_memos
+        .owner_macro_binding_sites
+        .get_or_init(|| {
+            let resolved: BTreeSet<(PathBuf, usize, String)> = index
+                .execution_module_parents
+                .as_ref()
+                .into_iter()
+                .flat_map(|parents| parents.values())
+                .flatten()
+                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
+                .collect();
+            let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
+                index.files().iter().collect();
+            map_scans(&files, |(file, facts)| {
+                if facts.macro_candidates.as_deref().is_some_and(|candidates| {
+                    !NON_RETURNING_MACROS
+                        .iter()
+                        .any(|name| candidates.may_bind(name))
+                }) {
+                    return Vec::new();
+                }
+                let module_resolved = |line: usize, declaration: &str| {
+                    module_declaration_resolved(&resolved, index, file, line, declaration)
+                };
+                trusted_macro_binding_sites(
+                    &facts.source,
+                    index.macro_scope_crates(),
+                    NON_RETURNING_MACROS,
+                    &module_resolved,
+                    &|_| false,
+                )
+                .into_iter()
+                .map(|(name, site)| OwnerMacroBindingSite {
+                    file: (*file).clone(),
+                    name,
+                    roots: site
+                        .scope
+                        .is_none()
+                        .then(|| index.execution_context(file).map(|context| context.roots))
+                        .flatten(),
+                    site,
+                })
+                .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        })
+}
+
 fn has_unbounded_macro(masked: &str) -> bool {
     macro_invocations(masked)
         .into_iter()
@@ -12419,10 +12855,7 @@ pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, nam
     // the summary, `declares_value_named` and the public-use check are asked
     // per name.
     summary.always_exports
-        || summary
-            .masked_files
-            .iter()
-            .any(|masked| declares_value_named(masked, name))
+        || library_declares_value_named(&summary, name)
         || summary.public_uses.iter().any(|statement| {
             (contains_as_whole_word(statement, name) || statement.contains('*'))
                 && !reexports_library_module(statement, &summary.modules)
@@ -12487,16 +12920,27 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
     // Keep extraction lazy: a library that declares no module extracts none.
     let library_uses: Vec<OnceCell<Vec<String>>> =
         (0..library.len()).map(|_| OnceCell::new()).collect();
+    // Every name an `extern crate` binds anywhere in the library, read once
+    // (on the first declared module) rather than rescanning every file per
+    // declared module (#11613).
+    let extern_crate_names: OnceCell<BTreeSet<&str>> = OnceCell::new();
     let modules: BTreeSet<String> = library
         .iter()
         .flat_map(|masked| declared_module_names(masked))
         .filter(|module| {
-            !library.iter().zip(&library_uses).any(|(masked, uses)| {
-                uses.get_or_init(|| library_import_statements(masked))
-                    .iter()
-                    .any(|statement| use_statement_binds_name(statement, module))
-                    || binds_extern_crate(masked, module)
-            })
+            !extern_crate_names
+                .get_or_init(|| {
+                    library
+                        .iter()
+                        .flat_map(|masked| extern_crate_bound_names(masked))
+                        .collect()
+                })
+                .contains(module)
+                && !library.iter().zip(&library_uses).any(|(masked, uses)| {
+                    uses.get_or_init(|| library_import_statements(masked))
+                        .iter()
+                        .any(|statement| use_statement_binds_name(statement, module))
+                })
         })
         .map(String::from)
         .collect();
@@ -12505,6 +12949,7 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         masked_files: library,
         modules,
         public_uses,
+        value_names: OnceLock::new(),
     }
 }
 
@@ -12578,19 +13023,24 @@ fn top_level_items(body: &str) -> Vec<&str> {
 /// Whether masked source has `extern crate <name>` or `extern crate .. as
 /// <name>`.
 fn binds_extern_crate(masked: &str, name: &str) -> bool {
+    extern_crate_bound_names(masked).any(|bound| bound == name)
+}
+
+/// The name each `extern crate` declaration in masked source binds (its
+/// alias when it has one), in source order.
+fn extern_crate_bound_names(masked: &str) -> impl Iterator<Item = &str> {
     whole_word_offsets(masked, "extern")
         .into_iter()
-        .any(|offset| {
+        .filter_map(move |offset| {
             let rest = masked[offset + "extern".len()..].trim_start();
-            let Some(rest) = rest.strip_prefix("crate") else {
-                return false;
-            };
+            let rest = rest.strip_prefix("crate")?;
             let declaration = rest.split(';').next().unwrap_or_default();
-            let bound = declaration
-                .rsplit_once(" as ")
-                .map_or(declaration, |(_, alias)| alias)
-                .trim();
-            bound == name
+            Some(
+                declaration
+                    .rsplit_once(" as ")
+                    .map_or(declaration, |(_, alias)| alias)
+                    .trim(),
+            )
         })
 }
 
@@ -12611,22 +13061,67 @@ fn declared_module_names(masked: &str) -> Vec<&str> {
 /// Whether masked source declares a `const` or `static` (optionally `mut`)
 /// named `name`.
 fn declares_value_named(masked: &str, name: &str) -> bool {
-    ["const", "static"].iter().any(|keyword| {
+    value_declaration_rests(masked).any(|rest| {
+        rest.strip_prefix(name).is_some_and(|after| {
+            !after.starts_with(|character: char| {
+                character.is_ascii_alphanumeric() || character == '_'
+            })
+        })
+    })
+}
+
+/// The text after each `const` or `static` keyword (and a following `mut`)
+/// in masked source: where [`declares_value_named`] reads the declared name.
+fn value_declaration_rests(masked: &str) -> impl Iterator<Item = &str> {
+    ["const", "static"].into_iter().flat_map(move |keyword| {
         whole_word_offsets(masked, keyword)
             .into_iter()
-            .any(|offset| {
+            .map(move |offset| {
                 let rest = masked[offset + keyword.len()..].trim_start();
-                let rest = rest
-                    .strip_prefix("mut")
+                rest.strip_prefix("mut")
                     .filter(|after| after.starts_with(char::is_whitespace))
-                    .map_or(rest, str::trim_start);
-                rest.strip_prefix(name).is_some_and(|after| {
-                    !after.starts_with(|character: char| {
-                        character.is_ascii_alphanumeric() || character == '_'
-                    })
-                })
+                    .map_or(rest, str::trim_start)
             })
     })
+}
+
+/// The leading `[A-Za-z0-9_]` run of each [`value_declaration_rests`] entry
+/// (empty runs skipped). For a non-empty `name` of those characters only,
+/// [`declares_value_named`] holds exactly when its run equals `name`.
+fn declared_value_leads(masked: &str) -> impl Iterator<Item = &str> {
+    value_declaration_rests(masked).filter_map(|rest| {
+        let end = rest
+            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
+    })
+}
+
+/// [`declares_value_named`] over every library file of `summary`, answered
+/// from the summary's precomputed `value_names` for a plain ASCII
+/// identifier and by rescanning the files for any other name (#11613).
+fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> bool {
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return summary
+            .value_names
+            .get_or_init(|| {
+                summary
+                    .masked_files
+                    .iter()
+                    .flat_map(|masked| declared_value_leads(masked))
+                    .map(String::from)
+                    .collect()
+            })
+            .contains(name);
+    }
+    summary
+        .masked_files
+        .iter()
+        .any(|masked| declares_value_named(masked, name))
 }
 
 /// The `use ..;` text of every `pub use` declaration in `source` (plain
@@ -13612,9 +14107,17 @@ fn bound_by_macro(masked: &str, name: &str) -> bool {
 /// [`bound_by_macro`] where the macros in `bounded` are also known to bind
 /// nothing: the caller verified their import (claims' assertion macros).
 fn bound_by_macro_with(masked: &str, name: &str, bounded: &[&str]) -> bool {
+    bound_by_macro_unless(masked, name, |macro_name, _| bounded.contains(&macro_name))
+}
+
+/// A caller can certify individual invocations by the offset of their opening
+/// delimiter, without granting other macros that share the final path segment.
+fn bound_by_macro_unless(masked: &str, name: &str, admitted: impl Fn(&str, usize) -> bool) -> bool {
     macro_invocations(masked)
         .into_iter()
-        .filter(|(macro_name, _)| !is_bounded_macro(macro_name) && !bounded.contains(macro_name))
+        .filter(|&(macro_name, delimiter)| {
+            !is_bounded_macro(macro_name) && !admitted(macro_name, delimiter)
+        })
         .any(|(_, delimiter)| {
             let (open, close) = match masked.as_bytes()[delimiter] {
                 b'(' => (b'(', b')'),
@@ -13950,13 +14453,74 @@ fn free_call_reaches_definition(
             && !syntax.file_cfg_gated(index, &owner.file)))
         && !test_body_shadows_owner(test, &owner.name)
         && !binds_outside_let(&masked_body, &owner.name)
-        && !bound_by_macro(&masked_body, &owner.name)
+        && (!bound_by_macro(&masked_body, &owner.name)
+            || index.doctest_source(test).is_some_and(|source| {
+                doctest_reads_claims_operand(test, source, &owner.name, index, syntax)
+            }))
         && !file_renames_to(&facts.source, &owner.name)
         && if test_build_helper {
             binding.bare_call_reaches_owner_uncached(test, &facts.source, index, syntax, true)
         } else {
             binding.bare_call_reaches_owner(test, &facts.source, index, syntax)
         }
+}
+
+/// A direct owner call in a verified claims payload is evaluated. Use the
+/// registered example's own top-level statements and bindings. A nested,
+/// qualified, or unrelated invocation keeps its original binding treatment.
+fn doctest_reads_claims_operand(
+    test: &TestSummary,
+    source: &str,
+    owner: &str,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let imported = source_imported_claims_macros(source, (test.start_line, test.end_line));
+    if imported.is_empty()
+        || !macro_root_verified_in_contexts(
+            &test.file,
+            DOCTEST_CLAIMS_ROOT,
+            index,
+            syntax.target_roots(index),
+        )
+    {
+        return false;
+    }
+    let masked = mask_comments_and_strings(source);
+    let ambiguous: BTreeSet<_> = trusted_macro_binding_sites(
+        source,
+        index.macro_scope_crates(),
+        &assertion_context_macros(),
+        &|_, _| false,
+        &|krate| krate == "claims",
+    )
+    .into_iter()
+    .map(|(name, _)| name)
+    .collect();
+    // A rebound assertion before the call may expand to an early return.
+    if macro_invocations(&masked)
+        .iter()
+        .any(|(name, _)| ambiguous.contains(*name))
+    {
+        return false;
+    }
+    let admitted_offsets: BTreeSet<_> = eager_doctest_let_macros(source)
+        .into_iter()
+        .filter_map(|call| {
+            let text = call.syntax().text().to_string();
+            let (name, operand) = claims_payload_call(&text)?;
+            if !imported.contains(&name) || !is_bare_owner_call(operand, owner) {
+                return None;
+            }
+            Some(usize::from(
+                call.token_tree()?.syntax().text_range().start(),
+            ))
+        })
+        .collect();
+    !admitted_offsets.is_empty()
+        && !bound_by_macro_unless(&masked, owner, |_, offset| {
+            admitted_offsets.contains(&offset)
+        })
 }
 
 /// Executable helper admission shares lexical call identity and item refusal,
@@ -14010,6 +14574,128 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         index,
         syntax,
     )
+}
+
+/// #19142: the one function named `name` in the workspace, when it is a
+/// plain free integer `fn` of the test's own file that a bare call from the
+/// test provably reaches: no same-named rival anywhere, a plain `fn` whose one
+/// parameter and return are both `owner_type` (the owner's own bare
+/// fixed-width integer return type), only inert attributes on it and on every
+/// enclosing module (a `cfg` may hide another body), a file that leaves
+/// integer type names unbound, and a test body that mentions the name only as
+/// a bare call (no binding, path or method).
+fn unique_same_file_integer_helper<'a>(
+    test: &TestSummary,
+    name: &str,
+    owner_type: &str,
+    index: &'a RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> Option<&'a FunctionSummary> {
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name);
+    let (Some(helper), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    if helper.file != test.file
+        || helper.item.container != FunctionContainer::Free
+        || !helper.item.has_body
+        || !owner_file_keeps_integer_names(helper, index)
+        || !same_file_free_helper_call_reaches_owner(test, helper, None, index, syntax)
+    {
+        return None;
+    }
+    // The helper sits in the test's own inline module, so no import or glob
+    // decides which `name` the call reaches.
+    let nesting = |file: &std::path::Path, item: &str, line: usize| {
+        syntax
+            .item_nesting(index, file, item, line)
+            .map(|nesting| nesting.modules)
+    };
+    if nesting(&helper.file, name, helper.start_line)
+        .is_none_or(|modules| Some(modules) != nesting(&test.file, &test.name, test.start_line))
+    {
+        return None;
+    }
+    let source = &index.files().get(&helper.file)?.source;
+    if !helper_item_is_plain_integer_fn(source, name, owner_type) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(&test.body);
+    let bare_calls_only = whole_word_offsets(&masked, name).into_iter().all(|offset| {
+        masked[offset + name.len()..].starts_with('(')
+            && !masked[..offset].trim_end().ends_with(['.', ':', '|'])
+            && !masked[..offset].trim_end().ends_with("fn")
+    });
+    bare_calls_only.then_some(helper)
+}
+
+/// #19142: whether `source` declares exactly one `fn name`, a plain
+/// (not `unsafe`, `async`, `extern`, `default`, generic or `where`-bound) free
+/// function of one by-name parameter whose type and whose return type are both
+/// the bare integer `owner_type`, read from the parsed syntax tree. Every outer
+/// attribute of the item must be inert (`inline`, `must_use`, `allow`, `warn`,
+/// `deny`, `doc`), wherever it sits and however many share a line; every
+/// enclosing module may carry only `#[cfg(test)]`. A parse with errors refuses.
+fn helper_item_is_plain_integer_fn(source: &str, name: &str, owner_type: &str) -> bool {
+    const INERT: [&str; 6] = ["inline", "must_use", "allow", "warn", "deny", "doc"];
+    const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+    let Some(parse) = parse_clean_source_file(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let mut named = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.name().is_some_and(|found| found.text() == name));
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return false;
+    };
+    let type_text = |ty: Option<ast::Type>| ty.map(|ty| ty.syntax().text().to_string());
+    let one_parameter = function.param_list().and_then(|list| {
+        let mut params = list.params();
+        match (list.self_param(), params.next(), params.next()) {
+            (None, Some(param), None) => type_text(param.ty()),
+            _ => None,
+        }
+    });
+    let returned = function.ret_type().and_then(|ret| type_text(ret.ty()));
+    let in_item_list = function.syntax().parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            ra_ap_syntax::SyntaxKind::SOURCE_FILE | ra_ap_syntax::SyntaxKind::ITEM_LIST
+        )
+    });
+    if !(in_item_list
+        && FIXED_WIDTH.contains(&owner_type)
+        && function.unsafe_token().is_none()
+        && function.async_token().is_none()
+        && function.abi().is_none()
+        && function.default_token().is_none()
+        && function.generic_param_list().is_none()
+        && function.where_clause().is_none()
+        && one_parameter.as_deref().map(str::trim) == Some(owner_type)
+        && returned.as_deref().map(str::trim) == Some(owner_type))
+    {
+        return false;
+    }
+    let inert = function.attrs().all(|attr| {
+        attr.meta()
+            .and_then(|meta| meta.simple_name())
+            .is_some_and(|attr_name| INERT.contains(&attr_name.as_str()))
+    });
+    let modules_plain = function
+        .syntax()
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .all(|module| {
+            module.attrs().all(|attr| {
+                crate::analysis::attribute_is_plain_test_gate(&attr.syntax().text().to_string())
+            })
+        });
+    inert && modules_plain
 }
 
 /// Whether the file declares a type alias `type name`.
@@ -15820,10 +16506,12 @@ pub(in crate::analysis) fn direct_call_name(subject: &str) -> Option<&str> {
 /// `assert_eq!(subject, e)` (either order, `e` an integer literal) and
 /// `condition` is `subject <op> k` or `k <op> subject` (one comparison,
 /// `k` an integer literal) that does not hold at `e`, so an
-/// `if condition { return; }` before it spares the expected value. `None`
-/// when the guard fires at `e` (left to the guarded-return refusal) or
-/// either shape is anything else.
-fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a str> {
+/// `if condition { return; }` before it spares the expected value, with
+/// `false`. #7044: a guard `subject == e` fires at `e` alone, so every wrong
+/// value reaches the assertion; it is returned with `true` (fires at the
+/// expected value). `None` when any other guard fires at `e` (left to the
+/// guarded-return refusal) or either shape is anything else.
+fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<(&'a str, bool)> {
     let integer = |text: &str| -> Option<i128> {
         let text = text.trim();
         let digits = text.strip_prefix('-').unwrap_or(text);
@@ -15923,6 +16611,13 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
     ];
     let below = expected >= 1 || (expected < 0 && !minima.contains(&expected));
     let above = !maxima.contains(&expected);
+    // #7044: `== e` returns only when the owner yields the expected value;
+    // every wrong value runs the assertion. Unlike the other guards that
+    // hold at `e` (`< 1000` at 18, trap-steps-early-return), it returns
+    // for no wrong value, so a missed check is not established.
+    if operator == "==" && bound == expected {
+        return Some((subject, true));
+    }
     let spares_wrong = match operator {
         // Fires only at `k`: every other wrong value runs the assertion.
         "==" => bound != expected,
@@ -15934,7 +16629,7 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
         "<=" => expected > bound && (expected.checked_sub(1)? > bound || above),
         _ => false,
     };
-    spares_wrong.then_some(subject)
+    spares_wrong.then_some((subject, false))
 }
 
 /// cell-0094: whether `owner` declares a primitive scalar return type that
