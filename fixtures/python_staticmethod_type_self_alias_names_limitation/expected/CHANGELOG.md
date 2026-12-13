@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (3)
+
+Reason:
+RIPR-SPEC-0201: the transitive-reach limitation text now names a function the class reaches through a protocol entry point (#18171), applied to the fixture added by #18661
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

@@ -54,7 +54,7 @@ Stop reasons:
     Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.
 
 Static limitation
-  python_transitive_reach_unresolved — A Python test may reach this change through another method on the owner's class, a bound-method alias, or a protocol entry point that ripr does not fully trace. This is a named limitation, not a coverage claim.
+  python_transitive_reach_unresolved — A Python test may reach this change through another method on the owner's class, a bound-method alias, a protocol entry point, or a function that holds this owner as a value (dispatch table, partial or callback) that ripr does not fully trace. This is a named limitation, not a coverage claim.
   Next: Call the changed method directly on an instance of its class in a test and assert on the result.
 
 Where to look
