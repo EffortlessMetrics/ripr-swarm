@@ -605,7 +605,7 @@ pub(super) fn normalized(name: &str) -> String {
 fn temp_workspace_root(label: &str, nanos: u128) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    crate::testing::checkout_temp_dir().join(format!(
         "ripr-drop-in-{label}-{}-{nanos}-{serial}",
         std::process::id()
     ))

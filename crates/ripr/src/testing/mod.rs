@@ -16,6 +16,6 @@ pub(crate) mod fixture_workspace;
 pub(crate) mod rebless;
 pub(crate) mod scale;
 pub(crate) mod temp_suffix;
-pub(crate) use temp_suffix::unique_temp_suffix;
+pub(crate) use temp_suffix::{checkout_temp_dir, unique_temp_suffix};
 pub(crate) mod unwritable_output;
 pub(crate) mod verify_fixture;
