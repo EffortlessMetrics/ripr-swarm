@@ -678,6 +678,10 @@ boundary without changing the guards (#4104 E):
   reads its own argument position. When both operands name parameters, only
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
+  For a stable receiver, a plain quoted string in that position witnesses
+  its length in UTF-16 code units (#11137). Escapes, interpolation, and
+  computed strings leave the boundary unconfirmed. The string rule also
+  abstains on parameter defaults or Unicode escapes in the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits
@@ -692,6 +696,15 @@ boundary without changing the guards (#4104 E):
   simple operands. A compound (`&&`, `||`) or arithmetic condition stays
   unparsed, and a line whose condition equals the removed line's condition
   (an edit to the statement) is not a predicate boundary change.
+  For a synchronous function's direct `if (condition) return [ ... ];`
+  (#18984), a single replacement that keeps the guard and changes the
+  length of a dense literal array reads `return_value` when a strong
+  `toEqual` or `toStrictEqual` compares a whole named-import call with the
+  old array as written. The call must supply literal scalar arguments and
+  must not be known to skip the arm. A second literal return of the old
+  length, an asynchronous modifier, a spread or a computed cell gives no
+  such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
+  the braced control and the guarded form.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a
