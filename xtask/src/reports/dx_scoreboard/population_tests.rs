@@ -431,6 +431,22 @@ fn incomplete_slice_dimensions_are_rejected() {
         .totals()
         .expect_err("partial dimensions must fail");
     assert!(err.contains("incomplete slice dimensions"), "{err}");
+
+    for missing in 0..6 {
+        let mut population = with_dimensions(cases(1, 0));
+        match missing {
+            0 => population.cases[0].origin = None,
+            1 => population.cases[0].truth = None,
+            2 => population.cases[0].outcome = None,
+            3 => population.cases[0].abstention_expected = None,
+            4 => population.cases[0].classification_cluster = None,
+            _ => population.cases[0].stop_reasons = None,
+        }
+        let err = population
+            .totals()
+            .expect_err("every missing metadata field must fail");
+        assert!(err.contains("incomplete slice dimensions"), "{err}");
+    }
 }
 
 #[test]
@@ -456,6 +472,23 @@ fn malformed_slice_dimensions_are_rejected() {
         .totals()
         .expect_err("an unknown classification must fail");
     assert!(err.contains("invalid slice dimension"), "{err}");
+
+    for (field, value) in [
+        ("origin", "copy-pasted"),
+        ("truth", "mostly discriminated"),
+        ("outcome", "fine"),
+    ] {
+        let mut population = with_dimensions(cases(1, 0));
+        match field {
+            "origin" => population.cases[0].origin = Some(value.to_string()),
+            "truth" => population.cases[0].truth = Some(value.to_string()),
+            _ => population.cases[0].outcome = Some(value.to_string()),
+        }
+        let err = population
+            .totals()
+            .expect_err("a noncanonical scalar dimension must fail");
+        assert!(err.contains("invalid slice dimension"), "{err}");
+    }
 }
 
 #[test]
