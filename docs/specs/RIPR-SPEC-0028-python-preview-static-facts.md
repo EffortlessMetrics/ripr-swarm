@@ -82,6 +82,16 @@ bound keeps the earlier behavior: the earliest paths fill the cap and
 every refusal is disclosed. The byte budgets still apply to changed files and
 disclose their own refusals.
 
+Diff mode reads Python source as UTF-8. When decoding fails, a PEP 263
+declaration in a first-line comment, or in a second-line comment following a
+blank or comment line, supplies the encoding name in the limitation. This
+applies to changed modules and unchanged tests, including committed source.
+A Latin-1 declaration over non-ASCII bytes also withholds evidence when the
+bytes happen to form valid UTF-8 with a different meaning. The recovery
+names the UTF-8 conversion and declaration update. The adapter samples up to
+eight unchanged files with named declarations and counts the remaining
+decode and I/O failures separately (#18141).
+
 ## Owner Facts
 
 Owners the adapter must recognise:
@@ -271,7 +281,7 @@ Test discovery:
   or computed keys. A string mention alone supplies no plugin evidence.
   `yield from` is not read as an import, and an f-string whose text holds
   `__import__` or `import_module` counts as a dynamic import. A path edit is
-  rebuilt only from plain literals, a `__file__` base with `dirname`,
+  rebuilt only from plain literals, the f-string form below, a `__file__` base with `dirname`,
   `parent` or exactly `parents[<integer>]` steps, known path helpers in
   their own role (a function called, an attribute after `.`, a module before
   `.`), and module-level names bound to such a path by one top-level
@@ -284,10 +294,16 @@ Test discovery:
   import list, a `case` pattern, an augmented, tuple, annotated, `for` or
   `with ... as` target, a parameter, `global`, `del`, a keyword argument)
   leaves the name unread, as does the name's spelling inside any string
-  literal. A local module import between the binding and use of a path name
-  can replace that binding in the conftest module. Such a use does not
-  establish the path, while a completed edit or a later binding can still
-  establish it (#17424). A module that names `globals`, `vars`, `locals`, `setattr`,
+  literal other than a docstring statement of plain literals or an f-string's
+  bare-name field. A local module import between the binding and use of a
+  path name can replace that binding in the conftest module. Such a use does
+  not establish the path, while a completed edit or a later binding can
+  still establish it (#17424).
+  An f-string path is read only as `f'{NAME}/rest'` for such a name. For an
+  edit that runs once at the top level (no `def`, `lambda`, `class`, `for`,
+  `while`, `if`, `async` or `:=` anywhere on its logical line), only the module text
+  before the edit is read, so a later assignment or reflection does not
+  untrust the name; any other edit reads the whole module. A module that names `globals`, `vars`, `locals`, `setattr`,
   `delattr`, `getattr`, `exec`, `eval`, `__dict__`, `modules`, `_getframe`,
   `f_globals`, `f_locals`, `builtins`, `__builtins__`, `__import__` or
   `import_module`, or star-imports, trusts no name. A list, set, dict or tuple value is not
@@ -303,17 +319,33 @@ Test discovery:
   under the printed command unless something names the settings module for
   the run (#17400). When nothing statically does, the pytest or unittest
   route drops to `low` and gains
-  `suggested_verify_django_settings: unconfigured`. For `python -m unittest`,
-  established means the test module or a package `__init__.py` between the
-  project directory and the test whose code holds the string literal
-  `"DJANGO_SETTINGS_MODULE"` (an `os.environ` write or `setdefault`) or
-  calls `settings.configure(`. For `python -m pytest` the `conftest.py`
-  files pytest loads for the test count the same way, and so does a
-  pytest section (`[pytest]`, `[tool:pytest]`,
-  `[tool.pytest.ini_options]`) of `pytest.ini`, `pyproject.toml`,
-  `setup.cfg` or `tox.ini` that sets pytest-django's
-  `DJANGO_SETTINGS_MODULE` or passes `--ds`; a tox `setenv` or a comment
-  does not. Files are read with the Python lexer; nothing is imported or
+  `suggested_verify_django_settings: unconfigured`. A module names the
+  settings when its code writes the string literal
+  `"DJANGO_SETTINGS_MODULE"` into the environment
+  (`os.environ["DJANGO_SETTINGS_MODULE"] = ...`,
+  `os.environ.setdefault(...)` or a key of the dict passed to
+  `os.environ.update(...)`) or calls `settings.configure(`; a read
+  (`os.environ[...]`, `.get(...)`, `os.getenv(...)`, `in os.environ`), a
+  message, an aliased environment receiver, or `os.putenv(...)` (which
+  leaves `os.environ`, the mapping Django reads, unchanged) does not
+  (#17837). For
+  `python -m unittest`, established means the test module and the package
+  `__init__.py` files between the project directory and the test both name
+  the settings and call `django.setup()`: setting the variable alone does
+  not load the installed apps, so a test that imports models fails with
+  `AppRegistryNotReady`. For `python -m pytest`, pytest-django sets Django
+  up, so naming the settings in the test module or a `conftest.py` pytest
+  loads for the test is enough, and so is the one configuration file pytest
+  selects. pytest never merges configuration files: from the test's
+  directory up to the project directory, the first directory with a
+  matching file decides, and within it `pytest.toml`, `.pytest.toml`,
+  `pytest.ini` or `.pytest.ini` always match, then `pyproject.toml` with
+  `[tool.pytest]` or `[tool.pytest.ini_options]`, `tox.ini` with
+  `[pytest]` and `setup.cfg` with `[tool:pytest]`. That file's pytest
+  section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
+  `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
+  comment does not count, and a file above the project directory is not
+  read. Files are read with the Python lexer; nothing is imported or
   run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
@@ -322,9 +354,11 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and holds the string literal `"DJANGO_SETTINGS_MODULE"`, the
-  command becomes `python manage.py test <label>` with the same
-  shell-quoted label, as do the per-test lines for the same module. The
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  the command becomes `python manage.py test <label>` with the same
+  shell-quoted label, as do the per-test lines for the same module. A test
+  module that already runs under unittest (its modules name the settings
+  and call `django.setup()`) keeps its route. The
   route is `medium`, never `high`, and gains
   `suggested_verify_django_settings: manage_py`: the settings module's
   imports and database are not established statically, and a project that
@@ -755,40 +789,27 @@ Known limits, all weak-only: a module-level rebinding such as
 `helper = wrap(helper)` is not detected, and a call inside a nested `def` or
 lambda counts as an edge of the enclosing owner.
 
-The call-site lexer behind direct owner calls and helper edges hides comment,
-string and docstring text. A backslash continues an ordinary string over the
-next line break, which may be CRLF, so a quoted `"""` on the continuation line
-opens nothing and a call there stays hidden. The `{...}` replacement fields of
-a triple-quoted f-string (prefix `f`, `F`, `rf`, `fr`, any case) are code: a
-call on a line of a multiline field is visible, while the string's own text, a
-`{{` escape, a string nested in a field (single-line or a complete
-different-delimiter triple-quoted literal, newlines and braces included), the
-literal format-spec text after a field's top-level `:` (only a nested `{...}`
-inside the spec is code again), and a field not closed before the string ends
-stay hidden (#8787). A backslash before a brace in an f-string is a literal
-character on its own and the brace lexes normally. A nested f-string literal (up
-to four levels) in a field has its own replacement fields scanned by the same
-rules, so only real field code is visible; its own text, `{{`, spec text, and a
-plain or `b` nested literal are hidden locally while a later call in the same
-field stays visible. The scanner gives up and hides the rest of the text only
-for a `#` comment in field expression text (Python 3.12), the string's own
-delimiter nested in a field (3.12), a single-line f-string with a field of its
-own inside a field (3.12 same-quote nesting), a field or nested literal that is
-not closed, and nesting deeper than four levels. A colon that may or may not be
-the spec colon hides. The triple-quoted scanning here gives up and hides
-rather than inventing a call for the cases above. A top-level single-line
-f-string (any `f`/`rf`/`fr` prefix, either quote) whose quote pairing cannot be
-followed also hides the rest of the text: its own quote nested inside a
-replacement field (Python 3.12: `f"{ "helper(1)" }"`, `f"{y["helper(1)"]}"`) or
-a newline inside a field (`f"{\n y\n}  helper(1)"`). Pairing that does follow
-(`f"{x}"`, `f"{d['k']}"`, `f"{{"`, a nested spec field) typically keeps a real call after
-it visible; a brace or quote inside a nested string literal in a field
-(`f"{'{'}"`) or a quote in format-spec text can over-hide, which is a miss and
-fails closed (#9230). Known limits: inside
-triple-quoted f-strings a replacement field on the same line as the opening
-quote is hidden by the line-prefix quote check, a real call after a field the
-scanner gave up on is hidden too, and a real call after a single-line f-string
-the pairing cannot follow is hidden (misses).
+The call-site lexer behind direct bare owner calls and same-module helper
+edges hides comment, string and docstring text. A backslash continues an
+ordinary string over a line break, including CRLF. A quoted `"""` on that
+continuation line opens nothing and a call there stays hidden (#8787).
+
+The lexer reads replacement fields in both single- and triple-quoted
+f-strings (`f`, `F`, `rf`, `fr`, any case), including on the opening line.
+For example, `f"{helper(1)}"` calls `helper`. Plain literal text, doubled
+braces and nested string text do not make a call. A backslash before a
+brace leaves the brace active. A field's top-level `:` introduces literal
+format text, including quote fill characters. Only a nested field in that
+text runs code, as in `f"{x:'>{helper(1)}}"` (#9230).
+
+Within field expressions, a comment ends at the newline. Braces and quotes
+in the comment cannot close the field. The lexer skips a complete nested
+triple-quoted literal even when its delimiter matches the outer triple
+quotes, and reads nested f-string fields up to four levels deep. An
+incomplete field, an unpaired nested literal, deeper nesting or reusing
+the outer single quote delimiter in a field hides the remaining text.
+Some Python 3.12 spellings are rejected before test extraction. Visibility
+in the lexer alone does not establish that the parser admits a test.
 
 A pytest test that names a module-level `@pytest.fixture` function (in its own
 module or a `conftest.py` up its directory chain, nearest wins) as a parameter
@@ -838,7 +859,18 @@ comments, strings, and docstrings:
   `module.Class(...)`) relates `__init__`, `__new__`, and `__post_init__` as
   `constructor_call`, an oracle-eligible relation; for any other dunder it
   relates as `dunder_protocol`, which stays uncertain because syntax cannot
-  bind `obj[key] = value` or `a == b` to the constructed instance. A
+  bind `obj[key] = value` or `a == b` to the constructed instance. A call on
+  the class of a non-dunder method its body defines (`Parts.parse("1.2.3")[1]`,
+  an alternate constructor; the class spelled as above) relates these other
+  dunders as `dunder_protocol` too, so a file-name match does not grade the
+  edit as a gap that advises the direct call the test already makes. The call
+  is not checked to return an instance (accepted: the relation only withdraws
+  a gap), so for a dunder whose syntax the reader models (the list below) the
+  test body must also use that syntax somewhere; `assert Parts.sep() == "."`
+  keeps the name heuristics for `__getitem__`. An inherited method and a class
+  attribute that is not a method keep the name heuristics as well, and a class
+  name that is rebound or imported from another module is no reference at all
+  (#17859). A
   non-dunder helper that only a same-class dunder reaches through `self.` /
   `cls.` (at most five hops, keyed by file and class so name-mangled helpers
   never cross classes) reads `static_unknown` (`dynamic_dispatch`) only when a
@@ -1120,6 +1152,16 @@ nested `def`/`class`/`lambda`, tuple unpack or augmented assignment, or if the
 body contains a `match`. A refused name stays unresolved, so the verdict is
 the weak one.
 
+A predicate that compares a local resolves through the local when the owner
+binds it exactly once, as a statement of the owner body above the predicate,
+to one parameter or to that parameter under `abs`, `float` and `int` in any
+nesting (`n = abs(float(value))`, #17746). The local must not share a
+parameter's name, the parameter must not be rebound, and the module must not
+bind a name the chain calls. The value is computed only where the literal's
+text makes it certain: a plain decimal integer for `int`, a plain decimal
+integer or `d.d` float for `float` and `abs`. Any other derivation or literal
+leaves the operand unresolved for every call, so the verdict is the weak one.
+
 The same input also resolves when the name is a scalar-literal constant of the
 test's own module (`THRESHOLD = 50` above the tests, #10707). The module must
 bind it exactly once at top level, with no `global` rebind, no attribute
@@ -1379,8 +1421,12 @@ When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 
 - `dynamic_dispatch` (e.g., `getattr(obj, name)(...)` or mapping lookups such as `dict[key]` followed by invocation)
-- `metaprogramming` (e.g., `class ...(metaclass=...)`, `type(...)`,
-  or `__getattr__` indirection)
+- `metaprogramming` (e.g., `class ...(metaclass=...)`, a class-creating
+  `type(name, bases, namespace)` call, or `__getattr__` indirection). A
+  one-argument `type(x)` only reads the class of `x` (`type(x).__name__`,
+  `type(x) is int`) and is not a limit; a `type(...)` call with any other
+  argument list, a starred argument, a call left open on the line, or a call
+  of its result (`type(x)(...)`) keeps the limit
 - `missing_import_graph` (the symbol is imported from a module the
   adapter cannot resolve syntactically, or the changed line uses dynamic import
   syntax such as `importlib.import_module(...)` / `__import__(...)`)
@@ -1391,7 +1437,12 @@ values defined in RIPR-SPEC-0026:
   repair shape; `functools.lru_cache` (bare or called with arguments), and
   bare `functools.cache` / `functools.cached_property`, including the same
   names qualified as `functools.*`, are not this limit when they bind from
-  `functools`)
+  `functools`). A deleted decorator line of a function or method that lives
+  on is a base-side (`base_deleted`) record on that owner and always takes
+  this limit, whatever decorators the owner keeps and whatever its tests
+  assert; it earns no exposure credit. Its multi-line continuation lines are
+  not records of their own, and a decorator deleted together with its `def`
+  belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
   observed at the related-test call site)
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
@@ -1559,6 +1610,17 @@ the other operand is a literal below 2**53, which rounding can never reach),
 the call's literal is the compared value (#15287). An operand the owner
 rebinds in any other way still keeps the limitation, unless the tests also
 pass unread inputs as above, which fail closed.
+
+A rebinding that no read call can run does not count (#18203): when every
+store of the operand in the parsed owner sits in the body of a top-level `if`
+with no `else` or `elif` whose test is one comparison of another parameter
+with a literal (`if unit == "K": n = n // 1024`), that parameter is never
+stored, and every strong call binds it to a literal for which the comparison
+is false, the operand keeps the call's value on every call and is placed like
+an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
+`def` or `class`, `global` or `nonlocal` statement, a call that takes the
+guard, or a parameter value that is not a readable literal keeps the
+limitation.
 
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
@@ -2260,7 +2322,17 @@ Anything else keeps the existing verdict: two differing operands, an unknown
 constructor keyword, a missing required constructor argument, a receiver built
 elsewhere, a later write to the attribute, a falsy constructor argument that
 separates the two tests (`Addr("h", 0)`), and every other shape the #9186 rule
-already refused. `setattr` and `__dict__` writes are not read (a known limit).
+already refused.
+
+The class-wide check also refuses the mapping when a `setattr` or `delattr`
+call, including its dunder form, could replace or remove the attribute. It
+checks stores and mutations through `__dict__` and `vars(obj)`, including
+unknown keys and direct aliases of those dictionaries. Calls to
+`operator.setitem`, `operator.delitem` and `operator.ior`, including their
+dunder forms, use the same key checks when the first argument is the
+instance dictionary. A lookup or a write to a different literal key leaves
+the mapping intact. Arbitrary call aliases and writes outside the class
+remain outside this check.
 
 ## Deleted Guarded Line Amendment (2026-10-31, #11889)
 
