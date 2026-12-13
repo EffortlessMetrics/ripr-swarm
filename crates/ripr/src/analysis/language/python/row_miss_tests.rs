@@ -2826,7 +2826,17 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         )
     };
     // Honest twins: a builtin, a literal's method, or nothing at all.
-    for call in ["len([qty])", "max(qty, 1)", "\", \".join([\"a\"])", "pass"] {
+    for call in [
+        "len([qty])",
+        "max(qty, 1)",
+        "max(qty, on_hand)",
+        "int(str(qty))",
+        "min(qty, LIMIT)",
+        "sorted([qty], reverse=True)",
+        "max([qty], default=on_hand)",
+        "\", \".join([\"a\"])",
+        "pass",
+    ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
         assert_eq!(
@@ -2854,7 +2864,9 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         // bound by a walrus, a comprehension or `*args`.
         "sorted([qty], key=score)",
         "max([qty], key=registry.score)",
-        "max(score, qty)",
+        "f = registry.score\n    sorted([qty], key=f)",
+        "sorted([qty], **options)",
+        "sorted([qty], key=lambda max: max(1))",
         "if (max := registry.retry):\n        max(qty)",
         "[max(qty) for max in [registry.retry]]",
     ] {

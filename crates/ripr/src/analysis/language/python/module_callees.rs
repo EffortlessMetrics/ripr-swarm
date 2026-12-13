@@ -722,7 +722,7 @@ fn try_block(
 /// call counts except a method of a literal (`", ".join(..)`) and a bare
 /// call of a builtin in `SAFE_BARE_CALLS` that the owner neither binds nor
 /// takes as a parameter, and that is handed no callable it could run
-/// (`sorted(xs, key=score)` counts):
+/// as `key=` or through a `**` spread (`sorted(xs, key=score)` counts):
 ///
 /// - any method call: `registry.retry(cls, qty)`, `type(cls).retry(..)`,
 ///   `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)` (the
@@ -797,21 +797,15 @@ pub(super) fn calls_opaque_attribute(
             && let Expr::Name(name) = call.func.as_ref()
         {
             let name = name.id.as_str();
-            // A builtin calls what it is handed: `sorted(xs, key=score)` or
-            // `max(xs, key=helper)` runs `score` or `helper`, which may call
-            // the owner back (review round 2 on #19501). A keyword value
-            // that names anything, or a positional argument naming a
-            // module-level name or an attribute, may be such a callable.
-            let hands_callable = call
-                .keywords
-                .iter()
-                .any(|keyword| matches!(keyword.value, Expr::Name(_) | Expr::Attribute(_)))
-                || call.args.iter().any(|arg| match arg {
-                    Expr::Name(arg) => !bound.iter().any(|bound| bound == arg.id.as_str()),
-                    Expr::Attribute(_) => true,
-                    Expr::Starred(_) => true,
-                    _ => false,
-                });
+            // A builtin calls what it is handed as `key`: `sorted(xs,
+            // key=score)` runs `score`, which may call the owner back (review
+            // round 2 on #19501). No other `SAFE_BARE_CALLS` builtin runs an
+            // argument, so only `key=` and a `**` spread count. A lambda key
+            // is fine as such: its body is walked like any other code.
+            let hands_callable = call.keywords.iter().any(|keyword| {
+                matches!(keyword.arg.as_deref(), None | Some("key"))
+                    && !matches!(keyword.value, Expr::Lambda(_))
+            });
             opaque_bare |= !super::row_reach::SAFE_BARE_CALLS.contains(&name)
                 || bound.iter().any(|bound| bound == name)
                 || hands_callable;
