@@ -235,6 +235,42 @@ const CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
         ExposureClass::Exposed,
         false,
     ),
+    // Review round 4 (PR #19209 bot findings).
+    (
+        "cfg_gated_empty_shadow_stays",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        let v = vec![1];\n        #[cfg(any())]\n        let v: Vec<i32> = vec![];\n        let _ = v[0];",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "none_expect_argument_returns_stays",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        let _: i32 = None.expect(if std::hint::black_box(true) { return; } else { \"missing\" });",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "unit_struct_none_unwrap_stays",
+        "struct None;\n    impl None { fn unwrap(self) -> i32 { 1 } }\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        let _ = None.unwrap();",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "std_qualified_pin_then_assert_false",
+        "#[test]",
+        "std::assert_eq!(weight(4), 12);\n        assert!(false);",
+        ExposureClass::ReachableUnrevealed,
+        true,
+    ),
+    (
+        "pin_then_std_qualified_panic",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        std::panic!(\"x\");",
+        ExposureClass::ReachableUnrevealed,
+        true,
+    ),
     (
         "should_panic_trailing_panic",
         "#[test]\n    #[should_panic]",

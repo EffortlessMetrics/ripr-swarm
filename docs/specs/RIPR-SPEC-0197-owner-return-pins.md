@@ -3218,7 +3218,9 @@ The scan follows control flow conservatively. It stops at the first top-level
 statement that can leave the test early: a `return`, a `?`, a `let ... else`,
 a `break` or `continue`, a macro token tree holding a `return`, `?`, `break`
 or `continue` token, a macro outside the standard non-exiting set (the
-assertion, panic, formatting and printing macros, `vec!`, `dbg!`, `matches!`),
+assertion, panic, formatting and printing macros, `vec!`, `dbg!`, `matches!`
+and the literal expansions such as `concat!` and `stringify!`, spelled bare or
+through a `std::`/`core::` root the file does not rebind),
 a call or method call named `exit` or `abort`, a call of a function the same
 file declares `-> !`, or a call whose callee is not a plain path. A failing
 statement before that point still runs and
@@ -3226,8 +3228,16 @@ counts; one after it may never run and does not (`return; assert_eq!(1, 2);`
 and `if cond { return; } assert_eq!(1, 2);` stay `exposed`). A statement under
 `#[cfg(..)]` or `#[cfg_attr(..)]` is never counted as failing, because the
 build may drop it (`#[cfg(any())] assert_eq!(1, 2);` stays `exposed`).
+The failing statement itself is held to the same test: one whose own operands
+can leave the test (`None.expect(if c { return; } else { ".." })`) is not
+counted. A `let` under `#[cfg]` clears what the scan knew about its name and
+never records an empty collection, so `let v = vec![1]; #[cfg(any())] let v:
+Vec<i32> = vec![]; v[0]` is not read as failing. A test refused only for a
+nested third-party comparison macro (`assert!(approx_eq!(..))`, #10389) keeps
+that strict refusal when a later statement always fails, so a caller that
+trusts the comparison macro does not credit it.
 `None.unwrap()` and `None.expect(..)` are not read when the file declares an
-enum variant, `const`, `static` or `fn` named `None`, or imports a `None`
+enum variant, `struct`, `const`, `static` or `fn` named `None`, or imports a `None`
 through any `use`; the name may then not be `Option::None`. A `None` brought in
 from another file by a glob import is not visible to this reading.
 

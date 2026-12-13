@@ -4941,14 +4941,13 @@ fn owner_pin_assertions_with_matches(
             if !is_test_function(&function) {
                 return None;
             }
-            always_failing::always_failing_statement(&body)
+            always_failing::always_failing_statement(&body, &[])
                 .map(AssertionContextRefusal::AlwaysFailingStatement)
         });
         // #10389: a function refused only for a nested comparison macro keeps
         // its per-assertion verdicts, so a caller that trusts those macros
         // still sees a dead context the function-level scan reported first.
-        let comparison_clean =
-            matches!(refusal, Some(AssertionContextRefusal::MacroOperandExit(_)))
+        let comparison_clean = matches!(refusal, Some(AssertionContextRefusal::MacroOperandExit(_)))
                 && has_escape_among(
                     body.syntax(),
                     trusted,
@@ -4963,7 +4962,14 @@ fn owner_pin_assertions_with_matches(
                     runs_body_unchanged(&attr, function.syntax())
                         || default_enabled_gate(&attr, default_features)
                 })
-                && item_context_refusal(function.syntax(), default_features).is_none();
+                && item_context_refusal(function.syntax(), default_features).is_none()
+                // #19186: the nested-macro refusal above kept the
+                // always-failing reading from running. A caller that trusts
+                // the comparison macros must not credit a test that fails on
+                // every run, so such a test keeps the strict refusal.
+                && !(is_test_function(&function)
+                    && always_failing::always_failing_statement(&body, COMPARISON_NESTED_MACROS)
+                        .is_some());
         if let (Some(refusal), false) = (&refusal, comparison_clean) {
             // Only test functions are queried (`#[test]`, `#[tokio::test]`);
             // a refused helper still counts toward duplicate detection. A

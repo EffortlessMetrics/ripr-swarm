@@ -19,7 +19,8 @@
 //!
 //! The scan stops at the first top-level statement that can leave the test
 //! early (`return`, `?`, `let ... else`, `break`/`continue`, a `return` or `?`
-//! token inside a macro, a macro outside the standard non-exiting set, a call
+//! token inside a macro (the failing statement's own operands included), a
+//! macro outside the standard non-exiting set, a call
 //! named `exit` or `abort`, a call of a same-file `-> !` function): a later
 //! statement may never run. A statement under `#[cfg]`/`#[cfg_attr]` is not
 //! counted as failing. `None.unwrap()` is not read when the file declares or
@@ -43,8 +44,28 @@ use ra_ap_syntax::{
 use std::collections::BTreeSet;
 
 /// The text of the first top-level statement of `body` that always fails.
-pub(super) fn always_failing_statement(body: &ast::BlockExpr) -> Option<String> {
-    scan_statements(body).filter(|_| !file_may_rebind_read_macro(body.syntax()))
+///
+/// `also_non_exiting` names further macros the caller has already established
+/// cannot leave the test (the nested comparison macros of #10389).
+pub(super) fn always_failing_statement(
+    body: &ast::BlockExpr,
+    also_non_exiting: &[&str],
+) -> Option<String> {
+    scan_statements(body, also_non_exiting).filter(|_| !file_may_rebind_read_macro(body.syntax()))
+}
+
+/// The standard-macro name `call` spells: its bare path, or the leaf of a
+/// `std::`/`core::` path whose root the file does not rebind.
+fn standard_macro_name(call: &ast::MacroCall) -> Option<String> {
+    let path = call.path()?.syntax().text().to_string();
+    let path: String = path.split_whitespace().collect();
+    if !path.contains("::") {
+        return Some(path);
+    }
+    if !super::std_macro_root_is_unrebound(&path, call.syntax()) {
+        return None;
+    }
+    path.rsplit("::").next().map(str::to_string)
 }
 
 /// The macro names this reading matches as text.
@@ -82,6 +103,18 @@ const NON_EXITING_MACROS: &[&str] = &[
     "matches",
     "write",
     "writeln",
+    // Literal expansions: none evaluates its operands as code.
+    "cfg",
+    "column",
+    "concat",
+    "env",
+    "file",
+    "include_bytes",
+    "include_str",
+    "line",
+    "module_path",
+    "option_env",
+    "stringify",
 ];
 
 /// Whether the file holding `node` could bind one of [`READ_MACRO_NAMES`] to
@@ -151,7 +184,7 @@ fn never_returning_functions(node: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String
         .collect()
 }
 
-fn scan_statements(body: &ast::BlockExpr) -> Option<String> {
+fn scan_statements(body: &ast::BlockExpr, also_non_exiting: &[&str]) -> Option<String> {
     // Both file walks are skipped for a body that cannot need them.
     let body_text = body.syntax().text().to_string();
     let diverging = if body_text.contains('(') {
@@ -178,8 +211,11 @@ fn scan_statements(body: &ast::BlockExpr) -> Option<String> {
                 if stmt.let_else().is_some() {
                     return None;
                 }
+                // A gated `let` may be dropped by the build, so it clears
+                // the name above but never records an empty collection.
                 if let (Some(ast::Pat::IdentPat(ident)), Some(init)) =
                     (stmt.pat(), stmt.initializer())
+                    && !cfg_gated
                     && ident.mut_token().is_none()
                     && ident.ref_token().is_none()
                     && ident.at_token().is_none()
@@ -197,6 +233,13 @@ fn scan_statements(body: &ast::BlockExpr) -> Option<String> {
         // with its own note, so only a statement-position macro counts.
         let initializer_macro = matches!(statement, ast::Stmt::LetStmt(_))
             && matches!(expression, Some(ast::Expr::MacroExpr(_)));
+        // Anything after a possible early exit may never run, and a
+        // statement that can itself exit (an argument evaluated before the
+        // failing call, `None.expect(if c { return; } else { ".." })`) is not
+        // a certain failure either.
+        if can_exit_early(statement.syntax(), &diverging, also_non_exiting) {
+            return None;
+        }
         if let Some(expression) = expression
             && !initializer_macro
             && !cfg_gated
@@ -204,26 +247,30 @@ fn scan_statements(body: &ast::BlockExpr) -> Option<String> {
         {
             return Some(statement_text(statement.syntax()));
         }
-        // Anything after a possible early exit may never run.
-        if can_exit_early(statement.syntax(), &diverging) {
-            return None;
-        }
     }
     let tail = list.tail_expr()?;
-    (!has_cfg_attribute(tail.syntax()) && always_fails(&tail, &empties, none_is_option))
-        .then(|| statement_text(tail.syntax()))
+    (!has_cfg_attribute(tail.syntax())
+        && !can_exit_early(tail.syntax(), &diverging, also_non_exiting)
+        && always_fails(&tail, &empties, none_is_option))
+    .then(|| statement_text(tail.syntax()))
 }
 
 /// Whether `node` holds a `return`, `?`, `break`, `continue`, a `let ... else`,
 /// a macro token tree with a `return` or `?` token, a macro outside
 /// [`NON_EXITING_MACROS`], a call or method call named `exit` or `abort`, or a
 /// call of a same-file `-> !` function. Deliberately wide.
-fn can_exit_early(node: &ra_ap_syntax::SyntaxNode, diverging: &BTreeSet<String>) -> bool {
+fn can_exit_early(
+    node: &ra_ap_syntax::SyntaxNode,
+    diverging: &BTreeSet<String>,
+    also_non_exiting: &[&str],
+) -> bool {
     node.descendants_with_tokens().any(|element| {
         if let Some(node) = element.as_node() {
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                let path = call.path().map(|path| path.syntax().text().to_string());
-                if !path.is_some_and(|path| NON_EXITING_MACROS.contains(&path.as_str())) {
+                if !standard_macro_name(&call).is_some_and(|name| {
+                    NON_EXITING_MACROS.contains(&name.as_str())
+                        || also_non_exiting.contains(&name.as_str())
+                }) {
                     return true;
                 }
             }
@@ -285,6 +332,10 @@ fn file_shadows_none(node: &ra_ap_syntax::SyntaxNode) -> bool {
             return variant.name().is_some_and(|name| name.text() == "None");
         }
         if let Some(item) = ast::Const::cast(node.clone()) {
+            return item.name().is_some_and(|name| name.text() == "None");
+        }
+        // A unit or tuple struct's name is a value too (`struct None;`).
+        if let Some(item) = ast::Struct::cast(node.clone()) {
             return item.name().is_some_and(|name| name.text() == "None");
         }
         if let Some(item) = ast::Static::cast(node.clone()) {
@@ -393,10 +444,9 @@ fn plain_integer(expression: &ast::Expr) -> bool {
 }
 
 fn macro_always_fails(call: &ast::MacroCall) -> bool {
-    let Some(path) = call.path() else {
+    let Some(path) = standard_macro_name(call) else {
         return false;
     };
-    let path = path.syntax().text().to_string();
     let Some(tree) = call.token_tree() else {
         return false;
     };
