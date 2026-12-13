@@ -44,8 +44,10 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `commonjs_whole` (#16369). `17`: complete CommonJS export keys and
 /// uniquely bound plain require destructures (#16493). `18`: assertions
 /// retain the original byte offset of their observed argument for repair
-/// binding (#16708).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "18";
+/// binding (#16708). `19`: test facts record Effect harness execution provenance.
+/// `20`: active unmodeled Effect registrations retain unresolved execution.
+/// `21`: Layer suites grant execution only through a trusted empty provider.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "21";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

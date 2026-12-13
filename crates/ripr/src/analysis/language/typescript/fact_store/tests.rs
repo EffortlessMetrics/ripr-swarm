@@ -15,7 +15,10 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
     // "18" retains the selected assertion argument offset for repair binding.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "18");
+    // "19" records Effect harness identity; "20" retains active Effect
+    // property and expected-failure registrations as unresolved tests. "21"
+    // withholds execution behind unproved Layer providers.
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "21");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
@@ -30,7 +33,7 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
         phase_two: super::super::owners::PhaseTwoFacts::default(),
     };
     let mut stale = TypeScriptFileFactEnvelope::new(&key, facts.clone(), None, None);
-    stale.typescript_file_fact_schema_version = "16".to_string();
+    stale.typescript_file_fact_schema_version = "20".to_string();
     let digest = stale.expected_digest()?;
     let bytes = seam_cache::encode_integrity_body(&stale, digest)?;
     let wire: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
