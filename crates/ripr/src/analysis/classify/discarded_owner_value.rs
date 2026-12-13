@@ -443,8 +443,10 @@ fn root_local(expr: &ast::Expr) -> Option<String> {
     }
 }
 
+/// A Rust identifier character, combining marks included (`a\u{301}r` is one
+/// name), so a decomposed receiver is not split before its mark.
 fn is_ident(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    ch == '_' || unicode_ident::is_xid_continue(ch)
 }
 
 /// Whether masked `text` reads a local in `holders` as a value: a whole word
