@@ -10815,12 +10815,27 @@ fn classify_resolved_owner_once(
                 .iter()
                 .all(|param| identifier_offsets(&masked_line, param).is_empty())
         };
+    // #18992: a catch local can feed the exact public Error.message.
+    let message_witnessed = context.single_line_replacement
+        && owner.method_kind == TypeScriptMethodKind::Constructor
+        && probe_shape.family == ProbeFamily::FieldConstruction
+        && old_line_text.zip(sources).is_some_and(|(old, sources)| {
+            super::constructor_message::witnessed(
+                owner,
+                (line, old, line_text),
+                related_candidates,
+                sources,
+                alias_map,
+                workspace_root,
+            )
+        });
     let probe_shape = if lookup_change.is_some()
         || returns_changed_state
         || arm_change_witnessed
         || threshold_move_witnessed
         || loop_bound_witnessed
         || field_update_witnessed
+        || message_witnessed
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -11413,14 +11428,33 @@ fn classify_resolved_owner_once(
     } else {
         None
     };
+    // #17555: a changed write to a parameter's field that the owner's return
+    // never carries (`cart.dirty = true;` before `return cart.items.length`)
+    // is not observed by assertions that only read the owner's result.
+    let assigned_field_unreturned = (strong_oracle_present
+        && probe_shape.family == ProbeFamily::FieldConstruction)
+        .then(|| {
+            super::assigned_field_return::assigned_parameter_field_unreturned(
+                owner, line, line_text,
+            )
+        })
+        .flatten()
+        .filter(|_| {
+            super::assigned_field_return::strong_assertions_observe_only_owner_calls(
+                owner,
+                related_candidates,
+            )
+        });
     let observation_confirmed = strong_oracle_present
         && boundary_witnessed
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
+        && assigned_field_unreturned.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
+            || message_witnessed
             || ts_changed_value_is_observed(
                 &probe_shape,
                 line_text,
@@ -11620,6 +11654,11 @@ fn classify_resolved_owner_once(
                 "{} Add a case whose input reaches that arm and expects `{}`.",
                 ts_literal_arm_unpinned_line(&owner.name, change, expected),
                 change.old_text
+            )
+        } else if let Some((parameter, field)) = &assigned_field_unreturned {
+            format!(
+                "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
+                owner.name
             )
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
@@ -11895,6 +11934,34 @@ fn classify_resolved_owner_once(
                     unused.parameter, unused.observed
                 ),
             });
+        } else if exposed
+            && context.single_line_replacement
+            && matches!(probe_shape.family, ProbeFamily::SideEffect)
+            && owner.method_kind == TypeScriptMethodKind::Getter
+            && let Some(field) = old_line_text.and_then(|old| {
+                super::getter_query_guard::unwitnessed_string_branch(
+                    owner,
+                    owners,
+                    (old, line_text),
+                    related_candidates,
+                    sources?,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+        {
+            verdict.class = ExposureClass::InfectionUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            let reason = format!(
+                "A related test constructs the receiver and checks its query string. The observed strings in `{field}` account for that output, but the constructor's runtime field values at the changed type check are unresolved."
+            );
+            verdict.missing = vec![reason.clone()];
+            infection = Some(TsInfectionVerdict {
+                state: StageState::Unknown,
+                shape: "query_getter_field_type",
+                summary: reason,
+            });
         } else if let Some(shape) = &unmodeled_shape
             && shape.shape == "default_parameter"
             && weak
@@ -11944,6 +12011,23 @@ fn classify_resolved_owner_once(
                 ),
             });
         }
+    }
+    // #19164: the input can reach the changed fallback, but direct equality
+    // on the call alone does not establish discrimination of that value.
+    if static_limit.is_none()
+        && context.single_line_replacement
+        && verdict.class == ExposureClass::Exposed
+        && matches!(probe_shape.family, ProbeFamily::ReturnValue)
+        && let Some(change) =
+            old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
+        && only_direct_omitted_option_calls(&post_ladder_context, &change)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
+            owner.name, change.reason
+        )];
     }
     let TsLadderVerdict {
         class,
@@ -12290,6 +12374,8 @@ fn classify_resolved_owner_once(
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
+    } else if assigned_field_unreturned.is_some() {
+        "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
@@ -13022,7 +13108,8 @@ fn ts_apply_post_ladder_rules(
     if let Some(change) = context
         .old_line_text
         .and_then(|old| NullishChainChange::read(old, context.line_text, &context.owner.params))
-        && ts_nullish_operand_unreached(
+        && ts_observed_inputs_miss_nullish_change(
+            Some(context.line_text),
             &change,
             context.owner,
             context.candidates,
@@ -14713,7 +14800,8 @@ pub(crate) fn ts_unexercised_default_discriminator(
 /// RIPR-SPEC-0246 rule 5: `true` when at least one owner call has its whole
 /// result observed by a strong assertion, every such call's argument is
 /// readable, and none reaches the changed `??` operand with a differing value.
-pub(crate) fn ts_nullish_operand_unreached(
+fn ts_observed_inputs_miss_nullish_change(
+    returned_line: Option<&str>,
     change: &NullishChainChange,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
@@ -14794,11 +14882,34 @@ pub(crate) fn ts_nullish_operand_unreached(
             };
             match object.map_or(ChainInput::Unknown, |object| change.input(&object)) {
                 ChainInput::Unreached => {}
+                ChainInput::Unknown
+                    if returned_line.is_some_and(|line| {
+                        change.copied_input_skips_default(candidate.test, argument, owner, line)
+                    }) => {}
                 ChainInput::Differs | ChainInput::Unknown => return false,
             }
         }
     }
     observed
+}
+
+/// Missing-input guidance still requires a direct argument. Only the exposure
+/// check can use a verified copy from a local object literal (#19250).
+pub(crate) fn ts_nullish_operand_unreached(
+    change: &NullishChainChange,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    ts_observed_inputs_miss_nullish_change(
+        None,
+        change,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
 }
 
 /// What the observed owner calls show about the RIPR-SPEC-0248 rule 1 term.
@@ -15420,6 +15531,51 @@ fn ts_owner_mentions_in(text: &str, names: &[&str]) -> usize {
                 .count()
         })
         .sum()
+}
+
+/// Keep the prior reading if a related test consumes a promise or iterator,
+/// supplies the options argument, or uses the owner outside a direct assertion.
+fn only_direct_omitted_option_calls(
+    context: &TsPostLadderContext<'_>,
+    change: &super::returned_option_guard::Change,
+) -> bool {
+    let owner = context.owner;
+    !context.candidates.is_empty()
+        && context.candidates.iter().all(|candidate| {
+            let test = candidate.test;
+            let body = ts_mask_literals_and_comments(&test.body_text);
+            if !candidate.relation.uses_oracle()
+                || body.contains("resolves")
+                || body.contains("rejects")
+            {
+                return false;
+            }
+            let names =
+                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+            let mut direct = 0;
+            for assertion in &test.assertions {
+                if !ts_assertion_mentions_owner(assertion, &names, &[]) {
+                    continue;
+                }
+                let Some(actual) = assertion.observed_expression.as_deref() else {
+                    return false;
+                };
+                if !ts_is_value_assertion(assertion)
+                    || !assertion
+                        .expected_value_or_variant
+                        .as_deref()
+                        .is_some_and(|expected| change.misses(expected))
+                    || actual.trim_start().starts_with("await ")
+                    || actual.contains("...")
+                    || !ts_whole_owner_call_arguments(actual, &names, owner, &[])
+                        .is_some_and(|args| args.len() <= change.parameter)
+                {
+                    return false;
+                }
+                direct += 1;
+            }
+            direct > 0 && ts_owner_mentions_in(&body, &names) == direct
+        })
 }
 
 /// RIPR-SPEC-0248 rule 2: the changed line only rewrites one operator's

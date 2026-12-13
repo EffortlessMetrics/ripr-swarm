@@ -241,6 +241,90 @@ fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlle
     }
 }
 
+#[test]
+fn an_import_error_skip_is_conditional_for_every_test_in_the_module() {
+    for (import, dependency, error, skip) in [
+        (
+            "import pytest",
+            "import optional_backend",
+            "ImportError",
+            "pytest.skip",
+        ),
+        (
+            "import pytest as pt",
+            "from backend import optional",
+            "ImportError",
+            "pt.skip",
+        ),
+        (
+            "from pytest import skip as omit",
+            "import backend",
+            "ModuleNotFoundError",
+            "omit",
+        ),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {skip}('off', allow_module_level=True)\n\ndef test_a():\n    assert 1\n\ndef test_b():\n    assert 2\n"
+        );
+        let tests = parse(&source);
+        assert_eq!(tests.len(), 2, "{source}");
+        for test in tests {
+            assert_eq!(
+                activation_control(&test),
+                Some("pytest.skip on optional import failure"),
+                "{source}"
+            );
+            assert_eq!(super::test_activation::never_runs(&test), None, "{source}");
+        }
+    }
+}
+
+#[test]
+fn only_a_direct_runner_skip_on_an_optional_import_controls_collection() {
+    let skip = "pytest.skip('off', allow_module_level=True)";
+    for (import, dependency, error, action) in [
+        ("import pytest", "import os", "ImportError", skip),
+        ("import pytest", "import backend", "ImportError", "pass"),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "if False:\n        pytest.skip('off', allow_module_level=True)",
+        ),
+        ("import pytest", "import backend", "KeyError", skip),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "pytest.skip('off', allow_module_level=False)",
+        ),
+        (
+            "import other as pytest",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\npytest = other",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\nImportError = OSError",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        ("import pytest", "setup()", "ImportError", skip),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {action}\n\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{source}");
+    }
+}
+
 fn controlled(source: &str) -> Vec<bool> {
     parse(source)
         .iter()
@@ -786,4 +870,74 @@ fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() ->
         assert_eq!(finding.class, expected, "{kind}: {body}: {finding:?}");
     }
     Ok(())
+}
+
+#[test]
+fn decorators_use_imports_that_reached_the_definition() {
+    let extract = |imports: &str| {
+        first(&format!(
+            "{imports}\n@guarded_mark.skip(reason='blocked')\ndef test_fee():\n    assert fee(10) == 30\n"
+        ))
+    };
+    for imports in [
+        "if True:\n    from pytest import mark as guarded_mark",
+        "if False:\n    pass\nelse:\n    from pytest import mark as guarded_mark",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise",
+        "from pytest import mark as guarded_mark\nif True:\n    from custom import marks as other\n    x = 1",
+        "from pytest import mark as guarded_mark\nif False:\n    import custom as guarded_mark\n    x = 1",
+        "import pytest\nfrom pytest import mark as guarded_mark\nif True:\n    from functools import wraps as guarded_mark\nguarded_mark = pytest.mark",
+        "if True:\n    from pytest import mark as guarded_mark\ntry:\n    import optional\nexcept ImportError:\n    guarded_mark = Running()",
+        "if True:\n    from pytest import mark as guarded_mark\nif enabled:\n    guarded_mark = Running()",
+        "try:\n    from pytest import mark as guarded_mark\n    import optional_dependency\nexcept ImportError:\n    pass",
+    ] {
+        assert!(activation_control(&extract(imports)).is_some(), "{imports}");
+    }
+    for imports in [
+        "from custom import marks as guarded_mark\nif False:\n    from pytest import mark as guarded_mark",
+        "from custom import marks as guarded_mark\nif enabled:\n    from pytest import mark as guarded_mark",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    from custom import marks as guarded_mark",
+        "try:\n    import optional_dependency\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    pass",
+        "try:\n    from pytest import mark as guarded_mark\n    import other as guarded_mark\nexcept ImportError:\n    pass",
+        "try:\n    from .pytest import mark as guarded_mark\n    import optional_dependency\nexcept ImportError:\n    pass",
+        "if True:\n    from pytest import mark as guarded_mark\n    guarded_mark = custom_mark",
+        "from pytest import mark as guarded_mark\nif True:\n    from custom import marks as guarded_mark\n    x = 1",
+        "from pytest import mark as guarded_mark\ntry:\n    x = 1\n    import custom as guarded_mark\nexcept ImportError:\n    raise",
+        "if True:\n    from pytest import mark as guarded_mark\nfrom custom import marks as guarded_mark",
+        "if True:\n    from pytest import mark as guarded_mark\nguarded_mark = Running()",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise\nguarded_mark = Running()",
+    ] {
+        assert!(activation_control(&extract(imports)).is_none(), "{imports}");
+    }
+}
+
+#[test]
+fn an_optional_import_at_test_entry_withholds_only_that_tests_credit() {
+    let module = "import pytest as pt\nfrom pytest import importorskip as optional\n";
+    for (body, gated) in [
+        ("pt.importorskip('optional_dep')", true),
+        ("m = optional('optional_dep')", true),
+        ("pt.importorskip('os')", false),
+        ("pt.importorskip('os', reason='needs stdlib')", false),
+        ("optional('pytest')", false),
+        ("pt.importorskip('pytest', minversion='999')", true),
+        ("optional('optional_dep', reason='needs dependency')", true),
+        ("if False:\n        pt.importorskip('optional_dep')", false),
+        (
+            "assert answer() == 1\n    pt.importorskip('optional_dep')",
+            false,
+        ),
+        ("pt = shim\n    pt.importorskip('optional_dep')", false),
+    ] {
+        let tests = parse(&format!(
+            "{module}\ndef test_one():\n    {body}\n    assert answer() == 2\n\ndef test_control():\n    assert answer() == 2\n"
+        ));
+        assert_eq!(activation_control(&tests[0]).is_some(), gated, "{body}");
+        assert!(activation_control(&tests[1]).is_none());
+    }
+    for declaration in ["pt = Shim()", "from shim import runner as pt"] {
+        let test = first(&format!(
+            "import pytest as pt\n{declaration}\ndef test_fee():\n    pt.importorskip('missing')\n    assert fee(10) == 30\n"
+        ));
+        assert!(activation_control(&test).is_none(), "{declaration}");
+    }
 }
