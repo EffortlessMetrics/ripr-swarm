@@ -29,7 +29,17 @@ pub(in crate::analysis::language::python) fn body_exercises_dunder_protocol(
 }
 
 fn exercises(body: &str, dunder: &str) -> bool {
-    match dunder {
+    dunder_protocol_use(body, dunder).unwrap_or(false)
+}
+
+/// Whether `body` uses the syntax that runs `dunder`, or `None` for a dunder
+/// whose syntax this reader does not model (`__add__`, `__ior__`,
+/// `__repr__`), where the body's text settles nothing either way.
+pub(in crate::analysis::language::python) fn dunder_protocol_use(
+    body: &str,
+    dunder: &str,
+) -> Option<bool> {
+    Some(match dunder {
         "__getitem__" => subscripts(body).any(|site| site == Subscript::Read || site.augmented()),
         "__setitem__" => subscripts(body).any(|site| site.assigns()),
         "__delitem__" => subscripts(body).any(|site| site == Subscript::Delete),
@@ -41,8 +51,8 @@ fn exercises(body: &str, dunder: &str) -> bool {
         "__str__" => calls_builtin(body, "str"),
         "__enter__" | "__exit__" => has_with_statement(body),
         "__eq__" | "__ne__" => has_equality_operator(body),
-        _ => false,
-    }
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

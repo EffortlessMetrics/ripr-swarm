@@ -46,6 +46,8 @@ mod propagated_helper_try;
 mod matches_panic;
 #[path = "owner_pin_execution/polling_helper.rs"]
 mod polling_helper;
+#[path = "owner_pin_execution/shadowed_owner_macro.rs"]
+mod shadowed_owner_macro;
 
 struct Scratch(PathBuf);
 
