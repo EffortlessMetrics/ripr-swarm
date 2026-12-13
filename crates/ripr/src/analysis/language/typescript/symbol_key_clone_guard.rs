@@ -121,9 +121,18 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
 /// `const ident = Symbol(...)` or `Symbol.for(...)` (optionally exported), the
 /// call being the whole initializer (`Symbol.for("a").toString()` is a string
 /// key), and never imports, redeclares or rebinds it, nor mentions `Symbol`
-/// anywhere else (a declaration, an import on any line, an assignment).
+/// anywhere else (a declaration, an import on any line, an assignment). A
+/// module that names `structuredClone` or `globalThis` outside strings and
+/// comments refuses as well.
 pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
     let masked = ts_mask_literals_and_comments(module_source);
+    // The owner's module can install its own copy function or patch a global
+    // through `globalThis`; either word refuses.
+    if !word_positions(&masked, "structuredClone").is_empty()
+        || !word_positions(&masked, "globalThis").is_empty()
+    {
+        return false;
+    }
     let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let binds_name = |name: &str| {
         let mut declarations = 0usize;
@@ -250,6 +259,98 @@ pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, iden
             .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
     });
     *first == '{' && *second == '{' && returns && *second_at < masked_lines[0].len()
+}
+
+/// `true` when every name the property value on `line_text` reads is bound
+/// in the owner before the changed line: a simple parameter on the owner's
+/// first line, or a `const`, `let` or `var` statement that starts at the top
+/// level of the owner's body on an earlier line and names it before the first
+/// `=`. Reading any other name can throw (an undeclared name, a binding still
+/// in its temporal dead zone, a global with a throwing getter), and a throw
+/// while the object is built is seen by every assertion on the owner. The
+/// words `typeof`, `void`, `true`, `false`, `null` and `undefined` and number
+/// literals are not names.
+pub(crate) fn ts_value_names_are_owner_bindings(
+    lines: &[String],
+    changed: usize,
+    line_text: &str,
+) -> bool {
+    let masked_line = ts_mask_literals_and_comments(line_text.trim());
+    let Some(value) = masked_line
+        .split_once(']')
+        .and_then(|(_, rest)| rest.trim_start().strip_prefix(':'))
+    else {
+        return false;
+    };
+    let masked = ts_mask_literals_and_comments(&lines.join("\n"));
+    let masked_lines: Vec<&str> = masked.split('\n').collect();
+    if masked_lines.len() != lines.len() || changed >= lines.len() {
+        return false;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    value
+        .split(|c: char| !is_word(c))
+        .filter(|word| !word.is_empty())
+        .all(|word| {
+            matches!(
+                word,
+                "typeof" | "void" | "true" | "false" | "null" | "undefined"
+            ) || word.starts_with(|c: char| c.is_ascii_digit())
+                || is_simple_parameter(masked_lines[0], word)
+                || (1..changed).any(|at| declares_at_body_top(&masked_lines, at, word))
+        })
+}
+
+/// `true` when `name` is a parameter written directly in the parameter list
+/// on the masked `header` line: preceded by `(` or `,`, followed by `:`, `,`,
+/// `)`, `=` or `?`, inside exactly one open parenthesis and no open brace,
+/// bracket or angle (a destructured parameter or a type member is not one).
+fn is_simple_parameter(header: &str, name: &str) -> bool {
+    word_positions(header, name).into_iter().any(|at| {
+        let before = &header[..at];
+        let after = header[at + name.len()..].trim_start();
+        let count = |c: char| before.matches(c).count();
+        before.trim_end().ends_with(['(', ','])
+            && after.starts_with([':', ',', ')', '=', '?'])
+            && !after.starts_with("=>")
+            && count('(') == count(')') + 1
+            && count('{') == count('}')
+            && count('[') == count(']')
+            && count('<') == count('>')
+    })
+}
+
+/// `true` when masked line `at` starts a `const`, `let` or `var` statement at
+/// the top level of the owner's body (exactly one unmatched opener, a brace,
+/// precedes it) and names `name` before its first `=`, not as a renamed
+/// property (`{ name: other }`) nor with a type annotation.
+fn declares_at_body_top(masked_lines: &[&str], at: usize, name: &str) -> bool {
+    let line = masked_lines[at].trim_start();
+    if !["const ", "let ", "var "]
+        .iter()
+        .any(|keyword| line.starts_with(keyword))
+    {
+        return false;
+    }
+    let head = line.split('=').next().unwrap_or(line);
+    let named = word_positions(head, name)
+        .into_iter()
+        .any(|pos| !head[pos + name.len()..].trim_start().starts_with(':'));
+    if !named {
+        return false;
+    }
+    let prefix = masked_lines[..at].join("\n");
+    let mut depth = 0usize;
+    let mut openers: Vec<char> = Vec::new();
+    for ch in prefix.chars().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '(' | '[' | '{' => openers.push(ch),
+            _ => {}
+        }
+    }
+    openers == ['{']
 }
 
 /// `true` when the test file's source can read the symbol-keyed property

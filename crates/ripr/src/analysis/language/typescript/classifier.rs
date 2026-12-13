@@ -15887,6 +15887,8 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
     let changed = context.line.checked_sub(owner.start_line)?;
     if lines.get(changed)?.trim() != context.line_text.trim()
         || !ts_owner_returns_symbol_key(&lines, changed, &key)
+        || !ts_value_names_are_owner_bindings(&lines, changed, context.line_text)
+        || !ts_value_names_are_owner_bindings(&lines, changed, context.old_line_text?)
     {
         return None;
     }

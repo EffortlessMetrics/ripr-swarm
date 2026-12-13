@@ -9,8 +9,10 @@
   uses a snapshot, mentions `structuredClone` other than as a plain call,
   names the owner outside the cloned assertions or reaches exports through a
   namespace, default or dynamic import, a test with any other assertion, an
-  owner with an accessor or `this`, and a value that calls, coerces or can
-  throw all keep `exposed`. A
+  owner with an accessor or `this`, an owner module that names
+  `structuredClone` or `globalThis`, and a value that calls, coerces, reads a
+  name the owner does not bind first or can otherwise throw all keep
+  `exposed`. A
   `structuredClone` replaced from a setup file, and a reader of the key
   tested through another function, are not read
   (#18938).

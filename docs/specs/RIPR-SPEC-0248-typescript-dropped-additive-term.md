@@ -340,6 +340,14 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   copies its value, and a getter can read the symbol-keyed property through
   `this` without spelling `key` (an alias declared outside the owner, or the
   object's listed symbol keys);
+- every name the old and the new value read is bound in the owner before the
+  property: a simple parameter on the owner's first line, or a `const`, `let`
+  or `var` statement at the top level of the owner's body that names it before
+  its first `=`. Reading any other name can throw (an undeclared name, a
+  binding declared later, a global with a throwing getter), and every
+  assertion on the owner sees a throw;
+- the owner's module does not name `structuredClone` or `globalThis` outside
+  strings and comments;
 - that property sits directly in the object literal of a `return {` that is at
   the owner function's top level, not nested in a block, call or inner object;
 - the owner's module declares `key` exactly once, at column zero, as `const key
@@ -389,8 +397,8 @@ calls the owner; a test in another file that reaches the owner through a
 spelling the related-test relation does not resolve (`m["parse"]`), which is
 not a related test at all; a `Symbol` global replaced through a quoted name
 (`globalThis["Symbol"] = ...`) or by a module imported for its side effects; a
-replacement of `structuredClone` installed outside the test file (a setup file,
-the owner's module or a module it imports) or through a computed name
+replacement of `structuredClone` installed outside the test file (a setup file
+or a module the owner's module imports) or through a computed name
 (`globalThis["structured" + "Clone"]`); and another function that reads
 `result[key]` and is tested through its own entry (a `peek(x)` that returns
 `parse(x)[key]`, asserted in a test that never calls `parse`). That test is not

@@ -92,6 +92,9 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
         "const tag = Symbol(\"a\");\nconst other = Symbol(\"b\");\n",
         "declare const tag: unique symbol;\n",
         "const other = Symbol(\"a\");\n",
+        "const tag = Symbol(\"a\");\nglobalThis.structuredClone = keep;\n",
+        "const tag = Symbol(\"a\");\nconst copy = structuredClone;\n",
+        "const tag = Symbol(\"a\");\nObject.defineProperty(globalThis, name, d);\n",
     ] {
         assert!(!ok(refused), "{refused}");
     }
@@ -118,6 +121,53 @@ fn owner_must_return_the_object_directly_and_only_key_the_symbol() {
     assert!(!ts_owner_returns_symbol_key(&lines(&nested), 4, "tag"));
     let in_block = OWNER.replace("  return {", "  if (x) {\n  return {");
     assert!(!ts_owner_returns_symbol_key(&lines(&in_block), 5, "tag"));
+}
+
+#[test]
+fn value_names_must_be_bound_in_the_owner_before_the_property() {
+    let bound = |owner: &str, at: usize, line: &str| {
+        ts_value_names_are_owner_bindings(&lines(owner), at, line)
+    };
+    // A top-level `const` of the body, a parameter, literals and `typeof`.
+    assert!(bound(OWNER, 4, "    [tag]: !protocol,"));
+    assert!(bound(OWNER, 4, "    [tag]: input === \"a\" && protocol,"));
+    assert!(bound(OWNER, 4, "    [tag]: typeof input !== \"x\" || 2.5,"));
+    assert!(bound(OWNER, 4, "    [tag]: null,"));
+    let destructured = OWNER.replace(
+        "const protocol = read(input);",
+        "const [, protocol = \"\", auth] = read(input);",
+    );
+    assert!(bound(&destructured, 4, "    [tag]: !protocol && auth,"));
+    // An undeclared name, a name declared after the return, a name declared
+    // in a nested block, a renamed property and a type member are not bound.
+    assert!(!bound(OWNER, 4, "    [tag]: protocl,"));
+    assert!(!bound(OWNER, 4, "    [tag]: typeof protocl,"));
+    assert!(!bound(OWNER, 4, "    [tag]: read,"));
+    let later = OWNER.replace("  };\n}", "  };\n  const later = 1;\n}");
+    assert_ne!(later, OWNER);
+    assert!(!bound(&later, 4, "    [tag]: later,"));
+    let nested = OWNER.replace(
+        "const protocol = read(input);",
+        "if (input) { const inner = 1; }",
+    );
+    assert!(!bound(&nested, 4, "    [tag]: inner,"));
+    let nested_lines = OWNER.replace(
+        "  const protocol = read(input);",
+        "  if (input) {\n  const inner = 1;\n  }",
+    );
+    assert!(!bound(&nested_lines, 6, "    [tag]: inner,"));
+    let renamed = OWNER.replace(
+        "const protocol = read(input);",
+        "const { source: target } = read(input);",
+    );
+    assert!(!bound(&renamed, 4, "    [tag]: source,"));
+    assert!(bound(&renamed, 4, "    [tag]: target,"));
+    let typed = OWNER.replace("(input: string)", "(input: { later: string })");
+    assert!(!bound(&typed, 4, "    [tag]: later,"));
+    let initializer = OWNER.replace("read(input)", "later");
+    assert!(!bound(&initializer, 4, "    [tag]: later,"));
+    // A line that is not a keyed property at all.
+    assert!(!bound(OWNER, 4, "    host: input,"));
 }
 
 #[test]
