@@ -26,15 +26,15 @@
 //!    return cannot see the store, nor can a read past a statement after the
 //!    store that always returns or raises (`self.misses += 1; return False`
 //!    before a later `return self.total`), nor one in a handler of a `try`
-//!    whose body runs nothing after the store. A read above the store in a loop body is
-//!    not credited even when a later iteration could see the store (fail
-//!    closed: deciding whether the loop iterates again after the store was
-//!    unsound in review). A store placed after a statement that returns or
-//!    raises on every path never runs and is withheld. A local rebound by a second or non-plain
-//!    assignment, a `for`/`with` header, an `except ... as` name, a `case`
-//!    capture or a walrus does not carry.
-//!    A store a test reads back through the
-//!    field itself (the side-effect branch) is not decided here.
+//!    whose body runs nothing after the store. A read above the store in a
+//!    loop body is not credited even when a later iteration could see the
+//!    store (fail closed: deciding whether the loop iterates again after the
+//!    store was unsound in review). A store placed after a statement that
+//!    returns or raises on every path never runs and is withheld. A local
+//!    rebound by a second or non-plain assignment, a `for`/`with` header, an
+//!    `except ... as` name, a `case` capture or a walrus does not carry. A
+//!    store a test reads back through the field itself (the side-effect
+//!    branch) is not decided here.
 //! 2. The test replaces the method on the receiver before calling it, so the
 //!    call never runs the owner. [`test_replaces_method`] parses the test body
 //!    and reports an assignment whose target (a tuple/list/starred element
@@ -156,8 +156,7 @@ fn target_self_fields<'a>(target: &'a Expr, fields: &mut BTreeSet<&'a str>) {
             let mut node = target;
             loop {
                 match node {
-                    Expr::Attribute(attribute)
-                        if matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self") =>
+                    Expr::Attribute(attribute) if matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self") =>
                     {
                         fields.insert(attribute.attr.as_str());
                         return;
@@ -337,11 +336,9 @@ fn store_path(
         {
             let runs = store_path(body, changed_line, line_of, path);
             if !runs {
-                path.dead_handlers.extend(
-                    handlers
-                        .iter()
-                        .filter_map(|ast::ExceptHandler::ExceptHandler(h)| suite_lines(&h.body, line_of)),
-                );
+                path.dead_handlers.extend(handlers.iter().filter_map(
+                    |ast::ExceptHandler::ExceptHandler(h)| suite_lines(&h.body, line_of),
+                ));
             }
             runs
         }
@@ -481,19 +478,25 @@ fn control_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mu
             Stmt::For(stmt) => {
                 let mut names = Vec::new();
                 target_names(&stmt.target, &mut names);
-                context.rebound.extend(names.into_iter().map(str::to_string));
+                context
+                    .rebound
+                    .extend(names.into_iter().map(str::to_string));
             }
             Stmt::AsyncFor(stmt) => {
                 let mut names = Vec::new();
                 target_names(&stmt.target, &mut names);
-                context.rebound.extend(names.into_iter().map(str::to_string));
+                context
+                    .rebound
+                    .extend(names.into_iter().map(str::to_string));
             }
             Stmt::With(stmt) => {
                 for item in &stmt.items {
                     if let Some(vars) = &item.optional_vars {
                         let mut names = Vec::new();
                         target_names(vars, &mut names);
-                        context.rebound.extend(names.into_iter().map(str::to_string));
+                        context
+                            .rebound
+                            .extend(names.into_iter().map(str::to_string));
                     }
                 }
             }
@@ -502,7 +505,9 @@ fn control_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mu
                     if let Some(vars) = &item.optional_vars {
                         let mut names = Vec::new();
                         target_names(vars, &mut names);
-                        context.rebound.extend(names.into_iter().map(str::to_string));
+                        context
+                            .rebound
+                            .extend(names.into_iter().map(str::to_string));
                     }
                 }
             }
