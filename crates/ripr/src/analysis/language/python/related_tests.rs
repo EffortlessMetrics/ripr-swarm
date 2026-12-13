@@ -1395,8 +1395,7 @@ fn related_test_relation_with(
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    nested_parent_bare_name(owner, parent)
-                        .is_some_and(|parent_name| mentions(parent_name))
+                    nested_parent_bare_name(owner, parent).is_some_and(&mentions)
                         || mentions(parent)
                 }))
         && !owner
