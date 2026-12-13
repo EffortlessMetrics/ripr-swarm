@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 12] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 19] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -499,6 +499,51 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 12] = [
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
     ),
+    // Review round 1: an exit nested in an arm stops the arm's assertions,
+    // a write to one key of `os.environ` sets only that key, and a `try`
+    // whose handler swallows the failure holds no unguarded assertion.
+    (
+        "",
+        "    if os.environ.get(\"A\"):\n        if os.environ.get(\"B\"):\n            return\n        assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "os.environ.get(\"A\")",
+    ),
+    (
+        "",
+        "    os.environ.pop(\"OTHER_FLAG\", None)\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    os.environ.update({\"OTHER_FLAG\": \"1\"})\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    os.environ.setdefault(\"OTHER_FLAG\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setitem(os.environ, \"OTHER_FLAG\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    with mock.patch.dict(os.environ, {\"OTHER_FLAG\": \"1\"}):\n        if os.environ.get(\"RUN_SLOW\"):\n            assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    try:\n        assert is_adult(18) is True\n    except AssertionError:\n        pass\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
 ];
 
 #[test]
@@ -564,6 +609,38 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         (
             "",
             "    if sys.platform == \"plan9\":\n        if os.name == \"nt\":\n            assert is_adult(18) is True\n        else:\n            assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        ),
+        // Review round 1: a key the reader cannot name is the test's own
+        // once it set any key; a loop, `try` body or both arms set what they
+        // write; an arm's own write holds for its nested `if`; a raise of
+        // `AssertionError` or `pytest.fail` asserts.
+        (
+            "monkeypatch",
+            "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_\" + \"SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    for key, value in {\"RUN_SLOW\": \"1\"}.items():\n        monkeypatch.setenv(key, value)\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    try:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    except Exception:\n        pass\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if sys.version_info >= (3, 12):\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    else:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if os.environ.get(\"A\"):\n        monkeypatch.setenv(\"B\", \"1\")\n        if os.environ.get(\"B\"):\n            assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        raise AssertionError(\"plan9 only\")",
+        ),
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        pytest.fail(\"plan9 only\")",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
