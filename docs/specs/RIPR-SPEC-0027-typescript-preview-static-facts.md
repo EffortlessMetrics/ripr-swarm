@@ -591,11 +591,19 @@ clause is statically known to hold at that call, and a clause of a top-level
 `||` condition only when every other clause is known to fail (#19510). A clause
 is known from a literal argument at an owner parameter's position: a bare
 boolean parameter or its `!` negation with a `true` or `false` argument, or a
-parameter compared with a number, string or boolean literal. A mixed `&&` / `||`
-condition, a grouped, ternary or `??` operand, a derived local, call, property
-read or non-literal argument, a spread, a missing argument, an owner with no
-parameter facts, a parameter the owner text assigns, and a clause on its own
-line of a condition wrapped across lines are unknown and withhold the witness. A single-clause condition is unchanged.
+parameter, its `typeof` or the `.length` of a string argument compared with a
+number, string or boolean literal of the same kind. A clause wrapped whole in
+parentheses is read as the clause. Everything else is unknown and withholds the
+witness: a mixed `&&` / `||` condition, a group around several clauses, a
+ternary, `??`, template or comment in the condition, a derived local, call,
+property read or non-literal argument, a spread, a missing argument, an owner
+with no parameter facts, a parameter with a default, a parameter the owner text
+may rebind (any assignment, `++` / `--`, a declaration, loop head, `catch` or
+inner-function parameter of the same name, a destructuring pattern that names
+it), a clause on its own line of a condition wrapped across lines, and a
+condition that is not the test of an `if` / `while` or the value of a `return`
+or expression arrow. A single-clause condition is unchanged, and `&&` or `||`
+spelled only inside a string or comment is not a join.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
 Three one-hop input resolutions credit the idiom shapes that reach the same

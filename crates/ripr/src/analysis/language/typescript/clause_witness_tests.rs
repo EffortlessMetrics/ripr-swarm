@@ -169,18 +169,21 @@ fn return_arrow_and_else_if_shapes_are_read() {
         &params,
         &["5", "false"]
     ));
-    assert!(permits(
-        "export const pick = (x, enabled) => x >= 5 && enabled;",
-        X5,
-        &params,
-        &["5", "true"]
-    ));
-    assert!(!permits(
-        "export const pick = (x, enabled) => x >= 5 && enabled;",
-        X5,
-        &params,
-        &["5", "false"]
-    ));
+    // An arrow owner's text is the arrow itself: its signature is the first
+    // copy of each parameter name.
+    let arrow = "export const pick = (x, enabled) => x >= 5 && enabled;";
+    let at = |args: &[&str]| {
+        other_clauses_permit(
+            arrow,
+            "x",
+            "5",
+            &strings(args),
+            &strings(&["x", "enabled"]),
+            Some(arrow),
+        )
+    };
+    assert!(at(&["5", "true"]));
+    assert!(!at(&["5", "false"]));
     assert!(permits(
         "  } else if (x >= 5 && enabled) {",
         X5,
@@ -267,5 +270,93 @@ fn a_clause_on_its_own_line_of_a_wrapped_condition_withholds() {
         &args,
         &params,
         Some(alone)
+    ));
+}
+
+/// As [`permits`], with `before` as an extra owner line above the condition.
+fn permits_after(before: &str, args: &[&str]) -> bool {
+    let line = "  if (x >= 5 && enabled) return 1;";
+    let owner = format!("function pick(x, enabled) {{\n{before}\n{line}\n}}");
+    other_clauses_permit(
+        line,
+        "x",
+        "5",
+        &strings(args),
+        &strings(&["x", "enabled"]),
+        Some(&owner),
+    )
+}
+
+#[test]
+fn every_rebinding_spelling_withholds() {
+    assert!(permits_after("  const y = enabled;", &["5", "true"]));
+    assert!(permits_after("  const y = f(x, enabled);", &["5", "true"]));
+    assert!(permits_after(
+        "  rows.map((row) => row + (enabled ? 1 : 0));",
+        &["5", "true"]
+    ));
+    assert!(permits_after(
+        "  log({ enabled: enabled }, [enabled]);",
+        &["5", "true"]
+    ));
+    for before in [
+        "  enabled &&= false;",
+        "  enabled ||= false;",
+        "  enabled ??= false;",
+        "  enabled >>>= 1;",
+        "  [enabled] = [false];",
+        "  [x, enabled] = [1, false];",
+        "  ({ enabled } = { enabled: false });",
+        "  ({ on: enabled } = opts);",
+        "  for (enabled of [false]) {}",
+        "  for (enabled in table) {}",
+        "  for (const enabled of [false]) {}",
+        "  for (const [k, enabled] of rows) {}",
+        "  { const { enabled } = opts; }",
+        "  var { enabled } = opts;",
+        "  try {} catch (enabled) {}",
+        "  rows.map(enabled => enabled);",
+        "  rows.map((enabled) => enabled);",
+        "  rows.map((enabled, index) => enabled);",
+        "  function inner(enabled: boolean) {}",
+        "  ++enabled;",
+    ] {
+        assert!(!permits_after(before, &["5", "true"]), "{before}");
+    }
+}
+
+#[test]
+fn a_join_spelled_only_in_a_string_or_comment_is_a_single_clause() {
+    let op = ("op", "'a&&c'");
+    assert!(permits(
+        "  if (op === 'a&&c') return 1;",
+        op,
+        &["op"],
+        &["'a&&c'"]
+    ));
+    assert!(permits(
+        "  if (x >= 5 /* && */) return 1;",
+        X5,
+        &["x"],
+        &["5"]
+    ));
+    assert!(permits(
+        "  if (x >= 5) return 1; // a || b",
+        X5,
+        &["x"],
+        &["5"]
+    ));
+    assert!(permits(
+        "  if (x >= 5) return `a || b`;",
+        X5,
+        &["x"],
+        &["5"]
+    ));
+    // A real join next to a quoted one is still read.
+    assert!(!permits(
+        "  if (x >= 5 && s === '||') return 1;",
+        X5,
+        &["x", "s"],
+        &["5", "'a'"]
     ));
 }

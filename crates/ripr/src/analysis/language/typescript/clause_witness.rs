@@ -82,8 +82,39 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
     })
 }
 
+/// Whether `text` holds `&&` or `||` in code: outside string, template and
+/// comment text.
 fn has_logical_operator(text: &str) -> bool {
-    text.contains("&&") || text.contains("||")
+    let bytes = text.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut at = 0usize;
+    while let Some(&byte) = bytes.get(at) {
+        let next = bytes.get(at + 1).copied();
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+        } else if matches!(byte, b'"' | b'\'' | b'`') {
+            quote = Some(byte);
+        } else if byte == b'/' && next == Some(b'/') {
+            return false;
+        } else if byte == b'/' && next == Some(b'*') {
+            let Some(close) = text.get(at + 2..).and_then(|rest| rest.find("*/")) else {
+                return false;
+            };
+            at += close + 4;
+            continue;
+        } else if matches!(byte, b'&' | b'|') && next == Some(byte) {
+            return true;
+        }
+        at += 1;
+    }
+    false
 }
 
 /// The condition text of a changed line: the parenthesized test of an
@@ -438,13 +469,18 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
     }
 }
 
-/// Whether the owner text assigns, increments or decrements `name` anywhere.
-/// Over-reports on a default initializer (`flag = true`), which only
-/// withholds credit.
+/// Whether the owner text may rebind `name` anywhere: an assignment of any
+/// spelling (`=`, `+=`, `&&=`, `??=`), `++` / `--`, a `const` / `let` / `var`
+/// / `function` / `catch` declaration of the same name, a loop head
+/// (`name of`, `name in`), an arrow or typed parameter of an inner function,
+/// or a destructuring pattern that names it (`[name] = ..`, `{ name } of ..`).
+/// Over-reports on a default initializer (`flag = true`) and on a few reads
+/// (`name in table`), which only withholds credit.
 fn parameter_written(source: &str, name: &str) -> bool {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let bytes = source.as_bytes();
     let mut from = 0usize;
+    let mut first = true;
     while let Some(found) = source.get(from..).and_then(|rest| rest.find(name)) {
         let start = from + found;
         let end = start + name.len();
@@ -454,19 +490,100 @@ fn parameter_written(source: &str, name: &str) -> bool {
             continue;
         }
         let after = source.get(end..).unwrap_or("").trim_start();
-        let assigns =
-            after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
-                || [
-                    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "**=", "++", "--",
-                ]
+        let head = source.get(..start).unwrap_or("").trim_end();
+        if starts_with_assignment(after)
+            || after.starts_with("++")
+            || after.starts_with("--")
+            || starts_with_word(after, "of")
+            || starts_with_word(after, "in")
+            || head.ends_with("++")
+            || head.ends_with("--")
+            || head.ends_with("...")
+            || ["const", "let", "var", "function"]
                 .iter()
-                .any(|operator| after.starts_with(operator));
-        let prefixed = source
-            .get(..start)
-            .is_some_and(|head| head.trim_end().ends_with("++") || head.trim_end().ends_with("--"));
-        if assigns || prefixed {
+                .any(|keyword| ends_with_word(head, keyword))
+            || head
+                .strip_suffix('(')
+                .is_some_and(|rest| ends_with_word(rest.trim_end(), "catch"))
+            || pattern_is_bound(after)
+        {
             return true;
         }
+        // A parameter of an inner function: `name =>`, `(name, b) =>`,
+        // `(name: T`. The first copy in the owner text is the owner's own.
+        let annotated = (after.starts_with(':') || after.starts_with("?:"))
+            && (head.ends_with('(') || head.ends_with(','));
+        if !first && (after.starts_with("=>") || closes_arrow_parameters(after) || annotated) {
+            return true;
+        }
+        first = false;
     }
     false
+}
+
+/// `text` starts with an assignment operator: `=` or a compound one, and not
+/// a comparison (`==`, `<=`, `>=`, `!=`) or an arrow.
+fn starts_with_assignment(text: &str) -> bool {
+    let rest = [
+        ">>>", "**", "||", "&&", "??", "<<", ">>", "+", "-", "*", "/", "%", "&", "|", "^",
+    ]
+    .iter()
+    .find_map(|operator| text.strip_prefix(operator))
+    .unwrap_or(text);
+    rest.strip_prefix('=')
+        .is_some_and(|tail| !tail.starts_with('=') && !tail.starts_with('>'))
+}
+
+fn starts_with_word(text: &str, word: &str) -> bool {
+    text.strip_prefix(word).is_some_and(|rest| {
+        !rest.starts_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+    })
+}
+
+fn ends_with_word(text: &str, word: &str) -> bool {
+    text.strip_suffix(word).is_some_and(|rest| {
+        !rest.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+    })
+}
+
+/// Whether the text after a name runs, through pattern punctuation only, to
+/// the end of a destructuring pattern that is then assigned or iterated:
+/// `, b] = pair`, ` } of rows`.
+fn pattern_is_bound(after: &str) -> bool {
+    let mut closed = false;
+    let mut rest = after;
+    loop {
+        rest = rest.trim_start();
+        if closed
+            && (starts_with_assignment(rest)
+                || starts_with_word(rest, "of")
+                || starts_with_word(rest, "in"))
+        {
+            return true;
+        }
+        let Some(ch) = rest.chars().next() else {
+            return false;
+        };
+        if matches!(ch, ']' | '}') {
+            closed = true;
+        } else if !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | ',' | ':' | '.' | '[' | '{')) {
+            return false;
+        }
+        rest = rest.get(ch.len_utf8()..).unwrap_or("");
+    }
+}
+
+/// Whether the text after a name runs through plain parameter text to the
+/// `) =>` of an arrow: `) => ..`, `, other) => ..`, `: boolean) => ..`.
+fn closes_arrow_parameters(after: &str) -> bool {
+    let Some(close) = after.find(')') else {
+        return false;
+    };
+    after.get(..close).is_some_and(|list| {
+        list.chars().all(|ch| {
+            ch.is_alphanumeric() || ch.is_whitespace() || matches!(ch, '_' | '$' | ',' | ':' | '?')
+        })
+    }) && after
+        .get(close + 1..)
+        .is_some_and(|rest| rest.trim_start().starts_with("=>"))
 }

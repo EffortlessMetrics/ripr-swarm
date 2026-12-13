@@ -182,6 +182,28 @@ fn a_single_clause_condition_is_unchanged() -> Result<(), String> {
 }
 
 #[test]
+fn a_join_spelled_inside_a_string_is_a_single_clause() -> Result<(), String> {
+    check_rows(&[(
+        "quoted-join",
+        "op: string",
+        ("op === 'a&&b'", "op === 'a&&c'"),
+        "  expect(pick('a&&c')).toBe(\"a\");",
+        "exposed",
+    )])
+}
+
+#[test]
+fn a_parameter_the_owner_may_rebind_withholds_credit() -> Result<(), String> {
+    check_rows(&[(
+        "default-parameter",
+        "x: number, enabled: boolean = true",
+        AND_EDIT,
+        "  expect(pick(5, true)).toBe(\"a\");",
+        "weakly_exposed",
+    )])
+}
+
+#[test]
 fn a_comparison_clause_is_evaluated_from_literal_arguments() -> Result<(), String> {
     let params = "x: number, y: number";
     let edit = ("x > 5 && y > 0", "x >= 5 && y > 0");
