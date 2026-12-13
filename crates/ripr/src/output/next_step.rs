@@ -71,7 +71,12 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
 /// the explanation; it neither clears the limitation nor admits a repair.
 pub(crate) fn unresolved_edge_guidance(finding: &Finding) -> Option<String> {
     // Preserve the public optional-field contract uniformly across renderers.
-    finding.recommended_next_step.as_ref()?;
+    let step = finding.recommended_next_step.as_ref()?;
+    // #15320: the producer's own text names the owner and the computed input;
+    // tests cannot change this static result, so it never reads as a gap.
+    if finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput) {
+        return Some(step.clone());
+    }
     if !matches!(
         finding.static_limit_kind,
         Some(

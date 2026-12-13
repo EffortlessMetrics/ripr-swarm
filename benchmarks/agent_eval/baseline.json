@@ -2,13 +2,13 @@
   "advisory": true,
   "ripr_version": "ripr 0.11.0 (6fb113c7f8d4c0774729ea378e0b6ff5635ff04c)",
   "routes": [
-    {"answered":20,"route":"cli-agent-loop","scenarios":24,"tokens_to_answer":5850,"total_tokens":20635},
-    {"answered":14,"route":"cli-agent-find","scenarios":24,"tokens_to_answer":3178,"total_tokens":5453},
-    {"answered":20,"route":"cli-human","scenarios":24,"tokens_to_answer":24244,"total_tokens":29896},
-    {"answered":24,"route":"cli-json-terse","scenarios":24,"tokens_to_answer":99778,"total_tokens":99778},
+    {"answered":20,"route":"cli-agent-loop","scenarios":24,"tokens_to_answer":5820,"total_tokens":20871},
+    {"answered":15,"route":"cli-agent-find","scenarios":24,"tokens_to_answer":3580,"total_tokens":5647},
+    {"answered":20,"route":"cli-human","scenarios":24,"tokens_to_answer":24143,"total_tokens":29795},
+    {"answered":24,"route":"cli-json-terse","scenarios":24,"tokens_to_answer":99977,"total_tokens":99977},
     {"answered":10,"route":"agent-brief","scenarios":24,"tokens_to_answer":11522,"total_tokens":19988},
-    {"answered":23,"route":"mcp","scenarios":24,"tokens_to_answer":205653,"total_tokens":223871},
-    {"answered":22,"route":"mcp-brief","scenarios":24,"tokens_to_answer":131648,"total_tokens":146294}
+    {"answered":23,"route":"mcp","scenarios":24,"tokens_to_answer":205666,"total_tokens":223884},
+    {"answered":22,"route":"mcp-brief","scenarios":24,"tokens_to_answer":131649,"total_tokens":146295}
   ],
   "scenarios": [
     {
@@ -1865,7 +1865,7 @@
         "expected_gap_lines": ["src/version/compare.rs:16"],
         "extra_gaps": 0,
         "find_exit": 0,
-        "gaps_header": 1,
+        "gaps_header": 0,
         "missed_gaps": 0,
         "reference_key_valid": true,
         "reference_test_closes_loop": false,
@@ -1880,46 +1880,46 @@
           "failed_steps": 0,
           "route": "cli-agent-loop",
           "steps": [
-            {"bytes":536,"exit":0,"step":"find","tokens":208},
-            {"bytes":573,"exit":0,"step":"detail:explain","tokens":224},
-            {"bytes":4169,"exit":0,"step":"detail:context","tokens":1548}
+            {"bytes":1095,"exit":0,"step":"find","tokens":402},
+            {"bytes":876,"exit":0,"step":"detail:explain","tokens":328},
+            {"bytes":3924,"exit":0,"step":"detail:context","tokens":1486}
           ],
-          "tokens_to_answer": 432,
-          "total_bytes": 5278,
-          "total_tokens": 1980
+          "tokens_to_answer": 402,
+          "total_bytes": 5895,
+          "total_tokens": 2216
         },
         {
-          "answer_reached": false,
+          "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-agent-find",
           "steps": [
-            {"bytes":536,"exit":0,"step":"find","tokens":208}
+            {"bytes":1095,"exit":0,"step":"find","tokens":402}
           ],
-          "tokens_to_answer": null,
-          "total_bytes": 536,
-          "total_tokens": 208
+          "tokens_to_answer": 402,
+          "total_bytes": 1095,
+          "total_tokens": 402
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-human",
           "steps": [
-            {"bytes":3984,"exit":0,"step":"check","tokens":1193}
+            {"bytes":3608,"exit":0,"step":"check","tokens":1092}
           ],
-          "tokens_to_answer": 1193,
-          "total_bytes": 3984,
-          "total_tokens": 1193
+          "tokens_to_answer": 1092,
+          "total_bytes": 3608,
+          "total_tokens": 1092
         },
         {
           "answer_reached": true,
           "failed_steps": 0,
           "route": "cli-json-terse",
           "steps": [
-            {"bytes":6968,"exit":0,"step":"check","tokens":2982}
+            {"bytes":7505,"exit":0,"step":"check","tokens":3181}
           ],
-          "tokens_to_answer": 2982,
-          "total_bytes": 6968,
-          "total_tokens": 2982
+          "tokens_to_answer": 3181,
+          "total_bytes": 7505,
+          "total_tokens": 3181
         },
         {
           "answer_reached": false,
@@ -1941,12 +1941,12 @@
             {"bytes":12124,"exit":0,"step":"tools/list","tokens":4454},
             {"bytes":5822,"exit":0,"step":"ripr_workspace_status","tokens":1077},
             {"bytes":3290,"exit":0,"step":"ripr_refresh","tokens":554},
-            {"bytes":4226,"exit":0,"step":"ripr_list_gaps","tokens":792},
-            {"bytes":10645,"exit":0,"step":"ripr_get_gap#1","tokens":2065}
+            {"bytes":4182,"exit":0,"step":"ripr_list_gaps","tokens":781},
+            {"bytes":10839,"exit":0,"step":"ripr_get_gap#1","tokens":2098}
           ],
-          "tokens_to_answer": 9461,
-          "total_bytes": 37841,
-          "total_tokens": 9461
+          "tokens_to_answer": 9483,
+          "total_bytes": 37991,
+          "total_tokens": 9483
         },
         {
           "answer_reached": true,
@@ -1957,12 +1957,12 @@
             {"bytes":12124,"exit":0,"step":"tools/list","tokens":4454},
             {"bytes":3533,"exit":0,"step":"ripr_workspace_status","tokens":207},
             {"bytes":2487,"exit":0,"step":"ripr_refresh","tokens":244},
-            {"bytes":2667,"exit":0,"step":"ripr_list_gaps","tokens":188},
-            {"bytes":6613,"exit":0,"step":"ripr_get_gap#1","tokens":496}
+            {"bytes":2623,"exit":0,"step":"ripr_list_gaps","tokens":177},
+            {"bytes":6707,"exit":0,"step":"ripr_get_gap#1","tokens":508}
           ],
-          "tokens_to_answer": 6108,
-          "total_bytes": 29158,
-          "total_tokens": 6108
+          "tokens_to_answer": 6109,
+          "total_bytes": 29208,
+          "total_tokens": 6109
         }
       ],
       "summary": "Rust, semver `Prerelease` ordering shape in a nested module: numeric identifiers now compare as numbers; tests use single digits"
