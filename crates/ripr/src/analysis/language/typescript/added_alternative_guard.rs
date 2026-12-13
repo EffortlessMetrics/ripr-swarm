@@ -228,24 +228,29 @@ fn added_array_element(
         if !callback_tests_input_holding_element(&arguments[..close]) {
             return None;
         }
-    } else {
-        // A value search compares the element with its argument, so the
-        // argument must be the input itself: `["a"].includes(s.toLowerCase())`
-        // is activated by `A`, and a second argument (`fromIndex`) can skip
-        // the element entirely (#17589).
-        let arguments = tail[method.len()..].trim_start().strip_prefix('(')?;
-        let close = balanced_close_offset(arguments)?;
-        if !identifier_path(arguments[..close].trim()) {
-            return None;
-        }
     }
+    // A value search compares the element with its first argument. When
+    // that argument case-folds the input (`s.toLowerCase()`), an input
+    // holding the element in another case activates it, so the witness
+    // compares case-insensitively (#17589). Any other argument keeps the
+    // plain reading: the activating input still has to hold the element.
+    let case_insensitive = VALUE_METHODS.contains(method)
+        && tail[method.len()..]
+            .trim_start()
+            .strip_prefix('(')
+            .and_then(|arguments| {
+                let close = balanced_close_offset(arguments)?;
+                let first = arguments[..close].split(',').next()?.trim();
+                Some(case_folding_receiver_chain(first))
+            })
+            .unwrap_or(false);
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ArrayElement {
             method: (*method).to_string(),
         },
         added: element.to_string(),
         needles: Some(vec![content]),
-        case_insensitive: false,
+        case_insensitive,
     })
 }
 
@@ -343,15 +348,29 @@ fn appended_replace(
         return None;
     };
     let (needles, case_insensitive) = pattern_needles(pattern.trim());
-    if let Some(needles) = &needles
-        && !earlier_chain_cannot_produce(new, masked, at, needles, case_insensitive)
-    {
-        // The value reaching the appended call can hold the needle for an
-        // input that does not: `s.replace(/&/g, "&amp;")` writes the `;` that
-        // an appended `.replace(/;/g, "")` then removes (#17589). Leave it on
-        // the ladder verdict.
-        return None;
-    }
+    // An earlier replace in the chain can write the needle for an input
+    // that does not hold it: `s.replace(/&/g, "&amp;")` writes the `;` that
+    // an appended `.replace(/;/g, "")` removes (#17589). An input that holds
+    // none of the earlier patterns' needles passes those replaces unchanged,
+    // so it activates the appended call only by holding its needle; the
+    // activating set is the union. A chain the reader cannot follow keeps
+    // the ladder verdict. An earlier replace whose replacement cannot write
+    // a needle (a plain string without `$` that holds none, with every
+    // needle one character so a removal cannot join one) changes no
+    // input's activation and adds nothing.
+    let (needles, case_insensitive) = match needles {
+        Some(mut needles) => {
+            let (earlier, earlier_case_insensitive) =
+                earlier_chain_needles(new, masked, at, &needles)?;
+            for needle in earlier {
+                if !needles.contains(&needle) {
+                    needles.push(needle);
+                }
+            }
+            (Some(needles), case_insensitive || earlier_case_insensitive)
+        }
+        None => (None, case_insensitive),
+    };
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ChainedReplace {
             method: method.to_string(),
@@ -616,52 +635,52 @@ fn test_file_code(test: &TypeScriptTest, workspace_root: Option<&Path>) -> Optio
 /// substring of their result is a substring of their input.
 const PRESERVING_CHAIN_METHODS: [&str; 3] = ["trim", "trimStart", "trimEnd"];
 
+/// Calls that change only letter case: an input holding a needle in any
+/// case can reach it through them.
+const CASE_CHANGING_METHODS: [&str; 4] = [
+    "toLowerCase",
+    "toUpperCase",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+];
+
 /// An identifier or a dotted member path (`s`, `opts.mode`, `this.name`).
 fn identifier_path(text: &str) -> bool {
     !text.is_empty() && text.split('.').all(is_identifier)
 }
 
-/// Whether the value the appended replace at `at` reads can hold a needle
-/// only when the input does. The chain before it must start at an
-/// identifier path and consist of [`PRESERVING_CHAIN_METHODS`] calls and
-/// replace calls whose replacement is a plain string, without `$`
-/// substitutions, that holds no needle. An earlier replace can still join
-/// the text around a match into a longer needle, so a needle longer than one
-/// character is read only when no replace precedes it.
-fn earlier_chain_cannot_produce(
+/// The needles of the replace calls before the appended one at `at` that
+/// can write one of `added` (case folded), and whether any step folds case,
+/// when the chain starts at a name or member path and every step is such a
+/// replace with a readable pattern, a replace that cannot write a needle, a
+/// `trim` / `trimStart` / `trimEnd` call or a case change. `None` when any
+/// step, or the base, cannot be read.
+fn earlier_chain_needles(
     new: &[char],
     masked: &[char],
     at: usize,
-    needles: &[String],
-    case_insensitive: bool,
-) -> bool {
-    let fold = |text: &str| {
-        if case_insensitive {
-            text.to_lowercase()
-        } else {
-            text.to_string()
-        }
-    };
+    added: &[String],
+) -> Option<(Vec<String>, bool)> {
+    let mut needles: Vec<String> = Vec::new();
+    let mut case_insensitive = false;
     let mut index = at;
     loop {
         let end = trim_end_index(masked, index);
         if end == 0 {
-            return false;
+            return None;
         }
         if masked[end - 1] != ')' {
-            // The chain's base: a whole identifier path.
+            // The chain's base: a whole name or member path.
             let start = masked[..end]
                 .iter()
                 .rposition(|ch| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$' || *ch == '.'))
                 .map_or(0, |position| position + 1);
             let base: String = new[start..end].iter().collect();
             let preceding = trim_end_index(masked, start);
-            return identifier_path(&base)
-                && (preceding == 0 || !matches!(masked[preceding - 1], ')' | ']' | '.' | '}'));
+            let whole = preceding == 0 || !matches!(masked[preceding - 1], ')' | ']' | '.' | '}');
+            return (identifier_path(&base) && whole).then_some((needles, case_insensitive));
         }
-        let Some(open) = matching_open(masked, end - 1) else {
-            return false;
-        };
+        let open = matching_open(masked, end - 1)?;
         let name_end = trim_end_index(masked, open);
         let name_start = masked[..name_end]
             .iter()
@@ -670,34 +689,59 @@ fn earlier_chain_cannot_produce(
         let name: String = masked[name_start..name_end].iter().collect();
         let dot = trim_end_index(masked, name_start);
         if dot == 0 || masked[dot - 1] != '.' {
-            return false;
+            return None;
         }
+        let no_arguments = new[open + 1..end - 1].iter().all(|ch| ch.is_whitespace());
         if name == "replace" || name == "replaceAll" {
             let inner: String = new[open + 1..end].iter().collect();
-            let Some(arguments) = balanced_call_arguments(&inner) else {
-                return false;
+            let arguments = balanced_call_arguments(&inner)?;
+            let [pattern, replacement] = arguments.as_slice() else {
+                return None;
             };
-            let [_, replacement] = arguments.as_slice() else {
-                return false;
-            };
-            let Some(replacement) = plain_string_literal(replacement.trim()) else {
-                return false;
-            };
-            let replacement = fold(&replacement);
-            if replacement.contains('$')
-                || needles
-                    .iter()
-                    .any(|needle| needle.chars().count() > 1 || replacement.contains(&fold(needle)))
-            {
-                return false;
+            let can_write = plain_string_literal(replacement.trim())
+                .filter(|replacement| !replacement.contains('$'))
+                .is_none_or(|replacement| {
+                    let replacement = replacement.to_lowercase();
+                    added.iter().any(|needle| {
+                        needle.chars().count() > 1 || replacement.contains(&needle.to_lowercase())
+                    })
+                });
+            if can_write {
+                let (pattern_needles, folds) = pattern_needles(pattern.trim());
+                for needle in pattern_needles? {
+                    if !needles.contains(&needle) {
+                        needles.push(needle);
+                    }
+                }
+                case_insensitive |= folds;
             }
-        } else if !PRESERVING_CHAIN_METHODS.contains(&name.as_str())
-            || new[open + 1..end - 1].iter().any(|ch| !ch.is_whitespace())
-        {
-            return false;
+        } else if CASE_CHANGING_METHODS.contains(&name.as_str()) && no_arguments {
+            case_insensitive = true;
+        } else if !(PRESERVING_CHAIN_METHODS.contains(&name.as_str()) && no_arguments) {
+            return None;
         }
         index = dot - 1;
     }
+}
+
+/// Whether `expression` is a name or member path followed only by
+/// [`PRESERVING_CHAIN_METHODS`] and case-changing calls, at least one of
+/// which changes case (`s.toLowerCase()`, `opts.key.trim().toUpperCase()`).
+fn case_folding_receiver_chain(expression: &str) -> bool {
+    let mut rest = expression.trim();
+    let mut folds = false;
+    while let Some(stripped) = rest.strip_suffix("()") {
+        let Some((receiver, method)) = stripped.rsplit_once('.') else {
+            return false;
+        };
+        if CASE_CHANGING_METHODS.contains(&method.trim()) {
+            folds = true;
+        } else if !PRESERVING_CHAIN_METHODS.contains(&method.trim()) {
+            return false;
+        }
+        rest = receiver.trim_end();
+    }
+    folds && identifier_path(rest)
 }
 
 fn trim_end_index(chars: &[char], mut end: usize) -> usize {

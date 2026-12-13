@@ -255,29 +255,34 @@ fn limitation_names_the_added_element_and_activating_input() -> Result<(), Strin
 }
 
 #[test]
-fn value_searches_read_only_the_input_itself() {
-    // #17589: `["a"].includes(s.toLowerCase())` is activated by `A`, which
-    // does not hold `a`, and a `fromIndex` argument can skip the element.
-    for argument in ["s.toLowerCase()", "s, 1", "String(s)", "\"x\""] {
-        assert_eq!(
-            ts_added_alternative(
-                &format!(r#"return ["b"].includes({argument});"#),
-                &format!(r#"return ["b", "a"].includes({argument});"#)
-            ),
-            None,
-            "{argument}"
-        );
+fn value_search_through_a_case_change_folds_the_activating_input() -> Result<(), String> {
+    // #17589: `["a"].includes(s.toLowerCase())` gaining `"b"` is activated by
+    // `B`, so the witness compares case-insensitively.
+    for argument in [
+        "s.toLowerCase()",
+        "s.trim().toUpperCase()",
+        "opts.key.toLocaleLowerCase()",
+    ] {
+        let found = ts_added_alternative(
+            &format!(r#"return ["a"].includes({argument});"#),
+            &format!(r#"return ["a", "b"].includes({argument});"#),
+        )
+        .ok_or(format!("{argument}: not read"))?;
+        assert_eq!(found.needles, Some(vec!["b".to_string()]), "{argument}");
+        assert!(found.case_insensitive, "{argument}");
     }
-    for argument in ["s", "opts.name", "this.key"] {
-        assert_eq!(
-            needles(
-                &format!(r#"return ["b"].includes({argument});"#),
-                &format!(r#"return ["b", "a"].includes({argument});"#)
-            ),
-            Some(vec!["a".to_string()]),
-            "{argument}"
-        );
+    // Any other argument keeps the plain reading: the activating input must
+    // still hold the element, and a `fromIndex` can only skip it.
+    for argument in ["s", "s.trim()", "String(s)", "s, 0", "s.length > 0 ? s : s"] {
+        let found = ts_added_alternative(
+            &format!(r#"return ["a"].includes({argument});"#),
+            &format!(r#"return ["a", "b"].includes({argument});"#),
+        )
+        .ok_or(format!("{argument}: not read"))?;
+        assert_eq!(found.needles, Some(vec!["b".to_string()]), "{argument}");
+        assert!(!found.case_insensitive, "{argument}");
     }
+    Ok(())
 }
 
 #[test]
@@ -297,41 +302,85 @@ fn loose_equality_callbacks_are_not_read() {
 }
 
 #[test]
-fn appended_replace_needs_a_chain_that_cannot_write_its_needle() {
-    // #17589: the earlier replacement writes the `;` the appended call removes.
+fn appended_replace_counts_earlier_patterns_that_can_write_its_needle() -> Result<(), String> {
+    let read = |old: &str, new: &str| -> Result<(Vec<String>, bool), String> {
+        let found = ts_added_alternative(old, new).ok_or(format!("{new}: not read"))?;
+        Ok((
+            found.needles.ok_or(format!("{new}: no needles"))?,
+            found.case_insensitive,
+        ))
+    };
+    let strings = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    // #17589: `"&amp;"` writes the `;` the appended call removes, so an input
+    // holding `&` activates it too.
     assert_eq!(
-        ts_added_alternative(
+        read(
             r#"return s.replace(/&/g, "&amp;");"#,
             r#"return s.replace(/&/g, "&amp;").replace(/;/g, "");"#
-        ),
-        None
+        )?,
+        (strings(&[";", "&"]), false)
     );
-    // Case-insensitive needle against the replacement text.
+    // A replacement without the needle adds nothing (the #17417 issue shape).
     assert_eq!(
-        ts_added_alternative(
-            r#"return s.replace(/&/g, "AMP");"#,
-            r#"return s.replace(/&/g, "AMP").replace(/a/gi, "");"#
-        ),
-        None
+        read(
+            r#"return s.replace(/&/g, "&amp;");"#,
+            r#"return s.replace(/&/g, "&amp;").replace(/~/g, "&#126;");"#
+        )?,
+        (strings(&["~"]), false)
     );
-    // A removal joins its neighbors: `axb` becomes `ab` without holding it.
+    // A removal can join a longer needle: `axb` becomes `ab`.
     assert_eq!(
-        ts_added_alternative(
+        read(
             r#"return s.replace(/x/g, "");"#,
             r#"return s.replace(/x/g, "").replace("ab", "-");"#
-        ),
-        None
+        )?,
+        (strings(&["ab", "x"]), false)
     );
-    // `$&` and `$1` copy input text the reader does not follow.
+    // `$&` and a function replacement can write anything.
     assert_eq!(
-        ts_added_alternative(
+        read(
             r#"return s.replace(/&/g, "$&");"#,
             r#"return s.replace(/&/g, "$&").replace(/~/g, "");"#
-        ),
-        None
+        )?,
+        (strings(&["~", "&"]), false)
     );
-    // A base that is not the input itself can write anything.
-    for base in ["encode(s)", "s.toLowerCase()", "`${s}`", "(a + b)"] {
+    assert_eq!(
+        read(
+            r#"return s.replace(/&/g, f);"#,
+            r#"return s.replace(/&/g, f).replace(/~/g, "");"#
+        )?,
+        (strings(&["~", "&"]), false)
+    );
+    // Case: a folded replacement, a case change, and an `i` pattern.
+    assert_eq!(
+        read(
+            r#"return s.replace(/&/g, "AMP");"#,
+            r#"return s.replace(/&/g, "AMP").replace(/a/gi, "");"#
+        )?,
+        (strings(&["a", "&"]), true)
+    );
+    assert_eq!(
+        read(
+            r#"return s.toUpperCase();"#,
+            r#"return s.toUpperCase().replace(/A/g, "x");"#
+        )?,
+        (strings(&["A"]), true)
+    );
+    // A dotted base and a trim step keep the plain reading.
+    assert_eq!(
+        read(
+            r#"return opts.text.trim().replace(/&/g, "&amp;");"#,
+            r#"return opts.text.trim().replace(/&/g, "&amp;").replace(/~/g, "");"#
+        )?,
+        (strings(&["~"]), false)
+    );
+    // A base or step the reader cannot follow keeps the ladder verdict.
+    for base in ["encode(s)", "`${s}`", "(s + \";\")", "s.normalize(\"NFD\")"] {
         assert_eq!(
             ts_added_alternative(
                 &format!(r#"return {base};"#),
@@ -341,12 +390,12 @@ fn appended_replace_needs_a_chain_that_cannot_write_its_needle() {
             "{base}"
         );
     }
-    // A dotted base and a trim step keep the read.
     assert_eq!(
-        needles(
-            r#"return opts.text.trim().replace(/&/g, "&amp;");"#,
-            r#"return opts.text.trim().replace(/&/g, "&amp;").replace(/~/g, "");"#
+        ts_added_alternative(
+            r#"return s.replace(/\s+/g, ";");"#,
+            r#"return s.replace(/\s+/g, ";").replace(/;/g, "");"#
         ),
-        Some(vec!["~".to_string()])
+        None
     );
+    Ok(())
 }

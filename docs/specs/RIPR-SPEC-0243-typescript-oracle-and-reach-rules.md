@@ -2167,18 +2167,24 @@ other callback can let the added element win for an input that does not hold
 it, where an existing assertion already tells the versions apart, so those
 keep the ladder verdict. A loose `==` callback is not read either, because
 coercion lets `p == s` with `s = true` match an added `"01"` it does not hold.
-A value search (`includes`, `indexOf`, `lastIndexOf`) is read only when its
-one argument is a name or member path (#17589): a call such as
-`s.toLowerCase()` is activated by an input that differs from the element, and
-a `fromIndex` argument can skip it. An appended replace is read only when the
-chain before it cannot write the needle (#17589): the chain must start at a
-name or member path and hold only `trim` / `trimStart` / `trimEnd` calls and
-replace calls whose replacement is a plain string without `$` that holds no
-needle (case folded under the added pattern's `i` flag), and with any earlier
-replace every needle must be one character, because a removal joins its
-neighbours into longer text. `s.replace(/&/g, "&amp;")` gaining
-`.replace(/;/g, "")` changes `"a&b"`, which holds no `;`, so it keeps the
-ladder verdict. The rule never credits.
+A value search (`includes`, `indexOf`, `lastIndexOf`) whose first argument is
+a name or member path followed only by `trim` / `trimStart` / `trimEnd` and
+case-changing calls with at least one case change (`s.toLowerCase()`) compares
+the activating input case-insensitively (#17589): `B` activates an added
+`"b"` there. Any other argument keeps the plain reading, since an input must
+still hold the element for the search to find it, and a `fromIndex` argument
+can only skip it. An appended replace widens its activating set by the
+patterns of earlier replaces that can write one of its needles (#17589): an
+input holding none of those patterns passes the earlier replaces unchanged.
+An earlier replace cannot write a needle when its replacement is a plain
+string without `$` that holds none (case folded) and every needle is one
+character, because a removal can join neighbours into a longer needle (`axb`
+becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining `.replace(/;/g, "")` is
+activated by an input holding `;` or `&`: `"a&b"` witnesses it and `"plain"`
+does not. A case change in the chain or an `i` pattern folds the comparison.
+A chain whose base is not a name or member path, or that holds another call
+or an earlier replace with an unreadable pattern that can write the needle,
+keeps the ladder verdict. The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -4354,8 +4360,15 @@ keys); do not take the next number.
   `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
   in an `indexOf` search keeps `exposed` under an exact index assertion) pin
   the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
-  The #17589 unit rows pin the value-search argument, loose-equality and
-  replace-chain refusals, and the `must_promote` controls
+  The #17589 unit rows pin the case-folded value search, the loose-equality
+  refusal and the widened replace-chain activating set;
+  `widened_activating_inputs_match_the_review_matrix` in
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 15
+  review rows, each checked in node, where a killing input reads `exposed` and
+  a surviving one `weakly_exposed`. The `must_not_promote` cases
+  `typescript_vitest_replace_chain_written_unactivated` and
+  `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
+  controls
   `typescript_vitest_appended_replace_chain_written_control`,
   `typescript_vitest_reverse_prefix_predicate_control` and
   `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
