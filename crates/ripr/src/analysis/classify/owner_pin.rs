@@ -19833,21 +19833,31 @@ pub(in crate::analysis) fn helper_receiver_named_type(
     owner: OwnerScope<'_>,
     index: &RustIndex,
 ) -> Option<String> {
+    // A parameter types the receiver only when its declared type is one
+    // plain identifier after one optional borrow. The shared reader below
+    // reads a path by its last segment, so `p: &std::path::Path` would name a
+    // workspace `Path` the helper never receives; a qualified, generic or
+    // otherwise compound parameter type is refused before either reader.
+    let plain_receiver = receiver.trim();
+    let parameter = is_plain_identifier(plain_receiver)
+        .then(|| parameter_annotation(helper, plain_receiver))
+        .flatten();
+    let bare = parameter.as_deref().map(|annotation| {
+        let annotation = annotation.trim();
+        annotation.strip_prefix('&').map_or(annotation, |rest| {
+            let rest = rest.trim_start();
+            rest.strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start)
+        })
+    });
+    if bare.is_some_and(|bare| !is_plain_identifier(bare)) {
+        return None;
+    }
     if let Some(named) = test_receiver_named_type(helper, receiver, owner, index) {
         return Some(named);
     }
-    let receiver = receiver.trim();
-    if !is_plain_identifier(receiver) {
-        return None;
-    }
-    let annotation = parameter_annotation(helper, receiver)?;
-    let annotation = annotation.trim();
-    let bare = annotation.strip_prefix('&').map_or(annotation, |rest| {
-        let rest = rest.trim_start();
-        rest.strip_prefix("mut")
-            .filter(|after| after.starts_with(char::is_whitespace))
-            .map_or(rest, str::trim_start)
-    });
+    let bare = bare?;
     let files = index.files();
     let source: Option<&str> = files
         .get(&helper.file)
