@@ -40,8 +40,10 @@ fn reads_the_changed_consequent_of_a_prop_ternary() -> Result<(), &'static str> 
 
 #[test]
 fn reads_the_changed_alternate_and_a_negated_condition() -> Result<(), &'static str> {
+    // The owner is the new source, so it holds the new line.
+    let edited = BTN.replace("'busy' : 'go'", "'wait' : 'stop'");
     let alternate = arm(
-        BTN,
+        &edited,
         "  <button>{loading ? 'wait' : 'stop'}</button>",
         "  <button>{loading ? 'wait' : 'go'}</button>",
     )
@@ -146,15 +148,24 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
 
 #[test]
 fn refuses_an_edit_outside_one_arm_or_an_unreadable_condition() {
+    // Each owner is the new source, so it holds the new line: the refusal
+    // is the edit's shape, not a line missing from the owner.
+    let both = BTN.replace("'busy' : 'go'", "'busy' : 'stop'");
     assert_eq!(
-        arm(BTN, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
+        arm(&both, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
         None,
         "both arms changed"
     );
+    let span = BTN.replace("button>", "span>");
     assert_eq!(
-        arm(BTN, "  <span>{loading ? 'busy' : 'go'}</span>", OLD),
+        arm(&span, "  <span>{loading ? 'busy' : 'go'}</span>", OLD),
         None,
         "text outside the ternary changed"
+    );
+    assert_eq!(
+        arm(BTN, "  <button>{loading ? 'busy' : 'stop'}</button>", OLD),
+        None,
+        "a changed line the owner does not hold"
     );
     let member = BTN.replace("{loading ?", "{props.loading ?");
     assert_eq!(
