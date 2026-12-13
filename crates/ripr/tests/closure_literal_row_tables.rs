@@ -430,3 +430,16 @@ fn a_bound_closure_that_rebinds_a_parameter_is_not_exposed() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// An import in the closure body may shadow the owner: with
+/// `{ use other::over; .. }` the rows reach `other::over`, never the changed
+/// `over`, so neither family is credited.
+#[test]
+fn a_bound_closure_that_imports_a_shadowing_owner_is_not_exposed() -> Result<(), String> {
+    let items = "    mod other {\n        pub fn over(q: u32) -> bool {\n            q > 10\n        }\n    }\n";
+    let body = "        let check = |q: u32, e: bool| {\n            use other::over;\n            assert_eq!(over(q), e)\n        };\n        check(10, false);\n        check(11, true);";
+    let (predicate, return_value) = TempRepo::create(&source(items, body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}

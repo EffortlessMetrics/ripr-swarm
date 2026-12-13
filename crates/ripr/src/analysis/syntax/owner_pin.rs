@@ -8451,8 +8451,9 @@ fn closure_call_rows(
     let body = closure.body()?;
     // A binding inside the body may shadow a parameter, `{ let q = 3;
     // assert_eq!(over(q), e) }`, so the cells passed for `q` would never
-    // reach the owner. The parser does not see bindings inside macro
-    // arguments, so a binding keyword or pattern token there refuses too.
+    // reach the owner, or shadow the owner itself, `{ use other::over; .. }`.
+    // The parser does not see bindings inside macro arguments, so a binding
+    // keyword or pattern token there refuses too.
     if body
         .syntax()
         .descendants()
@@ -8464,7 +8465,19 @@ fn closure_call_rows(
             .any(|token| {
                 matches!(
                     token.text(),
-                    "let" | "for" | "fn" | "=>" | "|" | "match" | "static" | "const"
+                    "let"
+                        | "for"
+                        | "fn"
+                        | "=>"
+                        | "|"
+                        | "match"
+                        | "static"
+                        | "const"
+                        | "use"
+                        | "extern"
+                        | "mod"
+                        | "impl"
+                        | "macro_rules"
                 )
             })
     {

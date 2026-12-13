@@ -136,6 +136,11 @@ fn a_closure_that_is_not_a_plain_non_capturing_non_exiting_binding_is_refused() 
             "let check = |q: u32, e: bool| assert_eq!({ let q = 3; over(q) }, e);",
             "check(10, true);",
         ),
+        // An import in the body may shadow the owner.
+        (
+            "let check = |q: u32, e: bool| { use other::over; assert_eq!(over(q), e) };",
+            "check(10, true);",
+        ),
     ] {
         let body = format!("{definition}\n{calls}");
         assert_eq!(rows(&body)?, None, "{body}");
