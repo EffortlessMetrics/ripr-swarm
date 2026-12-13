@@ -162,7 +162,7 @@ PR & Review:
   ripr first-action [--root PATH] (--pr-guidance PATH|--assistant-proof PATH|--gap-ledger PATH|--ledger PATH) [--out PATH] [options]
   ripr review-comments --root PATH --base SHA --head SHA [--gap-ledger PATH] [--check-output PATH] [--suppression-policy PATH] [--timeout-ms MS] [--out PATH]
   ripr pr-summary [--root PATH] [--check] [--baseline PATH]
-  ripr pr-evidence [--base REV] [--head REV] [--root PATH] [--check]
+  ripr pr-evidence [--base REV] [--head REV] [--root PATH] [--check] [options]
   ripr impacted-evidence [--pr-evidence PATH] [--label LABEL] [--labels CSV] [--check]
   ripr annotations [--comments PATH] [--out PATH] [--check]
   ripr pr-ledger record --pr-number N --base SHA --head SHA (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--label LABEL]... [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
