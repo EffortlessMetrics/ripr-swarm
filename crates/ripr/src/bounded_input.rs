@@ -188,6 +188,22 @@ pub(crate) fn read_repository_artifact_with_limit(
     read_to_string_with_limit(path, limit)
 }
 
+/// Bounded byte read of a working-tree file (source or manifest) the
+/// analyzed checkout supplies. Like [`read_repository_artifact`] it refuses anything that is
+/// not a regular file (following symlinks, so a link to a regular file still
+/// reads) before opening it: a FIFO named like a source file would otherwise
+/// block `ripr check` forever on `open` (#17443).
+pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "is not a regular file; ripr reads repository files only from regular files",
+        ));
+    }
+    read_with_limit(path, MAX_CLI_INPUT_BYTES)
+}
+
 /// Decode bytes that open with a UTF-16 byte-order mark. The outer `None`
 /// means there is no such mark; the inner `None` means the mark is there but
 /// the rest is not complete UTF-16 (an odd byte count or an unpaired
