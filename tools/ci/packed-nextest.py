@@ -134,6 +134,26 @@ def snapshot(libraries):
     return {"subject": subject(), "files": identities}
 
 
+# Pinned Nextest's Cargo request, including selection, lock and metadata format.
+# Unknown requests need a reviewed adapter. Never satisfy one from a prior capture.
+WORKSPACE_ARGS = ["--color=auto", "test", "--no-run", "--message-format",
+                  "json-render-diagnostics", "--workspace", "--locked"]
+
+
+def workspace_preparation(argv, units, bins, cargo_exit, nextest_exit):
+    require(argv == WORKSPACE_ARGS and cargo_exit == nextest_exit == 0, "unexpected workspace preparation")
+    require(units and all(type(row["fresh"]) is bool for row in units), "missing compiler freshness evidence")
+    compiled = {(row["package_id"], row["executable"]) for row in units
+                if row["profile"]["test"] is True and row["executable"]}
+    selected = bins["rust-binaries"]
+    require(selected and all(key and key == row["binary-id"] and (row["package-id"], row["binary-path"]) in compiled
+                             for key, row in selected.items()), "workspace preparation omitted a Nextest binary")
+    fresh = sum(row["fresh"] for row in units)
+    return {"schema": "ripr-workspace-preparation-v1", "cargo_argv": argv, "cargo_exit": cargo_exit,
+            "nextest_exit": nextest_exit, "compiler_artifacts_sha256": digest(ROOT / "compiler-artifacts.json"),
+            "binaries_sha256": digest(BINS), "fresh_units": fresh, "rebuilt_units": len(units) - fresh}
+
+
 def produce():
     checkout_id()
     require(output("cargo-nextest", "nextest", "--version").split()[:2] == ["cargo-nextest", "0.9.149"],
@@ -145,11 +165,19 @@ def produce():
     # platform choices. Preserve Cargo's exit status and native JSON stream.
     with tempfile.TemporaryDirectory() as directory:
         shim = Path(directory) / "cargo"
-        shim.write_text("""#!/usr/bin/env bash
+        (Path(directory) / "expected").write_bytes(b"\0".join(map(os.fsencode, WORKSPACE_ARGS)) + b"\0")
+        shim.write_text(r"""#!/usr/bin/env bash
 set -euo pipefail
 case " $* " in
   *' metadata '*) (set -o noclobber; "$RIPR_REAL_CARGO" "$@" > "$RIPR_CAPTURE/metadata"); cat "$RIPR_CAPTURE/metadata" ;;
-  *' test '*) (set -o noclobber; "$RIPR_REAL_CARGO" "$@" > "$RIPR_CAPTURE/artifacts"); cat "$RIPR_CAPTURE/artifacts" ;;
+  *' test '*)
+    (set -o noclobber; printf '%s\0' "$@" > "$RIPR_CAPTURE/argv")
+    cmp -s "$RIPR_CAPTURE/expected" "$RIPR_CAPTURE/argv" || { echo "Unexpected workspace build arguments" >&2; exit 2; }
+    status=0
+    (set -o noclobber; "$RIPR_REAL_CARGO" "$@" > "$RIPR_CAPTURE/artifacts") || status=$?
+    printf '%s\n' "$status" > "$RIPR_CAPTURE/cargo-exit"
+    cat "$RIPR_CAPTURE/artifacts"
+    exit "$status" ;;
   *) exec "$RIPR_REAL_CARGO" "$@" ;;
 esac
 """)
@@ -157,8 +185,20 @@ esac
         env = dict(os.environ, CARGO=str(shim), PATH=directory+os.pathsep+os.environ["PATH"],
                    RIPR_REAL_CARGO=cargo, RIPR_CAPTURE=directory)
         with BINS.open("x") as stream:
-            subprocess.run(["cargo-nextest", "nextest", "list", "--workspace", "--locked", "--profile", "ci",
-                            "--list-type", "binaries-only", "--message-format", "json"], env=env, stdout=stream, check=True)
+            nextest = subprocess.run(["cargo-nextest", "nextest", "list", "--workspace", "--locked", "--profile", "ci",
+                                     "--list-type", "binaries-only", "--message-format", "json"], env=env, stdout=stream)
+        capture = Path(directory)
+        status = capture / "cargo-exit"
+        cargo_exit = int(status.read_text()) if status.is_file() else None
+        metrics = ROOT.parent / "build-metrics"
+        metrics.mkdir(exist_ok=True)
+        (metrics / "workspace-native-exits.json").write_text(json.dumps({"cargo_exit": cargo_exit,
+                                                                         "nextest_exit": nextest.returncode}))
+        if nextest.returncode or cargo_exit != 0:
+            raise SystemExit(cargo_exit or nextest.returncode or 1)
+        argv = (capture / "argv").read_bytes().split(b"\0")
+        require(argv[-1] == b"", "unterminated Cargo invocation")
+        argv = list(map(os.fsdecode, argv[:-1]))
         shutil.copyfile(Path(directory)/"metadata", GRAPH)
         units = []
         with (Path(directory)/"artifacts").open() as messages:
@@ -174,6 +214,8 @@ esac
         (ROOT/"compiler-artifacts.json").write_text(json.dumps(units, separators=(",", ":")))
     libraries = dynamic_libraries(json.loads(BINS.read_bytes()))
     manifest = snapshot(libraries)
+    manifest["workspace_preparation"] = workspace_preparation(argv, units, json.loads(BINS.read_bytes()),
+                                                             cargo_exit, nextest.returncode)
     manifest["native_libraries"] = libraries
     manifest["compiler_artifacts_sha256"] = digest(ROOT/"compiler-artifacts.json")
     MANIFEST.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
@@ -184,7 +226,16 @@ esac
 def read(partition, operation):
     require(digest(MANIFEST) == os.environ["PACKED_PRODUCER"], "unexpected packed producer")
     original = json.loads(MANIFEST.read_bytes())
-    require(original.pop("compiler_artifacts_sha256") == digest(ROOT/"compiler-artifacts.json"), "compiler evidence changed")
+    compiler_digest = original.pop("compiler_artifacts_sha256")
+    require(compiler_digest == digest(ROOT/"compiler-artifacts.json"), "compiler evidence changed")
+    # The producer sealed the unit roster and inventory together. snapshot below
+    # re-hashes the binaries metadata and every executable before each use.
+    prepare = original.pop("workspace_preparation")
+    require(prepare["schema"] == "ripr-workspace-preparation-v1" and prepare["cargo_argv"] == WORKSPACE_ARGS
+            and prepare["cargo_exit"] == prepare["nextest_exit"] == 0
+            and prepare["compiler_artifacts_sha256"] == compiler_digest
+            and prepare["binaries_sha256"] == original["files"][str(BINS)]["sha256"],
+            "workspace preparation changed")
     libraries = original.pop("native_libraries")
     require(snapshot(libraries) == original, "prepared product, metadata, tool or source changed")
     config = Path(f"target/nextest/ci/packed-partition-{partition}.toml")

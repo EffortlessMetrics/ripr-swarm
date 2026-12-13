@@ -114,10 +114,10 @@ impl Fixture {
         use sha2::{Digest, Sha256};
         let identity = format!("{:x}", Sha256::digest(self.subject.to_string()));
         let proof = serde_json::json!({
-            "schema":"ripr-packed-qualification-v1","repository":self.subject["repository"],
+            "schema":"ripr-packed-qualification-v2","repository":self.subject["repository"],
             "generation":self.subject["workflow_generation"],"group":self.subject["merge"],"tree":self.subject["tree"],
             "subject_identity":identity,"run_id":"42","run_attempt":"1","producer_sha256":"d".repeat(64),
-            "artifact_ids":[11,12],"job_id":13,"workspace_nextest":"success","rust_only_clippy":"success",
+            "artifact_ids":[11,12],"job_id":13,"workspace_preparation":"success","ci_policy":"success","workspace_nextest":"success","rust_only_clippy":"success",
             "perl_library_tests":"success","covered_by":"success"
         });
         (identity, proof)
@@ -617,7 +617,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
     let steps_for = |branch: &str| -> Result<String, String> {
         let steps: serde_json::Map<String, serde_json::Value> = rows.iter().map(|row| {
             Ok((row["step"].as_str().ok_or("step")?.to_owned(),
-                serde_json::json!({"outcome": if row["branch"] == branch && row["step"] != "rust-tests" && row["step"] != "rust_only_clippy" { "success" } else { "skipped" }})))
+                serde_json::json!({"outcome": if row["branch"] == branch { "success" } else { "skipped" }})))
         }).collect::<Result<_, String>>()?;
         Ok(serde_json::Value::Object(steps).to_string())
     };
@@ -651,7 +651,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         &fs::read(PathBuf::from(state).join("matrix.json")).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    assert_eq!(allocation["include"].as_array().ok_or("matrix")?.len(), 7);
+    assert_eq!(allocation["include"].as_array().ok_or("matrix")?.len(), 6);
     // A second runner restores into a different absolute directory. Move the
     // original producer state away so a stale path cannot satisfy the consumer.
     let private_consumer = PathBuf::from(runner_temp).join("restored consumer");
@@ -697,7 +697,6 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         "all_features",
         "clippy",
         "doctests",
-        "tests",
         "corpus",
         "pr_schema",
     ] {
@@ -737,7 +736,7 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         serde_json::from_slice(&finalized.stdout).map_err(|e| e.to_string())?;
     success(finalized)?;
     assert_eq!(final_json["obligations"], 25);
-    assert_eq!(final_json["branches"], 8);
+    assert_eq!(final_json["branches"], 7);
     assert_eq!(final_json["packed_proof_job_id"], 13);
     assert_eq!(governed_fixture_files(&fixture.root)?, before);
     fs::remove_dir_all(owner).map_err(|e| e.to_string())?;
@@ -1091,16 +1090,15 @@ fn packed_controller_requires_one_bound_native_receipt_and_all_nonpacked_rows() 
         serde_json::from_slice(&allocation.stdout).map_err(|e| e.to_string())?;
     success(allocation)?;
     let branches = matrix["include"].as_array().ok_or("matrix")?;
-    assert_eq!(branches.len(), 7);
+    assert_eq!(branches.len(), 6);
     for item in branches {
         let branch = item["branch"].as_str().ok_or("branch")?;
-        assert_ne!(branch, "rust_only");
+        assert!(!matches!(branch, "rust_only" | "tests"));
         fs::create_dir_all(f.root.join(directory(branch))).map_err(|e| e.to_string())?;
         let mut steps = serde_json::Map::new();
         for row in rows {
             let step = row["step"].as_str().ok_or("step")?;
-            let executed =
-                row["branch"] == branch && step != "rust-tests" && step != "rust_only_clippy";
+            let executed = row["branch"] == branch;
             steps.insert(
                 step.to_string(),
                 serde_json::json!({"outcome":if executed {"success"} else {"skipped"}}),
@@ -1115,19 +1113,18 @@ fn packed_controller_requires_one_bound_native_receipt_and_all_nonpacked_rows() 
                 )],
             )
         };
-        if branch == "tests" {
-            for (step, outcome) in [
-                ("precommit", "failure"),
-                ("workspace_preparation", "skipped"),
-                ("rust-tests", "success"),
+        // A local job must never re-run any of the packed commands.
+        if branch == "clippy" {
+            for step in [
+                "precommit",
+                "workspace_preparation",
+                "rust-tests",
+                "rust_only_clippy",
             ] {
                 let mut invalid = steps.clone();
-                invalid.insert(step.into(), serde_json::json!({"outcome":outcome}));
-                assert!(!record(&invalid)?.status.success(), "{step}={outcome}");
+                invalid.insert(step.into(), serde_json::json!({"outcome":"success"}));
+                assert!(!record(&invalid)?.status.success(), "duplicate {step}");
             }
-            let mut missing = steps.clone();
-            missing.remove("rust-tests");
-            assert!(!record(&missing)?.status.success());
         }
         success(record(&steps)?)?;
     }
@@ -1161,9 +1158,17 @@ fn packed_controller_requires_one_bound_native_receipt_and_all_nonpacked_rows() 
     proof["run_attempt"] = "2".into();
     assert!(!finalize(&proof)?.status.success());
     proof["run_attempt"] = "1".into();
-    proof["workspace_nextest"] = "failure".into();
-    assert!(!finalize(&proof)?.status.success());
-    proof["workspace_nextest"] = "success".into();
+    for step in ["workspace_preparation", "ci_policy", "workspace_nextest"] {
+        proof[step] = "failure".into();
+        assert!(!finalize(&proof)?.status.success(), "failed {step}");
+        proof[step] = "success".into();
+    }
+    proof["schema"] = "ripr-packed-qualification-v1".into();
+    assert!(
+        !finalize(&proof)?.status.success(),
+        "obsolete receipt accepted"
+    );
+    proof["schema"] = "ripr-packed-qualification-v2".into();
     fs::remove_file(f.root.join(path("doctests"))).map_err(|e| e.to_string())?;
     assert!(!finalize(&proof)?.status.success());
     fs::remove_dir_all(f.root.parent().ok_or("fixture owner")?).map_err(|e| e.to_string())?;

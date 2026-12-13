@@ -144,11 +144,11 @@ fn packed_verifier_is_bound_to_this_generation_attempt_subject_and_two_native_ar
     expected.subject = serde_json::json!({"repository":"EffortlessMetrics/ripr-swarm","workflow_generation":"a".repeat(40),"merge":"b".repeat(40),"tree":"c".repeat(40),"run_id":"123","run_attempt":"2"});
     let identity = "e".repeat(64);
     let original = serde_json::json!({
-        "schema":"ripr-packed-qualification-v1","repository":expected.subject["repository"],
+        "schema":"ripr-packed-qualification-v2","repository":expected.subject["repository"],
         "generation":expected.subject["workflow_generation"],"group":expected.subject["merge"],
         "tree":expected.subject["tree"],"run_id":"123","run_attempt":"2",
         "subject_identity":identity,"artifact_ids":[17,19],"job_id":23,"producer_sha256":"d".repeat(64),
-        "workspace_nextest":"success","rust_only_clippy":"success","perl_library_tests":"success","covered_by":"success"
+        "workspace_preparation":"success","ci_policy":"success","workspace_nextest":"success","rust_only_clippy":"success","perl_library_tests":"success","covered_by":"success"
     });
     let verify = |raw: &serde_json::Value| {
         serde_json::from_value::<PackedReceipt>(raw.clone())
@@ -157,7 +157,7 @@ fn packed_verifier_is_bound_to_this_generation_attempt_subject_and_two_native_ar
     };
     verify(&original)?;
     for (key, substitute) in [
-        ("schema", "other".into()),
+        ("schema", "ripr-packed-qualification-v1".into()),
         ("repository", "other".into()),
         ("generation", "f".repeat(40).into()),
         ("group", "f".repeat(40).into()),
@@ -177,6 +177,8 @@ fn packed_verifier_is_bound_to_this_generation_attempt_subject_and_two_native_ar
         assert!(verify(&changed).is_err(), "{key}");
     }
     for key in [
+        "workspace_preparation",
+        "ci_policy",
         "workspace_nextest",
         "rust_only_clippy",
         "perl_library_tests",
@@ -195,15 +197,13 @@ fn packed_verifier_is_bound_to_this_generation_attempt_subject_and_two_native_ar
 }
 
 #[test]
-fn packed_execution_preserves_the_other_twenty_three_rows() {
+fn packed_execution_preserves_the_other_eighteen_rows() {
     let plan = plan();
     let full = results(&plan);
     let mut local = full.clone();
-    local.retain(|branch| branch.branch != Branch::RustOnly);
-    for branch in &mut local {
-        branch.rows.retain(|row| Execution::Packed.local(&row.id));
-    }
-    assert_eq!(local.iter().map(|b| b.rows.len()).sum::<usize>(), 23);
+    local.retain(|branch| !matches!(branch.branch, Branch::RustOnly | Branch::Tests));
+    assert_eq!(local.iter().map(|b| b.rows.len()).sum::<usize>(), 18);
+    assert_eq!(full.iter().map(|b| b.rows.len()).sum::<usize>(), 25);
     assert_eq!(reconcile(&plan, &local, Execution::Packed), Ok(()));
     assert!(reconcile(&plan, &local, Execution::Direct).is_err());
     assert!(reconcile(&plan, &full, Execution::Packed).is_err());

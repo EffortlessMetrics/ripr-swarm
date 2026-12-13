@@ -461,12 +461,17 @@ jobs:
         env:
           BASE: ${{ inputs.base-sha }}
           SCRATCH: ${{ inputs.use-scratch }}
+          BRANCH: ${{ inputs.branch }}
           SHARDS: ${{ inputs.test-shards }}
           ADMISSION_REASON: ${{ inputs.admission-reason }}
         run: |
           set -euo pipefail
           test "$SCRATCH" = false
           [[ "$SHARDS" = 1 || "$SHARDS" = 2 ]]
+          if [[ "$SHARDS" = 2 && ( "$BRANCH" = tests || "$BRANCH" = rust_only ) ]]; then
+            echo "::error::Packed qualification owns this branch on the shared workspace worker"
+            exit 1
+          fi
           test -z "$ADMISSION_REASON"
           git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -582,6 +587,82 @@ mod tests {
         );
         assert!(!caller.contains("continue-on-error:"));
     }
+    #[test]
+    fn packed_workspace_preserves_policy_command_and_predecessors() -> Result<(), String> {
+        use yaml_rust2::{Yaml, YamlLoader};
+        fn workflow(text: &str) -> Result<Yaml, String> {
+            let mut docs = YamlLoader::load_from_str(text).map_err(|e| e.to_string())?;
+            if docs.len() != 1 {
+                return Err("expected one workflow".into());
+            }
+            Ok(docs.remove(0))
+        }
+        fn steps(job: &Yaml) -> Result<&[Yaml], String> {
+            job["steps"]
+                .as_vec()
+                .map(Vec::as_slice)
+                .ok_or_else(|| "missing steps".into())
+        }
+        fn step<'a>(steps: &'a [Yaml], name: &str) -> Result<(usize, &'a Yaml), String> {
+            let mut matches = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s["name"].as_str() == Some(name));
+            let item = matches
+                .next()
+                .ok_or_else(|| format!("missing step: {name}"))?;
+            if matches.next().is_some() {
+                return Err(format!("duplicate step: {name}"));
+            }
+            Ok(item)
+        }
+        let caller = workflow(include_str!(
+            "../../../../../.github/workflows/rust-gates-dag.yml"
+        ))?;
+        let jobs = &caller["jobs"];
+        for id in ["execute", "packed"] {
+            let needs = jobs[id]["needs"].as_vec().ok_or("job dependencies")?;
+            assert_eq!(
+                needs.iter().filter_map(Yaml::as_str).collect::<Vec<_>>(),
+                ["plan", "allocate"],
+                "{id}"
+            );
+        }
+        let finish = jobs["result"]["needs"]
+            .as_vec()
+            .ok_or("finalizer dependencies")?;
+        for id in ["execute", "packed-proof"] {
+            assert!(
+                finish.iter().any(|v| v.as_str() == Some(id)),
+                "missing {id}"
+            );
+        }
+        let canonical = workflow(SOURCE_BYTES)?;
+        let canonical_jobs = canonical["jobs"].as_hash().ok_or("canonical jobs")?;
+        assert_eq!(canonical_jobs.len(), 1);
+        let native = steps(canonical_jobs.values().next().ok_or("canonical job")?)?;
+        let packed = workflow(include_str!(
+            "../../../../../.github/workflows/ripr-qualification-packed.yml"
+        ))?;
+        let shared = steps(&packed["jobs"]["rust-test-shard"])?;
+        let policy = "Repository policy preflight";
+        let (_, original) = step(native, policy)?;
+        let (policy_position, moved) = step(shared, policy)?;
+        assert_eq!(moved["run"], original["run"]);
+        assert_eq!(
+            moved["env"]["RIPR_POLICY_PREFLIGHT_RECEIPT"],
+            original["env"]["RIPR_POLICY_PREFLIGHT_RECEIPT"]
+        );
+        let (build, _) = step(
+            shared,
+            "Build the test binaries one memory-heavy crate at a time",
+        )?;
+        let (first, _) = step(shared, "Execute first native partition")?;
+        let (second, _) = step(shared, "Execute second native partition")?;
+        assert!(build < policy_position && policy_position < first && first < second);
+        Ok(())
+    }
+
     #[test]
     fn native_policy_receipt_reaches_tests_before_product_preparation() -> Result<(), String> {
         let caller = include_str!("../../../../../.github/workflows/rust-gates-dag.yml");

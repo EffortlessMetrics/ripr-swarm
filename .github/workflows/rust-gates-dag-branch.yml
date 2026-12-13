@@ -206,12 +206,17 @@ jobs:
         env:
           BASE: ${{ inputs.base-sha }}
           SCRATCH: ${{ inputs.use-scratch }}
+          BRANCH: ${{ inputs.branch }}
           SHARDS: ${{ inputs.test-shards }}
           ADMISSION_REASON: ${{ inputs.admission-reason }}
         run: |
           set -euo pipefail
           test "$SCRATCH" = false
           [[ "$SHARDS" = 1 || "$SHARDS" = 2 ]]
+          if [[ "$SHARDS" = 2 && ( "$BRANCH" = tests || "$BRANCH" = rust_only ) ]]; then
+            echo "::error::Packed qualification owns this branch on the shared workspace worker"
+            exit 1
+          fi
           test -z "$ADMISSION_REASON"
           git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

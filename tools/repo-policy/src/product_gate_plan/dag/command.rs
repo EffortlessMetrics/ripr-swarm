@@ -363,14 +363,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_secs();
             let start: u64 = start.parse().map_err(|e| format!("invalid start: {e}"))?;
             let elapsed = now.checked_sub(start).ok_or("future branch start")?;
-            let mut result = record(plan, Branch::parse(branch)?, &steps, elapsed)?;
+            let result = record(plan, Branch::parse(branch)?, &steps, elapsed)?;
             if *command == "record-packed" {
-                for row in &result.rows {
-                    if !Execution::Packed.local(&row.id) && row.outcome != "skipped" {
-                        return Err(format!("packed obligation was not skipped locally: {}", row.id));
-                    }
-                }
-                result.rows.retain(|row| Execution::Packed.local(&row.id));
                 super::reconcile_branch(&result.plan, &result, Execution::Packed)?;
             }
             write(output, &result)

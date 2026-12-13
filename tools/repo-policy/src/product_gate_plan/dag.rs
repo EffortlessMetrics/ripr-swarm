@@ -297,8 +297,9 @@ pub(crate) struct BranchResult {
     elapsed_seconds: u64,
 }
 
-/// Exactly two canonical obligations have an independent native producer in the
-/// packed topology. Every other row keeps its original command and predecessor.
+/// The packed job owns the default workspace preparation, its dependent native
+/// policy and both test readers in the same Cargo context. The policy invocation
+/// proves four named obligations. Other commands stay in their original branches.
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Execution {
     Direct,
@@ -307,9 +308,17 @@ enum Execution {
 
 impl Execution {
     fn local(self, id: &str) -> bool {
-        self == Self::Direct
-            || (id != ProductGateId::WorkspaceTests.as_str()
-                && id != ProductGateId::RustOnlyClippy.as_str())
+        use ProductGateId::*;
+        const PACKED: [ProductGateId; 7] = [
+            WorkspacePreparation,
+            Precommit,
+            Dependencies,
+            ProcessPolicy,
+            NetworkPolicy,
+            WorkspaceTests,
+            RustOnlyClippy,
+        ];
+        self == Self::Direct || !PACKED.iter().any(|gate| gate.as_str() == id)
     }
 
     fn branches(self, plan: &Plan) -> BTreeSet<Branch> {
@@ -337,6 +346,8 @@ struct PackedReceipt {
     producer_sha256: String,
     artifact_ids: [u64; 2],
     job_id: u64,
+    workspace_preparation: String,
+    ci_policy: String,
     workspace_nextest: String,
     rust_only_clippy: String,
     perl_library_tests: String,
@@ -350,7 +361,7 @@ impl PackedReceipt {
                 && s.bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         };
-        if self.schema != "ripr-packed-qualification-v1"
+        if self.schema != "ripr-packed-qualification-v2"
             || self.repository != "EffortlessMetrics/ripr-swarm"
             || !digest(subject_identity)
             || self.subject_identity != subject_identity
@@ -374,6 +385,8 @@ impl PackedReceipt {
             }
         }
         if [
+            &self.workspace_preparation,
+            &self.ci_policy,
             &self.workspace_nextest,
             &self.rust_only_clippy,
             &self.perl_library_tests,

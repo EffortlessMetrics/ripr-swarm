@@ -397,7 +397,7 @@ jobs:
       constituent-head-sha: ${{ inputs.head-sha }}
   packed:
     name: Packed qualification
-    needs: [plan, allocate, execute]
+    needs: [plan, allocate]
     permissions:
       contents: read
       actions: read
@@ -406,6 +406,9 @@ jobs:
     with:
       artifact-name: ripr-qualification-packed
       generation: ${{ needs.plan.outputs.generation }}
+      controller-id: ${{ needs.plan.outputs.controller-id }}
+      controller-sha: ${{ needs.plan.outputs.controller-sha }}
+      controller-attempt: ${{ needs.plan.outputs.attempt }}
 
   packed-proof:
     name: Verify native packed outcomes

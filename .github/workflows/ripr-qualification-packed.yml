@@ -12,6 +12,18 @@ on:
         description: Landed immutable controller revision pinned by the effective workflow rule.
         required: true
         type: string
+      controller-id:
+        description: Immutable artifact ID from the current trusted planner.
+        required: true
+        type: string
+      controller-sha:
+        description: SHA-256 of the executable emitted by that planner.
+        required: true
+        type: string
+      controller-attempt:
+        description: Attempt that produced the immutable controller.
+        required: true
+        type: string
     outputs:
       producer:
         description: Digest of the producer manifest for both readers.
@@ -87,6 +99,35 @@ jobs:
               jq -se --arg origin "$generation" '
                 length == 1 and (.[0] | (.status == "ahead" or .status == "identical") and .merge_base_commit.sha == $origin)' >/dev/null
           done
+
+      - name: Bind current planner controller
+        id: controller
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.controller-id }}
+          EXPECTED: ${{ inputs.controller-sha }}
+          ATTEMPT: ${{ inputs.controller-attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$ATTEMPT" =~ ^[1-9][0-9]*$ && "$ATTEMPT" == "$GITHUB_RUN_ATTEMPT" ]]
+          name="rust-dag-controller-$GITHUB_RUN_ID-$ATTEMPT"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID" |
+            jq -e --arg id "$ARTIFACT_ID" --arg name "$name" --arg run "$GITHUB_RUN_ID" --arg sha "$GITHUB_SHA" '
+              (.id | tostring) == $id and .name == $name and .expired == false
+              and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha
+              and .workflow_run.repository_id == 1243918801 and .workflow_run.head_repository_id == 1243918801' >/dev/null
+          path=$(mktemp -d "$RUNNER_TEMP/ripr-packed-controller.XXXXXX")
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the planner's immutable controller by artifact ID
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ inputs.controller-id }}
+          merge-multiple: true
+          path: ${{ steps.controller.outputs.path }}
 
       - name: Isolate hosted Rust toolchain
         # The cache action hashes the home path. Keep it stable across images.
@@ -204,6 +245,30 @@ jobs:
       - name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable"
 
+      - name: Check native queue group before repository policy
+        uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
+
+      - name: Restore native policy preflight
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rust-dag-policy-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/ripr/reports
+
+      - name: Verify transferred native policy preflight
+        env:
+          BINARY_DIR: ${{ steps.controller.outputs.path }}
+          EXPECTED: ${{ inputs.controller-sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary="$BINARY_DIR/repo-policy"
+          test -f "$binary" && test ! -L "$binary"
+          printf '%s  %s\n' "$EXPECTED" "$binary" | sha256sum --check --status
+          chmod 500 "$binary"
+          "$binary" verify-preflight
+
       - name: Check native queue group before test build
         id: queue-build-current
         uses: ./.github/actions/queue-group-current
@@ -267,6 +332,25 @@ jobs:
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable"
 
+      - name: Repository policy preflight
+        timeout-minutes: 20
+        id: precommit
+        env:
+          RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+        # Includes dependency, process (with CLI exit vocabulary), and network
+        # policy. Preserve their original reports without launching them twice.
+        # This records the outer xtask build, not nested coverage builds.
+        run: |
+          set +e
+          {
+            cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy
+          } | python3 -I tools/ci/dependency-seed.py capture --capture-output "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl"
+          outcomes=("${PIPESTATUS[@]}")
+          native_exit=${outcomes[0]}
+          set -e
+          if [ "$native_exit:${outcomes[1]}" = 0:0 ]; then printf 'capture=%s\n' "$RUNNER_TEMP/ripr-gate-ci-policy.artifacts.jsonl" >> "$GITHUB_OUTPUT" || echo "::warning::completed Cargo capture could not be published"; fi
+          exit "$native_exit"
+
       - name: Retain dependency seed observations
         if: ${{ !cancelled() && steps.control-fence.outcome == 'success' }}
         continue-on-error: true
@@ -274,10 +358,11 @@ jobs:
         env:
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
+          CAPTURE_XTASK: ${{ steps.precommit.outputs.capture }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" "$CAPTURE_XTASK"
           mkdir -p target/nextest/ci/build-metrics
-          for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
+          for receipt in "$RUNNER_TEMP"/ripr-deps-*.json "$RUNNER_TEMP"/ripr-gate-ci-policy.artifacts.jsonl; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
           done
 

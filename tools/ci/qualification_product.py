@@ -17,13 +17,19 @@ ROOT_WORKFLOW = ".github/workflows/ripr-qualification.yml"
 PACKED_JOB = "Rust qualification / Packed qualification / Rust tests packed workspace"
 REQUIRED_STEPS = (
     "Verify packed control inputs",
+    "Bind current planner controller",
+    "Restore the planner's immutable controller by artifact ID",
     "Fence packed policy against the accepted generation",
     "Bind the test build to the checked-out group",
     "Verify hosted Rust toolchain",
     "Install CI tools",
     "Prepare locked owner-return fixture dependencies",
+    "Check native queue group before repository policy",
+    "Restore native policy preflight",
+    "Verify transferred native policy preflight",
     "Check native queue group before test build",
     "Build the test binaries one memory-heavy crate at a time",
+    "Repository policy preflight",
     "Check covered-by with the prepared workspace binary",
     "Check native queue group before required tests",
     "Prepare packed partition receipts",
@@ -38,6 +44,8 @@ REQUIRED_STEPS = (
     "Strict Rust-only ripr library Clippy",
 )
 MIB = 1024 * 1024
+WORKSPACE_ARGV = ["--color=auto", "test", "--no-run", "--message-format", "json-render-diagnostics",
+                  "--workspace", "--locked"]
 
 def require(value, reason):
     if not value:
@@ -157,8 +165,103 @@ def stage_archive(archive, digest, size, shard, destination):
                 with z.open(member) as src, (destination / name).open("xb") as target:
                     shutil.copyfileobj(src, target, length=65536)
 
+def digest_file(path):
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+def workspace_inputs(args, manifest):
+    import tomllib
+    identity = manifest["subject"]
+    for key, expected in {"repository": args.repository, "checkout": args.group, "event": "merge_group",
+                          "run": str(args.run_id), "attempt": str(args.attempt)}.items():
+        require(identity.get(key) == expected, f"workspace preparation has foreign {key}")
+    require(identity["build_settings"].get("CARGO_PROFILE_DEV_DEBUG") == "0", "wrong workspace build profile")
+    channel = tomllib.loads(accepted_blob(args, "rust-toolchain.toml").decode())["toolchain"]["channel"]
+    compiler = identity["rustc"].splitlines()
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", channel) and compiler
+            and compiler[0].split()[:2] == ["rustc", channel]
+            and f"release: {channel}" in compiler and "host: x86_64-unknown-linux-gnu" in compiler,
+            "workspace compiler differs from accepted policy")
+    workspace = PurePosixPath(identity["workspace"])
+    require(workspace.is_absolute() and ".." not in workspace.parts, "invalid producer workspace")
+    configs = identity["cargo_configs"]
+    require(isinstance(configs, dict) and all(PurePosixPath(k).is_absolute() and sha(v, 64)
+                                               for k, v in configs.items()), "malformed Cargo configuration identities")
+    for path in ["Cargo.lock", ".config/nextest.toml", ".cargo/config", ".cargo/config.toml"]:
+        entry = git(args.subject_repo, "ls-tree", args.group, "--", path)
+        is_config = path.startswith(".cargo/")
+        if is_config and not entry:
+            require(str(workspace / path) not in configs, f"untracked Cargo configuration {path}")
+            continue
+        fields = entry.split("\t", 1)
+        require(len(fields) == 2 and fields[1] == path and fields[0].split()[:2] == ["100644", "blob"],
+                f"missing or non-regular workspace input {path}")
+        data = subprocess.check_output(["git", "--no-replace-objects", "-C", str(args.subject_repo),
+                                        "cat-file", "blob", args.group + ":" + path])
+        expected = hashlib.sha256(data).hexdigest()
+        actual = configs.get(str(workspace / path)) if is_config else manifest["files"][path]["sha256"]
+        require(actual == expected, f"workspace preparation differs from {path} on the group tree")
+
+def verify_workspace_preparation(args, shard):
+    manifest_path = shard / "producer.json"
+    require(digest_file(manifest_path) == args.producer, "workspace preparation producer mismatch")
+    manifest = read_json(manifest_path)
+    workspace_inputs(args, manifest)
+    proof = manifest["workspace_preparation"]
+    require(proof["schema"] == "ripr-workspace-preparation-v1" and proof["cargo_argv"] == WORKSPACE_ARGV,
+            "workspace preparation changed Cargo selection")
+    for field in ("cargo_exit", "nextest_exit"):
+        require(type(proof.get(field)) is int and proof[field] == 0, f"workspace preparation {field} did not succeed")
+    compiler_path = shard / "compiler-artifacts.json"
+    compiler_sha = digest_file(compiler_path)
+    binaries_sha = digest_file(shard / "binaries.json")
+    require(proof["compiler_artifacts_sha256"] == manifest["compiler_artifacts_sha256"] == compiler_sha
+            and proof["binaries_sha256"] == manifest["files"]["target/nextest/ci/prepared/binaries.json"]["sha256"] == binaries_sha,
+            "workspace preparation compiler or inventory handoff differs")
+    binaries = read_json(shard / "binaries.json")
+    build = binaries["rust-build-meta"]
+    target = PurePosixPath(build["target-directory"])
+    require(target.is_absolute() and ".." not in target.parts, "invalid prepared target directory")
+    supervisor = target / "debug/xtask"
+    non_tests = build["non-test-binaries"]
+    require(isinstance(non_tests, dict) and any(target / row["path"] == supervisor
+            for rows in non_tests.values() for row in rows), "Nextest inventory lacks the prepared listing supervisor")
+    binary = manifest["files"].get(str(supervisor), {})
+    require(binary.get("resolved") == str(supervisor) and sha(binary.get("sha256"),64)
+            and type(binary.get("mode")) is int and 0 < binary["mode"] <= 0o777 and binary["mode"] & 0o111,
+            "missing or non-executable producer-bound listing supervisor")
+    units = read_json(compiler_path)
+    require(isinstance(units, list) and units, "missing workspace compiler units")
+    fresh = 0
+    for unit in units:
+        target = unit["target"]
+        require(isinstance(unit["package_id"], str) and unit["package_id"]
+                and isinstance(target["name"], str) and target["name"]
+                and isinstance(target["kind"], list) and target["kind"] and all(isinstance(k, str) and k for k in target["kind"])
+                and isinstance(unit["features"], list) and all(isinstance(f, str) and f for f in unit["features"])
+                and type(unit["profile"]["test"]) is bool and type(unit["fresh"]) is bool,
+                "incomplete workspace compiler-unit identity")
+        if unit["fresh"]:
+            fresh += 1
+    require(type(proof.get("fresh_units")) is int and proof["fresh_units"] == fresh
+            and type(proof.get("rebuilt_units")) is int and proof["rebuilt_units"] == len(units) - fresh,
+            "workspace preparation compiler freshness differs")
+
+def native_artifact(artifact, args):
+    provenance = artifact["workflow_run"]
+    require(artifact["expired"] is False and positive_int(artifact["size_in_bytes"])
+            and provenance["id"] == args.run_id and provenance["head_sha"] == args.group
+            and provenance["repository_id"] == REPO_ID and provenance["head_repository_id"] == REPO_ID,
+            "expired or foreign native artifact")
+
 def stage_artifacts(args, work):
     rows = pages(read_json(args.artifacts_json), "artifacts")
+    for prefix in ("rust-dag-policy-preflight", "rust-dag-controller"):
+        name = f"{prefix}-{args.run_id}-{args.attempt}"
+        transfers = [row for row in rows if row["name"] == name]
+        require(len(transfers) == 1, f"missing or ambiguous {prefix} transfer")
+        native_artifact(transfers[0], args)
+        require(re.fullmatch(r"sha256:[a-f0-9]{64}", transfers[0]["digest"]), f"missing {prefix} archive digest")
     output = work / "shards"
     output.mkdir()
     for shard, artifact_id in enumerate((args.shard_1_id, args.shard_2_id), 1):
@@ -166,15 +269,12 @@ def stage_artifacts(args, work):
         matches = [row for row in rows if row["name"] == name]
         require(len(matches) == 1 and matches[0]["id"] == artifact_id, "wrong native upload id or name")
         artifact = matches[0]
-        provenance = artifact["workflow_run"]
-        require(artifact["expired"] is False and positive_int(artifact["size_in_bytes"])
-                and provenance["id"] == args.run_id and provenance["head_sha"] == args.group
-                and provenance["repository_id"] == REPO_ID and provenance["head_repository_id"] == REPO_ID,
-                "expired or foreign native artifact")
+        native_artifact(artifact, args)
         path = output / name
         path.mkdir()
         stage_archive(args.evidence_dir / f"{artifact_id}.zip", artifact["digest"],
                       artifact["size_in_bytes"], shard, path)
+    verify_workspace_preparation(args, output / f"{args.prefix}-nextest-shard-1-{args.attempt}")
     return output
 
 def accepted_blob(args, path):
@@ -229,11 +329,11 @@ def run(args):
         require(all(not work.is_relative_to(root) for root in dirs), "verifier temp must be independent of checkouts")
         evidence = stage_artifacts(args,work)
         run_adjudicator(args,work,evidence)
-    receipt = {"schema":"ripr-packed-qualification-v1","repository":args.repository,"generation":args.generation,
+    receipt = {"schema":"ripr-packed-qualification-v2","repository":args.repository,"generation":args.generation,
                "group":args.group,"tree":args.tree,"subject_identity":args.subject_identity,"run_id":str(args.run_id),
                "run_attempt":str(args.attempt),"producer_sha256":args.producer,"artifact_ids":[args.shard_1_id,args.shard_2_id],
                "job_id":job_id,"workspace_nextest":"success","rust_only_clippy":"success","perl_library_tests":"success",
-               "covered_by":"success"}
+               "covered_by":"success","workspace_preparation":"success","ci_policy":"success"}
     # Publish a complete receipt without replacing previous-attempt evidence.
     with tempfile.NamedTemporaryFile(dir=args.out.parent, mode="w", encoding="utf-8") as handle:
         handle.write(json.dumps(receipt, sort_keys=True, separators=(",",":")) + "\n")
