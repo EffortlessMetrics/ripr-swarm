@@ -33,6 +33,7 @@ pub(crate) use binding_return::{
     tuple_literal_elements,
 };
 pub(crate) use classify::parser_expression_for_probe;
+pub(crate) use diff::changed_lines_only_in_test_code;
 pub(crate) use diff::probes_for_file_with_relations;
 pub(crate) use diff::resolve_probe_base_line;
 pub(crate) use diff::resolve_probe_source_currentness;

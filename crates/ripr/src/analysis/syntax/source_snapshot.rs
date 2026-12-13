@@ -265,6 +265,7 @@ pub(crate) struct SourceSnapshot {
     masked: OnceLock<String>,
     root_impl_lines: OnceLock<Vec<(usize, usize)>>,
     pattern_binders: OnceLock<Option<PatternBinders>>,
+    local_macro_calls: OnceLock<Vec<super::LocalMacroCall>>,
     #[cfg(test)]
     shadow_computations: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -274,6 +275,16 @@ pub(crate) struct SourceSnapshot {
 impl SourceSnapshot {
     pub(crate) fn tree(&self) -> Option<SourceFile> {
         self.parse.as_ref().map(Parse::tree)
+    }
+
+    /// The scope-resolved calls in this file. Several findings may name
+    /// different no-assertion rows from the same test file.
+    pub(crate) fn local_macro_calls(&self) -> &[super::LocalMacroCall] {
+        self.local_macro_calls.get_or_init(|| {
+            self.tree().map_or_else(Vec::new, |tree| {
+                super::local_assertion_macros::local_macro_calls_in(&tree, &self.lines)
+            })
+        })
     }
 
     /// The 1-based line of `offset` in this snapshot's source.
@@ -295,6 +306,7 @@ impl SourceSnapshot {
             masked: OnceLock::new(),
             root_impl_lines: OnceLock::new(),
             pattern_binders: OnceLock::new(),
+            local_macro_calls: OnceLock::new(),
             #[cfg(test)]
             shadow_computations: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]

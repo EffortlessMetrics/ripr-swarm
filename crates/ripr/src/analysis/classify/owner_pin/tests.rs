@@ -997,7 +997,12 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     for imports in [
         "use demo::TryGetError;",
         "use other_crate::{Buf, TryGetError};",
-        "use demo::*;",
+        // A glob of a module that does not hold the trait delivers nothing.
+        "use demo::helpers::*;",
+        "use other_crate::*;",
+        // #17762: an explicit foreign import of the trait's name shadows the
+        // owner crate's root glob.
+        "use demo::*;\nuse other_crate::Buf;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);
@@ -1014,6 +1019,9 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     for imports in [
         "use demo::Buf as _;\nuse demo::TryGetError;",
         "use ::demo::{Buf, TryGetError};",
+        // #17762: a glob of the owner crate's root delivers a trait declared
+        // at the top level of its root file.
+        "use demo::*;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);
@@ -1022,6 +1030,97 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
             .unwrap_or_default();
         assert_eq!(admitted.len(), 1, "{imports}: {admitted:?}");
     }
+}
+
+const ROOT_GLOB_TRAIT_LIB: &str = r#"pub struct W(pub i32);
+pub struct V(pub i32);
+pub trait T2 {
+    fn a(&self, o: i32) -> i32;
+}
+impl T2 for W {
+    fn a(&self, o: i32) -> i32 {
+        (self.0 & o) - ((self.0 ^ o) >> 1)
+    }
+}
+impl T2 for V {
+    fn a(&self, o: i32) -> i32 {
+        self.0 + o
+    }
+}
+"#;
+const ROOT_GLOB_TRAIT_CHANGED: &str = "(self.0 & o) - ((self.0 ^ o) >> 1)";
+
+/// The pin for `impl T2 for W::a` in `lib`, as admitted in `tests`. The
+/// owner is picked by its impl: the bodyless `T2::a` declaration is indexed
+/// first, and is no owner a return pin can establish.
+fn root_glob_admitted(lib: &str, tests: &str) -> Vec<String> {
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    let owner = index.functions().iter().find(|function| {
+        function.name == "a"
+            && function.file == Path::new(LIB)
+            && matches!(
+                &function.item.container,
+                FunctionContainer::TraitImpl { self_ty, .. } if self_ty == "W"
+            )
+    });
+    assert!(owner.is_some(), "premise: `impl T2 for W::a` is indexed");
+    let pin = owner.and_then(|owner| {
+        OwnerReturnPin::establish(&return_probe(owner, ROOT_GLOB_TRAIT_CHANGED), owner, &index)
+    });
+    // An empty answer must mean "pin refused the test", never "no pin".
+    assert!(
+        pin.is_some(),
+        "premise: the `W::a` return pin is established"
+    );
+    pin.map(|pin| admitted_texts(&index, &pin))
+        .unwrap_or_default()
+}
+
+#[test]
+fn trait_impl_method_pinned_through_a_crate_root_glob_import() {
+    // #17762: the same call shape pins an inherent method with no import, and
+    // the owner crate's glob delivers a root-level trait the same way.
+    let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
+    assert_eq!(root_glob_admitted(ROOT_GLOB_TRAIT_LIB, tests).len(), 1);
+}
+
+#[test]
+fn crate_root_glob_trait_pin_stays_bound_to_the_owner_receiver_type() {
+    // Negative controls: the other implementor's receiver, an unreadable
+    // receiver and a trait the glob does not deliver admit nothing.
+    for body in [
+        "assert_eq!(V(14).a(16), 30);",
+        "let r = make();\n    assert_eq!(r.a(16), 17);",
+    ] {
+        let tests = format!("use demo::*;\n#[test]\nfn pins() {{\n    {body}\n}}\n");
+        assert!(
+            root_glob_admitted(ROOT_GLOB_TRAIT_LIB, &tests).is_empty(),
+            "{body}"
+        );
+    }
+    let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
+    // A trait declared in a submodule is not delivered by the root glob.
+    let nested = ROOT_GLOB_TRAIT_LIB.replace(
+        "pub trait T2 {\n    fn a(&self, o: i32) -> i32;\n}\n",
+        "pub mod inner {\n    pub trait T2 {\n        fn a(&self, o: i32) -> i32;\n    }\n}\n",
+    );
+    assert!(root_glob_admitted(&nested, tests).is_empty());
+    // A second trait of the same name makes the glob's delivery ambiguous.
+    let twin = format!("{ROOT_GLOB_TRAIT_LIB}\npub mod other {{\n    pub trait T2 {{}}\n}}\n");
+    assert!(root_glob_admitted(&twin, tests).is_empty());
+    // A private or `pub(crate)` root trait is not imported by the glob.
+    for visibility in ["", "pub(crate) "] {
+        let hidden = ROOT_GLOB_TRAIT_LIB.replace("pub trait T2", &format!("{visibility}trait T2"));
+        assert!(
+            root_glob_admitted(&hidden, tests).is_empty(),
+            "{visibility:?}"
+        );
+    }
+    // `pub unsafe trait` is still public.
+    let unsafe_trait = ROOT_GLOB_TRAIT_LIB
+        .replace("pub trait T2", "pub unsafe trait T2")
+        .replace("impl T2 for", "unsafe impl T2 for");
+    assert_eq!(root_glob_admitted(&unsafe_trait, tests).len(), 1);
 }
 
 #[test]
@@ -1561,6 +1660,93 @@ fn library_export_summary_is_computed_once_per_owner_root_across_names() {
     // A second owner root is its own summary.
     library_may_export_other(&library, Path::new("other/src/lib.rs"), "score");
     assert_eq!(LIBRARY_EXPORT_SUMMARIES.with(std::cell::Cell::get), 2);
+}
+
+#[test]
+fn library_value_name_set_answers_match_the_per_name_scan() {
+    let sources = [
+        "pub const LIMIT: u32 = 9;\nstatic mut COUNTER: u8 = 0;\n",
+        "pub static  SPACED : u8 = 1;\nconst _: () = ();\nconst fn helper() {}\n",
+        "static mutable: u8 = 2;\nconst LIMIT_2: u8 = 3;\nconst\tTABBED: u8 = 4;\n",
+        "pub const \u{e9}: u8 = 5;\nconst \u{e9}x: u8 = 6;\nconst X\u{e9}: u8 = 7;\n",
+        "fn f() { const { 1 }; let static_like = 0; }\n",
+    ];
+    let summary = LibraryExportSummary {
+        masked_files: sources.iter().map(|source| String::from(*source)).collect(),
+        ..LibraryExportSummary::default()
+    };
+    for name in [
+        "LIMIT",
+        "LIMIT_2",
+        "LIMI",
+        "COUNTER",
+        "mut",
+        "SPACED",
+        "_",
+        "helper",
+        "fn",
+        "mutable",
+        "TABBED",
+        "X",
+        "x",
+        "absent",
+        "",
+        "é",
+        "\u{e9}x",
+        "a::b",
+        "LIMIT ",
+        "static_like",
+    ] {
+        let expected = sources
+            .iter()
+            .any(|masked| declares_value_named(masked, name));
+        assert_eq!(
+            library_declares_value_named(&summary, name),
+            expected,
+            "{name:?}"
+        );
+    }
+    assert!(library_declares_value_named(&summary, "COUNTER"));
+    assert!(!library_declares_value_named(&summary, "LIMI"));
+    assert!(
+        summary.value_names.get().is_some(),
+        "an identifier reads the set"
+    );
+}
+
+#[test]
+fn library_extern_crate_names_match_the_per_module_scan() {
+    let lib = "extern crate alloc;\nextern crate fastscore as m;\npub mod m;\nmod helpers;\nmod alloc;\npub use self::m::score;\npub use helpers::rebate;\n";
+    let library = index(&[
+        (LIB, lib),
+        ("src/m.rs", "pub fn score() -> i64 { 1 }\n"),
+        (
+            "src/helpers.rs",
+            "extern  crate   std as helpers ;\npub fn rebate() -> i64 { 2 }\n",
+        ),
+        ("src/alloc.rs", "pub fn grow() {}\n"),
+    ]);
+    assert_eq!(library.files().len(), 4);
+    let root = Path::new(LIB);
+    for name in ["score", "rebate", "grow", "alloc", "m", "helpers", "absent"] {
+        assert_eq!(
+            library_may_export_other(&library, root, name),
+            single_walk_library_may_export_other(&library, root, name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        extern_crate_bound_names(lib).collect::<Vec<_>>(),
+        ["alloc", "m"]
+    );
+    assert!(binds_extern_crate(
+        "extern  crate   std as helpers ;",
+        "helpers"
+    ));
+    assert!(!binds_extern_crate(
+        "extern \"C\" { fn helpers(); }",
+        "helpers"
+    ));
 }
 
 #[test]

@@ -197,6 +197,15 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr pr-ledger record` (`--out` and each `--out-jsonl` line).
+        "pr-evidence-ledger",
+        &[producer(
+            "crates/ripr/src/output/pr_evidence_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr agent receipt --json` and the receipt the after phase of
         // `ripr agent repair` writes to target/ripr/reports/agent-receipt.json.
         "agent-receipt",
@@ -818,6 +827,21 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["repair_attempts", "missing_commands"],
+    },
+    // PR evidence ledger (#17458). The fixture is a real record over the
+    // committed `pr-evidence-ledger/mixed` inputs; the producer-byte
+    // authority is `pr_evidence_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/pr-evidence-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/pr-evidence-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "movement.count_source",
+            "coverage_grip_frontier.status",
+            "top_repair_route",
+        ],
     },
     // Agent receipt (#17458). The fixture is a real receipt from a seam
     // repair attempt with the host's absolute root replaced by
