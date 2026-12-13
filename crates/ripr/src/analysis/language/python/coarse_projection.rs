@@ -493,10 +493,7 @@ fn is_whole_value(line: &str, display: &Display) -> bool {
         return false;
     };
     let (head, tail) = (&line[start..display.open], &line[display.close + 1..]);
-    match (head.trim(), tail.trim()) {
-        ("", "") => true,
-        _ => false,
-    }
+    head.trim().is_empty() && tail.trim().is_empty()
 }
 
 /// [`display_edit_once`], also reading a bare tuple return (`return a, b`
