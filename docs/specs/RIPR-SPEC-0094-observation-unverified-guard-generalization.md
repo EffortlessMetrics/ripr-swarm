@@ -1403,6 +1403,21 @@ evidence-promotion honesty corpus as
 
 No tier change required. Honesty narrowing within the existing `usable alpha` Rust exposure loop.
 
+### Expected-first collection operands (#18369)
+
+`assert_eq!` does not order its operands, so an expected-first spelling observes
+the same collection as the actual-first one. The direct collection observer and
+the exact mutable field reader read the second operand as the observed side when
+the first operand is an identifier-free literal (digits with an optional type
+suffix, `true`/`false`, a `vec![..]` or array literal of such values) and the
+second is not: `assert_eq!(vec![11], items)`, `assert_eq!(1, items.len())` and
+`assert_eq!(vec![11], b.0)` grip like `assert_eq!(items, vec![11])`. Every
+existing rule then applies unchanged to that operand (collection name, count
+read, first-element read, field projection). An expected side that names any
+identifier (`expected`, `EXPECTED`, `vec![items[0]]`, `other`) is not swapped,
+two literals or two identifiers keep the actual-first reading, and `assert_ne!`
+stays uncredited.
+
 ### Assertion-local implicit effect authority (#7794)
 
 A known typed trait dispatch is not a test-wide observation receipt. Kind-only
