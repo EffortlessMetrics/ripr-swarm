@@ -198,7 +198,8 @@ existed with no way to begin the attempt.
     (the Missing check can be a missing assertion value, a skipped test, a
     stand-in or a heuristic link, so the reason does not name one cause); a
     finding with no Missing check text, or whose text prints as an analyzer
-    limit, reads `static evidence names no concrete missing check`. Both surfaces take the sentence from one helper.
+    limit, reads `static evidence names no concrete missing check`. Both
+    surfaces take the sentence from one helper.
 12. Preview Route On Seam Inspection Surfaces (#13791): when the selected
     scope's changed code is TypeScript or Python preview only (every changed
     file the shared language router routes is an enabled TypeScript or Python

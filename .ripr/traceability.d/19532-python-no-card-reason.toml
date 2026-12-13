@@ -1,6 +1,6 @@
 # #19532: a Python finding that prints a Missing check is not told "static
 # evidence names no concrete missing check"; the generic no-repair-card reason
-# says the check has no exact value to assert.
+# says static evidence names the missing check but not enough to build a card.
 [[extend]]
 id = "RIPR-SPEC-0311"
 tests = [
