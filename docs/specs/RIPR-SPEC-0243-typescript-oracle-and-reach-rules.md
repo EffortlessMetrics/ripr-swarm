@@ -2407,7 +2407,43 @@ element just when the input holds it. A reversed test (`(p) =>
 p.startsWith(s)`), a call on the input (`s.toLowerCase().includes(p)`) or any
 other callback can let the added element win for an input that does not hold
 it, where an existing assertion already tells the versions apart, so those
-keep the ladder verdict. The rule never credits.
+keep the ladder verdict. A loose `==` callback is not read either, because
+coercion lets `p == s` with `s = true` match an added `"01"` it does not hold.
+A value search (`includes`, `indexOf`, `lastIndexOf`) whose first argument is
+a name or member path followed only by `trim` / `trimStart` / `trimEnd` and
+case-changing calls (`s.toLowerCase()`) reads through the last case change
+(#17589). An added element already in that case is activated by an input equal
+to it in any case: `B` activates an added `"b"` there and `BETA` does not,
+because the search compares the whole value. An added element in the other
+case is never activated, since no lowered argument equals `"B"`. Any other
+argument keeps the plain reading, since an input must still hold the element
+for the search to find it, and a `fromIndex` argument can only skip it, except
+that a negative `fromIndex` moves with the array's length: a test reaching the
+addition only through that shift is not credited. An appended replace widens
+its activating set only where the earlier chain is read exactly (#17589).
+Walking back from the appended call: a `trim` step keeps the set unless a
+needle holds whitespace; a replace whose pattern matches a needle may remove
+it and stops the widening; a case change keeps only needles already in its
+case and folds the comparison (none left means never activated); an earlier
+replace adds its pattern needles only when its replacement is a plain string
+without `$` that holds a current needle, compared case-sensitively unless the
+folding comes from a case change or the appended pattern's `i` flag, and every
+needle is one character, because a removal can join neighbours into a longer
+needle (`axb` becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining
+`.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
+witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
+`.replace(/A/g, "x")` is never activated. A base that is not a name or member
+path, any other call, a sticky (`y`) pattern, a function or `$` replacement, a
+multi-character needle after an earlier replace or an unreadable earlier
+pattern stops the widening and keeps the plain reading (the appended needles
+alone), never the ladder verdict. Those cases under-credit a test whose input
+reaches the addition only through the earlier step. The widened reading (a
+folded compare or needles added through the chain) holds only for the owner
+argument at the position of the parameter the search argument or chain starts
+from: in `f(s, t)` an `&` in `t` never reaches `s.replace(/&/g, ";")`, so it
+activates nothing. Other arguments and the test-file fallback keep the plain
+reading, and a base that is not a bare parameter name gets no widened credit.
+The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -4688,6 +4724,27 @@ keys); do not take the next number.
   `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
   in an `indexOf` search keeps `exposed` under an exact index assertion) pin
   the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+  The #17589 unit rows pin the case-direction value search, the loose-equality
+  refusal and the exact-only replace-chain activating set;
+  `widened_activating_inputs_match_the_review_matrix` in
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 36
+  review rows, each checked in node: inputs that change the result through a
+  step the rule reads exactly stay `exposed`, inputs that leave it unchanged
+  (function and `$` replacements, a joined needle, a case change in the wrong
+  direction, an unreadable pattern or base, a later step that removes the
+  written needle, a sticky pattern, a substring of a folded search value) stay
+  `weakly_exposed`, and seven rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`.
+  `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
+  texts in a second owner argument at `weakly_exposed` and in the chain's base
+  argument at `exposed`. The `must_not_promote` cases
+  `typescript_vitest_replace_chain_written_unactivated` and
+  `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
+  controls
+  `typescript_vitest_appended_replace_chain_written_control`,
+  `typescript_vitest_reverse_prefix_predicate_control` and
+  `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
+  tested input changes the result without holding the added text.
 
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
