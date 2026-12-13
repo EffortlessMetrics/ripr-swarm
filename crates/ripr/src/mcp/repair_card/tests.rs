@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 /// Closed gap: the card says "nothing to do" only when the caller's typed
 /// `GapItem::is_closed_gap` holds; the pinned `policy_omitted` code never
 /// changes and every other case keeps the policy wording.

@@ -896,6 +896,79 @@ fn shared_solo_owner_call_identity(
     built
 }
 
+/// #14558: decides whether a spelled function path settles on one indexed
+/// function, for the fact pass that writes a renaming import's calls as the
+/// path they stand for. One identity per free function of a name, built on
+/// first ask and owned by the caller. The pass asks while the index is still
+/// being built, and the identities fill the index's shared memos as they
+/// read (crate shapes, member re-exports), so the pass clears those memos
+/// when it is done.
+#[derive(Default)]
+pub(in crate::analysis) struct SpelledPathIdentities {
+    by_name: BTreeMap<String, Vec<OwnerCallIdentity>>,
+}
+
+impl SpelledPathIdentities {
+    /// Whether the call `module::name(..)`, spelled in `test`, settles on
+    /// one indexed free function: the path names that function's module
+    /// from the function's own crate, and no same-named definition ripr
+    /// could not place competes for it. A path that reaches no placed
+    /// definition (a re-export module, a dependency, a module ripr does not
+    /// index, a crate layout it cannot classify) does not settle.
+    ///
+    /// Only a function whose identity tells apart every same-named free
+    /// function of its package is offered: a same-named function in the
+    /// package's other crate target (a `main.rs` twin of a library
+    /// function) has no rival identity of its own to refuse the written
+    /// call, so it would take the call by name.
+    pub(in crate::analysis) fn settles(
+        &mut self,
+        index: &RustIndex,
+        test: &TestSummary,
+        module: &[String],
+        name: &str,
+    ) -> bool {
+        let identities = self.by_name.entry(name.to_string()).or_insert_with(|| {
+            let functions = index.functions();
+            let same_named: Vec<&FunctionSummary> = functions
+                .iter()
+                .filter(|function| function.name == name)
+                .collect();
+            same_named
+                .iter()
+                .filter(|function| {
+                    function.item.container == FunctionContainer::Free && function.item.has_body
+                })
+                .filter_map(|function| {
+                    let identity = OwnerCallIdentity::new_with(
+                        function,
+                        same_named.iter().copied(),
+                        index,
+                        true,
+                    )?;
+                    same_named
+                        .iter()
+                        .filter(|other| {
+                            other.item.container == FunctionContainer::Free
+                                && package_key_in(index, &other.file) == identity.owner_package
+                                && !(other.file == function.file
+                                    && other.start_line == function.start_line)
+                        })
+                        .all(|other| identity.settles(index, other))
+                        .then_some(identity)
+                })
+                .collect()
+        });
+        identities
+            .iter()
+            .any(|identity| identity.resolve_call(test, index, module) == CallTarget::Owner)
+    }
+
+    pub(in crate::analysis) fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+}
+
 /// The owner and its same-named, same-package module-level rivals.
 pub(in crate::analysis) struct OwnerCallIdentity {
     name: String,
@@ -1284,7 +1357,12 @@ impl OwnerCallIdentity {
     /// name: the owner passed as a value (`.map(crate::a::render)`, `let f =
     /// render;`) or called through a renaming import (`use crate::a::render
     /// as fast;`). Such a test is unsettled, never `Other`, so it keeps the
-    /// name-only behavior; it never becomes `Owner` either.
+    /// name-only behavior; it never becomes `Owner` here. A call through a
+    /// renaming import whose path settles on one indexed function is
+    /// already written as its path-qualified call when the index is built
+    /// (#14558, `facts/renamed_import_calls.rs`, [`SpelledPathIdentities`]),
+    /// so it resolves above like the spelled path; only an alias that pass
+    /// could not settle reaches this rule.
     fn reached_without_a_call(&self, body: &str, test: &TestScope) -> bool {
         let reaches = |matches: Matches| self.target_of(&matches) != CallTarget::Other;
         if value_mentions(body, &self.name)
@@ -1742,10 +1820,10 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
 
 /// Whether `source` invokes `include!` (not `include_str!` or
 /// `include_bytes!`, which yield a value and no item). A source that
-/// mentions the word and does not parse cleanly counts.
+/// spells an invocation and does not parse cleanly counts.
 fn source_includes_a_file(source: &str) -> bool {
     use ra_ap_syntax::{AstNode, ast};
-    if !source.contains("include") {
+    if !spells_include_invocation(source) {
         return false;
     }
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
@@ -1762,6 +1840,32 @@ fn source_includes_a_file(source: &str) -> bool {
                 .and_then(|segment| segment.name_ref())
                 .is_none_or(|name| name.text().trim_start_matches("r#") == "include")
         })
+}
+
+/// Whether the raw text of `source` can hold an `include!` invocation: the
+/// word `include` as a whole identifier with `!` as the next token. A raw
+/// scan that only decides whether [`source_includes_a_file`] parses: text in
+/// a string, a comment or a macro body matches too, and a comment start or
+/// any non-ASCII neighbour is read as a possible invocation, so a miss means
+/// no token sequence `include !` exists in the file. Most files that mention
+/// the word do so in prose or in `include_str!`, and the scan runs over every
+/// indexed file of the workspace (#18913).
+fn spells_include_invocation(source: &str) -> bool {
+    const WORD: &str = "include";
+    let bytes = source.as_bytes();
+    source.match_indices(WORD).any(|(at, _)| {
+        if at
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return false;
+        }
+        let next = bytes[at + WORD.len()..]
+            .iter()
+            .find(|byte| !(byte.is_ascii_whitespace() || **byte == 0x0b));
+        next.is_some_and(|byte| matches!(byte, b'!' | b'/') || !byte.is_ascii())
+    })
 }
 
 /// Whether `file`'s package compiles every file into the crate its location
