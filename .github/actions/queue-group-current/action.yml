@@ -39,15 +39,24 @@ runs:
         }
         unknown() { report unknown "$1"; exit 0; }
         json_without_duplicate_keys() {
-          jq --stream -se '
-            reduce .[] as $item ({closed: {}, valid: true};
-              $item[0] as $path |
-              if ($item | length) == 2 then
-                . as $state |
-                if any(range(0; ($path | length) + 1);
-                  . as $depth | $state.closed[($path[:$depth] | tojson)] == true)
-                then .valid = false else .closed[($path | tojson)] = true end
-              else .closed[($path[:-1] | tojson)] = true end) | .valid
+          # Keep one streaming reduction: object-member paths are open (1) or closed (0).
+          # A close event's path minus its last element names the container that closed.
+          jq --stream -ne '
+            (reduce inputs as $item ({keys: {}, valid: true};
+              if (.valid | not) then . else $item[0] as $path |
+                if ($item | length) == 2 then . as $state |
+                  reduce range(0; ($path | length)) as $i ($state;
+                    if ($path[$i] | type) == "string" then
+                      ($path[:$i + 1] | tojson) as $member |
+                      if .keys[$member] == 1 then .
+                      elif .keys[$member] == 0 then .valid = false
+                      elif $i + 1 == ($path | length) then .keys[$member] = 0
+                      else .keys[$member] = 1 end
+                    else . end)
+                else ($path[:-1] | tojson) as $container |
+                  if .keys[$container] == 1 then .keys[$container] = 0 else . end
+                end
+              end)) | .valid
           ' >/dev/null 2>&1
         }
         [ "${QUEUE_EVENT:-}" = merge_group ] || { report not_applicable non_queue_event; exit 0; }

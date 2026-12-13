@@ -308,15 +308,55 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
 
-    def test_duplicate_main_object_sha_keys_are_unknown_before_stale_descendant_proof(self):
-        f, _ahead, _middle = self.descendant()
-        f.respond([f.row()])
-        main = f.main.read_text()
-        f.main.write_text(main.replace('"sha":', '"sha": "' + "d" * 40 + '", "sha":', 1))
-        self.assertIsInstance(json.loads(f.main.read_text()), dict)
-        result = f.run()
-        self.assert_continues(f, result)
-        self.assertIn("reason=ambiguous_main_ref_json", result.stdout)
+    def test_duplicate_main_json_keys_are_unknown_before_stale_descendant_proof(self):
+        for duplicate in ("nested_sha_first", "nested_sha_last", "root_ref_before_object", "root_ref_after_object"):
+            with self.subTest(duplicate=duplicate):
+                f, _ahead, _middle = self.descendant()
+                f.respond([f.row()])
+                valid = json.loads(f.main.read_text())
+                sha = json.dumps(valid["object"]["sha"])
+                bad_sha = json.dumps("d" * 40)
+                object_type = json.dumps(valid["object"]["type"])
+                object_url = json.dumps(valid["object"]["url"])
+                if duplicate == "nested_sha_first":
+                    object_fields = (
+                        '"sha": ' + bad_sha + ', "sha": ' + sha +
+                        ', "type": ' + object_type + ', "url": ' + object_url
+                    )
+                elif duplicate == "nested_sha_last":
+                    object_fields = (
+                        '"type": ' + object_type + ', "url": ' + object_url +
+                        ', "sha": ' + sha + ', "sha": ' + bad_sha
+                    )
+                else:
+                    object_fields = (
+                        '"type": ' + object_type + ', "sha": ' + sha +
+                        ', "url": ' + object_url
+                    )
+                object_json = "{" + object_fields + "}"
+                main_ref = json.dumps(valid["ref"])
+                release_ref = json.dumps("refs/heads/release")
+                url = json.dumps(valid["url"])
+                if duplicate == "root_ref_before_object":
+                    body = (
+                        '{"ref": ' + release_ref + ', "ref": ' + main_ref +
+                        ', "url": ' + url + ', "object": ' + object_json + '}'
+                    )
+                elif duplicate == "root_ref_after_object":
+                    body = (
+                        '{"url": ' + url + ', "object": ' + object_json +
+                        ', "ref": ' + release_ref + ', "ref": ' + main_ref + '}'
+                    )
+                else:
+                    body = (
+                        '{"ref": ' + main_ref + ', "url": ' + url +
+                        ', "object": ' + object_json + '}'
+                    )
+                self.assertIsInstance(json.loads(body), dict)
+                f.main.write_text(body)
+                result = f.run()
+                self.assert_continues(f, result)
+                self.assertIn("reason=ambiguous_main_ref_json", result.stdout)
 
     def test_landed_immediate_predecessor_is_not_ahead(self):
         f, ahead, _middle = self.descendant()
