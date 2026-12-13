@@ -371,7 +371,8 @@ fn both_versions_stopping_on_one_arithmetic_panic_are_unpinned() {
     assert!(one_side.is_some_and(|change| !change.provably_unpinned("r", "r(5, 0)", "9")));
 
     // An overflow that panics only with overflow checks on is not read as a
-    // panic, and a pointer-sized minimum is not the 32-bit one.
+    // panic. A pointer-sized owner's 32-bit minimum is not its minimum on a
+    // 64-bit target, so that call keeps its values: 0 after, 1 before.
     let checked = read(
         "fn r(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
         1,
@@ -383,11 +384,13 @@ fn both_versions_stopping_on_one_arithmetic_panic_are_unpinned() {
         1,
         "    a % b + 1",
     );
-    assert!(pointer.is_some_and(|change| !change.provably_unpinned(
-        "r",
-        "r(-2147483648, -1)",
-        "7"
-    ) && change.provably_unpinned("r", "r(5, 0)", "7")));
+    assert!(pointer.is_some_and(|change| {
+        !change.provably_unpinned("r", "r(-2147483648, -1)", "0")
+            && !change.provably_unpinned("r", "r(-2147483648, -1)", "1")
+            && change.provably_unpinned("r", "r(-2147483648, -1)", "7")
+            && change.pin_discriminates("r", "r(-2147483648, -1)", "0")
+            && change.provably_unpinned("r", "r(5, 0)", "7")
+    }));
 }
 
 #[test]

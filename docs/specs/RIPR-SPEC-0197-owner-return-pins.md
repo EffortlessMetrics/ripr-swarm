@@ -2054,7 +2054,8 @@ change.
    does, the test has one outcome on either version and the pin does not
    credit, whatever literal it names. Two different panics, a panic on one
    version only, an overflow that panics only with overflow checks on, and
-   the 32-bit minimum of an `isize` owner keep their current result.
+   the 32-bit minimum of an `isize` owner (not that type's minimum on a
+   64-bit target) keep their current result.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.

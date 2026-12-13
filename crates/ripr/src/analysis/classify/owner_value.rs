@@ -479,10 +479,11 @@ impl ClosedOwner {
                 // #19571: `MIN / -1` and `MIN % -1` overflow at the declared
                 // signed width and panic in Rust. In `i128` the remainder is
                 // an in-range `0`, which is not what the call computes. A
-                // pointer-sized owner's low bound here is not its minimum,
-                // so that call is unread instead of a known panic.
-                if divides && right == -1 && low < 0 && left == low {
-                    return Err((!self.pointer_sized).then_some(match operator {
+                // pointer-sized owner's low bound here is not its minimum on
+                // a 64-bit target, where that remainder is `0`, so it keeps
+                // the plain reading below.
+                if divides && right == -1 && low < 0 && left == low && !self.pointer_sized {
+                    return Err(Some(match operator {
                         '/' => ArithmeticPanic::DivideOverflow,
                         _ => ArithmeticPanic::RemainderOverflow,
                     }));
