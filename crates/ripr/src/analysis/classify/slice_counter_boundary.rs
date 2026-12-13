@@ -135,7 +135,8 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
     {
         return None;
     }
-    let (slice_param, counter) = per_byte_counter_shape(owner, &context.probe.expression)?;
+    let (slice_param, counter, guard_value) =
+        per_byte_counter_shape(owner, &context.probe.expression)?;
     let slice_position = immutable_slice_parameter(owner, &slice_param)?;
     let mut rows = Vec::new();
     let mut admitted_calls = 0usize;
@@ -153,13 +154,25 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
             if length == 0 {
                 return None;
             }
+            admitted_calls += 1;
+            // The row counts only when its own `assert_eq!` agrees with the
+            // counter model (#14372): see `row_agrees_with_counter_model`.
+            if !row_agrees_with_counter_model(
+                context,
+                owner,
+                test,
+                &call.text,
+                guard_value.as_deref(),
+                predicate_ever_true(&context.probe.expression, &counter, length)?,
+            ) {
+                continue;
+            }
             rows.push(SliceCounterRow {
                 count: length,
                 test_file: test.file.clone(),
                 call_line: call.line,
                 call_text: call.text.to_string(),
             });
-            admitted_calls += 1;
             if rows.len() > MAX_ROWS {
                 return None;
             }
@@ -193,7 +206,131 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
     })
 }
 
-fn per_byte_counter_shape(owner: &FunctionSummary, expression: &str) -> Option<(String, String)> {
+/// Whether one literal-slice call row of the owner is evidence for the
+/// per-byte counter model (#14372). The call's line must be an `assert_eq!`
+/// whose other operand (the expected value) is read:
+///
+/// * it does not mention the owner, so the call is not compared with itself;
+/// * a mentioned `Ok` or `Err` is the prelude's: neither the test's file nor
+///   the owner's file declares, imports or glob-imports another of that name;
+/// * a row whose counter reaches the predicate expects exactly the value the
+///   guard returns, and any other row expects neither that value nor an
+///   `Err(..)`. A row that fails earlier for another reason (a bad element
+///   behind `?`, say) never reaches the counter's boundary, so both versions
+///   of the predicate return the same thing for it.
+///
+/// A row that is not read this way is dropped, which can only withhold the
+/// boundary credit.
+fn row_agrees_with_counter_model(
+    context: &ProbeContext<'_>,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    call_line: &str,
+    guard_value: Option<&str>,
+    fires: bool,
+) -> bool {
+    let Some(expected) = asserted_expected(call_line, &owner.name) else {
+        return false;
+    };
+    if mentions_word(&expected, &owner.name) {
+        return false;
+    }
+    for constructor in ["Ok", "Err"] {
+        if mentions_word(&expected, constructor)
+            && [&test.file, &owner.file].iter().any(|path| {
+                context
+                    .index
+                    .files()
+                    .get(*path)
+                    .is_none_or(|facts| rebinds_name(&facts.source, constructor))
+            })
+        {
+            return false;
+        }
+    }
+    let expected = normalized_value(&expected);
+    if fires {
+        guard_value.is_some_and(|guard| normalized_value(guard) == expected)
+    } else {
+        !expected.starts_with("Err(")
+            && guard_value.is_none_or(|guard| normalized_value(guard) != expected)
+    }
+}
+
+/// The operand of the `assert_eq!` on `line` that does not call `owner`.
+fn asserted_expected(line: &str, owner: &str) -> Option<String> {
+    let trimmed = line.trim_start();
+    if !trimmed.starts_with("assert_eq!(") {
+        return None;
+    }
+    let arguments = super::activation::call_arguments(trimmed, "assert_eq!")?;
+    let [left, right, ..] = arguments.as_slice() else {
+        return None;
+    };
+    let calls = |text: &str| text.contains(&format!("{owner}("));
+    match (calls(left), calls(right)) {
+        (true, false) => Some(right.clone()),
+        (false, true) => Some(left.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `word` appears in `text` as a whole identifier.
+fn mentions_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + word.len()..].chars().next();
+        !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            && !after.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+    })
+}
+
+/// A value's text without whitespace or a leading `crate::`, `self::` or
+/// `super::` path, so `super::E::A` and `E::A` compare equal.
+fn normalized_value(text: &str) -> String {
+    compact(text)
+        .replace("crate::", "")
+        .replace("super::", "")
+        .replace("self::", "")
+}
+
+/// Whether `source` may bind `name` to something other than the prelude's
+/// `Result` variant: an item, variant, field-less binding or pattern of that
+/// name, a `use` leaf or rename to it, or a glob of a path whose last segment
+/// is capitalised (an enum's variants), other than `Result`'s own.
+/// Unparseable source counts as rebinding.
+fn rebinds_name(source: &str, name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return true;
+    };
+    let root = parse.tree().syntax().clone();
+    root.descendants().any(|node| {
+        if let Some(declared) = ast::Name::cast(node.clone()) {
+            return declared.text() == name;
+        }
+        let Some(tree) = ast::UseTree::cast(node) else {
+            return false;
+        };
+        let last = tree
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .map(|segment| segment.text().to_string());
+        if tree.star_token().is_some() {
+            return last.is_some_and(|segment| {
+                segment != "Result" && segment.starts_with(|ch: char| ch.is_ascii_uppercase())
+            });
+        }
+        tree.use_tree_list().is_none() && last.as_deref() == Some(name)
+    })
+}
+
+/// The per-byte counter loop's slice parameter, its counter, and the value
+/// the changed guard returns (`None` when its branch is not `return value`).
+fn per_byte_counter_shape(
+    owner: &FunctionSummary,
+    expression: &str,
+) -> Option<(String, String, Option<String>)> {
     let parse = parse_clean_source_file(&owner.body)?;
     let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
     if function.async_token().is_some() || function.attrs().next().is_some() {
@@ -333,7 +470,7 @@ fn per_byte_counter_shape(owner: &FunctionSummary, expression: &str) -> Option<(
     // The predicate is a top-level `if` after the increment, so it sees the
     // counter at 1..=n, and nothing before it can leave the loop early.
     let predicate = compact(expression);
-    let predicate_at =
+    let (predicate_at, guard) =
         items
             .iter()
             .enumerate()
@@ -341,10 +478,11 @@ fn per_byte_counter_shape(owner: &FunctionSummary, expression: &str) -> Option<(
             .find_map(|(position, item)| match top_level_expr(item)? {
                 ast::Expr::IfExpr(if_expr) => {
                     (compact(&if_expr.condition()?.syntax().text().to_string()) == predicate)
-                        .then_some(position)
+                        .then_some((position, if_expr))
                 }
                 _ => None,
             })?;
+    let guard_value = guard_returned_value(&guard);
     let exits_early = items.iter().take(predicate_at).any(|item| {
         item.descendants().any(|node| {
             ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind())
@@ -370,7 +508,26 @@ fn per_byte_counter_shape(owner: &FunctionSummary, expression: &str) -> Option<(
     if statement_exits {
         return None;
     }
-    Some((slice, counter))
+    Some((slice, counter, guard_value))
+}
+
+/// The value a guard `if` returns: its then-branch is exactly `return value;`
+/// (or `return value` as the tail) and it has no `else`.
+fn guard_returned_value(guard: &ast::IfExpr) -> Option<String> {
+    if guard.else_branch().is_some() {
+        return None;
+    }
+    let list = guard.then_branch()?.stmt_list()?;
+    let mut statements = list.statements();
+    let returned = match (statements.next(), statements.next(), list.tail_expr()) {
+        (Some(ast::Stmt::ExprStmt(statement)), None, None) => statement.expr()?,
+        (None, None, Some(tail)) => tail,
+        _ => return None,
+    };
+    let ast::Expr::ReturnExpr(returned) = returned else {
+        return None;
+    };
+    Some(returned.expr()?.syntax().text().to_string())
 }
 
 /// The loop body's top-level statements and tail expression, in order.
