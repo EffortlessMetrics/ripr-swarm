@@ -394,14 +394,16 @@ fn rendered_prop_values(
     }
     // An element read as a value (`(<Owner />).type`, `el['type']`) can
     // render the owner under another tag this scan does not follow
-    // (CodeRabbit on #18310). Only a call (`user.type(input, 'x')`) is read.
-    if word_positions(&masked, "type").into_iter().any(|at| {
-        !masked
-            .get(at + "type".len()..)
-            .is_some_and(|rest| rest.trim_start().starts_with('('))
-    }) || ["'type'", "\"type\"", "`type`"]
-        .iter()
-        .any(|quoted| body.contains(quoted))
+    // (CodeRabbit on #18310), and so can calling that type
+    // (`(<Owner />).type({ p: true })`). Only a user-event call
+    // (`userEvent.type(...)`, `user.type(...)` with `user = userEvent.setup()`)
+    // is read.
+    if word_positions(&masked, "type")
+        .into_iter()
+        .any(|at| !is_user_event_type_call(&masked, at))
+        || ["'type'", "\"type\"", "`type`"]
+            .iter()
+            .any(|quoted| body.contains(quoted))
     {
         return None;
     }
@@ -440,6 +442,66 @@ fn rendered_prop_values(
         }
     }
     Some(renders)
+}
+
+/// Whether the `type` at `at` in `masked` is a user-event call:
+/// `userEvent.type(` or `r.type(` where the text's only binding of `r` is
+/// `r = userEvent.setup(`, and `userEvent` itself is never assigned.
+fn is_user_event_type_call(masked: &str, at: usize) -> bool {
+    let is_call = masked
+        .get(at + "type".len()..)
+        .is_some_and(|rest| rest.trim_start().starts_with('('));
+    let Some(before) = masked.get(..at).and_then(|text| text.strip_suffix('.')) else {
+        return false;
+    };
+    let receiver_start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_identifier_char(*c))
+        .last()
+        .map_or(before.len(), |(index, _)| index);
+    let receiver = &before[receiver_start..];
+    if !is_call || receiver.is_empty() || assigned(masked, "userEvent") > 0 {
+        return false;
+    }
+    if before[..receiver_start].ends_with('.') {
+        return false;
+    }
+    receiver == "userEvent"
+        || (assigned(masked, receiver) == 1
+            && word_positions(masked, receiver)
+                .into_iter()
+                .any(|position| {
+                    masked
+                        .get(position + receiver.len()..)
+                        .and_then(|rest| rest.trim_start().strip_prefix('='))
+                        .is_some_and(|rest| rest.trim_start().starts_with("userEvent.setup("))
+                }))
+}
+
+/// How many times `name` is the target of a plain `=` assignment or a
+/// declaration in `masked`.
+fn assigned(masked: &str, name: &str) -> usize {
+    word_positions(masked, name)
+        .into_iter()
+        .filter(|position| {
+            let after = masked
+                .get(position + name.len()..)
+                .unwrap_or("")
+                .trim_start();
+            let before = masked.get(..*position).unwrap_or("").trim_end();
+            (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
+                || ["const", "let", "var", "function", "class"]
+                    .iter()
+                    .any(|keyword| {
+                        before.ends_with(keyword)
+                            && !before[..before.len() - keyword.len()]
+                                .chars()
+                                .next_back()
+                                .is_some_and(is_identifier_char)
+                    })
+        })
+        .count()
 }
 
 /// The value an element whose attributes start at `start` gives `prop`, and

@@ -265,9 +265,29 @@ fn an_element_read_for_its_type_is_refused() {
         None,
         "string-keyed read"
     );
-    // A `type(...)` call (user-event) reads on.
+    // Calling the element's type renders the owner with other props.
     assert_eq!(
-        values("() => { render(<Btn />); user.type(box, 'x'); }"),
+        values("() => render((<Btn /> as any).type({ loading: true }))"),
+        None,
+        "a call of the element's type"
+    );
+    assert_eq!(
+        values("() => { const el = <Btn />; render(el.type({ loading: true })); }"),
+        None,
+        "a call of a bound element's type"
+    );
+    assert_eq!(
+        values("() => { const user = <Btn />; render(user.type({ loading: true })); }"),
+        None,
+        "a receiver not bound by userEvent.setup()"
+    );
+    // A user-event `type(...)` call reads on.
+    assert_eq!(
+        values("() => { render(<Btn />); userEvent.type(box, 'x'); }"),
+        Some(vec![Lit::Undef])
+    );
+    assert_eq!(
+        values("() => { const user = userEvent.setup(); render(<Btn />); user.type(box, 'x'); }"),
         Some(vec![Lit::Undef])
     );
 }
