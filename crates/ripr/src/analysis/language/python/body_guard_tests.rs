@@ -409,3 +409,173 @@ fn a_deep_guard_chain_is_read_without_rescanning() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn function_with(params: &str, body: &str) -> String {
+    format!("{HEADER}def test_threshold({params}):\n{body}\n")
+}
+
+/// #19466: shapes the #18189 reading let through. Each is a guard nothing
+/// in the test sets before it runs, so the test alone does not credit the
+/// edit.
+const MISSED_GUARDS: [(&str, &str, &str, &str); 12] = [
+    // 1. A write after the guard does not set what the guard reads.
+    (
+        "monkeypatch",
+        "    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    // ... nor one in an arm that may not run, nor a patch undone at the end
+    // of its `with` block, nor an attribute write after the guard.
+    (
+        "monkeypatch",
+        "    if sys.platform == \"win32\":\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    with mock.patch.dict(os.environ, {\"RUN_SLOW\": \"1\"}):\n        pass\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    if sys.platform == \"plan9\":\n        return\n    sys.platform = \"plan9\"\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    // 2. Setting one environment key does not set another, nor the rest of
+    // `os`.
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.delenv(\"OTHER_FLAG\", raising=False)\n    if \"RUN_SLOW\" not in os.environ:\n        pytest.skip(\"slow\")\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "\"RUN_SLOW\" not in os.environ",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if os.name == \"nt\":\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "os.name == \"nt\"",
+    ),
+    (
+        "",
+        "    os.environ[\"OTHER_FLAG\"] = \"1\"\n    if not os.getenv(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.getenv(\"RUN_SLOW\")",
+    ),
+    // 3. An assertion a context manager may swallow is not certain to fail
+    // the test: `contextlib.suppress` swallows it, and an unknown one may.
+    (
+        "",
+        "    if sys.platform == \"plan9\":\n        with contextlib.suppress(AssertionError):\n            assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "",
+        "    if sys.platform == \"plan9\":\n        with tolerant():\n            assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "",
+        "    with contextlib.suppress(AssertionError):\n        assert is_adult(18) is True\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    // 4. An assertion under another outside condition does not make its arm
+    // assert on every path.
+    (
+        "",
+        "    if sys.platform == \"plan9\":\n        if os.name == \"nt\":\n            assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+];
+
+#[test]
+fn a_guard_the_test_sets_too_late_or_elsewhere_stays_a_guard() -> Result<(), String> {
+    for (params, body, control, condition) in MISSED_GUARDS {
+        assert_eq!(
+            guard_of(params, body)?,
+            Some((control, condition.to_string())),
+            "{params}: {body}"
+        );
+        assert_eq!(
+            class_with_tests(&function_with(params, body))?,
+            ExposureClass::StaticUnknown,
+            "{params}: {body}"
+        );
+    }
+    Ok(())
+}
+
+/// The honest twins of [`MISSED_GUARDS`]: what the test sets before the
+/// guard, on every path, is its own; a context manager known to let a
+/// failure through keeps its block's assertion certain; an arm whose nested
+/// branch asserts on every path still asserts.
+#[test]
+fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<(), String> {
+    for (params, body) in [
+        (
+            "monkeypatch",
+            "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    for _ in range(2):\n        if os.environ.get(\"RUN_SLOW\"):\n            assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    monkeypatch.delenv(\"RUN_SLOW\", raising=False)\n    if \"RUN_SLOW\" not in os.environ:\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if os.environ[\"RUN_SLOW\"] == \"1\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    name = \"RUN_\" + \"SLOW\"\n    monkeypatch.setenv(name, \"1\")\n    if not os.getenv(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    os.environ[\"RUN_SLOW\"] = \"1\"\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    sys.platform = \"plan9\"\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        with warnings.catch_warnings():\n            assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "self",
+            "    if sys.platform == \"plan9\":\n        with self.subTest(age=18):\n            assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "expected",
+            "    if sys.platform == \"plan9\":\n        if expected:\n            assert is_adult(18) is True\n        else:\n            assert is_adult(18) is False\n    else:\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        if os.name == \"nt\":\n            assert is_adult(18) is True\n        else:\n            assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        ),
+    ] {
+        assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
+        // `self` and `expected` need a class or a parametrize mark to read
+        // at all; their guard reading is what this pins.
+        if matches!(params, "" | "monkeypatch") {
+            assert_eq!(
+                class_with_tests(&function_with(params, body))?,
+                ExposureClass::Exposed,
+                "{params}: {body}"
+            );
+        }
+    }
+    Ok(())
+}

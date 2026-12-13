@@ -166,10 +166,24 @@ a test input (`if expected is None:`), on a computed local, and
 interpreter is past. A walrus, `global`, `nonlocal` or `match` in the body
 leaves the test unread by this rule. An exit counts only when every condition
 on the way to it reads outside names, so `elif expected is None: return` keeps
-the test active. A name the test sets through a call is the test's own: a
-mutating method on it (`os.environ.update(..)`), a `monkeypatch` method or a
-`mock.patch` family call or decorator that names it (`monkeypatch.setattr(sys,
-..)`, `patch.dict(os.environ, ..)`), and `os` for `setenv`/`delenv`. A
+the test active. A name the test sets is the test's own from the point the
+write runs on every path to the guard (#19466): a mutating method on it
+(`os.environ.update(..)`), a `monkeypatch` method or a `mock.patch` family call
+or decorator that names it (`monkeypatch.setattr(sys, ..)`,
+`patch.dict(os.environ, ..)`), or an attribute or item write
+(`sys.platform = ..`). A write after the guard, in an `if` arm, loop or `try`
+before it, or in a `with` item whose block has ended does not count.
+`setenv`/`delenv` and `os.environ["K"] = ..` set only their literal key `K`,
+which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]` or
+`"K" in os.environ` reads; a key the write does not name as a literal sets any
+key. An exiting branch asserts first only when the assertion's block cannot
+swallow it: a `with` body counts under `pytest.raises`-style blocks, `open`, the
+`mock.patch` family, `tempfile` handles, `warnings.catch_warnings` and
+`self.subTest`, and not under `contextlib.suppress` or an unknown context
+manager. An assertion under `contextlib.suppress` outside the guard does not
+keep the test active, and an arm of an `if`/`else` chain asserts only when an
+assertion runs on every path through it, so one nested under another outside
+condition counts only when that `if` asserts on every branch too. A
 condition that calls a bare name (`if is_adult(18):`) runs code the test
 imports and is not a guard. The finding reads `test_activation_unresolved`
 with the guard's line and condition.
