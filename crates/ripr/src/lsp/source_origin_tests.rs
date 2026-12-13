@@ -1024,6 +1024,31 @@ fn producer_coarse_refusal_keeps_whole_line_hover_after_serialization() -> Resul
         &restored,
         &Position::new(line + 1, 0)
     ));
+    // A withheld-findings marker placed on this anchor borrows its range and
+    // must borrow its line-level status too (review of #6799). The bare
+    // marker is the control: its 0..120 range alone reads as precise.
+    let bare = super::diagnostics::withheld_static_gap_diagnostic(
+        restored.range,
+        1,
+        &["no_static_path"],
+        "recovery",
+        "src/lib.rs",
+    );
+    assert_ne!(bare.range.start, bare.range.end);
+    assert!(!diagnostic_covers_position(
+        &bare,
+        &Position::new(line, 200)
+    ));
+    let marker = super::diagnostics::marker_with_anchor_line_level(bare, &restored);
+    assert!(super::hover::is_line_level_diagnostic(&marker));
+    assert!(diagnostic_covers_position(
+        &marker,
+        &Position::new(line, 200)
+    ));
+    assert!(!diagnostic_covers_position(
+        &marker,
+        &Position::new(line + 1, 0)
+    ));
     assert_eq!(fs::read_to_string(path).map_err(|e| e.to_string())?, source);
     Ok(())
 }

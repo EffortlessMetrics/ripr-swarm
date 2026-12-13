@@ -152,6 +152,8 @@ line-level; exact origins and nonempty fallback expression spans are precise.
 A precise span equal to the display cap (`0..120`) stays half-open and cannot
 reach unrelated text beyond its endpoint. Older diagnostics without this
 optional boolean retain whole-line behavior only for a zero-width range.
+A withheld-findings marker takes both its range and its `line_level` from the
+finding it is anchored on. An empty range is line-level whatever its origin.
 The additive field does not change `data.schema_version` or source coordinates.
 
 Rust finding origins use captured analysis bytes, not a later filesystem read.

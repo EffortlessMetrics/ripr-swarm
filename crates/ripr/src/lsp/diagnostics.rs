@@ -2289,6 +2289,7 @@ fn append_withheld_preview_diagnostics(
             classes.dedup();
             withheld_static_gap_diagnostic(anchor.range, count, &classes, recovery, &path)
         };
+        let marker = marker_with_anchor_line_level(marker, &anchor);
         let marker_range = marker.range;
         let entry = grouped.entry(uri).or_default();
         let marker_index = entry.len();
@@ -2463,6 +2464,27 @@ pub(super) fn withheld_preview_row_diagnostic(
 /// profile withheld (#11798), e.g. a changed function no test calls. Static
 /// vocabulary only: it reports that no static test path was found or that the
 /// static evidence is weak, never a runtime outcome.
+/// #6799: a withheld-findings marker borrows its anchor finding's range, so
+/// it also borrows the producer's word on whether that range is line-level.
+/// A coarse anchor's 0..120 span must not read as a column-precise marker.
+pub(super) fn marker_with_anchor_line_level(
+    mut marker: Diagnostic,
+    anchor: &Diagnostic,
+) -> Diagnostic {
+    let line_level = super::hover::is_line_level_diagnostic(anchor);
+    if let Some(data) = marker
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        data.insert(
+            "line_level".to_string(),
+            serde_json::Value::Bool(line_level),
+        );
+    }
+    marker
+}
+
 pub(super) fn withheld_static_gap_diagnostic(
     range: Range,
     count: usize,
@@ -4586,9 +4608,11 @@ fn diagnostic_for_finding_with_causal(
     let range = diagnostic_range_for_finding(root, finding, position_encoding, origins);
     let line_level = origins
         .for_finding(finding)
-        .map_or(range.start == range.end, |origin| {
+        .is_some_and(|origin| {
             origin.kind == crate::analysis::diagnostic_origin::OriginKind::CoarseZeroWidth
-        });
+        })
+        // An empty range has no column to hover, whatever the origin kind.
+        || range.start == range.end;
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
