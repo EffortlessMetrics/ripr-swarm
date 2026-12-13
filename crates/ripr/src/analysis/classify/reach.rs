@@ -133,6 +133,44 @@ pub(in crate::analysis) fn owner_runs_through_language_dispatch(
     is_trait_impl_method(owner) && !implements_workspace_trait(owner, index)
 }
 
+/// The first caller on `chain` that is a method of a trait the workspace
+/// does not declare ([`owner_runs_through_language_dispatch`]), by name.
+/// A test may run such a method through formatting, operators or generic
+/// code without spelling it, so the changed owner below it is not ruled out
+/// as unreached.
+///
+/// `None` when that caller's name (any name, not only the implicit-dispatch
+/// list) is shared by two or more production trait impl methods, which
+/// covers the RIPR-SPEC-0114 trait-dispatch ambiguity (#11719). That limit
+/// names the calling impls but never moves the class off `no_static_path`,
+/// since a test formatting another type runs another impl.
+pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
+    chain: &'c super::helper_transfer::HelperChain,
+    index: &RustIndex,
+) -> Option<&'c str> {
+    let caller = &chain
+        .hops
+        .iter()
+        .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
+        .caller;
+    let same_name_trait_impls = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == caller.name
+                && !function.source_role.is_evidence_role()
+                && matches!(
+                    function.item.container,
+                    crate::analysis::facts::FunctionContainer::TraitImpl { .. }
+                )
+                && !function.impl_attrs.iter().any(|attr| {
+                    crate::analysis::facts::cfg_predicates::attribute_requires_test(attr)
+                })
+        })
+        .count();
+    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+}
+
 /// Whether a test could run `owner` without any indexed test body calling it
 /// by name.
 ///

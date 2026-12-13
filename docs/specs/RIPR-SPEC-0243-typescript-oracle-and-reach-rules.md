@@ -798,6 +798,36 @@ before this rule is reached. The demotion runs before the `.not` cap and
 the `rejects` exact-error override, so neither re-raises it. Owner:
 `expect_assertion_from_expression` in `typescript/oracle.rs`.
 
+**Rule 9b. A boolean projection compared with `true` or `false` is not an
+exact check on the owner value (#18871).** An equality assertion that reads
+`exact_value` / strong (`toBe`, `toEqual`, `toStrictEqual`, `node:assert`
+`strictEqual`, chai `equal`, AVA `t.is`) and whose expected argument is the
+literal `true` or `false` is re-read when its actual side, after masking
+string, template, regex and comment text and stripping wrapping parentheses,
+is one of these at nesting depth zero: `Boolean(..)`, `!..`,
+`Number.isInteger(..)`, `Number.isFinite(..)`, `Number.isNaN(..)`,
+`Array.isArray(..)`, `isNaN(..)` or `isFinite(..)` read `smoke_only` / smoke
+like `toBeTruthy()`; a `<`, `<=`, `>`, `>=`, `in` or `instanceof` comparison
+reads `relational_check` / weak like `toBeGreaterThan(..)`. Any value the
+owner can change to while staying truthy or positive satisfies such an
+assertion, so it does not pin the changed value. A depth-zero `==`, `===`,
+`!=`, `!==`, `&&`, `||`, `??`, `?:`, comma, assignment, arrow or bitwise
+operator keeps the grade (`strictEqual(get(x) === 1, true)` compares exactly),
+as does a `!` or `Boolean(..)` whose whole operand is such an equality
+(`!(get(x) === 2)`, `Boolean(get(x) === 2)`), a bare owner call, any other actual side, and any expected argument
+other than `true` / `false`. The check is shape-only: it does not test
+whether the actual side names the changed owner, and it also demotes a
+projection of a boolean-typed owner (`Boolean(isReady())`), the deliberate
+fail-closed direction. Not covered: collapses to a non-boolean expected
+(`Math.sign(x) === 1`, `String(x).length === 1`; #17980). Owner:
+`demote_boolean_projection` in `typescript/boolean_projection_guard.rs`,
+called from the Jest/Vitest, `node:assert`, chai and AVA assertion builders in
+`typescript/oracle.rs`. The `assert(<actual> === <literal>)` reading (#17786,
+`typescript/assert_strict_equality.rs`) asks the same owner: when `<actual>`
+is such a projection and the literal is `true` or `false`
+(`assert(Boolean(get(x)) === true)`, `assert((get(x) > 0) === true)`), the
+call keeps its plain truthiness reading, `smoke_only` / smoke.
+
 ### Other assertion tables
 
 - Execution-context receiver (AVA, tape, node:test `t`): the table in
@@ -1043,8 +1073,10 @@ Candidates come from the first non-empty tier:
    or array; #13592) is a node of the same graph: an exported function, or a
    same-module helper it calls within 3 hops, reaches it when every mention of
    the name in the reading function is a read-only use (`X.test(`, `X.exec(`,
-   `X.source`, `X[key]`, `obj[X]`, or the first argument of `replace`,
-   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin).
+   `X.source`, `X[key]`, `obj[X]`, the first argument of `replace`,
+   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin, a
+   bare interpolation `${X}` of an untagged template literal, or an operand of
+   a binary `+`; #12950).
    A parameter, local, destructured or callback binding of the name, an
    alias, a spread, a shorthand property, a returned or passed-along value,
    an assignment, update or mutating method call (`X.lastIndex = 0`,
@@ -1056,9 +1088,14 @@ Candidates come from the first non-empty tier:
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
    also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. A `let` or `var` value is followed under the
-   same module-wide scan, so any later write of it, including a second `var`
-   declaration, leaves no edge (#17783). Limits: an exported value, a value mutated
+   another module may mutate it, except an `export const` whose initializer is
+   a primitive literal (string, number, bigint, boolean, `null`, or a template
+   without interpolation), which holds no state to mutate and cannot be
+   reassigned through an import (#12950). A `let` or `var` value is followed
+   under the same module-wide scan, so any later write of it, including a
+   second `var` declaration, leaves no edge (#17783). A tagged template
+   (``tag`${X}` ``), `X += s`, `X++` and a bare `return X` are not reads.
+   Limits: any other exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1069,8 +1106,10 @@ Candidates come from the first non-empty tier:
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
    (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
-   optional-chained call results and template-literal interpolation
-   (`${X}`).
+   optional-chained call results and a template interpolation that is more
+   than the bare name and not a `+` operand (`${f(X)}`, `${X.length}` is a
+   member read and keeps its edge; `${X + 1}` keeps its edge as a `+`
+   concatenation operand).
    The relation is the same `ModuleEntryCall` and keeps all its limits: no
    direct test of the value, never `exposed`, and a test that never calls a
    reading function stays `no_static_path`. Reach through a factory const's
@@ -1401,6 +1440,29 @@ replacement in such a file is not seen. A receiver the body declares with
 `new Class(...)` and assigns again (`c = new Other()`, `c ??= x`) is not a
 receiver; a block-scoped redeclaration of the name is a shadow and leaves the
 first binding a receiver.
+
+Replaced object-literal method (#17990): an owner whose initializer is an
+object literal (`export const api = { rate(region) { ... } }`) is related on
+the owner name, so the member is read from the changed line: the key of the
+top-level member (a method, or a property holding a function or arrow) whose
+body holds the line. A test whose body replaces that key on a local bound to
+the owner (a named or default import, or `ns.api` under a namespace import)
+is not related to that line: `spyOn(api, "rate")` with a fabricated value
+(chained, or through the variable the spy is bound to), `stub(api, "rate")`,
+or an assignment `api.rate = ...`. The finding carries
+`typescript_spy_fabricated_observer`. A call-through `spyOn(api, "rate")`, a
+replacement of another member, a replacement on another object and a changed
+line outside a function-valued member still relate. The replacement has to
+stand before the first `api.rate(...)` call in the body, and the test stays
+related when the body could still reach the real member: it names a restore
+or reset (`mockRestore`, `mockReset`, `restoreAllMocks`, `resetAllMocks`,
+`.restore(`), a call-through (`callThrough`, `wrappedMethod`), reads
+`api.rate` other than as a call, an assignment target or the argument of
+`expect(...)`, destructures or redeclares `api`, or uses a `*Once` value with
+more than one `api.rate(...)` call. Not read: a replacement
+made in a hook or at file level, `mock.method`, `Object.assign`, a getter,
+setter, computed or quoted key, and an object literal behind a type
+annotation that holds braces.
 
 Replaced owner function (#15939): a function owner is not related through a
 test file that replaces it on its module object, wherever in the file the
@@ -3502,6 +3564,13 @@ keys); do not take the next number.
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
 
+- #12950 (module string constant read through `${X}` or `+`):
+  `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
+  `weakly_exposed` reading for the template and concatenation shapes, the
+  full-value assertions (never unreached), and the `no_static_path` controls
+  for an uncalled private reader, a tagged template, a compound assignment and
+  an exported object or `let`.
+
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
   parameter, local, passed-along and unconstructed refusals, module-level
@@ -3716,11 +3785,15 @@ keys); do not take the next number.
   longer unresolve the table; a text that does not parse keeps the
   whole-word check, which refuses them anywhere. A computed member key
   (`globalThis["eval"]`, `globalThis["eval" + ""]`) is a route when a string
-  or template text inside it holds one of the words. `for...of` tables keep
-  the raw-text statement-list and loop-body guards (#12572). Unit
-  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`; fixture
-  `ts_table_row_quoted_words_credited` pins a credited quoted-word title and a
-  refused real `this`.
+  or template text inside it holds one of the words. `for...of` tables parse
+  the test-body statement list and loop-body block when the text parses, with
+  the same whole-word backstop when it does not (#12572). Unit
+  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`,
+  `statement_list_guard_ignores_quoted_with_and_refuses_real_routes`, and
+  `table_loop_tests::loop_title_quoting_with_resolves_rows`; fixtures
+  `ts_table_row_quoted_words_credited` and
+  `ts_table_loop_quoted_words_credited` pin credited quoted words and refused
+  real routes.
 
 - #9683 (rule 11, empty table): `tests/table_loop_tests.rs` pins that an empty
   `const` table holds no assertions and a `let` table does not. Corpus row

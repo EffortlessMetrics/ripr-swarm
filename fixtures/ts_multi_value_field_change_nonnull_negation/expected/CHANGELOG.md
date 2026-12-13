@@ -50,10 +50,12 @@ Updated:
 ## Pending — ts_multi_value_field_change_nonnull_negation (5)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0243: a boolean projection compared with true/false is not an exact check on the owner value (#18871)
 
 Command:
 `cargo xtask goldens bless ts_multi_value_field_change_nonnull_negation --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

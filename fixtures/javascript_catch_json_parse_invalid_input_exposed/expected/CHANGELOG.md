@@ -16,7 +16,7 @@ Updated:
 ## Pending — javascript_catch_json_parse_invalid_input_exposed (2)
 
 Reason:
-RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+RIPR-SPEC-0224: exposed finding with abstaining headline no longer says no discriminating test identified (#17145)
 
 Command:
 `cargo xtask goldens bless javascript_catch_json_parse_invalid_input_exposed --reason "..."`
