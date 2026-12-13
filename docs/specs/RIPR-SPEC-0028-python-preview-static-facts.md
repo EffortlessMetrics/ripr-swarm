@@ -2785,8 +2785,8 @@ Limits the other way, where a call is read though it may not run inside the
 test call and the rules then decline: a call written in a nested function the
 caller only defines or hands on (a callback), a bare call to a name a local
 assignment has rebound, a call in a default argument or a decorator
-expression, and `self.name(` between two classes that share their innermost
-name.
+expression, a call in a lambda body continued on a later line, and
+`self.name(` between two classes that share their innermost name.
 
 Tests:
 `owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,

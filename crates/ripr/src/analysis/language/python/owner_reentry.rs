@@ -47,8 +47,9 @@
 //! Read as a call though it may not run inside the test call: a call written
 //! in a nested function the caller only defines or hands on (a callback), a
 //! bare call to a name a local assignment has rebound, a call in a default
-//! argument or a decorator expression, and `self.name(` between two classes
-//! that share their innermost name.
+//! argument or a decorator expression, a call in a lambda body continued on a
+//! later line, and `self.name(` between two classes that share their
+//! innermost name.
 
 use super::PythonOwner;
 use super::related_tests::PythonHiddenCode;
