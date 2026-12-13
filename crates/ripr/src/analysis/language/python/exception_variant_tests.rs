@@ -1077,3 +1077,84 @@ fn a_builtin_exception_swap_requires_unshadowed_builtin_names() -> Check {
     assert_no_credit(&classify(&source, unreached, BUILTIN_OLD, BUILTIN_NEW)?);
     Ok(())
 }
+
+/// The alias is additional stale evidence only with one resolvable binding
+/// to the same defining module (#13753). An unreadable second expectation
+/// still withholds the complete advisory.
+#[test]
+fn stale_aliased_expectation_requires_one_unmodified_import_of_the_old_class() -> Check {
+    let new = "        raise TooLongError(\"m\")";
+    let source = SOURCE.replace(NEW, new);
+    let old = "        raise EmptyError(\"m\")";
+    for (imports, prefix, expected, pinned) in [
+        ("from fx.core import EmptyError as Old", "", "Old", true),
+        (
+            "from fx.core import EmptyError as Old",
+            "",
+            "expected_exception=Old",
+            true,
+        ),
+        ("import fx.core as errors", "", "errors.EmptyError", true),
+        (
+            "from fx import core as errors",
+            "",
+            "errors.EmptyError",
+            true,
+        ),
+        ("from other import EmptyError as Old", "", "Old", false),
+        ("from fx.core import TooLongError as Old", "", "Old", false),
+        (
+            "from fx.core import EmptyError as Old\nOld = Exception",
+            "",
+            "Old",
+            false,
+        ),
+        (
+            "from fx.core import EmptyError as Old",
+            "    Old = Exception\n",
+            "Old",
+            false,
+        ),
+        (
+            "import other.core as errors",
+            "",
+            "errors.EmptyError",
+            false,
+        ),
+        (
+            "import fx.core as errors",
+            "    errors.EmptyError = Exception\n",
+            "errors.EmptyError",
+            false,
+        ),
+        (
+            "from fx.core import EmptyError as Old",
+            "",
+            "(Old, Exception)",
+            false,
+        ),
+        (
+            "import fx.core as errors",
+            "",
+            "errors.other.EmptyError",
+            false,
+        ),
+    ] {
+        let tests = format!(
+            "import pytest\nfrom fx.core import parse, EmptyError\n{imports}\n\ndef test_variant():\n{prefix}    with pytest.raises(EmptyError, match=\"m\"):\n        parse('abcdefghijklmnop')\n    with pytest.raises({expected}, match=\"m\"):\n        parse('abcdefghijklmnopq')\n"
+        );
+        let finding = classify(&source, &tests, old, new)?;
+        let pins = stale_pins(&finding);
+        if pinned {
+            assert_eq!(finding.class, ExposureClass::Exposed);
+            assert_eq!(pins.len(), 2, "{tests}\n{finding:?}");
+            assert!(
+                pins.iter()
+                    .any(|pin| pin.contains(&format!("raises({expected},")))
+            );
+        } else {
+            assert!(pins.is_empty(), "{tests}\n{finding:?}");
+        }
+    }
+    Ok(())
+}

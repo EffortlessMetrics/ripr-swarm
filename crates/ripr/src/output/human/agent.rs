@@ -179,6 +179,12 @@ fn render_report(
             out.push_str("stop=nothing was in scope; zero findings is not a clean result (nothing was parsed or analyzed)\n");
             return out;
         }
+        let notes = if incomplete || unanalyzed {
+            String::new()
+        } else {
+            advisory_note_lines(output)
+        };
+        out.push_str(&notes);
         out.push_str(if unanalyzed {
             "stop=changes were not analyzed, so zero findings is not a clean result; see `unanalyzed=`\n"
         } else if incomplete {
@@ -188,6 +194,11 @@ fn render_report(
             // source) examined no behavior; the human format's "Nothing to
             // check" state must not read as `done` here.
             "stop=nothing was analyzed (no changed source in scope); not a clean result\n"
+        } else if !notes.is_empty() {
+            // #18038: the producer said why nothing was checked (only test
+            // code, or only verifier text, changed); a bare `done=` would
+            // read as "checked and clean".
+            "done=no changed production behavior was checked; see `note=` for why; static advisory, not runtime proof\n"
         } else {
             "done=no changed behavior found in scope; static advisory, not runtime proof\n"
         });
@@ -297,6 +308,39 @@ fn requested_scope_note_line(output: &CheckOutput) -> String {
     format!(
         "scope_note={left_out} file(s) left out at your request (--path/--exclude or a configured pattern); not a limitation\n"
     )
+}
+
+/// #18038: on a complete run with no findings, name each advisory disclosure
+/// the producer attached (only test code changed, verifier-only text,
+/// line-ending churn) so the terminal `done=` is not read as "checked and
+/// clean". Requested-scope notes keep their own `scope_note=` line.
+fn advisory_note_lines(output: &CheckOutput) -> String {
+    let Some(outcome) = output
+        .analysis_outcome
+        .as_ref()
+        .filter(|outcome| outcome.kind.is_complete())
+    else {
+        return String::new();
+    };
+    outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind.is_advisory_disclosure() && !limitation.kind.is_requested_scope_note()
+        })
+        .map(|limitation| {
+            let reason = limitation
+                .bounded_detail
+                .as_deref()
+                .unwrap_or_else(|| limitation.kind.plain_label());
+            format!(
+                "note={}|reason={}|recovery={}\n",
+                limitation.kind.as_str(),
+                field(&clip(reason)),
+                field(&limitation.recovery.detail)
+            )
+        })
+        .collect()
 }
 
 /// Project the producer's closed completeness decision, before any terminal
@@ -557,6 +601,14 @@ pub(super) fn render_finding(
     };
     let mut tests: Vec<TestRef> = Vec::new();
     let test_ref = test.map(|test| intern_test(&mut tests, root, test));
+    let keep_context = context_adds_detail(finding, terminal);
+    if !keep_context {
+        // Every retained related test, after the record's own `tK`: with
+        // the pointer dropped, these rows are the packet's `related_tests`.
+        for test in &finding.related_tests {
+            intern_test(&mut tests, root, test);
+        }
+    }
     // The Python route's `missing` line is guidance prose, never a value to
     // assert, so that terminal projects only a concrete discriminator.
     let with_missing = terminal.starts_with("open=a test-side")
@@ -597,7 +649,6 @@ pub(super) fn render_finding(
         out.push_str(&line);
         out.push('\n');
     }
-    let keep_context = context_adds_detail(finding, terminal);
     if !keep_context && let Some(line) = seen_line(finding) {
         out.push_str(&line);
         out.push('\n');
@@ -735,23 +786,28 @@ fn before_line(finding: &Finding) -> Option<String> {
         .then(|| format!("before={}", field(&clip(before))))
 }
 
+/// Most related tests an explain record lists in place of the context packet.
+pub(super) const MAX_EXPLAIN_TESTS: usize = 4;
+
 /// Whether `ripr context` still holds something this projection did not print.
-/// For a test-side gap with no concrete missing discriminator and at most one
-/// related test, the packet's remaining body is the same record, `before`,
-/// owner, observed inputs (printed as `seen=`), stage prose that restates
-/// `stages=` and producer-internal limitations, so `next=` is omitted and the
-/// agent writes the test instead of fetching it. The terminal is matched by its
-/// prefix; a reworded terminal keeps `next=` (fails closed). Any other finding keeps the
-/// pointer: the discriminator's reason, observed inputs, flow sink and extra
-/// related tests live only in the packet.
+/// For a test-side gap with no concrete missing discriminator whose related
+/// tests are all retained and number at most [`MAX_EXPLAIN_TESTS`], the
+/// packet's remaining body is the same record, `before`, owner, the related
+/// tests (printed as `tK=` rows), observed inputs (printed as `seen=`), stage
+/// prose that restates `stages=` and producer-internal limitations, so `next=`
+/// is omitted and the agent writes the test instead of fetching it (#18836:
+/// the packet was 57% of the agent loop's tokens and never the first step to
+/// carry an answer). The terminal is matched by its prefix; a reworded
+/// terminal keeps `next=` (fails closed). Any other finding keeps the pointer:
+/// the discriminator's reason, flow sink, and related tests beyond the cap or
+/// cut by the producer's display limit live only in the packet.
 fn context_adds_detail(finding: &Finding, terminal: &str) -> bool {
+    let retained = finding.related_tests.len();
+    let matched = finding.related_tests_total();
     !(terminal.starts_with("open=a test-side")
         && finding.activation.missing_discriminators.is_empty()
-        && finding
-            .related_tests_matched_total
-            .unwrap_or_default()
-            .max(finding.related_tests.len())
-            <= 1)
+        && matched <= retained
+        && retained <= MAX_EXPLAIN_TESTS)
 }
 
 /// Terminal `stop=` rendering for a finding that is not a current edit target:

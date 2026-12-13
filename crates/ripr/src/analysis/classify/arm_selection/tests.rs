@@ -954,6 +954,39 @@ fn char_literal_arms_compare_by_value() -> Result<(), String> {
 }
 
 #[test]
+fn byte_literal_arms_compare_as_their_integer_values() -> Result<(), String> {
+    // shlex's `double_quoted_ok` shape (#18957): before, `b'…'` read as
+    // opaque on both sides, so no test could confirm the arm.
+    let body = "fn double_quoted_ok(c: u8) -> bool {\n    match c {\n        b'$' | b'`' | b'\"' | b'\\\\' => false,\n        _ => true,\n    }\n}\n";
+    let selector = ArmSelector::establish(
+        &arm_probe("b'$' | b'`' | b'\"' | b'\\\\' => false,", 3),
+        &owner(body, "double_quoted_ok"),
+    )
+    .ok_or_else(|| "premise: the byte arm reads its scrutinee from c".to_string())?;
+    assert!(selector.assertion_selects("assert_eq!(double_quoted_ok(b'\\\\'), false);"));
+    assert!(selector.assertion_selects("assert_eq!(double_quoted_ok(b'\"'), false);"));
+    // A byte literal is its `u8` value.
+    assert!(selector.assertion_selects("assert_eq!(double_quoted_ok(36), false);"));
+    assert!(!selector.assertion_selects("assert_eq!(double_quoted_ok(b'a'), true);"));
+
+    assert_eq!(literal_value("b'a'"), Some(LiteralValue::Int(97)));
+    assert_eq!(literal_value("b'\\n'"), Some(LiteralValue::Int(10)));
+    assert_eq!(literal_value("b'\\x7f'"), Some(LiteralValue::Int(127)));
+    // A non-ASCII escape, a unicode escape and a byte string stay unknown.
+    for text in ["b'\\xff'", "b'\\u{41}'", "b\"a\"", "b'ab'"] {
+        assert_eq!(literal_value(text), None, "{text}");
+    }
+    assert_eq!(
+        integer_range("b'a'..=b'z'"),
+        Some(PatternHead::IntRange {
+            start: Some(97),
+            end: Some(122)
+        })
+    );
+    Ok(())
+}
+
+#[test]
 fn escaped_char_literal_arms_match_decoded_inputs() -> Result<(), String> {
     let cases = [
         ("'\\n' => 1,", "'\\n'", 1),
@@ -1838,5 +1871,33 @@ fn a_consumed_match_value_marks_the_arm_result_remapped() -> Result<(), String> 
     assert!(!remapped(typed)?);
     let tail = "fn f(x: u8) -> u8 {\n    match x {\n        0 => 1,\n        _ => 20,\n    }\n}\n";
     assert!(!remapped(tail)?);
+    Ok(())
+}
+
+/// #17871: a one-line arm body edit in a part the arm may skip reads like a
+/// remapped result, so a selecting input confirms nothing; an edit the arm
+/// always evaluates keeps its reading.
+#[test]
+fn a_body_edit_the_arm_may_skip_marks_the_arm_result_remapped() -> Result<(), String> {
+    let remapped = |current: &str, before: &str| -> Result<bool, String> {
+        let body = format!(
+            "fn score(kind: Kind, strict: bool) -> u32 {{\n    match kind {{\n        {current}\n        Kind::B => 5,\n    }}\n}}\n"
+        );
+        let mut probe = arm_probe("Kind::A =>", 3);
+        probe.before = Some(before.to_string());
+        ArmSelector::establish(&probe, &owner(&body, "score"))
+            .map(|selector| selector.result_remapped())
+            .ok_or_else(|| format!("premise: the arm is readable in {body:?}"))
+    };
+    assert!(remapped(
+        "Kind::A => if strict { 10 } else { 21 },",
+        "Kind::A => if strict { 10 } else { 20 },"
+    )?);
+    assert!(!remapped("Kind::A => 11,", "Kind::A => 10,")?);
+    // A changed pattern is judged by its moved inputs, not by this reading.
+    assert!(!remapped(
+        "Kind::A => if strict { 10 } else { 20 },",
+        "Kind::C => if strict { 10 } else { 20 },"
+    )?);
     Ok(())
 }

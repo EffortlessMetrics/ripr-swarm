@@ -346,3 +346,50 @@ fn bound_name_reads_only_the_plain_decimal_the_caller_answers() -> Result<(), St
     assert_eq!(read("ByteSize::kib(count + 1)", Some("1")), None);
     Ok(())
 }
+
+/// #19131: only the file where the receiver's type was established may import
+/// the name; any other importing file, or a second declaration in that file,
+/// still builds no cell.
+#[test]
+fn only_the_typed_test_files_own_import_is_not_a_second_meaning() -> Result<(), String> {
+    const TEST: &str =
+        "use probe::ByteSize;\n#[test]\nfn t() {\n    assert!(ByteSize::kib(1).0 == 1024);\n}\n";
+    let typed = Path::new("tests/t.rs");
+    let index = index_of(&[("src/lib.rs", BASE), ("tests/t.rs", TEST)])?;
+    // Unnamed, the import declines as before.
+    assert_eq!(
+        receiver_cell_value("ByteSize::kib(1)", &index, &|_| None),
+        None
+    );
+    assert_eq!(
+        receiver_cell_value_typed_in("ByteSize::kib(1)", &index, &|_| None, Some(typed)),
+        Some("ByteSize(1024)".to_string())
+    );
+    assert_eq!(
+        receiver_cell_value_typed_in("ByteSize(7)", &index, &|_| None, Some(typed)),
+        Some("ByteSize(7)".to_string())
+    );
+    // Another file's import is still a second meaning.
+    let other = index_of(&[
+        ("src/lib.rs", BASE),
+        ("tests/t.rs", TEST),
+        ("tests/u.rs", "use other_crate::ByteSize;\n"),
+    ])?;
+    assert_eq!(
+        receiver_cell_value_typed_in("ByteSize::kib(1)", &other, &|_| None, Some(typed)),
+        None
+    );
+    // A declaration in the typed file itself still counts as a second one.
+    let redeclared = index_of(&[
+        ("src/lib.rs", BASE),
+        (
+            "tests/t.rs",
+            "use probe::ByteSize;\nmod inner {\n    pub struct ByteSize(pub u64);\n}\n",
+        ),
+    ])?;
+    assert_eq!(
+        receiver_cell_value_typed_in("ByteSize::kib(1)", &redeclared, &|_| None, Some(typed)),
+        None
+    );
+    Ok(())
+}
