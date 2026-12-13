@@ -670,9 +670,9 @@ class Version:
 }
 
 #[test]
-fn staticmethod_reached_through_a_type_self_alias_relates_reach_only() -> Result<(), String> {
+fn staticmethod_reached_through_a_type_self_alias_names_limitation() -> Result<(), String> {
     // #17472: the changed staticmethod is reached from `bump` through
-    // `cls = type(self)`, and the test constructs the class and calls `bump`.
+    // `cls = type(self)`, and the test constructs the class.
     let source = r#"
 class Version:
     def __init__(self, prerelease=None):
@@ -695,9 +695,10 @@ class Version:
         "tests/test_version.py",
         "            return token + \".2\"",
     )?;
-    // RIPR-SPEC-0201 slice 2 relates the test through the same-class caller
-    // `bump` as a reach-only `helper_owner_call` row, so the limitation no
-    // longer attaches; the row carries no oracle credit (fixture
+    // The name predates RIPR-SPEC-0201 slice 2, which now relates the test
+    // through the same-class caller `bump` as a reach-only
+    // `helper_owner_call` row, so the limitation no longer attaches; the row
+    // carries no oracle credit (fixture
     // `python_staticmethod_type_self_alias_names_limitation`).
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
