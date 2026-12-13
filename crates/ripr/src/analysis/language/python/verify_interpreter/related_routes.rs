@@ -5,7 +5,7 @@ use super::{PER_TEST, nested_project_dir};
 use crate::analysis::language::python::{
     PythonFramework, PythonTest, normalized_path, related_tests,
 };
-use crate::analysis::python_env::project_venv_python;
+use crate::analysis::python_env::{VenvPytest, project_venv_pytest, project_venv_python};
 use crate::domain::Finding;
 use std::collections::HashMap;
 use std::path::Path;
@@ -54,8 +54,12 @@ impl<'a> Resolver<'a> {
                 };
                 let project = self.projects.entry(parent).or_insert_with(|| {
                     let dir = nested_project_dir(root, &file)?;
-                    let python = project_venv_python(&root.join(&dir))?;
-                    Some((dir, python))
+                    let project = root.join(&dir);
+                    let python = project_venv_python(&project)?;
+                    // A venv that is read and holds no pytest cannot run the
+                    // selector, so the test keeps its root-relative command.
+                    // An unreadable layout routes, as the repair route does.
+                    (project_venv_pytest(&project) != VenvPytest::Missing).then_some((dir, python))
                 });
                 let Some((dir, python)) = project else {
                     continue;

@@ -174,6 +174,49 @@ fn exposed_related_pytest_evidence_uses_each_tests_own_project_venv() -> Result<
     Ok(())
 }
 
+/// The nested project's venv is read and holds no pytest, while the root
+/// venv does. Routing the related test into `py/` would print a command that
+/// stops with "No module named pytest", so its line keeps the root command.
+/// The same tree with pytest in `py/.venv` routes (the control).
+#[cfg(not(windows))]
+#[test]
+fn related_pytest_stays_at_the_root_when_its_project_venv_lacks_pytest() -> Result<(), String> {
+    let exact = "from pkg.price import offset\n\ndef test_offset():\n    assert offset(1) == 3\n";
+    let per_test_line = |nested_has_pytest: bool| -> Result<String, String> {
+        let mut extra = venv_files("", true);
+        extra.extend(venv_files("py", nested_has_pytest));
+        extra.push(("py/tests/test_price.py".to_string(), exact.to_string()));
+        let borrowed: Vec<(&str, &str)> = extra
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_str()))
+            .collect();
+        let (_guard, root) = materialize_change(
+            "py",
+            &borrowed,
+            "def offset(value):\n    return value + 1\n",
+            "def offset(value):\n    return value + 2\n",
+        )?;
+        let json = check(&root, "json")?;
+        let document: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        let finding = document["findings"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|f| f["classification"] == "exposed"))
+            .ok_or_else(|| format!("missing exposed price finding: {json}"))?;
+        evidence_line(finding, "test_verify_command: ")
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing per-test line: {json}"))
+    };
+    assert_eq!(
+        per_test_line(true)?,
+        "(cd -P -- ./py && .venv/bin/python -m pytest tests/test_price.py::test_offset) (test_offset)"
+    );
+    assert_eq!(
+        per_test_line(false)?,
+        ".venv/bin/python -m pytest py/tests/test_price.py::test_offset (test_offset)"
+    );
+    Ok(())
+}
+
 #[test]
 fn related_pytest_in_a_sibling_project_runs_from_the_repair_cwd() -> Result<(), String> {
     let (_guard, root) = materialize(
