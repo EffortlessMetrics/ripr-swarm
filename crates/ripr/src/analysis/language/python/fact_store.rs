@@ -99,6 +99,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// drop it in any file where some other class has an unseen base.
 /// `36`: a method's same-class callees follow a local bound to its class
 /// (`cls = type(self)`, #17472); `35` entries lack those callees.
+/// `37`: a function owner records whether it makes a call the boundary
+/// rule cannot see through (`attribute_calls_closed`, #19501); `36` entries
+/// lack it and read as opaque.
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "37";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse

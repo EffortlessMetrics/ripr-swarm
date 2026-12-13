@@ -2826,7 +2826,7 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         )
     };
     // Honest twins: a builtin, a literal's method, or nothing at all.
-    for call in ["len([qty])", "\", \".join([\"a\"])", "pass"] {
+    for call in ["len([qty])", "max(qty, 1)", "\", \".join([\"a\"])", "pass"] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
         assert_eq!(
@@ -2842,6 +2842,14 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "on_hand.retry(qty)",
         "x = registry.retry(qty)",
         "math.floor(qty)",
+        // Review round 1: a call that is no method call still may call back.
+        "handlers[qty](qty)",
+        "registry.factory()(qty)",
+        "fn = registry.retry\n    fn(qty)",
+        "max = registry.retry\n    max(qty)",
+        "on_hand(qty)",
+        "def go():\n        return registry.retry(qty)\n    go()",
+        "class Later:\n        value = registry.retry(qty)",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
@@ -2857,8 +2865,10 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
 }
 
 /// #19501, the classmethod form Devin raised on #18676: `type(cls)` is the
-/// metaclass, so `meta.retry(cls, qty)` is no same-class call, and it may
-/// call `reserve` back with any quantity.
+/// metaclass, and a call through it may call `reserve` back with any
+/// quantity. The local alias and `super()` rows were already withheld
+/// through `same_class_callees` (#17472) and `module_callees`; the direct
+/// `type(cls).retry`, module-object and `cls.max` rows were not.
 #[test]
 fn a_classmethod_call_through_its_metaclass_withholds_missing_input() -> Result<(), String> {
     let owner_with = |call: &str| {
@@ -2882,6 +2892,7 @@ fn a_classmethod_call_through_its_metaclass_withholds_missing_input() -> Result<
         "type(cls).retry(cls, qty)",
         "registry.retry(cls, qty)",
         "super().retry(qty)",
+        "cls.max(qty)",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, control.class, "{call}");
