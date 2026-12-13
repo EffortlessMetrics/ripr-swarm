@@ -1125,6 +1125,9 @@ fn discovery_counts_an_alias_of_a_directory_it_cannot_list() -> std::io::Result<
     let scan =
         visit_workspace_with_handwritten(&workspace.0, DEFAULT_TS_MAX_WORKSPACE_FILES, &[], &[]);
     fs::set_permissions(&private, fs::Permissions::from_mode(0o700))?;
+    // #18940: the directory the walk could not list is counted, and a
+    // directory it could list is not.
+    assert_eq!(scan.unlisted_entries, usize::from(unlistable));
     if unlistable {
         assert_eq!(scan.skipped_links, 1, "{:?}", scan.files);
     }
