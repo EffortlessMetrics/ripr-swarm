@@ -582,6 +582,7 @@ impl ClosedChange {
     /// in one type. The initializer is the text after `field:` on the changed
     /// line (`before` for the old version); anything outside the closed subset
     /// answers `None` and keeps today's reading.
+    #[cfg(test)]
     pub(super) fn read_field(
         definition: &str,
         name: &str,
@@ -590,7 +591,36 @@ impl ClosedChange {
         field: &str,
         field_ty: &str,
     ) -> Option<Self> {
-        if before.trim().is_empty() || before.contains('\n') {
+        Self::read_field_over(
+            definition,
+            definition,
+            name,
+            changed_line,
+            before,
+            field,
+            field_ty,
+        )
+    }
+
+    /// [`Self::read_field`] where the old version's earlier statements come
+    /// from `old_definition`, the owner with every changed line restored to
+    /// its old text (#19190). Taking them from the new `definition` mixes
+    /// versions when the diff also changes a `let` above the field: the old
+    /// field line would read through the new binding. The two definitions
+    /// must have the same line count, so `changed_line` names one line in both.
+    pub(super) fn read_field_over(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        before: &str,
+        field: &str,
+        field_ty: &str,
+    ) -> Option<Self> {
+        if before.trim().is_empty()
+            || before.contains('\n')
+            || definition.lines().count() != old_definition.lines().count()
+        {
             return None;
         }
         let after_line = definition.lines().nth(changed_line)?;
@@ -605,7 +635,7 @@ impl ClosedChange {
                 field_ty,
             )?,
             before: scalar_field_owner(
-                definition,
+                old_definition,
                 name,
                 changed_line,
                 before,

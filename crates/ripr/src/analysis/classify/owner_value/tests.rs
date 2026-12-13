@@ -370,3 +370,33 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
         assert!(ClosedOwner::read(outside, "rate").is_none(), "{outside}");
     }
 }
+
+/// #19190: the old field line reads through the old `let`, not the new one.
+#[test]
+fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
+    let new = "pub fn config(n: u32) -> Config {\n    let k = 2;\n    Config { retries: k }\n}\n";
+    let old =
+        "pub fn config(n: u32) -> Config {\n    let k = 1;\n    Config { retries: k + 1 }\n}\n";
+    let read = |old_definition: &str| {
+        ClosedChange::read_field_over(
+            new,
+            old_definition,
+            "config",
+            2,
+            "    Config { retries: k + 1 }",
+            "retries",
+            "u32",
+        )
+    };
+    // Mixed (new `let k = 2` with the old `k + 1`) reads 3 for the old
+    // version and so calls a pin of 3 neither version's; the real old value
+    // is 2 on both sides, so only 3 is unpinned in neither reading.
+    let mixed = read(new).ok_or("the mixed reading builds")?;
+    let exact = read(old).ok_or("the exact reading builds")?;
+    assert!(!mixed.provably_unpinned("config", "config(0)", "3"));
+    assert!(exact.provably_unpinned("config", "config(0)", "3"));
+    assert!(!exact.provably_unpinned("config", "config(0)", "2"));
+    // A different line count is not the same owner.
+    assert!(read("pub fn config(n: u32) -> Config {\n    Config { retries: 3 }\n}\n").is_none());
+    Ok(())
+}

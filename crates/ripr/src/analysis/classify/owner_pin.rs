@@ -5578,6 +5578,41 @@ struct WholeValueField {
     /// diff, when both read as the closed integer subset. A pinned field value
     /// that neither computes for the call fails on both versions.
     closed: Option<Box<super::owner_value::ClosedChange>>,
+    /// What [`Self::closed`] was read from, kept so a diff that changes the
+    /// owner beyond the field line can read the old version from the owner's
+    /// old text instead (#19190).
+    closed_input: Option<ClosedFieldInput>,
+    /// #19190: the diff changes the owner beyond the field line and shows no
+    /// exact old owner, so the closed reading (the gate's only refusal) cannot
+    /// be formed from one version. The pin is then not credited at all.
+    old_owner_unknown: bool,
+}
+
+/// The inputs of one [`super::owner_value::ClosedChange::read_field`].
+struct ClosedFieldInput {
+    definition: String,
+    name: String,
+    changed_line: usize,
+    before: String,
+    field: String,
+    field_ty: String,
+}
+
+impl ClosedFieldInput {
+    /// The field's two versions, the old one reading its earlier statements
+    /// from `old_definition`.
+    fn read(&self, old_definition: &str) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field_over(
+            &self.definition,
+            old_definition,
+            &self.name,
+            self.changed_line,
+            &self.before,
+            &self.field,
+            &self.field_ty,
+        )
+        .map(Box::new)
+    }
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5903,6 +5938,36 @@ impl OwnerReturnPin {
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
+    }
+
+    /// #19190: a whole-value field pin's closed reading takes the old field
+    /// line from the diff but its earlier `let`s from the new owner, which
+    /// is one version only when the field line is the owner's only change.
+    /// When the diff changes the owner elsewhere (`sole_change` is false) the
+    /// old statements come from `old_owner`, the owner with every changed
+    /// line restored. When that old owner is not shown (`None`) or does not
+    /// read, a pin that had a closed reading is refused outright
+    /// (`old_owner_unknown`): the reading is the gate's only refusal, so
+    /// dropping it would turn a refusal into a credit. Every other gate is
+    /// unchanged.
+    pub(in crate::analysis) fn reading_old_owner(
+        mut self,
+        sole_change: bool,
+        old_owner: Option<&str>,
+    ) -> Self {
+        if sole_change {
+            return self;
+        }
+        if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
+            let had_reading = gate.closed.is_some();
+            gate.closed = old_owner
+                .zip(gate.closed_input.as_ref())
+                .and_then(|(old, input)| input.read(old));
+            // Only a pin whose closed reading existed (and could have
+            // refused) loses its credit when the exact old owner is missing.
+            gate.old_owner_unknown = had_reading && gate.closed.is_none();
+        }
+        self
     }
 
     /// #14387: bind a guard-return pin to the diff's real old owner. The
@@ -6508,22 +6573,22 @@ impl OwnerReturnPin {
                 .find(|candidate| candidate.name.as_deref() == Some(field))
                 .map(|candidate| candidate.ty.clone())
         });
-        let closed = probe
+        let closed_input = probe
             .before
             .as_deref()
             .zip(field_ty.as_deref())
             .filter(|_| owner_file_keeps_integer_names(owner, index))
-            .and_then(|(before, field_ty)| {
-                super::owner_value::ClosedChange::read_field(
-                    &owner.body,
-                    &owner.name,
-                    changed_line,
-                    before,
-                    field,
-                    field_ty,
-                )
-                .map(Box::new)
+            .map(|(before, field_ty)| ClosedFieldInput {
+                definition: owner.body.to_string(),
+                name: owner.name.clone(),
+                changed_line,
+                before: before.to_string(),
+                field: field.to_string(),
+                field_ty: field_ty.to_string(),
             });
+        let closed = closed_input
+            .as_ref()
+            .and_then(|input| input.read(&input.definition));
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6543,6 +6608,8 @@ impl OwnerReturnPin {
                 constructor_names: declared_constructor_names(index),
                 string_from_may_be_rebound: wrapper_may_be_rebound("String", index),
                 closed,
+                closed_input,
+                old_owner_unknown: false,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -7851,6 +7918,15 @@ impl OwnerReturnPin {
             && self.tuple_change.is_some()
             && let Some(call) = call_text
             && self.tuple_versions_agree(call, index, syntax)
+        {
+            return false;
+        }
+        // #19190: the diff changes this owner beyond the field line and shows
+        // no exact old owner, so neither version's value can be read for the
+        // pin. The gate refuses only on a closed reading, so an unread one
+        // must not credit: fail closed, for every pinned value.
+        if let ReturnPathGate::WholeValueField(gate) = &self.path
+            && gate.old_owner_unknown
         {
             return false;
         }

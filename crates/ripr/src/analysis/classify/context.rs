@@ -111,6 +111,12 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    /// #19190: the owner's text before the diff, rebuilt by putting each
+    /// added line of the owner back to the removed line it replaces. `None`
+    /// when the diff is not at hand or the owner has an added line with no
+    /// positional replacement or a removed line that replaces nothing, so
+    /// its old text is not shown.
+    pub owner_old_body: Option<String>,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -170,6 +176,7 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            owner_old_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,

@@ -566,6 +566,35 @@ rejected alternative. Any can be reversed later without touching the rest.
     keep their earlier reading. Rejected: following a `let` binding of the
     result here, which today reads `weakly_exposed` without this gate.
     Known limit: a free function returning a tuple struct is not read.
+14. **The old initializer reads its `let`s from the old owner (2026-12-11,
+    #19190).** The closed-owner check that refuses a pinned literal neither
+    version computes (decision 6, #12394 item 5) read the changed field's
+    old initializer from the diff but the straight-line `let`s above it from
+    the new owner. When one diff also changed such a `let`, the old value was
+    a mixture of versions: `let k = 1; minor: k + 1` to `let k = 2; minor: k`
+    (2 on both sides) read old 3, so a pin of 3 neither version computes
+    looked like the old value and read `exposed`; `let k = 5; minor: k` to
+    `let k = 2; minor: k + 1` (5 then 3) read old 2, so a pin of 5, which
+    passes the old version and fails the new one, matched neither and was
+    refused. Adopted: when the field line is not the owner's only changed
+    line, the old `let`s come from the old owner, rebuilt by putting every
+    changed line of the owner back to the removed line it replaces. When the
+    diff does not show the whole old owner (an added or removed line with no
+    positional replacement, a paired old line outside the owner, or a removed
+    line of the owner left unpaired) the closed reading cannot be formed from
+    one version, and it is the gate's only refusal, so the whole-value field
+    pin is refused: not credited, for every pinned value. This deliberately
+    over-refuses: `let k = 1; minor: k + 1` to `let k = 2; let _unused = 0;
+    minor: k` stays `weakly_exposed` for pins 9, 1 and 3, and also for pin 2
+    (equal on both versions), and an honest pin (before 5, after 3, pin 5)
+    loses its credit on such a diff, a missed credit being the safe
+    direction. The both-versions-equal direction is otherwise unchanged: the
+    check never decided it, so `let k = 1; minor: k + 1` to `let k = 2;
+    minor: k` (equal-count, exactly rebuilt) with a pin of 2
+    reads like any value-equal single-line rewrite (`k * 1` to `k`).
+    Rejected: dropping the closed reading whenever the owner has another
+    changed line and crediting anyway, which would turn a refusal into a
+    credit whenever a `let` changed and the old owner is not shown.
 
 ## Required Evidence
 
@@ -694,6 +723,13 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (three
+  public-path tests with a negative experiment that restores the mixed
+  reading), `an_old_field_line_reads_through_the_old_let` in
+  `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
+  `fixtures/whole_value_earlier_let_mixed_pin` (must not promote) and
+  `fixtures/whole_value_earlier_let_old_pin` (stays `exposed`), with their
+  honesty-corpus rows.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 

@@ -2432,6 +2432,9 @@ golden fixtures/unwrap_err_variant_single_line/expected human.txt
 golden fixtures/verification_prelude_glob_plain_import/expected human.txt
 golden fixtures/weak_error_oracle/expected human-full.txt human.txt
 golden fixtures/weak_error_oracle_assert_matches/expected human.txt
+golden fixtures/whole_value_earlier_let_mixed_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_pin/expected human-full.txt
+golden fixtures/whole_value_earlier_let_unshown_old_pin/expected human-full.txt human.txt
 golden fixtures/whole_value_string_from_shadow/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_original/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_wrong/expected human-full.txt human.txt
