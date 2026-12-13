@@ -248,9 +248,8 @@ pub(crate) fn write_failure_message_for_host(
         crate::output::path::human_path_text(&path.to_string_lossy(), windows)
     );
     if windows && is_windows_lock_violation(err) {
-        message.push_str(
-            "; the file is likely held open by another program (an editor, search indexer, sync client, or antivirus) — close it there or wait for the scan to finish, then rerun the same command",
-        );
+        message.push_str("; ");
+        message.push_str(crate::atomic_file::replace_retry::HOLDER_HINT);
     }
     message
 }

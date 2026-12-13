@@ -1,0 +1,48 @@
+# Lib test modules shared across RIPR_LIB_TEST_AREAS areas (#17707).
+#
+# Every `#[cfg(test)]` out-of-line module file under crates/ripr/src starts
+# with an area gate so a low-memory build can compile only some lib tests.
+# A module listed here stays ungated and compiles in every partial build,
+# because production `#[cfg(test)]` code, an inline test module or another
+# area's tests use it.
+#
+# Format: path relative to crates/ripr/src | reason
+testing/mod.rs | crate-wide test fixtures used by every area
+build_commit_record.rs | parsed by build.rs; output schema tests read it
+lsp/tests.rs | lsp inline test modules (diagnostics) call its repository helpers
+analysis/test_grip_evidence/tests.rs | test_grip_evidence re-exports its panic-marker entries to other tests
+analysis/seam_cache/tests.rs | seam_cache production test hooks record classified loads through it
+analysis/seam_cache/related_test_table/tests.rs | seam_cache tests import its helpers
+analysis/classifier/tests.rs | analysis::retention_finding test helper calls it
+analysis/repair_route/tests.rs | repair_route test hook builds seams through it
+analysis/syntax/module_tree/tests.rs | module_tree production test hook counts scans through it
+analysis/workspace/module_graph/tests.rs | module_graph production test hook counts manifest parses through it
+analysis/workspace/path_dependencies/tests.rs | path_dependencies production test hook counts walk edges through it
+analysis/witness/parity.rs | witness re-exports parity types for tests
+analysis/language/python/module_value_tests.rs | python re-exports its test fixtures
+analysis/language/python/row_miss_tests.rs | python re-exports its test fixtures
+app/kani_import/tests.rs | kani_import re-exports its test inputs
+mcp/repair/tests.rs | mcp server and tool-panic tests use its helpers
+analysis/classification_properties.rs | classify, python and typescript property tests share it
+analysis/verification_plan/resources.rs | facts resource-dependency tests use it
+output/language_view_agreement_tests.rs | mcp workspace tests use it
+output/repo_exposure/tests.rs | agent artifact tests use its helpers
+output/typescript_packet_projection/tests.rs | app gap-bound repair tests use its helpers
+tests.rs | crate-root test helpers used by facts and test_changes tests
+analysis/seam_inventory/source_lifetime_probe_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/facts/build/streamed_source_bytes_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/facts/build/uninserted_facts_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/facts/index_build_probe_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/seam_inventory/between_passes_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/seam_inventory/evaluation_probe_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/language/rust/injected_classify_panic_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/language/typescript/parse/injected_worker_panic_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/pipeline/injected_adapter_panic_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/seam_inventory/diff_scoped_preparation_probe_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/seam_inventory/hash_pass_source_reads_tests.rs | test hook that production `#[cfg(test)]` code calls
+analysis/workspace/discover/discover_probe_tests.rs | test hook that production `#[cfg(test)]` code calls
+cli/commands/check_route_budget_tests.rs | test hook that production `#[cfg(test)]` code calls
+lsp/actions/test_premise_tests.rs | test hook that production `#[cfg(test)]` code calls
+mcp/repair/injected_prepare_panic_tests.rs | test hook that production `#[cfg(test)]` code calls
+mcp/panic_containment/injected_tool_panic_tests.rs | test hook that production `#[cfg(test)]` code calls
+mcp/workspace/after_worktree_findings_hook_tests.rs | test hook that production `#[cfg(test)]` code calls
