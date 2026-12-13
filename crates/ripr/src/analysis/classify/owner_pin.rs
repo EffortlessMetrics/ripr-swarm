@@ -11298,7 +11298,7 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
     }
     let mut fallback = None;
     for (ancestor, child) in span.enclosing() {
-        if evaluates_every_operand(&ancestor) {
+        if evaluates_every_operand(&ancestor) || receiver_always_flows(&ancestor, &child) {
             continue;
         }
         if fallback.is_none()
@@ -11311,6 +11311,37 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
         return None;
     }
     Some(fallback)
+}
+
+/// #19471: a method call evaluates its receiver first on every call. A
+/// method that is not a conditional combinator (`collect`, `to_vec`), or an
+/// element-wise `map` through a named function (`map(String::from)`),
+/// returns a value built from that receiver, so a change inside the receiver
+/// runs on every input and reaches the result. Its own arguments must hold no
+/// closure: a value that flows through a closure beside it may be dropped
+/// there (#6578 keeps `lines[..1].iter().map(|l| ..)` unread). A combinator
+/// that may return something other than the receiver's contents
+/// (`unwrap_or`, `and`, `or_else`) stays conditional, which keeps the
+/// `.unwrap_or(..)` fallback reading (#17345) its own.
+fn receiver_always_flows(ancestor: &SyntaxNode, child: &SyntaxNode) -> bool {
+    let Some(method) = ast::MethodCallExpr::cast(ancestor.clone()) else {
+        return false;
+    };
+    let receives = method
+        .receiver()
+        .is_some_and(|receiver| receiver.syntax() == child);
+    let closure_argument = method.arg_list().is_some_and(|arguments| {
+        arguments
+            .syntax()
+            .descendants()
+            .any(|node| ast::ClosureExpr::can_cast(node.kind()))
+    });
+    receives
+        && !closure_argument
+        && method.name_ref().is_some_and(|name| {
+            let name = name.text().to_string();
+            name == "map" || !CONDITIONAL_COMBINATORS.contains(&name.as_str())
+        })
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
