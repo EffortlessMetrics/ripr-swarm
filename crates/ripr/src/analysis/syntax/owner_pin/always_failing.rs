@@ -266,13 +266,13 @@ fn can_exit_early(
 ) -> bool {
     node.descendants_with_tokens().any(|element| {
         if let Some(node) = element.as_node() {
-            if let Some(call) = ast::MacroCall::cast(node.clone()) {
-                if !standard_macro_name(&call).is_some_and(|name| {
+            if let Some(call) = ast::MacroCall::cast(node.clone())
+                && !standard_macro_name(&call).is_some_and(|name| {
                     NON_EXITING_MACROS.contains(&name.as_str())
                         || also_non_exiting.contains(&name.as_str())
-                }) {
-                    return true;
-                }
+                })
+            {
+                return true;
             }
             if let Some(call) = ast::CallExpr::cast(node.clone()) {
                 let callee = match call.expr() {
