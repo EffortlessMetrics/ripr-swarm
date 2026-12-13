@@ -1743,8 +1743,8 @@ fn variant_head(
 }
 
 /// An integer range pattern with literal bounds (`1..=9`, `0..10`,
-/// `..=9`, `10..`). A char range, a path bound (`MIN..=MAX`) or a bare
-/// `..` is not one.
+/// `..=9`, `10..`, or byte bounds `b'a'..=b'z'`). A char range, a path
+/// bound (`MIN..=MAX`) or a bare `..` is not one.
 fn integer_range(alternative: &str) -> Option<PatternHead> {
     let text = alternative.trim();
     let (start, end, inclusive) = match text.split_once("..=") {
@@ -1757,13 +1757,13 @@ fn integer_range(alternative: &str) -> Option<PatternHead> {
     let (start, end) = (start.trim(), end.trim());
     let start = match start {
         "" => None,
-        start => Some(integer_value(start)?),
+        start => Some(integer_value(start).or_else(|| byte_literal_value(start))?),
     };
     let end = match end {
         "" if inclusive => return None,
         "" => None,
         end => {
-            let end = integer_value(end)?;
+            let end = integer_value(end).or_else(|| byte_literal_value(end))?;
             Some(if inclusive { end } else { end.checked_sub(1)? })
         }
     };
@@ -2695,7 +2695,23 @@ fn literal_value(text: &str) -> Option<LiteralValue> {
     {
         return decoded_char_literal_inner(inner).map(|ch| LiteralValue::Char(ch.to_string()));
     }
-    integer_value(text).map(LiteralValue::Int)
+    integer_value(text)
+        .or_else(|| byte_literal_value(text))
+        .map(LiteralValue::Int)
+}
+
+/// A byte literal (`b'a'`, `b'\\'`) is a `u8`, so it is the integer with
+/// the same value: `b'a'` and `97` take the same inputs (#18957). Only an
+/// ASCII byte is read; `b'\xFF'` and anything else is not a byte literal
+/// here, so the judgment stays unknown.
+fn byte_literal_value(text: &str) -> Option<i128> {
+    let inner = text.trim().strip_prefix("b'")?.strip_suffix('\'')?;
+    // A byte literal has no unicode escape.
+    if inner.starts_with("\\u") {
+        return None;
+    }
+    let ch = decoded_char_literal_inner(inner)?;
+    ch.is_ascii().then(|| i128::from(u32::from(ch)))
 }
 
 /// The one scalar inside a `'…'` literal after the outer quotes are removed.
