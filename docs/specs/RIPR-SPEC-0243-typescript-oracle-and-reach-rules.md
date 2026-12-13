@@ -867,6 +867,16 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   contexts have no such method and `node:test` spells it
   `t.assert.snapshot`, so there and with no argument the call yields no
   assertion. (Amended 2026-12-09, #17566.)
+- Direct uvu tests (#11137 item 2a) can import named methods or a
+  namespace from `uvu/assert`. The runner must be the named `test` import
+  from `uvu`, with ordinary top-level `test(title, callback)` calls and a
+  final `test.run()`. A missing run, an earlier run, a focused sibling or
+  a generator callback withholds this credit. A flat file can import and
+  bind a constant from a static member. The `is` assertion uses strict
+  equality (`===`) and `equal` uses deep equality. Both are exact checks.
+  Plain `ok` and `not` check truthiness and falsiness and carry smoke
+  strength. An explicit strict equality in `ok` follows the existing
+  equality rule. Shadowed imports and unknown methods do not qualify.
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
   the `strict` export; `deepEqual` is strong unless the module is legacy
@@ -1465,6 +1475,16 @@ non-relative specifier resolves only through tsconfig `paths` (unless
 package name, which is always on. Anything else is unresolved, and an
 owner import through an unresolved alias reports
 `typescript_path_alias_unresolved`.
+
+When the workspace root is known, a direct relative import must also
+identify the edited file (#11034). An explicit sibling such as `x.js`
+beside `x.ts` names its own file. A missing JavaScript spelling can name
+one compatible TypeScript source under the extension rewrites in
+RIPR-SPEC-0099. An extensionless import with competing source files,
+a join above the workspace, or an uncertain file probe cannot establish
+the binding. These probes use the same committed or working files as the
+analysis. A possibly matching second binding still withholds credit when
+another member could replace the observed one under rule 5.
 
 Mocks and spies: `vi.` or `jest.` with `mock`, `doMock`,
 `unstable_mockModule` or `setMock`, and `mock.module` from `bun:test` or
@@ -2081,6 +2101,15 @@ wrapper; any parse failure keeps the existing verdict.
 When either version contains `typeof`, the probe also tries other value
 kinds (a string, `true`, `false`, `0`) for every argument, and flips boolean
 arguments, because a shifted number cannot separate a kind test.
+
+For a weak assertion on `return Math.floor(amount * 0.9);`, a change to
+the multiplier's spelling alone reads `infection_unknown` (#11034).
+The adapter makes no assumption about the binding of `Math`. Rounding can
+leave a tested result unchanged. For example, multiplying 2 by either
+0.9 or 0.8 and rounding down gives 1. This rule requires the same bare
+identifier and one unsigned decimal multiplier. It leaves exact assertions
+and arithmetic outside the call, such as `amount - 10`, on their existing
+paths. A proven unentered branch still takes precedence.
 
 The `String` / `JSON.stringify` fold holds only for the built-in globals. It
 is refused, and the existing verdict kept, when an owner parameter is named
