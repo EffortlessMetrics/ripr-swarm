@@ -41,6 +41,13 @@ cache cases, six current cache cases, six conservation controls and this one
 compiler control. The frozen baseline source and all 29 mapping rows remain
 unchanged; the repaired comparison still requires native execution.
 
+## Post-baseline incremental-compilation controls
+
+#13964 adds two active `hosted_cache_continuity` cases to `CURRENT_CACHE`:
+`reusable_gate_disables_incremental_compilation_for_every_route` and
+`incremental_setting_must_apply_to_the_reusable_job`. They read the reusable
+gate's job environment, so the frozen baseline mapping is unchanged.
+
 This only reduces repeated linking within one integration family. It changes no
 required check, selected features, shard-union verification or production crate.
 The 7-GB whole-workspace archive rejected by #11594 is not restored.

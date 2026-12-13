@@ -58,6 +58,20 @@ struct Fixture {
     preserve_on_drop: bool,
 }
 
+/// The checkout's `target/`, where Cargo's fallback temp directory has always
+/// put these fixtures. Cargo now honours a caller's own temp directory
+/// (#13964), which can sit outside every Git work tree, and the doctor fixture needs one above its root.
+fn checkout_temp_dir() -> std::path::PathBuf {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = manifest
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap_or(manifest);
+    let dir = checkout.join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 impl Fixture {
     fn new(label: &str) -> Result<Self, String> {
         let nonce = SystemTime::now()
@@ -65,7 +79,7 @@ impl Fixture {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let base = std::env::temp_dir().join(format!(
+        let base = checkout_temp_dir().join(format!(
             "ripr-chaos-{label}-{}-{nonce}-{sequence}",
             std::process::id()
         ));

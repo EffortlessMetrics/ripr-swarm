@@ -56,6 +56,9 @@ const CURRENT_CACHE: &[&str] = &[
     "hit_or_miss_never_substitutes_for_compilation_or_tests",
     "supervised_test_selection_remains_mandatory",
     "absent_proof_or_rebound_caller_is_not_cache_continuity",
+    // #13964: the reusable gate disables incremental compilation on every route.
+    "reusable_gate_disables_incremental_compilation_for_every_route",
+    "incremental_setting_must_apply_to_the_reusable_job",
 ];
 
 const RETIRED_RUNNER: &[&str] = &[

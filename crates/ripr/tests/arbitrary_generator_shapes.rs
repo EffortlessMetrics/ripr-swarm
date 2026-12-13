@@ -28,12 +28,26 @@ fn quickcheck_impl(trait_path: &str, self_ty: &str) -> String {
 /// Root-relative fixture files and their contents.
 type Files = Vec<(&'static str, String)>;
 
+/// The checkout's `target/`, where Cargo's fallback temp directory has always
+/// put these fixtures. Cargo now honours a caller's own temp directory
+/// (#13964), which can sit outside every Git work tree, and the compiler fixtures analyze their root as a repository.
+fn checkout_temp_dir() -> std::path::PathBuf {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = manifest
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap_or(manifest);
+    let dir = checkout.join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(dependency: &str, files: &[(&str, String)]) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = checkout_temp_dir().join(format!(
             "ripr-arbitrary-shapes-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

@@ -33,3 +33,19 @@ fn suffix_at(stamp: u128) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// The checkout's `target/`, for fixtures that read what lies above their
+/// root: a Git work tree, or the workspace lockfile. Cargo's fallback temp
+/// directory has always put them there, but Cargo honours a caller's own temp
+/// directory (#13964), which can sit outside the checkout, so such fixtures
+/// name this directory instead of inheriting the placement.
+pub(crate) fn checkout_temp_dir() -> std::path::PathBuf {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = manifest
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap_or(manifest);
+    let dir = checkout.join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
