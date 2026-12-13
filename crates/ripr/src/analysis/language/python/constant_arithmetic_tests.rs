@@ -381,27 +381,26 @@ fn a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict() -> Re
     Ok(())
 }
 
-/// A method of another object that shares the owner's name is not the
-/// module function (#19538 review): `"a-b".count("-")`, `text.count(sep)`,
-/// `[1][0].count(1)`, a comment, a docstring mention and f-string text
-/// outside a replacement field leave the owner `count` unreached, so
-/// `count(0)`, 0 under both versions, still reads `weakly_exposed`. A bare call, a call through the module's own import and
-/// a call inside an f-string field each keep `exposed`.
+/// Only a call back through a function the owner itself calls is a
+/// re-entry (#19538 review). The owner `count` calls `fallback()`; a
+/// fallback that reaches another object's `count` method
+/// (`"a-b".count("-")`, `text.count(sep)`, `[1][0].count(1)`), names
+/// `count(` in a comment, docstring or f-string text outside a field, or a
+/// caller the owner never reaches (`total()`, a helper whose own tests the
+/// caller scans read) leaves `count(0)`, 0 under both versions, at
+/// `weakly_exposed`. A fallback that calls the owner back, bare, through
+/// the module's own import, in an f-string field or two calls deep keeps
+/// `exposed`.
 #[test]
-fn a_same_named_method_of_another_receiver_keeps_the_demotion() -> Result<(), String> {
-    const OWNER: &str = "def count(groups):\n    return groups * 2\n";
+fn only_a_call_back_from_a_function_the_owner_calls_keeps_exposed() -> Result<(), String> {
+    const OWNER: &str = "def count(groups):\n    n = groups * 2\n    if n == 0:\n        return fallback()\n    return n\n";
     const TEST: &str =
-        "from src.lib import count\n\n\ndef test_count():\n    assert count(0) == 0\n";
+        "from src.lib import count\n\n\ndef test_count():\n    assert count(0) == 1\n";
     let classify = |siblings: &str| {
-        classify_edit(
-            &format!("{OWNER}{siblings}"),
-            2,
-            "    return groups * 3",
-            TEST,
-        )
+        classify_edit(&format!("{OWNER}{siblings}"), 2, "    n = groups * 3", TEST)
     };
     let unrelated = classify(
-        "\n\ndef separators():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    return \"a-b\".count(\"-\")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n\n\ndef label(n):\n    return f\"{n} accounts, {{count(1)}}\"\n",
+        "\n\ndef fallback():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    label = f\"{1} accounts, {{count(1)}}\"\n    return \"a-b\".count(\"-\") + split_count(label, \" \")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n\n\ndef total():\n    return count(4)\n",
     )?;
     assert_eq!(
         unrelated.class,
@@ -410,10 +409,11 @@ fn a_same_named_method_of_another_receiver_keeps_the_demotion() -> Result<(), St
         unrelated.activation.missing_discriminators
     );
     for reentry in [
-        "\n\ndef total():\n    return count(4)\n",
-        "\n\nimport src.lib\n\n\ndef total():\n    return src.lib.count(4)\n",
-        "\n\nfrom src import lib as here\n\n\ndef total():\n    return here.count(4)\n",
-        "\n\ndef label():\n    return f\"{count(4)} groups\"\n",
+        "\n\ndef fallback():\n    return count(4)\n",
+        "\n\nimport src.lib\n\n\ndef fallback():\n    return src.lib.count(4)\n",
+        "\n\nfrom src import lib as here\n\n\ndef fallback():\n    return here.count(4)\n",
+        "\n\ndef fallback():\n    return int(f\"{count(4)}\")\n",
+        "\n\ndef fallback():\n    return deeper()\n\n\ndef deeper():\n    return count(4)\n",
     ] {
         let finding = classify(reentry)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{reentry}");

@@ -43,6 +43,7 @@ use super::related_tests::{
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::text_size::{TextRange, TextSize};
 use rustpython_parser::{Mode, Tok, lexer::lex, parse};
 
 /// The largest non-negative integer the discriminator search tries.
@@ -310,9 +311,10 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The owner's own module names neither the owner nor any other function
 ///   of the run outside a function body, so no import-time call computes a
 ///   value a test imports.
-/// - No code of the owner's module calls the owner outside its `def`
-///   (`module_reenters_owner`), so no function of that module re-enters the
-///   owner with an input the rows do not show (#19538).
+/// - No function of the owner's module that the owner calls, directly or
+///   through other functions of that module, calls the owner back
+///   (`owner_called_back`), so the owner does not re-enter itself with an
+///   input the rows do not show (#19538).
 /// - Those files import only the owner's module, under the imported names
 ///   or a spelling of the owner the row reader resolves (`import src.lib`,
 ///   `from src.lib import months as m`), the standard library and pytest,
@@ -352,17 +354,19 @@ pub(super) fn owner_paths_enumerated(
     if module_names.iter().any(run_names) {
         return false;
     }
-    // A function of the owner's module that calls the owner can re-enter the
-    // changed line with an input no test row spells: `months(1)` returning
-    // `default_months()`, which returns `months(137)` (#19538). The test
-    // calls only the owner, so the caller scans below see no other path.
+    // A function of the owner's module that the owner calls, and that calls
+    // the owner back, re-enters the changed line with an input no test row
+    // spells: `months(1)` returning `default_months()`, which returns
+    // `months(137)` (#19538). The test calls only the owner, so the caller
+    // scans below see no other path. A caller the owner never reaches is a
+    // helper, which those scans already read through its own tests.
+    if owner_source.is_some_and(|source| owner_called_back(source, owner)) {
+        return false;
+    }
     let method = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    if owner_source.is_some_and(|source| module_reenters_owner(source, &owner.name, method)) {
-        return false;
-    }
     // Code outside the test functions runs too: a module-level
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
@@ -551,58 +555,163 @@ fn fstring_names(text: &str) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// Whether code of the owner's module may call the owner (#19538): a call
-/// spelled `owner(` anywhere but the `def owner(` header, recursion
-/// included; for a method owner any `recv.owner(`; for a function owner a
-/// `mod.owner(` whose receiver chain starts at a name an import of the module
-/// binds (the module imported by name, `import src.lib`). Another receiver
-/// (`"a-b".count("-")`, `sep.count(x)`, `self.count()`, `xs[0].count()`)
-/// calls another object's method, which is not the module function. An
-/// f-string replacement field spelling `owner(` (on any receiver), or source
-/// the lexer refuses, counts. Comments and string literals do not.
-fn module_reenters_owner(source: &str, owner: &str, method: bool) -> bool {
-    let mut tokens = Vec::new();
-    for result in lex(source, Mode::Module) {
-        let Ok((tok, _)) = result else {
-            return true;
-        };
-        if let Tok::String { value, kind, .. } = &tok
-            && kind.is_any_fstring()
-            && calls_own_name(&fstring_fields(value), owner)
-        {
-            return true;
-        }
-        if !matches!(tok, Tok::Indent | Tok::Dedent) {
-            tokens.push(tok);
+/// Whether the owner reaches itself through functions of its own module
+/// (#19538): the owner calls `fallback()`, which calls `owner(...)`, so the
+/// changed line runs again on an input no test spells. Recursion counts.
+/// Functions are the module's top-level `def`s and the methods of its
+/// top-level classes; a nested `def` reads as part of the function holding
+/// it. Calls are read from the tokens (`calls_in`): comments and string
+/// literals do not count. Source the parser or lexer refuses, or an owner
+/// whose `def` is not found, counts as called back.
+fn owner_called_back(source: &str, owner: &PythonOwner) -> bool {
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+        return true;
+    };
+    let mut functions: Vec<(&str, TextRange, bool)> = Vec::new();
+    for stmt in &module.body {
+        match stmt {
+            Stmt::FunctionDef(function) => functions.push((&function.name, function.range, false)),
+            Stmt::AsyncFunctionDef(function) => {
+                functions.push((&function.name, function.range, false));
+            }
+            Stmt::ClassDef(class) => {
+                for inner in &class.body {
+                    match inner {
+                        Stmt::FunctionDef(method) => {
+                            functions.push((&method.name, method.range, true))
+                        }
+                        Stmt::AsyncFunctionDef(method) => {
+                            functions.push((&method.name, method.range, true));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    let imported = import_bound_names(&tokens);
-    let is = |index: Option<usize>, want: &Tok| index.and_then(|i| tokens.get(i)) == Some(want);
-    tokens.iter().enumerate().any(|(i, tok)| {
-        let Tok::Name { name } = tok else {
-            return false;
+    let mut tokens = Vec::new();
+    for result in lex(source, Mode::Module) {
+        let Ok((tok, range)) = result else {
+            return true;
         };
-        let before = i.checked_sub(1);
-        if name.as_str() != owner || !is(Some(i + 1), &Tok::Lpar) || is(before, &Tok::Def) {
-            return false;
+        if !matches!(tok, Tok::Indent | Tok::Dedent) {
+            tokens.push((tok, range));
         }
-        if !is(before, &Tok::Dot) || method {
+    }
+    let plain: Vec<Tok> = tokens.iter().map(|(tok, _)| tok.clone()).collect();
+    let imported = import_bound_names(&plain);
+    // The owner's `def` line, as a byte offset into the source.
+    let def_offset = source
+        .split_inclusive('\n')
+        .take(owner.start_line.saturating_sub(1))
+        .map(str::len)
+        .sum::<usize>();
+    let Some(start) = functions.iter().position(|(name, range, _)| {
+        *name == owner.name.as_str()
+            && u32::try_from(def_offset).is_ok_and(|offset| range.contains(TextSize::new(offset)))
+    }) else {
+        return true;
+    };
+    let mut seen = vec![false; functions.len()];
+    let mut queue = vec![start];
+    seen[start] = true;
+    while let Some(at) = queue.pop() {
+        let (_, range, _) = functions[at];
+        let body: Vec<&Tok> = tokens
+            .iter()
+            .filter(|(_, token_range)| range.contains_range(*token_range))
+            .map(|(tok, _)| tok)
+            .collect();
+        let called = calls_in(&body, &functions, &imported);
+        if called.contains(&owner.name.as_str()) {
             return true;
         }
-        // Walk the receiver chain back to its root: `src.lib.months(`.
-        let mut at = i;
-        while is(at.checked_sub(1), &Tok::Dot) {
-            let Some(prior) = at.checked_sub(2) else {
-                return false;
-            };
-            if !matches!(tokens.get(prior), Some(Tok::Name { .. })) {
-                // A literal, call or subscript receiver.
-                return false;
+        for (index, (name, _, _)) in functions.iter().enumerate() {
+            if !seen[index] && called.contains(name) {
+                seen[index] = true;
+                queue.push(index);
             }
-            at = prior;
         }
-        matches!(tokens.get(at), Some(Tok::Name { name: root }) if imported.contains(&root.as_str()))
-    })
+    }
+    false
+}
+
+/// Which of `functions`' names the `body` tokens call: a bare `name(` (not a
+/// `def name(` header); `recv.name(` on any receiver when some function so
+/// named is a method; and for a module function, `mod.name(` whose receiver
+/// chain starts at a name an import of the module binds (`import src.lib`).
+/// Another receiver (`"a-b".count("-")`, `text.count(sep)`, `xs[0].count()`)
+/// calls another object's method. An f-string replacement field that spells
+/// `name(` counts on any receiver.
+fn calls_in<'a>(
+    body: &[&Tok],
+    functions: &[(&'a str, TextRange, bool)],
+    imported: &[&str],
+) -> Vec<&'a str> {
+    let known = |spelled: &str| {
+        functions
+            .iter()
+            .find(|(name, _, _)| *name == spelled)
+            .map(|(name, _, _)| *name)
+    };
+    let method = |spelled: &str| {
+        functions
+            .iter()
+            .any(|(name, _, is_method)| *is_method && *name == spelled)
+    };
+    let is = |index: Option<usize>, want: &Tok| {
+        index
+            .and_then(|i| body.get(i))
+            .is_some_and(|tok| *tok == want)
+    };
+    let mut called = Vec::new();
+    for (i, tok) in body.iter().enumerate() {
+        if let Tok::String { value, kind, .. } = tok
+            && kind.is_any_fstring()
+        {
+            let fields = fstring_fields(value);
+            for (name, _, _) in functions {
+                if calls_own_name(&fields, name) && !called.contains(name) {
+                    called.push(*name);
+                }
+            }
+            continue;
+        }
+        let Tok::Name { name: spelled } = tok else {
+            continue;
+        };
+        let Some(name) = known(spelled) else {
+            continue;
+        };
+        let before = i.checked_sub(1);
+        if !is(Some(i + 1), &Tok::Lpar) || is(before, &Tok::Def) || called.contains(&name) {
+            continue;
+        }
+        let reaches = if !is(before, &Tok::Dot) || method(name) {
+            true
+        } else {
+            // Walk the receiver chain back to its root: `src.lib.months(`.
+            let mut at = i;
+            let mut rooted = true;
+            while is(at.checked_sub(1), &Tok::Dot) {
+                match at.checked_sub(2) {
+                    Some(prior) if matches!(body.get(prior), Some(Tok::Name { .. })) => at = prior,
+                    // A literal, call or subscript receiver.
+                    _ => {
+                        rooted = false;
+                        break;
+                    }
+                }
+            }
+            rooted
+                && matches!(body.get(at), Some(Tok::Name { name: root }) if imported.contains(&root.as_str()))
+        };
+        if reaches {
+            called.push(name);
+        }
+    }
+    called
 }
 
 /// The replacement-field text of an f-string body, one field per line:
