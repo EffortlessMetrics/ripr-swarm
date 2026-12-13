@@ -3605,9 +3605,14 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 fn self_attribute_names(line: &str) -> Vec<String> {
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let targets_end = assignment_targets_end(line);
+    let code = attribute_code_mask(line);
     let mut names = Vec::new();
     for receiver in ["self.", "cls."] {
         for (index, _) in line.match_indices(receiver) {
+            // A comment or a plain string literal names no attribute read.
+            if !code[index] {
+                continue;
+            }
             if line[..index]
                 .chars()
                 .next_back()
@@ -3646,9 +3651,14 @@ fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usi
     // An annotation (`self.output: int`) only starts a statement; elsewhere
     // a `:` closes a compound header (`if self.ready: x = 1`), which reads.
     let starts_statement = line[..index].trim().is_empty();
+    // `(self.a, self.b) = ...` / `[self.a, self.b] = ...`: the targets are
+    // one bracket group, whose direct elements are stores at depth one.
+    let grouped =
+        targets_end.is_some_and(|end| index < end && targets_are_one_bracket_group(&line[..end]));
     let whole_target = rest.starts_with(',')
         || (rest.starts_with(':') && starts_statement)
-        || (rest.starts_with('=') && !rest.starts_with("=="));
+        || (rest.starts_with('=') && !rest.starts_with("=="))
+        || (grouped && rest.starts_with([')', ']']));
     if !whole_target {
         return false;
     }
@@ -3660,7 +3670,7 @@ fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usi
         }
         true
     });
-    if depth_at_index != Some(0) {
+    if depth_at_index != Some(usize::from(grouped)) {
         return false;
     }
     match targets_end {
@@ -3672,6 +3682,67 @@ fn is_store_target(line: &str, index: usize, rest: &str, targets_end: Option<usi
                 && !ends_like_statement_piece(line)
         }
     }
+}
+
+/// Whether the assignment targets `segment` (the line up to its `=`) are one
+/// parenthesized or bracketed group, as in `(self.a, self.b) `.
+fn targets_are_one_bracket_group(segment: &str) -> bool {
+    let trimmed = segment.trim();
+    if !trimmed.starts_with(['(', '[']) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (offset, byte) in trimmed.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return offset + 1 == trimmed.len();
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Per byte of `line`, whether it is code: false inside a `#` comment and
+/// inside a plain string literal. An f-string body stays code, since its
+/// replacement fields read attributes.
+fn attribute_code_mask(line: &str) -> Vec<bool> {
+    let bytes = line.as_bytes();
+    let mut mask = vec![true; bytes.len()];
+    let mut quote: Option<(u8, bool)> = None;
+    let mut escaped = false;
+    for (offset, &byte) in bytes.iter().enumerate() {
+        if let Some((open, formatted)) = quote {
+            if !formatted {
+                mask[offset] = false;
+            }
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == open {
+                quote = None;
+            }
+            continue;
+        }
+        if byte == b'#' {
+            mask[offset..].fill(false);
+            break;
+        }
+        if byte == b'\'' || byte == b'"' {
+            let formatted = offset > 0 && matches!(bytes[offset - 1], b'f' | b'F')
+                || offset > 1
+                    && matches!(bytes[offset - 1], b'r' | b'R' | b'b' | b'B')
+                    && matches!(bytes[offset - 2], b'f' | b'F');
+            quote = Some((byte, formatted));
+            mask[offset] = formatted;
+        }
+    }
+    mask
 }
 
 /// The byte offset of the last plain `=` at bracket depth zero outside a

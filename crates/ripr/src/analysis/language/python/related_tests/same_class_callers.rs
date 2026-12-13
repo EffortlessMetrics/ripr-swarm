@@ -167,13 +167,21 @@ pub(super) fn test_keeps_same_class_reach(
         return false;
     }
     let body = test.body_text.as_str();
+    // `__post_init__` is a constructor hook only of a generated dataclass
+    // initializer; a plain class never dispatches it, so only an explicit
+    // mention of it in the test keeps the reach (#18946 review).
+    if caller.name == "__post_init__" && !contains_word(body, "__post_init__") {
+        return false;
+    }
+    if chain_may_be_replaced(test, owner, caller, owners) {
+        return false;
+    }
     // A `@mock.patch.object(Class, "name")` decorator is kept apart from the
     // body text, and only by name, so any patch decorator withholds the reach.
-    if replaces_owner_name(body, &owner.name)
-        || test
-            .decorators
-            .iter()
-            .any(|decorator| decorator.contains("patch"))
+    if test
+        .decorators
+        .iter()
+        .any(|decorator| decorator.contains("patch"))
     {
         return false;
     }
@@ -186,6 +194,60 @@ pub(super) fn test_keeps_same_class_reach(
                 .rsplit('.')
                 .next()
                 .is_some_and(|class| !class.is_empty() && contains_word(body, class))
+    })
+}
+
+/// Whether the test may replace the owner or a same-class method on the call
+/// route to it (#18946 review). The owner and every intermediate caller use
+/// the full replacement guard; the entry caller, which the test names to call
+/// it, is withheld only by a parsed replacement, or a patch helper that names
+/// it as a quoted target (`"show"`, `"pkg.Gauge.show"`). A `patch` helper
+/// imported under another name (`from unittest.mock import patch as swap`)
+/// leaves no writer spelling in the body, so such an import withholds when the
+/// body names a route method at all.
+fn chain_may_be_replaced(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    entry: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    let body = test.body_text.as_str();
+    let aliased_patch_import = test.imports.iter().any(|import| {
+        [&import.imported, &import.alias, &import.source_module]
+            .iter()
+            .any(|name| {
+                let lower = name.to_ascii_lowercase();
+                lower.contains("patch") || lower.contains("mock")
+            })
+    });
+    let route_replaced = |name: &str| {
+        replaces_owner_name(body, name) || (aliased_patch_import && contains_word(body, name))
+    };
+    if route_replaced(&owner.name) {
+        return true;
+    }
+    if same_class_method_callers(owner, owners)
+        .iter()
+        .any(|method| method.name != entry.name && route_replaced(&method.name))
+    {
+        return true;
+    }
+    if (aliased_patch_import
+        || ["patch", "setattr", "monkeypatch"]
+            .iter()
+            .any(|w| body.contains(w)))
+        && names_quoted_target(body, &entry.name)
+    {
+        return true;
+    }
+    parsed_replaces_name(body, &entry.name)
+}
+
+/// Whether `body` holds `name` as a quoted patch target: `"name"`, `'name'`,
+/// or the last segment of a dotted string (`"pkg.Gauge.name"`).
+fn names_quoted_target(body: &str, name: &str) -> bool {
+    ["\"", "'"].iter().any(|quote| {
+        body.contains(&format!("{quote}{name}{quote}")) || body.contains(&format!(".{name}{quote}"))
     })
 }
 
@@ -220,6 +282,16 @@ fn replaces_owner_name(body: &str, name: &str) -> bool {
         .any(|writer| body.contains(writer))
     {
         return true;
+    }
+    parsed_replaces_name(body, name)
+}
+
+/// The parsed half of [`replaces_owner_name`]: a `def <name>` or an
+/// assignment-form target of `<anything>.<name>`; an unparsable body counts as
+/// replacing it when it names the method.
+fn parsed_replaces_name(body: &str, name: &str) -> bool {
+    if !contains_word(body, name) {
+        return false;
     }
     if body.contains(&format!("def {name}(")) {
         return true;

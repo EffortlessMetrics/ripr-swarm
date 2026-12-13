@@ -4,7 +4,7 @@ Spec: RIPR-SPEC-0201
 
 ## Given
 
-`Gauge._clamp` caps a value at `self.limit`. Only the public `Gauge.show` calls it, through `self._clamp(value)`. `test_show_small` and `test_show_with_limit` import `Gauge` from `reach.gauge`, construct it and call `show`; `test_show_with_limit` also sets `gauge.limit`, an attribute the changed line reads through `self.`. `test_name` calls `Gauge.name`, which never reaches `_clamp`. `test_other_show` calls `show` on a same-named `Gauge` imported from `other.gauge`. `test_show_patched` replaces `Gauge._clamp` with `monkeypatch.setattr` before calling `show`.
+`Gauge._clamp` caps a value at `self.limit`. Only the public `Gauge.show` calls it, through `self._clamp(value)`. `test_show_small` and `test_show_with_limit` import `Gauge` from `reach.gauge`, construct it and call `show`; `test_show_with_limit` also sets `gauge.limit`, an attribute the changed line reads through `self.`. `test_name` calls `Gauge.name`, which never reaches `_clamp`. `test_other_show` calls `show` on a same-named `Gauge` imported from `other.gauge`. `test_show_patched` replaces `Gauge._clamp` with `monkeypatch.setattr` before calling `show`. `test_show_aliased_patch` replaces it through `patch` imported as `swap` (#18946 review).
 
 ## When
 
@@ -16,4 +16,4 @@ One `weakly_exposed` finding whose related tests are the two `show` tests, relat
 
 ## Must Not
 
-Relate `test_name`, `test_other_show` or `test_show_patched`, credit an oracle through the helper rows, or report `exposed`.
+Relate `test_name`, `test_other_show`, `test_show_patched` or `test_show_aliased_patch`, credit an oracle through the helper rows, or report `exposed`.

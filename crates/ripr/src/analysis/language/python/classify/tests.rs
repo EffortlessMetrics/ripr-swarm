@@ -8320,6 +8320,49 @@ fn self_attribute_names_reads_attributes_on_continuation_lines() {
     );
 }
 
+// #18946 review: a comment or a plain string literal names no attribute read
+// (an f-string replacement field does), and a parenthesized or bracketed
+// unpacking target stores its attributes.
+#[test]
+fn self_attribute_names_ignores_comments_and_plain_strings() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("if value >= self.limit:  # independent of self.label"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("x = 'self.label' if self.on else \"cls.other\""),
+        vec!["on".to_string()]
+    );
+    // Control: an f-string replacement field reads its attribute.
+    assert_eq!(
+        names("text = f\"{self.limit} of {self.label}\""),
+        vec!["limit".to_string(), "label".to_string()]
+    );
+}
+
+#[test]
+fn self_attribute_names_skips_bracketed_unpacking_stores() {
+    let names = |line: &str| super::self_attribute_names(line);
+    assert_eq!(
+        names("(self.output, self.status) = self.limit, 1"),
+        vec!["limit".to_string()]
+    );
+    assert_eq!(
+        names("[self.output, self.status] = self.limit, 1"),
+        vec!["limit".to_string()]
+    );
+    // Controls: a subscript inside the group and a right-hand tuple read.
+    assert_eq!(
+        names("(self.items[self.key], self.status) = value, 1"),
+        vec!["items".to_string(), "key".to_string()]
+    );
+    assert_eq!(
+        names("result = (self.a, self.b)"),
+        vec!["a".to_string(), "b".to_string()]
+    );
+}
+
 #[test]
 fn text_names_identifier_matches_whole_identifiers_only() {
     assert!(super::text_names_identifier(

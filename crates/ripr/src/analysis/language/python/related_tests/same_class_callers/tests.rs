@@ -39,3 +39,25 @@ fn replacement_guard_fails_closed_on_an_unparsable_body() {
     // A body that never names the method stays unreplaced without a parse.
     assert!(!replaces_owner_name("x = (\n", "_strip"));
 }
+
+// #18946 review: a patch helper imported under another name leaves no writer
+// spelling in the body, a mocked intermediate or entry method is named as a
+// quoted target, and the entry caller is withheld only by a parsed
+// replacement or such a quoted patch target.
+#[test]
+fn quoted_patch_target_reads_plain_and_dotted_names() {
+    assert!(names_quoted_target("patch.object(Gauge, 'show')", "show"));
+    assert!(names_quoted_target("patch(\"pkg.Gauge.show\")", "show"));
+    assert!(!names_quoted_target("Gauge().show(9)", "show"));
+    assert!(!names_quoted_target("patch(\"pkg.Gauge.shown\")", "show"));
+}
+
+#[test]
+fn parsed_replacement_ignores_a_patch_word_and_reads_assignments() {
+    assert!(!parsed_replaces_name(
+        "with patch('os.getcwd'):\n    g.show(9)\n",
+        "show"
+    ));
+    assert!(parsed_replaces_name("g.show = lambda v: 6\n", "show"));
+    assert!(parsed_replaces_name("x = (show\n", "show"));
+}
