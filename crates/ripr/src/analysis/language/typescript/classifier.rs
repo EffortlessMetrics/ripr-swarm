@@ -6547,9 +6547,11 @@ fn can_read_positional_argument(operand: &str, owner: &TypeScriptOwner) -> bool 
 
 /// The operand text a changed comparison reads, with constant-shaped operands
 /// replaced by their value when the OWNER's own module declares the name
-/// exactly once as an immutable integer `const` (#4104-E3). This mirrors the
-/// Rust `value_resolution::named_constant` strictness: `let`/`var`, computed
-/// initializers, non-integer literals, and repeated declarations all keep the
+/// exactly once as an immutable numeric-literal `const` (#4104-E3). The
+/// canonical spelling preserves a BigInt `n` suffix so strict equality can
+/// compare numeric kind. This mirrors the Rust
+/// `value_resolution::named_constant` strictness: `let`/`var`, computed
+/// initializers, non-numeric literals, and repeated declarations all keep the
 /// operand unresolved (fail closed). Constant-named ARGUMENTS resolve through
 /// the test's own scope in [`substitute_constant_arguments`].
 fn resolve_owner_module_boundary_constants(
@@ -6598,10 +6600,11 @@ fn ts_owner_module_folded_constant_value(
 
 /// #4104-E3: replace a bare constant-shaped owner-call argument with the
 /// constant's value when the test's own scope binds that name to a single
-/// immutable integer declaration — a `const` in the test body, or a named
-/// import resolved through the import record to a single immutable integer
-/// `const` in the owner's own module. Unresolved names pass through
-/// unchanged and fail the standalone-literal path exactly as before.
+/// immutable numeric declaration — a `const` in the test body, or a named
+/// import resolved through the import record to a single immutable numeric
+/// `const` in the owner's own module. Resolved spellings preserve BigInt
+/// numeric kind. Unresolved names pass through unchanged and fail the
+/// standalone-literal path exactly as before.
 pub(crate) fn substitute_constant_arguments(
     arguments: Vec<String>,
     test: &TypeScriptTest,
@@ -6637,10 +6640,11 @@ pub(crate) fn is_constant_shaped_operand(operand: &str) -> bool {
 }
 
 /// What the OWNER's own module says about the constant `name`: its canonical
-/// integer value when the module declares the name exactly once as an
-/// immutable `const` with a plain integer initializer (`[export ]const NAME
-/// [= :Type] = <int>;`). `let`/`var` declarations of the same name, computed
-/// initializers, and repeated declarations all fail closed to `None`.
+/// numeric value, with BigInt kind preserved, when the module declares the
+/// name exactly once as an immutable `const` with a plain numeric initializer
+/// (`[export ]const NAME [= :Type] = <number-or-bigint>;`). `let`/`var`
+/// declarations of the same name, computed initializers, and repeated
+/// declarations all fail closed to `None`.
 ///
 /// The recorded owner source covers only the owner's own span, so a
 /// module-level `const` above it is not in it: when the recorded text has no
@@ -6679,10 +6683,10 @@ pub(crate) fn ts_owner_module_constant_value(
 
 /// The outcome of scanning an owner module's text for one constant name.
 enum OwnerModuleConstant {
-    /// Declared exactly once as an immutable integer `const`.
+    /// Declared exactly once as an immutable numeric-literal `const`.
     Resolved(String),
     /// Declared more than once, shadowed by a `let`/`var`, declared once
-    /// with a non-integer initializer, or matched by a same-name declaration
+    /// with a non-numeric initializer, or matched by a same-name declaration
     /// at any non-top-level scope — a shadow the changed read may actually
     /// observe instead of the top-level value (#4213 review thread
     /// PRRT_kwDOSiSx0c6mVW3_).
@@ -6743,9 +6747,9 @@ fn scan_owner_module_constant(source: &str, name: &str) -> OwnerModuleConstant {
             }
             let initializer = initializer.trim().trim_end_matches(';').trim();
             declarations += 1;
-            match numeric_literal_value(initializer) {
+            match numeric_literal_value_preserving_kind(initializer) {
                 Some(literal) => value = Some(literal),
-                // A computed or non-integer initializer cannot resolve.
+                // A computed or non-numeric initializer cannot resolve.
                 None => unresolvable = true,
             }
             continue;
@@ -6850,11 +6854,12 @@ fn identifier_continues(after: &str) -> bool {
 }
 
 /// The value the TEST's scope binds `name` to, for constant-named owner-call
-/// arguments (#4104-E3): a single immutable `const NAME = <int>;` in the test
-/// body, or — when the body does not declare the name at all — a single named
-/// import whose module resolves to the owner's own file and whose declaration
-/// there is a single immutable integer `const`. Any `let`/`var`, a repeated
-/// declaration, or a non-integer initializer fails closed.
+/// arguments (#4104-E3): a single immutable `const NAME = <numeric>;` in the
+/// test body, or — when the body does not declare the name at all — a single
+/// named import whose module resolves to the owner's own file and whose
+/// declaration there is a single immutable numeric `const`. The resolved
+/// spelling preserves BigInt numeric kind. Any `let`/`var`, a repeated
+/// declaration, or a non-numeric initializer fails closed.
 fn ts_test_scope_constant_value(
     name: &str,
     test: &TypeScriptTest,
@@ -6902,9 +6907,10 @@ fn ts_test_scope_constant_value(
 }
 
 /// Scan the test body for declarations of `name`. Returns the single
-/// immutable `const` initializer's canonical value (when exactly one `const`
-/// declaration exists and no `let`/`var` shadows it) and whether any
-/// disqualifying shadow exists. Mirrors the #4095 one-hop conservatism:
+/// immutable `const` initializer's canonical numeric value, with BigInt kind
+/// preserved (when exactly one `const` declaration exists and no `let`/`var`
+/// shadows it) and whether any disqualifying shadow exists. Mirrors the #4095
+/// one-hop conservatism:
 /// whole-word identity, a single `=`, and an initializer read only up to the
 /// next `;` or newline.
 fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<String>, bool) {
@@ -6938,7 +6944,7 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
                         .trim_end_matches(';')
                         .trim();
                     const_count += 1;
-                    const_value = numeric_literal_value(initializer);
+                    const_value = numeric_literal_value_preserving_kind(initializer);
                 }
             }
             search_from = abs.max(search_from + 1);
@@ -7754,6 +7760,18 @@ pub(crate) fn numeric_literal_value(token: &str) -> Option<String> {
     } else {
         format!("{integer}.{fraction}")
     })
+}
+
+/// Canonical decimal text of a numeric literal with its JavaScript numeric
+/// kind preserved: Number literals stay plain canonical decimal text, while
+/// BigInt literals keep the `n` suffix. Constant resolution transports this
+/// spelling so strict-equality witness matching can still distinguish `4`
+/// from `4n`; ordering and loose-equality consumers continue to canonicalize
+/// through [`numeric_literal_value`].
+fn numeric_literal_value_preserving_kind(token: &str) -> Option<String> {
+    let bigint = decimal_numeric_literal_is_bigint(token)?;
+    let value = numeric_literal_value(token)?;
+    Some(if bigint { format!("{value}n") } else { value })
 }
 
 /// Matcher expected text that is a plain decimal, optionally with a leading

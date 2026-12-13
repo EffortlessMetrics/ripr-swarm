@@ -111,6 +111,32 @@ const OWNER_SOURCE: &str = concat!(
     "  }\n",
     "  return \"b\";\n",
     "}\n",
+    "\n",
+    "export const BIGINT_LIMIT = 4n;\n",
+    "export const NUMBER_INPUT = 4;\n",
+    "\n",
+    "export function strictOwnerConstPick(x: number | bigint): string {\n",
+    "  if (x === BIGINT_LIMIT) {\n",
+    "    return \"a\";\n",
+    "  }\n",
+    "  return \"b\";\n",
+    "}\n",
+    "\n",
+    "export function strictObjectPick(input: { x: number | bigint }): string {\n",
+    "  if (input.x === 4) {\n",
+    "    return \"a\";\n",
+    "  }\n",
+    "  return \"b\";\n",
+    "}\n",
+    "\n",
+    "export const FOLDED_LIMIT = 2 + 2;\n",
+    "\n",
+    "export function strictFoldedConstPick(x: number | bigint): string {\n",
+    "  if (x === FOLDED_LIMIT) {\n",
+    "    return \"a\";\n",
+    "  }\n",
+    "  return \"b\";\n",
+    "}\n",
 );
 
 /// A changed line of `OWNER_SOURCE`, with the owner it belongs to.
@@ -186,6 +212,24 @@ const STRICT_NOT_PICK: Change = Change {
     owner: "strictNotPick",
     line: 92,
     text: "  if (x !== 4) {",
+};
+
+const STRICT_OWNER_CONST_PICK: Change = Change {
+    owner: "strictOwnerConstPick",
+    line: 102,
+    text: "  if (x === BIGINT_LIMIT) {",
+};
+
+const STRICT_OBJECT_PICK: Change = Change {
+    owner: "strictObjectPick",
+    line: 109,
+    text: "  if (input.x === 4) {",
+};
+
+const STRICT_FOLDED_CONST_PICK: Change = Change {
+    owner: "strictFoldedConstPick",
+    line: 118,
+    text: "  if (x === FOLDED_LIMIT) {",
 };
 
 /// #12281: the citty `resolveValue` guard, negated from `===` by the edit.
@@ -420,6 +464,92 @@ fn numeric_kind_gates_only_strict_equality_boundary_witnesses() -> Result<(), St
         ),
     ] {
         let evaluated = evaluate(change, &one_test(title, IMPORT_NUMERIC_PICKS, body), true)?;
+        assert_eq!(evaluated.activation(title)?, A::Witnessed, "{title}");
+        assert!(evaluated.witnessed, "{title}");
+    }
+    Ok(())
+}
+
+/// Constant-mediated literals keep their JavaScript numeric kind: a BigInt
+/// test-body or imported constant does not witness a Number strict boundary,
+/// a Number argument does not witness a BigInt owner-module boundary, and
+/// same-kind constants still witness. Arithmetic-folded owner constants stay
+/// Numbers. The object-pin control covers the recursive object-literal path
+/// named by the strict-equality spec.
+#[test]
+fn constant_mediated_numeric_kind_gates_strict_boundary_witnesses() -> Result<(), String> {
+    const IMPORTS: &str = "import { BIGINT_LIMIT, NUMBER_INPUT, strictFoldedConstPick, strictObjectPick, strictOwnerConstPick, strictPick } from '../src/pricing';";
+
+    for (title, change, expect_fact, body) in [
+        (
+            "test constant bigint against number boundary",
+            &STRICT_PICK,
+            true,
+            "  const INPUT = 4n;\n  expect(strictPick(INPUT)).toBe(\"b\");",
+        ),
+        (
+            "imported bigint against number boundary",
+            &STRICT_PICK,
+            true,
+            "  expect(strictPick(BIGINT_LIMIT)).toBe(\"b\");",
+        ),
+        (
+            "number against owner bigint boundary",
+            &STRICT_OWNER_CONST_PICK,
+            false,
+            "  expect(strictOwnerConstPick(4)).toBe(\"b\");",
+        ),
+        (
+            "object-pinned bigint against number boundary",
+            &STRICT_OBJECT_PICK,
+            false,
+            "  expect(strictObjectPick({ x: 4n })).toBe(\"b\");",
+        ),
+        (
+            "bigint against folded number boundary",
+            &STRICT_FOLDED_CONST_PICK,
+            false,
+            "  expect(strictFoldedConstPick(4n)).toBe(\"b\");",
+        ),
+    ] {
+        let evaluated = evaluate(change, &one_test(title, IMPORTS, body), expect_fact)?;
+        assert_ne!(evaluated.activation(title)?, A::Witnessed, "{title}");
+        assert!(!evaluated.witnessed, "{title}");
+    }
+
+    for (title, change, expect_fact, body) in [
+        (
+            "test constant bigint same kind",
+            &STRICT_OWNER_CONST_PICK,
+            false,
+            "  const INPUT = 4n;\n  expect(strictOwnerConstPick(INPUT)).toBe(\"a\");",
+        ),
+        (
+            "imported bigint same kind",
+            &STRICT_OWNER_CONST_PICK,
+            false,
+            "  expect(strictOwnerConstPick(BIGINT_LIMIT)).toBe(\"a\");",
+        ),
+        (
+            "imported number strict control",
+            &STRICT_PICK,
+            true,
+            "  expect(strictPick(NUMBER_INPUT)).toBe(\"a\");",
+        ),
+        (
+            "object-pinned number strict control",
+            &STRICT_OBJECT_PICK,
+            false,
+            "  expect(strictObjectPick({ x: 4 })).toBe(\"a\");",
+        ),
+        (
+            "number against folded number boundary",
+            &STRICT_FOLDED_CONST_PICK,
+            false,
+            "  expect(strictFoldedConstPick(4)).toBe(\"a\");",
+        ),
+    ] {
+        let evaluated = evaluate(change, &one_test(title, IMPORTS, body), expect_fact)?;
         assert_eq!(evaluated.activation(title)?, A::Witnessed, "{title}");
         assert!(evaluated.witnessed, "{title}");
     }
