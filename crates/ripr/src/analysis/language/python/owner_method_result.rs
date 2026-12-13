@@ -542,10 +542,10 @@ fn equality_operands(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
                 Expr::Name(name) => name.id.as_str(),
                 _ => return None,
             };
-            let equality = callee.starts_with("assert")
-                && callee.ends_with("Equal")
-                && !callee.contains("Not")
-                && !callee.contains("Almost");
+            // Only order- and multiplicity-sensitive equalities: `assertCountEqual`,
+            // `assertItemsEqual` and `assertSetEqual` pass a reorder-only or
+            // repeat-only edit, as the dropped `set` wrappers did (#18849).
+            let equality = ORDERED_EQUALITY_ASSERTIONS.contains(&callee);
             match call.args.as_slice() {
                 [left, right, ..] if equality => Some((left, right)),
                 _ => None,
@@ -554,6 +554,17 @@ fn equality_operands(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
         _ => None,
     }
 }
+
+/// unittest equality assertions that compare order and repeats.
+const ORDERED_EQUALITY_ASSERTIONS: [&str; 7] = [
+    "assertEqual",
+    "assertEquals",
+    "assertListEqual",
+    "assertTupleEqual",
+    "assertSequenceEqual",
+    "assertDictEqual",
+    "assertMultiLineEqual",
+];
 
 /// `expr` without its sole-argument [`RESULT_WRAPPERS`] calls.
 fn peel(mut expr: &Expr) -> &Expr {

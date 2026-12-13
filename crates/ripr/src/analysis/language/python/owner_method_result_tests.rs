@@ -186,6 +186,14 @@ fn a_comparison_that_is_not_the_owners_result_is_not_credited() -> Result<(), St
     )?;
     // #18849: these wrappers erase order or repeats, so an edit that only
     // reorders or repeats elements passes the same comparison.
+    for callee in ["assertCountEqual", "assertItemsEqual", "assertSetEqual"] {
+        assert_unread(
+            &format!("`{callee}` ignores order or repeats"),
+            &format!(
+                "    v = Version(5)\n    out = v.bump_pre(\"\")\n    check.{callee}([Version(5, \"1\")], list(out))\n"
+            ),
+        )?;
+    }
     for wrapper in ["set", "frozenset", "sorted"] {
         assert_unread(
             &format!("result under `{wrapper}`"),

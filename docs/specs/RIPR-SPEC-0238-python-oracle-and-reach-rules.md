@@ -1148,7 +1148,10 @@ module-qualified call or a result local that is an asserted operand
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `direct` through a method owner's result
 (`strong_oracle_observes_owner_method_result`, #17883): an exact equality
-(`assert a == b` or a two-operand `assert*Equal` call) with exactly one side
+(`assert a == b` or a two-operand `assertEqual`, `assertListEqual`,
+`assertTupleEqual`, `assertSequenceEqual`, `assertDictEqual` or
+`assertMultiLineEqual` call; `assertCountEqual`, `assertItemsEqual` and
+`assertSetEqual` ignore order or repeats and grant none) with exactly one side
 that is, directly or under a sole-argument `list`, `tuple` or `str` (not
 `set`, `frozenset` or `sorted`, which erase order or repeats, #18849), a call of the owner on a receiver bound to
 the owner's class or a local whose every binding in the test is such a call.
