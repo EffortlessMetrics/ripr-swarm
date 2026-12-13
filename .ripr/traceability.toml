@@ -4404,6 +4404,10 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_only_a_store_or_delete_target_then_the_test_does_not_relate",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_read_of_the_attribute_then_the_name_heuristic_is_kept",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_call_of_the_method_then_the_call_relation_is_unchanged",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_the_target_text_in_a_string_or_comment_then_nothing_changes",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_instance_built_by_a_class_method_when_getitem_changes_then_the_finding_abstains",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_raises_block_over_a_class_method_built_local_then_the_finding_abstains",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_alias_or_module_spelling_of_the_class_then_the_class_method_call_relates",

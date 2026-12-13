@@ -20087,6 +20087,21 @@
       ]
     },
     {
+      "id": "python_method_replaced_by_test_no_same_stem",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_method_replaced_by_test_no_same_stem",
+      "vector": "method_store_target_is_not_a_name_proximity_reference",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_report_clean"},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"},
+        {"type": "maximum_class", "class": "no_static_path"}
+      ]
+    },
+    {
       "id": "python_module_reader_replacement",
       "language": "python",
       "tier": "pure",

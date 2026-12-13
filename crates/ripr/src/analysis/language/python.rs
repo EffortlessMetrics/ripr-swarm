@@ -2876,6 +2876,8 @@ mod dunder_class_method_relation_tests;
 mod dunder_entry_tests;
 #[cfg(test)]
 mod dunder_truthiness_tests;
+#[cfg(test)]
+mod method_store_reference_tests;
 
 #[cfg(test)]
 mod module_field_tests;

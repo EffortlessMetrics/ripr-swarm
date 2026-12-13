@@ -4842,7 +4842,7 @@ pub(super) fn test_references_owner(test: &PythonTest, owner: &PythonOwner) -> b
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     ) {
-        if contains_attribute_reference(&test.body_text, &owner.name) {
+        if contains_attribute_read(&test.body_text, &owner.name) {
             return true;
         }
         return is_dunder_name(&owner.name)
@@ -5035,16 +5035,52 @@ fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> b
     })
 }
 
-/// `.attr` on any receiver, outside comments and strings.
-fn contains_attribute_reference(body_text: &str, attr: &str) -> bool {
+/// `.attr` on any receiver where the attribute is read, outside comments and
+/// strings. A store or delete target (`Version.bump = staticmethod(...)`,
+/// `obj.bump += 1`, `del Version.bump`) replaces or removes the attribute
+/// without running it, so it is no reference to a method of that name
+/// (#19506). The right-hand side of the same statement (`a.bump = b.bump`)
+/// still reads.
+fn contains_attribute_read(body_text: &str, attr: &str) -> bool {
     if !is_dotted_python_identifier(attr) {
         return false;
     }
     let needle = format!(".{attr}");
     let mut hidden = PythonHiddenCode::new(body_text);
     body_text.match_indices(&needle).any(|(idx, _)| {
-        !next_char_is_identifier(body_text, idx + needle.len()) && !hidden.hides(idx)
+        let end = idx + needle.len();
+        !next_char_is_identifier(body_text, end)
+            && !hidden.hides(idx)
+            && !is_attribute_store_or_delete(body_text, idx, end)
     })
+}
+
+/// Whether the attribute access spanning `start..end` is the target of an
+/// assignment (plain or augmented) or the sole operand chain of a `del`
+/// statement. Only the statement's first target is read (`a.x = ...`,
+/// `del a.x`); a later target in a tuple or chain keeps counting as a
+/// reference, which over-relates in the direction this check had before.
+fn is_attribute_store_or_delete(text: &str, start: usize, end: usize) -> bool {
+    let rest = text[end..].trim_start_matches([' ', '\t']);
+    let assigned = (rest.starts_with('=') && !rest.starts_with("=="))
+        || [
+            "+=", "-=", "*=", "/=", "//=", "%=", "**=", ">>=", "<<=", "|=", "&=", "^=", "@=",
+        ]
+        .iter()
+        .any(|op| rest.starts_with(op));
+    let prefix = line_prefix_before(text, start).trim_start();
+    // The receiver chain must be the whole statement prefix: `a.b.x = ...`
+    // or `del a.b.x`, not `y = f(a.x)` or `if a.x == 1`.
+    let receiver_only = |chain: &str| {
+        !chain.is_empty()
+            && chain
+                .chars()
+                .all(|ch| is_python_identifier_char(ch) || ch == '.')
+    };
+    match prefix.strip_prefix("del ") {
+        Some(chain) => receiver_only(chain.trim_start()),
+        None => assigned && receiver_only(prefix),
+    }
 }
 
 fn next_char_is_identifier(text: &str, idx: usize) -> bool {
