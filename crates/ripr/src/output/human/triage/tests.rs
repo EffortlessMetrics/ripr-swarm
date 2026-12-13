@@ -2586,7 +2586,7 @@ fn preview_safe_action_does_not_deny_a_named_missing_check() {
     let named_action = python_preview_safe_action(&named, false);
     assert!(
         named_action.contains(
-            "static evidence names the missing check but no exact value for it to assert"
+            "static evidence names the missing check but not enough to build a card from it"
         ) && !named_action.contains("names no concrete missing check"),
         "{named_action}"
     );
@@ -2605,7 +2605,7 @@ fn preview_safe_action_does_not_deny_a_named_missing_check() {
     let windowed_action = python_preview_safe_action(&windowed, false);
     assert!(
         windowed_action.contains(
-            "static evidence names the missing check but no exact value for it to assert"
+            "static evidence names the missing check but not enough to build a card from it"
         ) && !windowed_action.contains("names no concrete missing check"),
         "{windowed_action}"
     );

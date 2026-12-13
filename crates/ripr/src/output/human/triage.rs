@@ -149,7 +149,7 @@ pub(crate) fn multi_comparison_predicate(missing: &[String]) -> Option<MultiComp
 /// so the two surfaces cannot drift.
 pub(crate) fn python_no_card_generic_reason(missing: &[String]) -> &'static str {
     if missing.iter().any(|line| !line.trim().is_empty()) {
-        "static evidence names the missing check but no exact value for it to assert"
+        "static evidence names the missing check but not enough to build a card from it"
     } else {
         "static evidence names no concrete missing check"
     }

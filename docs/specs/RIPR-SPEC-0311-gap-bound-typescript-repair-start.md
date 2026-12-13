@@ -194,9 +194,11 @@ existed with no way to begin the attempt.
     validator's. The generic no-repair-card reason follows the same rule
     (#19532): when the finding prints a Missing check and no more specific
     decline applies, `ripr check` and the `agent repair` refusal say `static
-    evidence names the missing check but no exact value for it to assert`;
-    only a finding with no Missing check text reads `static evidence names no
-    concrete missing check`. Both surfaces take the sentence from one helper.
+    evidence names the missing check but not enough to build a card from it`
+    (the Missing check can be a missing assertion value, a skipped test, a
+    stand-in or a heuristic link, so the reason does not name one cause); a
+    finding with no Missing check text, or whose text prints as an analyzer
+    limit, reads `static evidence names no concrete missing check`. Both surfaces take the sentence from one helper.
 12. Preview Route On Seam Inspection Surfaces (#13791): when the selected
     scope's changed code is TypeScript or Python preview only (every changed
     file the shared language router routes is an enabled TypeScript or Python
