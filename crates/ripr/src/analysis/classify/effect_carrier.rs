@@ -1010,7 +1010,7 @@ impl<'a> EffectStateCarrier<'a> {
         {
             return None;
         }
-        Some(Self::from_written_fields(
+        let carrier = Self::from_written_fields(
             owner,
             self_ty,
             &methods,
@@ -1018,10 +1018,17 @@ impl<'a> EffectStateCarrier<'a> {
             reader_methods,
             effect_methods,
             index,
-            // The cloned-receipt handoff reads the callee's body under the
-            // strict owner checks above, so a relaxed carrier does not lend it.
-            if relaxed { String::new() } else { callee_name },
-        ))
+        );
+        // The cloned-receipt handoff reads the callee's body under the
+        // strict owner checks above, so a relaxed carrier does not lend it.
+        Some(if relaxed {
+            carrier
+        } else {
+            Self {
+                callee_name,
+                ..carrier
+            }
+        })
     }
 
     /// A bounded carrier for `written_fields` of `self_ty`: which methods
@@ -1034,7 +1041,6 @@ impl<'a> EffectStateCarrier<'a> {
         reader_methods: BTreeSet<String>,
         effect_methods: &EffectMethods<'_>,
         index: &'a RustIndex,
-        callee_name: String,
     ) -> Self {
         let self_fields = methods
             .by_name
@@ -1082,7 +1088,7 @@ impl<'a> EffectStateCarrier<'a> {
             mutating_readers,
             owner_name: owner.name.clone(),
             unbounded: false,
-            callee_name,
+            callee_name: String::new(),
             derived_scalar_clone: OnceLock::new(),
             test_body_cache: RefCell::new(BTreeMap::new()),
         }
@@ -1144,7 +1150,6 @@ impl<'a> EffectStateCarrier<'a> {
                 readers,
                 effect_methods,
                 index,
-                String::new(),
             ));
         }
         Some(Self {
