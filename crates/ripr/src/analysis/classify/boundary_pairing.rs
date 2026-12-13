@@ -318,7 +318,10 @@ fn test_pairs_boundary_input_with_oracle(
             activation,
             scope,
             &calls_resolve,
-            (assertion.line, None),
+            (
+                assertion.line,
+                super::owner_value_sink::initial_boolean_read_column(test, assertion, &owner.name),
+            ),
         );
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))

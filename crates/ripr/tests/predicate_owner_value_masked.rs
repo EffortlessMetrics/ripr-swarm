@@ -43,11 +43,15 @@ impl Drop for Scratch {
 
 /// A small subject shared by the diff and repo-scope readings.
 fn subject(body: &str) -> Result<Scratch, String> {
+    subject_with_setup(body, "let _ = first(true, true);")
+}
+
+fn subject_with_setup(body: &str, setup: &str) -> Result<Scratch, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!(
-        "pub fn over(qty: u32) -> bool {{\n    qty >= 10\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn first(a: bool, _b: bool) -> bool {{\n        a\n    }}\n\n    #[test]\n    fn t() {{\n        let _ = first(true, true);\n        {body}\n    }}\n}}\n"
+        "pub fn over(qty: u32) -> bool {{\n    qty >= 10\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    fn first(a: bool, _b: bool) -> bool {{\n        a\n    }}\n\n    #[test]\n    fn t() {{\n        {setup}\n        {body}\n    }}\n}}\n"
     );
 
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
@@ -233,6 +237,15 @@ fn assert_repo_outcomes(
     summary_fragment: Option<&str>,
 ) -> Result<(), String> {
     let scratch = subject(body)?;
+    assert_subject_repo_outcomes(&scratch, body, expected, summary_fragment)
+}
+
+fn assert_subject_repo_outcomes(
+    scratch: &Scratch,
+    body: &str,
+    expected: [(&str, &str, &str); 2],
+    summary_fragment: Option<&str>,
+) -> Result<(), String> {
     let output = ripr::app::repo_seam_inventory_input(CheckInput {
         root: scratch.0.clone(),
         mode: Mode::Fast,
@@ -369,6 +382,67 @@ fn repo_mem_replace_binding_keeps_credit_until_a_possible_write() -> Result<(), 
         "let mut got = std::mem::replace(&mut over(10), false); let alias = &mut got; *alias = true; assert_eq!(got, true);",
     ] {
         assert_repo_grips_with_summary(body, "weakly_gripped", Some("masks the owner"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_exact_boolean_read_before_a_later_write_keeps_the_owner_value() -> Result<(), String> {
+    for body in [
+        "let mut got = over(10);\nassert_eq!(got, true);\ngot = false; let _ = got;",
+        "let mut got = over(10);\nassert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); /* état */ assert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); let other = true; assert_eq!(true, got); got = false; let _ = (other, got);",
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        assert_subject_repo_outcomes(
+            &scratch,
+            body,
+            [("strongly_gripped", "strong", "yes"); 2],
+            None,
+        )?;
+    }
+    for body in [
+        "let mut got = over(10); got = true; assert_eq!(got, true);",
+        "let mut got = over(10); let alias = &mut got; *alias = true; assert_eq!(got, true);",
+        "let mut got = over(10); got.clone_from(&true); assert_eq!(got, true);",
+        "let mut got = over(10); for _ in 0..2 { got = true; assert_eq!(got, true); }",
+        "let mut got = over(10); let mut set = || { got = true; assert_eq!(got, true); }; set();",
+        "let mut got = over(10); assert_eq!({ got = true; got }, true);",
+        "let mut got = over(10); #[cfg(any())] assert_eq!(got, true); got = false; let _ = got;",
+        "let mut got = over(10); #[cfg_attr(test, cfg(any()))] ::std::assert_eq!(got, true); got = false; let _ = got;",
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        assert_subject_repo_outcomes(
+            &scratch,
+            body,
+            [("weakly_gripped", "weak", "weak"); 2],
+            Some("masks the owner"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_mutable_read_with_an_expected_panic_or_hoisted_import_keeps_its_grade() -> Result<(), String>
+{
+    let body = "let mut got = over(10); assert_eq!(got, true); got = false; let _ = got;";
+    for (attr, sibling, tail) in [
+        ("#[should_panic]", "", r#"panic!("finished");"#),
+        (
+            "",
+            "mod other { pub fn over(_: u32) -> bool { true } }",
+            "use other::over;",
+        ),
+    ] {
+        let scratch = subject_with_setup(body, "")?;
+        let path = scratch.0.join("src/lib.rs");
+        let source = std::fs::read_to_string(&path)
+            .map_err(|err| err.to_string())?
+            .replace("#[test]", &format!("{sibling}\n#[test]\n{attr}"))
+            .replace(body, &format!("{body} {tail}"));
+        std::fs::write(path, source).map_err(|err| err.to_string())?;
+        assert_replace_grades(&scratch.0, &[("t", "weak")])?;
     }
     Ok(())
 }
