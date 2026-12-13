@@ -133,10 +133,19 @@ pub(crate) enum CoverageEnumeration {
     /// was not enumerated, and the run retains no coverage subject.
     EnumerateReachedPackages { unreached: Vec<String> },
     /// The local `precommit` change set touches no Rust source, manifest,
-    /// workspace-wide Rust control file or `policy/` path, so no selector's
+    /// workspace-wide Rust control file or `policy/` path and deletes or
+    /// renames no path, so no selector's
     /// listing can differ from the merge base. The selectors are still parsed;
     /// no Cargo build runs and no coverage is claimed (#13705).
     SkipUnaffectedChangeSet,
+    /// Hosted H admission (`ci-policy` with
+    /// `RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`, #17438). Every path,
+    /// declaration and other policy check runs; the selectors are parsed, but
+    /// no Cargo build or listing runs and no coverage is claimed. G owns the
+    /// listing under the existing rule: the Rust route's `ci-policy`
+    /// enumerates in full; the docs-only route skips only an unaffected change
+    /// set, whose listings equal the already-landed base's (#13705).
+    DeferredToMergeQueue,
 }
 
 impl CoverageEnumeration {
@@ -161,7 +170,9 @@ impl CoverageEnumeration {
 
 /// Disclosure row published in place of coverage observations when the
 /// enumeration is skipped. It must never read as an enumerated selector.
-const COVERAGE_NOT_ENUMERATED_DISCLOSURE: &str = "not_enumerated; the local change set touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, so no test-valued selector was built or listed in this run. Hosted qualification and `cargo xtask check-file-policy` enumerate every applicable selector after source validation succeeds.";
+const COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE: &str = "not_enumerated; H admission defers the test-valued covered_by build and listing to the merge-queue run. Its Rust route enumerates every applicable selector; its docs-only route skips only a change set that touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path and deletes or renames no path and changes only valid UTF-8 text (Rust reads documents with `include_str!`), whose listings equal the already-landed base's. This run claims no coverage.";
+
+const COVERAGE_NOT_ENUMERATED_DISCLOSURE: &str = "not_enumerated; the unaffected change set contains only readable UTF-8 text, touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, and deletes or renames no path. This run built and listed no test-valued selector and supplies no fresh listing.";
 
 pub(crate) fn check_file_policy() -> Result<(), String> {
     check_file_policy_with(CoverageEnumeration::Enumerate)
@@ -240,7 +251,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             heading: "Test-valued coverage applicability".to_string(),
             intro: "Applicable selectors must enumerate nonzero tests. Enumeration is not test execution. Host-inapplicable selectors are not enumerated and confer no coverage on this host.".to_string(),
             items: if violations.is_empty() {
-                coverage_disclosure_items(coverage.as_deref())
+                coverage_disclosure_items(coverage.as_deref(), enumeration)
             } else {
                 vec!["not_enumerated; source paths violate file policy. No covered_by build or listing ran.".to_string()]
             },
@@ -362,7 +373,8 @@ fn coverage_for(
         | CoverageEnumeration::EnumerateReachedPackages { .. } => {
             accept_file_policy_coverage(|| enumerate(&commands)).map(Some)
         }
-        CoverageEnumeration::SkipUnaffectedChangeSet => Ok(None),
+        CoverageEnumeration::SkipUnaffectedChangeSet
+        | CoverageEnumeration::DeferredToMergeQueue => Ok(None),
     }
 }
 
@@ -381,12 +393,18 @@ fn retains_coverage_subject(passed: bool, coverage: Option<&[TestCoverageObserva
 
 /// Report rows for the coverage disclosure: one per observation, or the
 /// single not-enumerated row when the enumeration was skipped.
-fn coverage_disclosure_items(coverage: Option<&[TestCoverageObservation]>) -> Vec<String> {
+fn coverage_disclosure_items(
+    coverage: Option<&[TestCoverageObservation]>,
+    enumeration: CoverageEnumeration,
+) -> Vec<String> {
     match coverage {
         Some(coverage) => coverage
             .iter()
             .map(TestCoverageObservation::render)
             .collect(),
+        None if enumeration == CoverageEnumeration::DeferredToMergeQueue => {
+            vec![COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE.to_string()]
+        }
         None => vec![COVERAGE_NOT_ENUMERATED_DISCLOSURE.to_string()],
     }
 }
@@ -644,10 +662,15 @@ fn validate_test_covered_by_recorded(
 ) -> Result<Vec<TestCoverageObservation>, String> {
     let host = FilePolicyHost::current()?;
     // Only local precommit supplies a resolver and a bounded build-job cap.
-    let envs = match in_source {
+    let cap: &[(&str, &str)] = match in_source {
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
+    // A partial lib-test build (#17707) would list only some areas' tests;
+    // an empty value is the ordinary build, whatever the caller exported.
+    let mut envs = cap.to_vec();
+    envs.push(("RIPR_LIB_TEST_AREAS", ""));
+    let envs = envs.as_slice();
     validate_test_covered_by_resolved_with(
         path,
         commands,
@@ -1222,11 +1245,21 @@ mod tests {
     /// an enumerated selector, and an enumerated run publishes none of it.
     #[test]
     fn skipped_enumeration_is_disclosed_as_not_enumerated_never_as_coverage() {
-        let skipped = super::coverage_disclosure_items(None);
+        use super::CoverageEnumeration::{
+            DeferredToMergeQueue, Enumerate, SkipUnaffectedChangeSet,
+        };
+        let skipped = super::coverage_disclosure_items(None, SkipUnaffectedChangeSet);
         assert_eq!(skipped, [super::COVERAGE_NOT_ENUMERATED_DISCLOSURE]);
         assert!(skipped[0].starts_with("not_enumerated;"));
         assert!(!skipped[0].contains("applicable; selected="));
-        assert!(super::coverage_disclosure_items(Some(&[])).is_empty());
+        assert!(super::coverage_disclosure_items(Some(&[]), Enumerate).is_empty());
+        // #17438: the H deferral names its own reason and the queue run that
+        // enumerates, never the local unaffected-change-set reason.
+        let deferred = super::coverage_disclosure_items(None, DeferredToMergeQueue);
+        assert_eq!(deferred, [super::COVERAGE_DEFERRED_TO_QUEUE_DISCLOSURE]);
+        assert!(deferred[0].starts_with("not_enumerated;"));
+        assert!(deferred[0].contains("merge-queue"));
+        assert!(!deferred[0].contains("applicable; selected="));
     }
 
     /// #13705: the skipped mode never reaches the enumerator (the only place
@@ -1236,22 +1269,26 @@ mod tests {
     #[test]
     fn skipped_enumeration_never_calls_the_enumerator_and_retains_no_subject() -> Result<(), String>
     {
-        use super::CoverageEnumeration::{Enumerate, SkipUnaffectedChangeSet};
+        use super::CoverageEnumeration::{
+            DeferredToMergeQueue, Enumerate, SkipUnaffectedChangeSet,
+        };
         let commands = || Ok(packet_commands().to_vec());
 
-        let mut calls = 0;
-        let skipped = super::coverage_for(&SkipUnaffectedChangeSet, commands(), |_| {
-            calls += 1;
-            Err("the enumerator must not run".to_string())
-        })?;
-        if skipped.is_some() || calls != 0 {
-            return Err(format!("skip enumerated: {skipped:?}, calls={calls}"));
-        }
-        if super::retains_coverage_subject(true, skipped.as_deref()) {
-            return Err("a skipped run retained a coverage subject".to_string());
+        for mode in [SkipUnaffectedChangeSet, DeferredToMergeQueue] {
+            let mut calls = 0;
+            let skipped = super::coverage_for(&mode, commands(), |_| {
+                calls += 1;
+                Err("the enumerator must not run".to_string())
+            })?;
+            if skipped.is_some() || calls != 0 {
+                return Err(format!("{mode:?} enumerated: {skipped:?}, calls={calls}"));
+            }
+            if super::retains_coverage_subject(true, skipped.as_deref()) {
+                return Err(format!("a {mode:?} run retained a coverage subject"));
+            }
         }
 
-        for mode in [Enumerate, SkipUnaffectedChangeSet] {
+        for mode in [Enumerate, SkipUnaffectedChangeSet, DeferredToMergeQueue] {
             let malformed =
                 super::coverage_for(&mode, Err("malformed selector".to_string()), |_| {
                     Err("the enumerator must not run".to_string())
@@ -2927,7 +2964,7 @@ mod tests {
     }
 
     #[test]
-    fn test_covered_by_contabo_ledger_is_linux_only() -> Result<(), String> {
+    fn test_covered_by_contabo_ledger_splits_linux_shell_and_all_host_rows() -> Result<(), String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../policy/non-rust-allowlist.toml");
         let all_commands = crate::read_file_policy_test_commands(&path.to_string_lossy())?;
@@ -2936,16 +2973,42 @@ mod tests {
             .filter(|row| row.command.contains("contabo_product_proof"))
             .cloned()
             .collect::<Vec<_>>();
+        // Two Linux-only shell rows (shim and result script, whole example)
+        // plus two all-host selectors for the platform-neutral contract
+        // controls (#18021).
         assert_eq!(
             commands.len(),
-            3,
-            "both shims and contract selector must remain present"
+            4,
+            "both shell rows and both contract selectors must remain present"
         );
+        let linux = commands
+            .iter()
+            .filter(|row| row.host == Some(FilePolicyHost::Linux))
+            .collect::<Vec<_>>();
+        let all_host = commands
+            .iter()
+            .filter(|row| row.host.is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(linux.len(), 2, "shell rows must stay Linux-only");
         assert!(
-            commands
+            linux
                 .iter()
-                .all(|row| row.host == Some(FilePolicyHost::Linux))
+                .all(|row| row.command == "cargo test -p xtask --example contabo_product_proof")
         );
+        assert_eq!(
+            all_host.len(),
+            2,
+            "contract selectors must apply on every host"
+        );
+        for needle in [
+            "product_members_are_bound_to_actual_producer_paths",
+            "wrong_member_path_or_producer_identity_refuses",
+        ] {
+            assert!(
+                all_host.iter().any(|row| row.command.ends_with(needle)),
+                "missing all-host selector {needle}"
+            );
+        }
         let result_policy = all_commands
             .iter()
             .find(|row| row.command.contains("contabo_result_policy"))
@@ -2957,17 +3020,21 @@ mod tests {
             FilePolicyHost::Windows,
         ] {
             let mut calls = 0;
-            let result = validate_test_covered_by_with("policy.toml", &commands, host, |_| {
+            let rows = validate_test_covered_by_with("policy.toml", &commands, host, |_| {
                 calls += 1;
-                Ok((true, String::new(), String::new()))
-            });
-            if host == FilePolicyHost::Linux {
-                assert_eq!(calls, 1);
-                assert!(result.is_err_and(|error| error.contains("selects zero tests")));
+                Ok((true, "selected_case: test\n".to_string(), String::new()))
+            })?;
+            // The two Linux shell rows share one command, enumerated once.
+            let (expected_calls, expected_rows) = if host == FilePolicyHost::Linux {
+                (3, 4)
             } else {
-                assert_eq!(calls, 0);
-                for row in result? {
-                    assert!(row.selected.is_none());
+                (2, 2)
+            };
+            assert_eq!(calls, expected_calls, "{host:?}");
+            let selected = rows.iter().filter(|row| row.selected.is_some()).count();
+            assert_eq!(selected, expected_rows, "{host:?}");
+            if host != FilePolicyHost::Linux {
+                for row in rows.iter().filter(|row| row.selected.is_none()) {
                     assert!(
                         row.render()
                             .contains("declared=linux; not_applicable; selected=not_enumerated;")

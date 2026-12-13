@@ -95,7 +95,29 @@ pub(super) fn deleted_line_findings(
         let Some(owner) = deleted_line_owner(removed, enclosing, &file_owners) else {
             continue;
         };
-        let Some(mut finding) = classify(removed.new_side_line, &removed.text, owner) else {
+        // #18982: a removed operand whose condition operator ends the line
+        // before it (`typeof value !== 'object' ||` / `Array.isArray(value)`)
+        // is classified with that operator in front, as the condition
+        // fragment it is, not as a statement of its own.
+        let previous_code = code_by_line
+            .get(&removed.line.saturating_sub(1))
+            .copied()
+            .map(str::to_string)
+            .or_else(|| {
+                let index = removed.new_side_line.checked_sub(2)?;
+                new_source?.lines().nth(index).map(code_only)
+            });
+        let continued = previous_code
+            .as_deref()
+            .and_then(trailing_logical_operator)
+            .filter(|_| leading_logical_operator(code).is_none())
+            .map(|operator| {
+                let body = removed.text.trim_start();
+                let indent = &removed.text[..removed.text.len() - body.len()];
+                format!("{indent}{operator} {body}")
+            });
+        let classified_text = continued.as_deref().unwrap_or(&removed.text);
+        let Some(mut finding) = classify(removed.new_side_line, classified_text, owner) else {
             continue;
         };
         // Same-text evidence is the only movement evidence; without it the
@@ -118,6 +140,24 @@ pub(super) fn deleted_line_findings(
         out.push(finding);
     }
     out
+}
+
+/// The logical operator (`||`, `&&`, `??`) a code line ends with, if any.
+fn trailing_logical_operator(code: &str) -> Option<&'static str> {
+    let code = code.trim_end();
+    ["||", "&&", "??"].into_iter().find(|operator| {
+        code.strip_suffix(operator)
+            .is_some_and(|rest| !rest.ends_with(['|', '&', '?', '=']))
+    })
+}
+
+/// The logical operator (`||`, `&&`, `??`) a code line starts with, if any.
+fn leading_logical_operator(code: &str) -> Option<&'static str> {
+    let code = code.trim_start();
+    ["||", "&&", "??"].into_iter().find(|operator| {
+        code.strip_prefix(operator)
+            .is_some_and(|rest| !rest.starts_with('='))
+    })
 }
 
 /// A removed line's code: the line with comments and string contents
@@ -458,9 +498,10 @@ fn deleted_line_owner<'a>(
 
 /// The line with comments, string-literal contents, and regex-literal
 /// contents removed, so brackets and arrows inside them are not read as
-/// code. Quotes stay. `/` is a regex opener after an expression-position
-/// token; otherwise it is division (`a / b`, `x) / 2`). Multi-line regex
-/// and template-literal interpolations stay on later slices (#7705 #6/#7).
+/// code. Quotes and a token for each closed regex stay. `/` is a regex
+/// opener after an expression-position token and division after a value
+/// (`a / b`, `x) / 2`). Multi-line regex and template-literal interpolations
+/// stay on later slices (#7705 #6/#7).
 fn code_only(text: &str) -> String {
     code_only_from(text, &mut false)
 }
@@ -500,7 +541,13 @@ fn code_only_from(text: &str, in_comment: &mut bool) -> String {
                     chars.next();
                     *in_comment = true;
                 }
-                '/' if slash_starts_regex_literal(&code) => skip_regex_contents(&mut chars),
+                '/' if slash_starts_regex_literal(&code) => {
+                    if skip_regex_contents(&mut chars) {
+                        // Keep the literal visible to the changed-line filter, including
+                        // when a multiline initializer puts only the regex on this line.
+                        code.push_str("/_/");
+                    }
+                }
                 _ => code.push(ch),
             },
         }
@@ -541,8 +588,8 @@ fn trailing_word(text: &str) -> &str {
 
 /// Skip from inside a regex literal to its unescaped closing `/` that is
 /// outside a `[...]` class. An unclosed pattern consumes the rest of the
-/// line: this reader is not a lexer.
-fn skip_regex_contents(chars: impl Iterator<Item = char>) {
+/// line and returns false.
+fn skip_regex_contents(chars: impl Iterator<Item = char>) -> bool {
     let mut in_class = false;
     let mut escaped = false;
     for ch in chars {
@@ -554,10 +601,11 @@ fn skip_regex_contents(chars: impl Iterator<Item = char>) {
             '\\' => escaped = true,
             '[' if !in_class => in_class = true,
             ']' if in_class => in_class = false,
-            '/' if !in_class => break,
+            '/' if !in_class => return true,
             _ => {}
         }
     }
+    false
 }
 
 /// Opened minus closed parentheses in code.
@@ -870,3 +918,6 @@ fn strip_leading_modifiers(text: &str) -> &str {
 
 #[cfg(test)]
 mod code_only_regex_tests;
+
+#[cfg(test)]
+mod operand_continuation_tests;

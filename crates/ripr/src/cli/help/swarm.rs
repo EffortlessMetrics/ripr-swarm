@@ -14,7 +14,8 @@ edit files, run mutation testing, create receipts, or change gate behavior.
 
 pub(super) const SWARM_QUEUE_HELP: &str = r#"Queue GapRecord-backed repair packets for safe agent assignment.
 
-Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--format json]
+Usage: ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME]
+                        [--top N] [--format json]
 
 Options:
   --root PATH        Workspace root. Defaults to current directory.
