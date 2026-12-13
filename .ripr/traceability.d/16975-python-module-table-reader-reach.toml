@@ -1,0 +1,17 @@
+# Registers the module-level data table reader reach (#16975) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_test_through_a_table_reader_reaches_the_edited_row",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_test_through_a_caller_of_a_table_reader_reaches_the_edited_row",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::an_edit_to_a_row_no_tested_input_selects_is_never_exposed",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_table_no_function_reads_keeps_the_heuristic_result",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_reader_no_test_calls_keeps_the_heuristic_result",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_reader_that_shadows_the_table_name_is_not_a_reader",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_rebound_table_is_not_followed",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::an_annotated_multiline_table_with_an_additive_mutator_is_still_reached",
+  "crates/ripr/src/analysis/language/python/table_readers_tests.rs::a_reader_that_aliases_or_removes_rows_is_not_followed",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/table_readers.rs",
+]
