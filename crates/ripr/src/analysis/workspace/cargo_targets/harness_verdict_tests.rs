@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::workspace"))]
 use super::*;
 
 /// One member package: a manifest plus the `src/lib.rs` target file
