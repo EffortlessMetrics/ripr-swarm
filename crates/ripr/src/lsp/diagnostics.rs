@@ -4614,7 +4614,8 @@ fn diagnostic_for_finding_with_causal(
                 ],
             )
         });
-    let range = diagnostic_range_for_finding(root, finding, position_encoding, origins);
+    let (range, expression_located) =
+        diagnostic_range_for_finding(root, finding, position_encoding, origins);
     let line_level = origins
         .for_finding(finding)
         .is_some_and(|origin| {
@@ -4622,7 +4623,9 @@ fn diagnostic_for_finding_with_causal(
         })
         // An empty range has no column to hover, whatever the origin kind.
         || range.start == range.end;
-    let hover_end = precise_hover_end(&range, line_level, finding, position_encoding);
+    let hover_end = expression_located
+        .then(|| precise_hover_end(&range, line_level, finding, position_encoding))
+        .flatten();
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
@@ -4745,7 +4748,9 @@ fn diagnostic_for_finding_with_causal(
 /// the capped `0..120` range stopped reading as whole-line. The end is the
 /// expression's own width from the range start, so text after the
 /// expression stays uncovered. `None` when nothing was cut off, for a
-/// line-level range, and for a multi-line expression.
+/// line-level range, and for a multi-line expression. The caller only asks
+/// when the range starts at the expression itself (an exact origin, or the
+/// expression found verbatim on the saved line), never for a guessed start.
 fn precise_hover_end(
     range: &Range,
     line_level: bool,
@@ -4771,11 +4776,14 @@ fn diagnostic_range_for_finding(
     finding: &Finding,
     position_encoding: &PositionEncodingKind,
     origins: &crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
-) -> Range {
+) -> (Range, bool) {
     if let Some(origin) = origins.for_finding(finding) {
         // Numeric-only: a stored record, including coarse refusals, is not
         // replaced by a saved-line search. Absent maps keep the heuristic.
-        return crate::lsp::position::range_from_encoded_origin(origin, position_encoding);
+        return (
+            crate::lsp::position::range_from_encoded_origin(origin, position_encoding),
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::Exact,
+        );
     }
     let analyzer_line = finding.probe.location.line.saturating_sub(1) as u32;
     let column = finding.probe.location.column;
@@ -4783,13 +4791,20 @@ fn diagnostic_range_for_finding(
         Some((line, text)) => (line, Some(text)),
         None => (analyzer_line, None),
     };
-    crate::lsp::position::expression_span_range_on_saved_line(
+    // The range starts at the expression only when the saved line holds it
+    // verbatim; otherwise the start is a guess (#6799 hover end).
+    let located = !finding.probe.expression.is_empty()
+        && saved_line
+            .as_deref()
+            .is_some_and(|text| text.contains(finding.probe.expression.as_str()));
+    let range = crate::lsp::position::expression_span_range_on_saved_line(
         line,
         column,
         &finding.probe.expression,
         position_encoding,
         saved_line.as_deref(),
-    )
+    );
+    (range, located)
 }
 
 /// The saved line an editor shows for a finding, with its editor line index.

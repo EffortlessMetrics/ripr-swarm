@@ -932,6 +932,19 @@ fn producer_hover_precision_survives_full_line_range_collision() -> Result<(), S
         let restored: Diagnostic = serde_json::from_str(&serialized).map_err(|e| e.to_string())?;
         assert!(!diagnostic_covers_position(&restored, &endpoint));
         assert!(diagnostic_covers_position(&restored, &tail));
+        // A withheld-findings marker on this anchor keeps its hover end.
+        let marker = super::diagnostics::marker_with_anchor_line_level(
+            super::diagnostics::withheld_static_gap_diagnostic(
+                restored.range,
+                1,
+                &["no_static_path"],
+                "recovery",
+                "src/lib.rs",
+            ),
+            &restored,
+        );
+        assert!(diagnostic_covers_position(&marker, &tail));
+        assert!(!diagnostic_covers_position(&marker, &endpoint));
         assert_eq!(
             fs::read_to_string(root.path().join("src/lib.rs")).map_err(|e| e.to_string())?,
             source
