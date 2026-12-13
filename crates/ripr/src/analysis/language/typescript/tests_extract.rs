@@ -11,6 +11,8 @@ mod hook_identity;
 mod local_registration;
 use hook_identity::HookCalls;
 
+mod wrapped_callee;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestDeclarationRoot {
     Test,
@@ -331,12 +333,16 @@ fn extract_tests_expanding_suite_factories(
         if let Some(fixtures) = &scope.fixtures {
             scope.sites.extend(fixtures.sites.iter().copied());
         }
+        // Keep the original AST and source for registration and file-wide
+        // binding checks. Reach and assertion observations need the same
+        // spelling for calls through transparent callee wrappers (#19168).
+        let test_source = wrapped_callee::direct_call_source(&ret.program, source);
         // One line index per source; every test and assertion line is a
         // binary search against it rather than a rescan from byte 0.
         collect_tests_from_statements(
             &ret.program.body,
             file,
-            &SourceText::new(source),
+            &SourceText::new(&test_source).with_original(source),
             &imports,
             &mut scope,
             &mut tests,
@@ -1480,6 +1486,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             Some(resolved),
         ) {
             if let Some(call) = statement_call(stmt) {
+                if let Some(original) = source.original {
+                    wrapped_callee::restore_registration(
+                        &mut test,
+                        original,
+                        call,
+                        referenced_callback_function(call, &functions, source),
+                    );
+                }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -3905,6 +3919,8 @@ fn follows_test_title(before: &str) -> bool {
     matches!(root, "test" | "it")
 }
 
+mod erased_signature;
+
 pub(crate) fn test_from_statement<'s, 'a>(
     stmt: &Statement<'_>,
     file: &Path,
@@ -3923,7 +3939,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         bindings,
         registration,
     )?;
-    Some(TypeScriptTest {
+    let mut test = TypeScriptTest {
         name: qualified_test_name(describe_stack, &name),
         local_name: name,
         describe_names: describe_stack.to_vec(),
@@ -3970,7 +3986,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
-    })
+    };
+    if source_type_for(file).is_typescript() {
+        erased_signature::filter(&mut test, call, referenced);
+    }
+    Some(test)
 }
 
 /// The shared masker preserves characters, but not byte widths of masked
