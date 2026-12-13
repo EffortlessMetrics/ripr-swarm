@@ -935,6 +935,16 @@ impl WorkspaceSession {
         let mcp_detail_routes = mcp_detail_routes(&card_value, &item_canonical_id);
         let finding_guidance =
             card_is_not_ready(&card_value).then(|| super::gaps::finding_guidance(item));
+        // A ready card's own next action is a CLI command, and every
+        // `mcp_detail_routes` entry is an evidence read. The MCP step that
+        // starts the repair is ripr_prepare_repair on this item: name it, only
+        // when readiness is explicitly true (fail-closed, like the guidance).
+        let repair_route = (!card_is_not_ready(&card_value)).then(|| {
+            json!({
+                "tool": "ripr_prepare_repair",
+                "arguments": { "canonical_id": item_canonical_id },
+            })
+        });
         let mut document = json!({
             "schema_version": REPAIR_CARD_SCHEMA_VERSION,
             "snapshot_id": snapshot_id,
@@ -959,6 +969,9 @@ impl WorkspaceSession {
         });
         if let Some(guidance) = finding_guidance {
             document["finding_guidance"] = guidance;
+        }
+        if let Some(route) = repair_route {
+            document["repair_route"] = route;
         }
         if !mcp_detail_routes.is_empty() {
             document["mcp_detail_routes"] = Value::Array(mcp_detail_routes);
@@ -991,8 +1004,12 @@ fn card_is_not_ready(card: &Value) -> bool {
 
 /// The CLI routes a card names whose finding-level detail `ripr_get_gap`
 /// carries (evidence, related tests, `missing`, `recommended_next_step`).
-/// `ripr_get_gap` is not the unbounded agent packet; the CLI route string is
+/// `ripr_get_gap` is not the unbounded agent packet; the CLI route strings are
 /// preserved unchanged for that.
+///
+/// One entry names the tool and the id once and lists the routes (#17485):
+/// every route maps to the same `ripr_get_gap` call, so repeating the tool
+/// and the full canonical id beside each route told a reader nothing more.
 fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
     let mut cli_routes: Vec<&str> = Vec::new();
     if let Some(route) = card
@@ -1009,7 +1026,7 @@ fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
         );
     }
     let mut seen = std::collections::BTreeSet::new();
-    cli_routes
+    let cli_routes: Vec<&str> = cli_routes
         .into_iter()
         .filter(|route| {
             route.starts_with("ripr agent packet")
@@ -1017,14 +1034,15 @@ fn mcp_detail_routes(card: &Value, canonical_id: &str) -> Vec<Value> {
                 || route.starts_with("ripr check")
         })
         .filter(|route| seen.insert(*route))
-        .map(|route| {
-            json!({
-                "cli_route": route,
-                "mcp_tool": "ripr_get_gap",
-                "canonical_id": canonical_id,
-            })
-        })
-        .collect()
+        .collect();
+    if cli_routes.is_empty() {
+        return Vec::new();
+    }
+    vec![json!({
+        "mcp_tool": "ripr_get_gap",
+        "canonical_id": canonical_id,
+        "cli_routes": cli_routes,
+    })]
 }
 
 #[cfg(test)]

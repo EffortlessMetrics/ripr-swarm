@@ -72,15 +72,30 @@ def condition_allows(step, outcomes, shard=2, cancelled=False, prior_failure=Fal
     return all(values) and ("!cancelled()" in terms or not prior_failure)
 
 
-def actual_guard():
+def run_blocks():
     text = ACTION.read_text()
     marker = "      run: |\n"
-    if text.count(marker) != 1:
-        raise AssertionError("expected one real composite run block")
-    lines = text.split(marker, 1)[1].splitlines()
-    if not lines or any(line and not line.startswith("        ") for line in lines):
-        raise AssertionError("unexpected composite run block boundary")
-    return "\n".join(line[8:] if line else "" for line in lines)
+    if text.count(marker) != 2:
+        raise AssertionError("expected the ref guard and the predecessor guard run blocks")
+    blocks = []
+    for part in text.split(marker)[1:]:
+        lines = []
+        for line in part.splitlines():
+            if line and not line.startswith("        "):
+                break
+            lines.append(line[8:] if line else "")
+        if not lines:
+            raise AssertionError("unexpected composite run block boundary")
+        blocks.append("\n".join(lines))
+    return blocks
+
+
+def actual_guard():
+    return run_blocks()[0]
+
+
+def predecessor_guard():
+    return run_blocks()[1]
 
 
 def phase_guard(workflow, phase):
@@ -494,6 +509,236 @@ class QueueGroupCurrent(unittest.TestCase):
             self.assertIn("        " + name + ": ${{ " + value + " }}\n", text)
         self.assertNotIn("continue-on-error:", text)
         self.assertNotIn("actions: write", text)
+
+
+RESULT = "Ripr Rust Small Result"
+
+
+class AheadFixture(Fixture):
+    """A base commit plus three queue groups; HEAD is the third group."""
+
+    def __init__(self):
+        super().__init__()
+        self.base = self.sha
+        self.groups = []
+        for _ in range(3):
+            self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
+            self.groups.append(self.git("rev-parse", "HEAD").strip())
+        self.sha = self.groups[-1]
+        self.runs = self.root / "runs"
+        self.checks = self.root / "checks"
+        stub = self.bin / "gh"
+        stub.write_text(
+            "#!/usr/bin/env bash\nset -u\n"
+            "printf '%s\\0' \"$@\" >> \"$FIXTURE_CALLS\"\n"
+            "case \"$*\" in\n"
+            "  *actions/workflows/routed-rust.yml/runs*) cat \"$FIXTURE_RUNS\"; exit \"${FIXTURE_RUNS_EXIT:-0}\" ;;\n"
+            "  *check-runs*) cat \"$FIXTURE_CHECKS\"; exit \"${FIXTURE_CHECKS_EXIT:-0}\" ;;\n"
+            "esac\nexit 9\n"
+        )
+        stub.chmod(0o700)
+        self.env.update({
+            "QUEUE_PREDECESSORS": "true",
+            "QUEUE_BASE_SHA": self.base,
+            "QUEUE_HEAD_SHA": self.sha,
+            "QUEUE_RESULT_NAME": RESULT,
+            "FIXTURE_RUNS": str(self.runs),
+            "FIXTURE_CHECKS": str(self.checks),
+        })
+        self.set_runs([])
+        self.set_checks([])
+
+    def run_row(self, sha, conclusion="failure", run=7001, **changes):
+        row = {
+            "id": run, "event": "merge_group", "status": "completed", "conclusion": conclusion,
+            "head_sha": sha, "head_branch": "gh-readonly-queue/main/pr-17-" + "b" * 40,
+        }
+        return row | changes
+
+    def check_row(self, sha, conclusion="failure", run=7001, **changes):
+        row = {
+            "name": RESULT, "head_sha": sha, "status": "completed", "conclusion": conclusion,
+            "app": {"slug": "github-actions"},
+            "details_url": "https://github.com/" + REPOSITORY + "/actions/runs/" + str(run) + "/job/1",
+        }
+        return row | changes
+
+    def set_runs(self, rows):
+        self.runs.write_text(json.dumps({"total_count": len(rows), "workflow_runs": rows}))
+
+    def set_checks(self, rows, total=None):
+        self.checks.write_text(json.dumps({"total_count": len(rows) if total is None else total, "check_runs": rows}))
+
+    def run_ahead(self, updates=None):
+        return self.run(code=predecessor_guard(), updates=updates)
+
+    def call_count(self):
+        return self.calls.read_bytes().count(b"api\0") if self.calls.exists() else 0
+
+
+class QueuePredecessorResult(unittest.TestCase):
+    def assert_continues(self, fixture, result, status, reason=None):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(fixture.marker.exists(), "the retained next phase did not execute")
+        self.assertIn("queue_predecessor_result=" + status + (" reason=" + reason if reason else ""), result.stdout)
+
+    def assert_withheld(self, fixture, result, sha):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(fixture.marker.exists(), "a composition behind a failed entry reached the next producer")
+        self.assertIn("queue_predecessor_result=failed reason=required_result_failed_ahead:" + sha + ":run_7001", result.stdout)
+
+    def test_failed_required_result_ahead_withholds_the_next_phase(self):
+        for index in (0, 1):
+            with self.subTest(index=index):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[index])])
+                f.set_checks([f.check_row(f.groups[index]), f.check_row(f.groups[index], name="vscode")])
+                self.assert_withheld(f, f.run_ahead(), f.groups[index])
+                self.assertEqual(f.call_count(), 2)
+
+    def test_cancelled_run_with_failed_required_result_withholds(self):
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], conclusion="cancelled")])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_not_requested_and_non_queue_events_read_nothing(self):
+        for updates, status in (({"QUEUE_PREDECESSORS": "false"}, "not_requested"), ({"QUEUE_EVENT": "pull_request"}, "not_applicable")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(updates), status)
+                self.assertEqual(f.call_count(), 0)
+
+    def test_first_group_has_nothing_ahead(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.groups[0])
+        self.assert_continues(f, f.run_ahead({"QUEUE_HEAD_SHA": f.groups[0]}), "clear", "no_group_ahead")
+        self.assertEqual(f.call_count(), 0)
+
+    def test_failures_that_are_not_ahead_do_not_withhold(self):
+        f = AheadFixture()
+        rows = [
+            f.run_row(f.sha),                                    # this composition's own run
+            f.run_row(f.base),                                   # the base is not a group ahead
+            f.run_row("c" * 40),                                 # another composition
+            f.run_row(f.groups[0], conclusion="success"),
+            f.run_row(f.groups[0], status="in_progress", conclusion=None),
+            f.run_row(f.groups[0], event="pull_request"),
+            f.run_row(f.groups[0], head_branch="main"),
+        ]
+        f.set_runs(rows)
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+        self.assertEqual(f.call_count(), 1)
+
+    def test_newer_run_on_the_same_group_supersedes_an_older_failure(self):
+        for status, conclusion in (("in_progress", None), ("queued", None), ("completed", "success")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([
+                    f.run_row(f.groups[0]),
+                    f.run_row(f.groups[0], run=7002, status=status, conclusion=conclusion),
+                ])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+                self.assertEqual(f.call_count(), 1)
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], run=6999, conclusion="success"), f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_predecessor_read_follows_a_passing_ref_check_only(self):
+        text = ACTION.read_text()
+        self.assertEqual(text.count("    - name: "), 2)
+        self.assertLess(text.index("Read exact native queue ref"), text.index("Read required results of the groups ahead"))
+        # No step condition: the second step runs only after the first succeeds.
+        self.assertNotRegex(text, r"(?m)^\s+if:")
+
+    def test_failed_run_without_a_failed_required_result_does_not_withhold(self):
+        f = AheadFixture()
+        other_run = "https://github.com/" + REPOSITORY + "/actions/runs/7002/job/1"
+        cases = {
+            "green": [f.check_row(f.groups[0], conclusion="success")],
+            "cancelled": [f.check_row(f.groups[0], conclusion="cancelled")],
+            "running": [f.check_row(f.groups[0], status="in_progress", conclusion=None)],
+            "absent": [f.check_row(f.groups[0], name="vscode")],
+            "other_subject": [f.check_row("d" * 40)],
+            "other_run": [f.check_row(f.groups[0], details_url=other_run)],
+            "other_app": [f.check_row(f.groups[0], app={"slug": "third-party"})],
+            "duplicated": [f.check_row(f.groups[0]), f.check_row(f.groups[0], conclusion="success")],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name=name):
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks(rows)
+                self.assert_continues(f, f.run_ahead(), "clear", "no_failed_required_result_ahead")
+
+    def test_unreadable_metadata_retains_the_existing_proof(self):
+        def broken_runs(f):
+            f.runs.write_text("[]")
+
+        def partial_checks(f):
+            f.set_checks([f.check_row(f.groups[0])], total=2)
+
+        cases = (
+            ("runs_read_failed", {"FIXTURE_RUNS_EXIT": "1"}, None),
+            ("runs_read_failed", {}, broken_runs),
+            ("invalid_run_collection", {}, lambda f: f.runs.write_text('{"workflow_runs": 3}')),
+            ("result_read_failed", {"FIXTURE_CHECKS_EXIT": "1"}, None),
+            ("invalid_result_collection", {}, partial_checks),
+            ("missing_native_token", {"GH_TOKEN": ""}, None),
+            ("native_repository", {"QUEUE_REPOSITORY": "other/repo"}, None),
+            ("native_subject", {"QUEUE_BASE_SHA": "main"}, None),
+            ("checkout_subject", {"QUEUE_HEAD_SHA": "e" * 40}, None),
+            ("history_unavailable", {"QUEUE_BASE_SHA": "f" * 40}, None),
+        )
+        for reason, updates, mutate in cases:
+            with self.subTest(reason=reason):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks([f.check_row(f.groups[0])])
+                if mutate:
+                    mutate(f)
+                self.assert_continues(f, f.run_ahead(updates), "unknown", reason)
+
+    def test_a_merge_in_the_chain_is_not_read_as_a_group(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.base)
+        f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "side")
+        side = f.git("rev-parse", "HEAD").strip()
+        f.git("checkout", "-q", "--detach", f.sha)
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead({"QUEUE_BASE_SHA": side}), "unknown", "history_not_linear")
+
+    def test_only_requested_phases_read_the_groups_ahead(self):
+        requested = {
+            ".github/workflows/rust-gates.yml": (
+                "Check native queue group before repository policy",
+                "Check native queue group before goldens",
+                "Check native queue group before Clippy",
+            ),
+            SHARDS: (
+                "Check native queue group before test build",
+                "Check native queue group before required tests",
+            ),
+        }
+        for workflow, names in requested.items():
+            steps = [step for step in workflow_steps(workflow) if "uses: ./.github/actions/queue-group-current\n" in step]
+            opted = tuple(step.split("\n", 1)[0].removeprefix("name: ") for step in steps if "          predecessors: 'true'\n" in step)
+            self.assertEqual(sorted(opted), sorted(names))
+            for step in steps:
+                if "          predecessors: 'true'\n" in step:
+                    self.assertNotRegex(step, r"(?m)^        (?:if|continue-on-error):")
+
+    def test_predecessor_guard_has_no_write_or_cancel_authority(self):
+        source = predecessor_guard()
+        self.assertEqual(source.count("--method GET"), 1)
+        self.assertNotRegex(source, r"gh (?!api --hostname github\.com --method GET)")
+        self.assertNotIn("run cancel", source)
+        self.assertIn("        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n", ACTION.read_text())
 
 
 if __name__ == "__main__":

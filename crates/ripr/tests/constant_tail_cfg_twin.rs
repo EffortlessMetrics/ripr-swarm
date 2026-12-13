@@ -212,10 +212,22 @@ fn a_cfg_module_twin_is_not_credited() -> Result<(), String> {
     )
 }
 
-/// A `cfg_attr` on the owner may change it too.
+/// A `cfg_attr` on the owner may change it too. `track_caller` is not on
+/// the lint, doc and code-generation-hint list that #15274 stopped reading
+/// as a gate.
 #[test]
 fn a_cfg_attr_on_the_owner_is_not_credited() -> Result<(), String> {
     assert_not_credited(
+        "#[cfg_attr(test, track_caller)]\npub fn ready() -> i32 {\n    2\n}",
+        3,
+    )
+}
+
+/// A `cfg_attr` that applies only an inlining hint leaves the same body
+/// compiled either way, so the owner keeps its credit (#15274).
+#[test]
+fn a_cfg_attr_of_only_an_inline_hint_keeps_the_credit() -> Result<(), String> {
+    assert_credited(
         "#[cfg_attr(test, inline(never))]\npub fn ready() -> i32 {\n    2\n}",
         3,
     )
@@ -249,6 +261,60 @@ fn an_unparseable_declaring_file_withholds_the_credit() -> Result<(), String> {
     assert!(
         finding.ripr.propagate.summary.contains("cfg_gated_owner"),
         "{finding:?}"
+    );
+    Ok(())
+}
+
+/// #18075: a cfg twin's canonical gap id names the owner by its source-order
+/// ordinal, so lines added above the twins leave the id alone, while the two
+/// twins keep distinct ids.
+#[test]
+fn cfg_twin_gap_ids_survive_an_edit_above_and_stay_distinct() -> Result<(), String> {
+    const TWINS: &str = "#[cfg(not(test))]\npub fn ready() -> i32 {\n    2\n}\n\n#[cfg(test)]\npub fn ready() -> i32 {\n    3\n}\n";
+    let patch = |offset: usize, lines: &[(usize, &str, &str)]| {
+        let mut text = String::from(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n",
+        );
+        for (line, old, new) in lines {
+            let at = line + offset;
+            text.push_str(&format!("@@ -{at},1 +{at},1 @@\n-    {old}\n+    {new}\n"));
+        }
+        text
+    };
+    let gap_ids =
+        |prefix: &str, twins: &str, lines: &[(usize, &str, &str)]| -> Result<Vec<String>, String> {
+            let offset = prefix.lines().count();
+            let repo = TempRepo::create(
+                &format!("{prefix}{twins}{TESTS}"),
+                &patch(offset, lines),
+                &[],
+            )?;
+            let mut ids: Vec<String> = repo
+                .findings()?
+                .into_iter()
+                .filter(|finding| finding.probe.family == ProbeFamily::ReturnValue)
+                .filter_map(|finding| finding.canonical_gap.map(|gap| gap.id))
+                .collect();
+            ids.sort();
+            Ok(ids)
+        };
+    let one = [(3, "1", "2")];
+    let plain = gap_ids("", TWINS, &one)?;
+    let shifted = gap_ids("// one\n// two\n", TWINS, &one)?;
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    assert!(plain[0].contains(":ready#1:"), "{plain:?}");
+    assert_eq!(plain, shifted, "an edit above the twins re-keyed the gap");
+
+    // Both twins of a platform gate are production code, so a change to each
+    // yields a finding of its own.
+    let platform = TWINS
+        .replace("cfg(not(test))", "cfg(not(unix))")
+        .replace("cfg(test)", "cfg(unix)");
+    let both = gap_ids("", &platform, &[(3, "1", "2"), (8, "1", "3")])?;
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(
+        both[0].contains(":ready#1:") && both[1].contains(":ready#2:"),
+        "{both:?}"
     );
     Ok(())
 }
