@@ -8461,14 +8461,74 @@ fn substitute_self_type(ty: &str, self_ty: &str) -> String {
     substituted
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum FactoryReceiverMode {
+    Value,
+    Ref,
+    RefMut,
+    Typed,
+}
+
+/// The parsed function item behind an indexed method fact, located by the
+/// fact's start line and checked by name. Nested items make containment
+/// ambiguous, so the innermost matching item wins and anything unreadable
+/// fails closed in its caller.
+fn indexed_function_node(function: &FunctionSummary, index: &RustIndex) -> Option<ast::Fn> {
+    let facts = index.files().get(&function.file)?;
+    let source = &facts.data().source;
+    // The fact line is the `fn` token's line. Leading indentation is outside
+    // the item node, so use the end of that line: every well-formed function
+    // item continues at least that far.
+    let offset = source
+        .split_inclusive('\n')
+        .take(function.start_line)
+        .map(str::len)
+        .sum::<usize>()
+        .saturating_sub(1) as u32;
+    let tree = index.source_syntax.get(index, &function.file)?.tree()?;
+    tree.syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|candidate| {
+            let range = candidate.syntax().text_range();
+            u32::from(range.start()) <= offset && offset <= u32::from(range.end())
+        })
+        .filter(|candidate| {
+            candidate.name().is_some_and(|name| {
+                name.text().trim_start_matches("r#") == function.name.trim_start_matches("r#")
+            })
+        })
+        .max_by_key(|candidate| candidate.syntax().text_range().start())
+}
+
+/// How the factory method takes its receiver. Typed receivers (`self:
+/// Box<Self>` and kin) are outside this bounded method-resolution reading.
+fn indexed_factory_receiver_mode(
+    function: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<FactoryReceiverMode> {
+    let self_param = indexed_function_node(function, index)?
+        .param_list()?
+        .self_param()?;
+    Some(if self_param.ty().is_some() {
+        FactoryReceiverMode::Typed
+    } else if self_param.amp_token().is_none() {
+        FactoryReceiverMode::Value
+    } else if self_param.mut_token().is_some() {
+        FactoryReceiverMode::RefMut
+    } else {
+        FactoryReceiverMode::Ref
+    })
+}
+
 /// Whether a method-call initializer types a binding/receiver as `impl_type`
 /// through the indexed declaration of the one applicable method. The factory
 /// method itself is resolved conservatively: exactly one receiver type is
-/// established, inherent methods outrank trait methods, an impl override
-/// replaces its trait default, and ambiguity or an unreadable container fails
-/// closed. The factory method's own receiver uses the established
-/// constructor/binding evidence; this first slice does not follow a factory
-/// chain.
+/// established, inherent methods outrank trait methods only at the same
+/// receiver priority, an impl override replaces its trait default, and
+/// ambiguity or an unreadable container fails closed. The factory method's
+/// own receiver uses the established constructor/binding evidence; this first
+/// slice does not follow a factory chain.
 #[allow(
     clippy::too_many_arguments,
     reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
@@ -8561,11 +8621,44 @@ fn method_return_initializer_names_type(
     ) {
         return false;
     }
-    let mut applicable: Vec<&FunctionSummary> = methods
+    let applicable: Vec<&FunctionSummary> = methods
         .iter()
         .filter(|(_, types)| types.contains(&receiver_type))
         .map(|(function, _)| *function)
         .collect();
+    let mut receiver_ranked = Vec::new();
+    for function in applicable {
+        let Some(mode) = indexed_factory_receiver_mode(function, context.index) else {
+            return false;
+        };
+        if mode == FactoryReceiverMode::Typed {
+            return false;
+        }
+        receiver_ranked.push((function, mode));
+    }
+    // Method probing considers a by-value receiver before either autoref
+    // form. Inherent methods win only inside the same receiver-priority
+    // step; a `&self` inherent method does not displace a `self` trait
+    // factory that is available one step earlier.
+    let by_value = receiver_ranked
+        .iter()
+        .any(|(_, mode)| *mode == FactoryReceiverMode::Value);
+    let mut applicable: Vec<&FunctionSummary> = if by_value {
+        receiver_ranked
+            .iter()
+            .filter(|(_, mode)| *mode == FactoryReceiverMode::Value)
+            .map(|(function, _)| *function)
+            .collect()
+    } else {
+        let modes: BTreeSet<_> = receiver_ranked.iter().map(|(_, mode)| *mode).collect();
+        if modes.len() != 1 {
+            return false;
+        }
+        receiver_ranked
+            .iter()
+            .map(|(function, _)| *function)
+            .collect()
+    };
     if applicable
         .iter()
         .any(|function| matches!(function.item.container, FunctionContainer::Inherent { .. }))

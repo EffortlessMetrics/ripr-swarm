@@ -1100,6 +1100,24 @@ fn a_later_rebinding_does_not_change_the_factory_receiver_type() -> Result<(), S
     Ok(())
 }
 
+/// Rust probes a by-value receiver before an autorefd one. An inherent
+/// `&self` factory therefore does not displace a `self` trait factory, while
+/// a same-priority inherent factory still wins.
+#[test]
+fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
+    let autoref_inherent = format!(
+        "{WRITER}impl BytesMut {{\n    pub fn writer(&self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
+    );
+    assert!(direct(&autoref_inherent, WRITER_WRITE_ALL, body)?);
+
+    let by_value_inherent = format!(
+        "{WRITER}impl BytesMut {{\n    pub fn writer(self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
+    );
+    assert!(!direct(&by_value_inherent, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
 /// The method-return reading fails closed when the factory method or its
 /// return is not established, and when a same-named inherent method can take
 /// the call instead of the trait default.
