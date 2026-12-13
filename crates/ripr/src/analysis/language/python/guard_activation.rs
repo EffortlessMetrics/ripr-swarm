@@ -69,6 +69,118 @@ pub(super) fn python_guarded_arm_gap(
     )
 }
 
+/// A repairable branch skipped by every directly observed call, regardless of
+/// what those calls assert. Only a plain guarded raise or an already established
+/// numeric fallback edit can introduce this input-first diagnosis (#10705).
+pub(super) struct MissingBranchInput {
+    pub(super) input: String,
+    pub(super) reason: String,
+}
+
+pub(super) fn missing_branch_input(
+    owner: &PythonOwner,
+    source: &str,
+    line: usize,
+    change: (&str, &str),
+    fallback: Option<&super::call_variant::PythonCallVariantEvidence>,
+    candidates: &[PythonRelatedCandidate<'_>],
+    run: super::constant_arithmetic::RunOwnersAndTests<'_>,
+) -> Option<MissingBranchInput> {
+    use rustpython_parser::Tok;
+    let (old, changed) = change;
+    let (guard_line, condition, input, reason) = if let Some(variant) = fallback {
+        // A falsey argument separates the versions only if the numeric
+        // defaults differ in value. A spelling edit such as 1_0 to 10
+        // alone cannot make the argument a repair target.
+        if !changed.trim_start().starts_with("return ")
+            || !super::constant_arithmetic::runs_on_every_call(source, owner, line)
+        {
+            return None;
+        }
+        let numeric_fallback = |text: &str| {
+            let tokens = super::call_variant::spellings(text)?;
+            let [
+                (Tok::Name { name }, _),
+                (Tok::Or, _),
+                (Tok::Int { .. } | Tok::Float { .. }, value),
+            ] = tokens.as_slice()
+            else {
+                return None;
+            };
+            Some((name.clone(), super::boundary::literal_value(value)?))
+        };
+        let (old_name, old_value) = numeric_fallback(&variant.old_call)?;
+        let (name, new_value) = numeric_fallback(&variant.new_call)?;
+        if old_name != name || literals_equal(&old_value, &new_value) != Some(false) {
+            return None;
+        }
+        (
+            line.checked_sub(1)?,
+            format!("not {name}"),
+            format!("a falsey `{name}` such as `0`"),
+            format!(
+                "Every observed call to `{}` passes a truthy `{name}`, so none takes the changed fallback.",
+                owner.name
+            ),
+        )
+    } else {
+        let (old_type, old_message) = super::message_pin::single_raise_message(old)?;
+        let (new_type, new_message) = super::message_pin::single_raise_message(changed)?;
+        if old_type != new_type || old_message == new_message {
+            return None;
+        }
+        let conditions = entered_if_conditions(owner, source, line)?;
+        let [(guard_line, condition)] = conditions.as_slice() else {
+            return None;
+        };
+        // Name an input a caller can actually supply. A guard such as
+        // `b == 0 and b == 1` also rejects every observed call.
+        let tokens = super::call_variant::spellings(condition)?;
+        let (parameter, value) = match tokens.as_slice() {
+            [(Tok::Name { name }, _), (Tok::EqEqual, _), (_, value)]
+            | [(_, value), (Tok::EqEqual, _), (Tok::Name { name }, _)] => (name, value),
+            _ => return None,
+        };
+        if super::boundary::literal_value(value).is_none()
+            || !owner.parameters.iter().any(|p| p.name == *parameter)
+            || !owner.term_facts.is_stable_parameter(parameter)
+            || !super::constant_arithmetic::runs_on_every_call(source, owner, guard_line + 1)
+        {
+            return None;
+        }
+        (
+            *guard_line,
+            condition.clone(),
+            format!("an input where `{condition}`"),
+            format!(
+                "No observed call to `{}` takes the changed exception branch (`{condition}`).",
+                owner.name
+            ),
+        )
+    };
+    let constants = unrebound_constants(owner, candidates);
+    let mut saw_call = false;
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+    {
+        for row in super::boundary::owner_call_rows_for_candidate(owner, &constants, candidate)? {
+            if super::guard_atoms::guard_condition_holds(
+                owner, &condition, guard_line, &row, &constants, source,
+            ) != Some(false)
+            {
+                return None;
+            }
+            saw_call = true;
+        }
+    }
+    // Unknown helper, recursive, indirect or fixture paths may supply another input.
+    (saw_call
+        && !owner.term_facts.calls_own_name()
+        && super::constant_arithmetic::owner_paths_enumerated(owner, Some(source), candidates, run))
+    .then_some(MissingBranchInput { input, reason })
+}
+
 /// [`python_guarded_arm_gap`] for a removed line read in the old file
 /// (#11889). Module constants and locals resolve on the new side, which an
 /// old-side guard cannot trust, so only what names nothing but the owner's
