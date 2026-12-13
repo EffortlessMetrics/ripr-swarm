@@ -447,6 +447,20 @@ receipt. A generic helper hand-off alone does not establish an external file
 write. The separate rule for a resolved reader method that publishes state
 still applies.
 
+For a cloned receiver (#18000), the same by-value helper may receive
+`inv.clone()` when the indexed workspace establishes the standard derived
+Clone and Default of a non-generic record with built-in scalar fields. The
+initial owner call on that default receiver supplies a literal amount. The
+refresh must set its initially false flag by comparing that actual scalar
+with a literal threshold, enabling the helper only in the changed program. The
+helper must return its parameter after the changed state guards a call that
+adjusts a scalar by a nonzero amount. The immediately following receipt must
+return that very scalar, directly or after a zero offset, in the single
+field of a record with derived equality. The next comparison must assert the
+captured receipt against the resulting literal value of that field. A custom clone, an
+unrelated receipt field and a receipt computed before the helper do not
+establish this path.
+
 When any owner-side gate fails, the Part C reading stands: any whole-object
 equality confirms. Refusing the confirmation would turn `exposed` into an
 actionable gap, and a wrong actionable signal is worse than a missed
@@ -1402,6 +1416,21 @@ evidence-promotion honesty corpus as
   discriminate summary.
 
 No tier change required. Honesty narrowing within the existing `usable alpha` Rust exposure loop.
+
+### Expected-first collection operands (#18369)
+
+`assert_eq!` does not order its operands, so an expected-first spelling observes
+the same collection as the actual-first one. The direct collection observer and
+the exact mutable field reader read the second operand as the observed side when
+the first operand is an identifier-free literal (digits with an optional type
+suffix, `true`/`false`, a `vec![..]` or array literal of such values) and the
+second is not: `assert_eq!(vec![11], items)`, `assert_eq!(1, items.len())` and
+`assert_eq!(vec![11], b.0)` grip like `assert_eq!(items, vec![11])`. Every
+existing rule then applies unchanged to that operand (collection name, count
+read, first-element read, field projection). An expected side that names any
+identifier (`expected`, `EXPECTED`, `vec![items[0]]`, `other`) is not swapped,
+two literals or two identifiers keep the actual-first reading, and `assert_ne!`
+stays uncredited.
 
 ### Assertion-local implicit effect authority (#7794)
 

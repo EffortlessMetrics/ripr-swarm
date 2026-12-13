@@ -181,7 +181,15 @@ fn windows_rename_succeeds_once_a_reader_without_delete_sharing_lets_go() -> Res
         drop(reader);
     });
     let renamed = rename_replacing(&from, &to);
-    release.join().map_err(|_| "release thread failed")?;
+    release.join().map_err(|panic| {
+        // `Box<dyn Any>`'s Debug prints only `Any { .. }`; recover the message.
+        let detail = panic
+            .downcast_ref::<&str>()
+            .map(|detail| (*detail).to_string())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic payload".to_string());
+        format!("release thread panicked: {detail}")
+    })?;
     renamed.map_err(|err| err.to_string())?;
     let read = std::fs::read(&to).map_err(|err| err.to_string())?;
     let _ = std::fs::remove_dir_all(&dir);
