@@ -2238,11 +2238,11 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
 
     let card = &value["perl_preview_card"];
-    let shared = crate::output::perl_preview_card::perl_preview_card_json(&finding)
-        .ok_or_else(|| "expected shared perl_preview_card_json projection".to_string())?;
+    let shared = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or_else(|| "expected shared Perl preview projection".to_string())?;
     assert_eq!(
         card, &shared,
-        "check JSON must embed the shared perl_preview_card_json projection (#3225)"
+        "check JSON must embed the shared Perl preview projection (#3225)"
     );
     assert_eq!(card["card_version"], "perl_preview_card.v1");
     assert_eq!(card["language"], "perl");
@@ -2258,7 +2258,9 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["verify"]["command"], "prove t/app.t");
     assert_eq!(card["verify"]["status"], "preview_fact_only_not_delegated");
     assert!(card["receipt"]["command"].is_null());
@@ -2270,6 +2272,20 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
     assert!(card.get("allowed_edit_boundaries").is_none());
     assert!(card.get("forbidden_edit_boundaries").is_none());
     assert!(card["receipt"].get("argv").is_none());
+    let record = &card["gap_record"];
+    assert_eq!(record["language"], "perl");
+    assert_eq!(record["authority_boundary"], "preview_advisory_only");
+    assert_eq!(
+        record["projection_eligibility"]["markdown_advisory"]["eligible"],
+        true
+    );
+    assert_eq!(
+        record["projection_eligibility"]["agent_packet"]["eligible"],
+        false
+    );
+    assert!(record.get("receipt_command").is_none());
+    assert!(record.get("command_specs").is_none());
+    assert!(record.get("safe_gate_predicate").is_none());
     assert!(!out.contains("perl_internal_agent_packet"));
     assert!(!out.contains("perl_repair_card"));
     Ok(())

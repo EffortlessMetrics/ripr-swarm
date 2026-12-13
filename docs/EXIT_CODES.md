@@ -102,7 +102,10 @@ reached the caller.
   one ordinary check or diff document, with `analysis_complete: false`; it is not
   replaced by a refusal envelope. This changes the earlier unsupported-input
   exit-`0` contract (#7440 for check, #7793 for diff). Empty or whitespace-only input stays complete
-  `no_scope` with exit `0`; it does not establish analyzed behavior.
+  `no_scope` with exit `0`; it does not establish analyzed behavior. A bare
+  UTF-16 byte-order mark with no text after it is refused with exit `2`, unlike
+  a zero-byte file; a mark followed only by whitespace still behaves like
+  whitespace-only input (#17739).
   An `unsupported_input` run with `--write-artifact` neither creates nor
   replaces the requested reusable artifact; its report keeps direct-input
   drill-in commands rather than pointing to that unwritten artifact.
@@ -410,6 +413,10 @@ cannot be read, or when `--gap` names a different gap than the receipt;
 repair --phase verify` without its explicit authorization or on a moved
 tree; and a repair `--phase after` whose edit cage recorded a violation.
 
+`ripr agent receipt` also exits `2` if the root `ripr.toml` is present
+but unreadable as a regular UTF-8 file of at most 2 MiB. If absent, the
+receipt records a null configuration fingerprint.
+
 ## `ripr doctor` exit codes
 
 `ripr doctor` uses the same contract: `0` when all checks pass, `3` when
@@ -456,6 +463,11 @@ whole analysis in one step, and the step does not swallow its exit code:
           RIPR_CACHE_DIR: ${{ runner.temp }}/ripr-cache
         run: ripr reports ci-packet --root .
 ```
+
+If `GITHUB_EVENT_PATH` points to a non-regular file or a file over 256 MiB,
+`ripr reports ci-packet` exits `2` before running any step or writing a packet.
+An absent path setting is allowed. A missing event file or malformed JSON
+still triggers an advisory message when the gate labels step runs.
 
 `ripr reports ci-packet` runs the pilot, the pull request diff capture, the
 PR guidance, the comment plan, the SARIF and badge renders, the gate, the
