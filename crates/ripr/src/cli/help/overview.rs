@@ -29,9 +29,9 @@ Uses tracked edits, or committed history when clean. On a clean base branch,
 edit a tracked source file first; new files need git add -N PATH.
 
 The loop is: ripr names one gap -> you add one focused test -> ripr records
-whether the gap closed. Commit your source change first, so `ripr repair` can
-tell your new test apart from it. `ripr.toml` is optional; the zero-config run
-is the intended first interface.
+whether the gap closed. `ripr check` reads uncommitted edits; `ripr repair`
+needs your source change committed so it can tell your new test apart from it.
+`ripr.toml` is optional; the zero-config run is the intended first interface.
 
 What are you trying to do?
   Diagnose setup        ripr doctor
@@ -146,7 +146,7 @@ Editor & Agent:
   ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json   [advanced]
   ripr agent status --root . [--json]   [advanced]
   ripr agent review-summary --root . [--json]   [advanced]
-  ripr swarm queue [--root .] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--language python] [--top 10]
+  ripr swarm queue [--root .] [--gap-ledger target/ripr/reports/gap-decision-ledger.json] [--language NAME] [--top 10]
   ripr swarm ingest [--root .] --result target/ripr/workflow/agent-result.json
   ripr plus (--repo-exposure-summary target/ripr/reports/repo-exposure-summary.json|--gap-ledger target/ripr/reports/gap-decision-ledger.json) [--check]
 

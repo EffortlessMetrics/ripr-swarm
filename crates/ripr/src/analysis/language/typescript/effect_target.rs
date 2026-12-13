@@ -13,7 +13,7 @@
 //! named by the changed statement, when a callee the changed statement
 //! invokes (resolved in the owner's file, up to a few levels) names it, or
 //! when anything cannot be resolved (an imported, inherited or ambiguous
-//! callee, a test-built instance read whole, a spy or mock call record, an
+//! callee, a method on a receiver that code outside the owner file can reach, a test-built instance read whole, a spy or mock call record, an
 //! unreadable file).
 
 use super::classifier::ts_mask_literals_and_comments;
@@ -36,6 +36,57 @@ const GLOBAL_CALLEES: &[&str] = &[
     "Object",
     "Error",
     "Date",
+];
+
+/// Builtin methods that write nothing but their receiver (and so reach the
+/// asserted state only through it), or compute a value.
+const RECEIVER_ONLY_METHODS: &[&str] = &[
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "add",
+    "delete",
+    "clear",
+    "get",
+    "has",
+    "forEach",
+    "replace",
+    "replaceAll",
+    "slice",
+    "map",
+    "filter",
+    "join",
+    "concat",
+    "trim",
+    "trimStart",
+    "trimEnd",
+    "toString",
+    "toUpperCase",
+    "toLowerCase",
+    "split",
+    "includes",
+    "indexOf",
+    "startsWith",
+    "endsWith",
+    "padStart",
+    "padEnd",
+    "stringify",
+    "keys",
+    "values",
+    "entries",
+    "find",
+    "findIndex",
+    "some",
+    "every",
+    "reduce",
+    "at",
 ];
 
 /// Method names that compute a value and write nothing on their receiver.
@@ -63,12 +114,6 @@ const PURE_METHODS: &[&str] = &[
     "stringify",
 ];
 
-/// Receivers that are never test-supplied state.
-const BUILTIN_RECEIVERS: &[&str] = &[
-    "console", "Math", "JSON", "Object", "Array", "String", "Number", "Date", "Promise", "process",
-    "Reflect", "Symbol", "Intl", "this", "super",
-];
-
 const KEYWORDS: &[&str] = &[
     "if", "for", "while", "switch", "catch", "return", "function", "typeof", "await", "async",
     "new", "this", "const", "let", "var", "void", "delete", "else", "of", "in",
@@ -77,15 +122,22 @@ const KEYWORDS: &[&str] = &[
 /// How the test binds the root of the observed state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ObservedRoot {
-    /// An import, or a local initialized from a literal: state the owner
-    /// reaches only by naming it (or by being handed it).
+    /// An import: state the owner reaches only by naming it (or by being
+    /// handed it).
     Plain,
-    /// A local built by a call or `new`: an instance whose whole state an
-    /// assertion on the bare name may read.
+    /// A test local initialized from a literal that names nothing and that
+    /// the test never mentions again outside the assertion: no code, the
+    /// owner's or the test's, can write it.
+    Untouched,
+    /// A local built by `new`: an instance whose whole state an assertion on
+    /// the bare name may read.
     Built,
-    /// A spy or mock: its call record is written by the call it wraps, which
-    /// no name path follows, so nothing here can rule the statement out.
-    Double,
+    /// A binding no name path follows: a spy or mock (its call record is
+    /// written by the call it wraps), a local built from another binding or
+    /// from a call that is not `new` (it may alias the owner's result or any
+    /// state that value reaches), or a local the test writes or hands on
+    /// after declaring it. Nothing here can rule the statement out.
+    Opaque,
 }
 
 fn ident_char(ch: char) -> bool {
@@ -549,7 +601,49 @@ fn declaration_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
                     _ => {}
                 }
             }
-            eq.and_then(|k| expression_body(source, source.len() - tail.len() + k + 1))
+            // `tail` is a suffix of this line, not of `source`.
+            let tail_at = after_at + (after.len() - tail.len());
+            eq.and_then(|k| expression_body(source, tail_at + k + 1))
+        } else {
+            None
+        };
+        if let Some(body) = body {
+            bodies.push(body);
+        }
+    }
+    bodies.extend(inline_member_bodies(source, name));
+    bodies
+}
+
+/// Bodies of `name(..) { .. }` and `name: (..) => ..` members that start
+/// after a `{` or `,` inside a line (`const o = { name(m) { .. } }`), which
+/// the line-start scan above does not see.
+fn inline_member_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
+    let mut bodies = Vec::new();
+    for (at, _) in source.match_indices(name) {
+        let end = at + name.len();
+        if source[..at].chars().next_back().is_some_and(ident_char)
+            || source[end..].chars().next().is_some_and(ident_char)
+        {
+            continue;
+        }
+        let before = source[..at].trim_end();
+        if !before.ends_with(['{', ',']) {
+            continue;
+        }
+        // Skip a member that starts its line: the line-start scan owns it.
+        if source[..at]
+            .rsplit('\n')
+            .next()
+            .is_some_and(|line| line.trim().is_empty())
+        {
+            continue;
+        }
+        let tail = source[end..].trim_start();
+        let body = if tail.starts_with('(') {
+            function_body(source, end)
+        } else if let Some(value) = tail.strip_prefix(':') {
+            expression_body(source, source.len() - value.len())
         } else {
             None
         };
@@ -560,9 +654,11 @@ fn declaration_bodies<'s>(source: &'s str, name: &str) -> Vec<&'s str> {
     bodies
 }
 
-/// `true` when a method call on `receiver` may run code the test supplied: its
-/// root is a plain identifier that no `const`/`let`/`var`/`class`/`function`
-/// in the file declares (a parameter or an import) and is not a builtin.
+/// `true` when a method call on `receiver` may run code the test supplied:
+/// its root is a plain identifier that is not a sealed module-private
+/// receiver (see `sealed_receiver`). That covers parameters, imports, globals
+/// such as `console` that any file the runner loads may replace, exported
+/// bindings, and private bindings the file hands out or lets callers write.
 fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> bool {
     if PURE_METHODS.contains(&method) {
         return false;
@@ -572,21 +668,193 @@ fn receiver_may_run_test_code(receiver: &str, method: &str, source: &str) -> boo
         .chars()
         .take_while(|c| ident_char(*c))
         .collect();
+    // `this.field` and `super.field` are state the owner's class declares.
     if root.is_empty()
-        || root == "new"
+        || matches!(root.as_str(), "new" | "this" | "super")
         || root.starts_with(|c: char| c.is_ascii_digit())
-        || BUILTIN_RECEIVERS.contains(&root.as_str())
     {
         return false;
     }
-    let mut previous = "";
-    for token in identifiers(source) {
-        if token == root && matches!(previous, "const" | "let" | "var" | "class" | "function") {
-            return false;
+    !sealed_receiver(source, &root)
+}
+
+/// The identifier-bounded occurrences of `name` in `source`, each with the
+/// text before and after it.
+fn occurrences<'s>(source: &'s str, name: &str) -> Vec<(&'s str, &'s str)> {
+    source
+        .match_indices(name)
+        .filter_map(|(at, _)| {
+            let (before, after) = (&source[..at], &source[at + name.len()..]);
+            let bounded = !before.chars().next_back().is_some_and(ident_char)
+                && !after.chars().next().is_some_and(ident_char);
+            bounded.then_some((before, after))
+        })
+        .collect()
+}
+
+/// The keyword right before an occurrence, when it declares the name there.
+fn declaring_keyword(before: &str) -> Option<&str> {
+    let before = before.trim_end();
+    ["const", "let", "var", "class", "function"]
+        .into_iter()
+        .find(|keyword| {
+            before.strip_suffix(keyword).is_some_and(|rest| {
+                !rest.chars().next_back().is_some_and(ident_char) && !rest.trim_end().ends_with('.')
+            })
+        })
+}
+
+/// `true` when `before` ends in `export` or `export default` (modifiers aside).
+fn ends_in_export(before: &str) -> bool {
+    let mut rest = before.trim_end();
+    for word in ["default", "abstract", "declare"] {
+        if let Some(stripped) = rest.strip_suffix(word) {
+            rest = stripped.trim_end();
         }
-        previous = token;
     }
-    true
+    rest.strip_suffix("export")
+        .is_some_and(|r| !r.chars().next_back().is_some_and(ident_char))
+}
+
+/// `true` when the occurrence is used only as a method-call receiver:
+/// `name.method(..)` or `name?.method(..)`.
+fn only_called_on(after: &str) -> bool {
+    let after = after.trim_start();
+    let Some(member) = after
+        .strip_prefix("?.")
+        .or_else(|| after.strip_prefix('.'))
+        .map(str::trim_start)
+    else {
+        return false;
+    };
+    let ident_len = member.chars().take_while(|c| ident_char(*c)).count();
+    ident_len > 0 && member[ident_len..].trim_start().starts_with('(')
+}
+
+/// `true` when nothing outside the owner file can reach the receiver bound
+/// to `root` (masked `source`) and replace one of its methods. Only these
+/// shapes qualify, each declared once and not exported:
+///
+/// - `const|let|var root = { .. }` (an object literal), or `= new C(..)`
+///   where `C` is a non-exported, non-extending class named nowhere else;
+/// - `class root { .. }` read through static methods.
+///
+/// Every other mention of `root` must be a method call (`root.m(..)`): a
+/// write (`root.m = f`, `root = f`), a return, an argument or a shorthand
+/// property hands the receiver to code the test controls (an exported
+/// mutator or getter). The body must not mention `this`, which a method
+/// could hand out or write through. Anything else keeps main's reading
+/// (#18766 ninth review).
+fn sealed_receiver(source: &str, root: &str) -> bool {
+    let found = occurrences(source, root);
+    let mut declaration = None;
+    for (before, after) in &found {
+        match declaring_keyword(before) {
+            Some(keyword) => {
+                let prefix = before.trim_end();
+                let prefix = &prefix[..prefix.len() - keyword.len()];
+                if declaration.is_some() || ends_in_export(prefix) {
+                    return false;
+                }
+                declaration = Some((keyword, *after));
+            }
+            None if only_called_on(after) => {}
+            None => return false,
+        }
+    }
+    let Some((keyword, after)) = declaration else {
+        return false;
+    };
+    if exported(source, root) {
+        return false;
+    }
+    let body_at = |rest: &str| source.len() - rest.len();
+    let span = match keyword {
+        "class" => class_span(source, body_at(after)),
+        "const" | "let" | "var" => {
+            let rest = after.trim_start();
+            // An optional `: Type` annotation, then the initializer.
+            let Some(eq) = rest.find('=') else {
+                return false;
+            };
+            if rest.as_bytes().get(eq + 1) == Some(&b'>') {
+                return false;
+            }
+            let init = rest[eq + 1..].trim_start();
+            if init.starts_with('{') {
+                let at = body_at(init);
+                skip_braces(source, at).and_then(|end| source.get(at..end))
+            } else if let Some(built) = init.strip_prefix("new ") {
+                let built = built.trim_start();
+                let class: String = built.chars().take_while(|c| ident_char(*c)).collect();
+                sealed_class(source, &class)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    span.is_some_and(|span| !identifiers(span).contains(&"this"))
+}
+
+/// The text of a class from just after its name to its closing brace, or
+/// `None` when it extends another class (whose methods this file may not see).
+fn class_span(source: &str, after_name: usize) -> Option<&str> {
+    let open = after_name + source.get(after_name..)?.find('{')?;
+    let header = source.get(after_name..open)?;
+    if identifiers(header).contains(&"extends") {
+        return None;
+    }
+    let end = skip_braces(source, open)?;
+    source.get(after_name..end)
+}
+
+/// The span of class `name` when it is declared once, not exported, and named
+/// nowhere else but the one `new name(..)` that builds the receiver.
+fn sealed_class<'s>(source: &'s str, name: &str) -> Option<&'s str> {
+    if name.is_empty() || exported(source, name) {
+        return None;
+    }
+    let found = occurrences(source, name);
+    let [first, second] = found.as_slice() else {
+        return None;
+    };
+    let (declared, built) = if declaring_keyword(first.0) == Some("class") {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let prefix = declared.0.trim_end();
+    if declaring_keyword(declared.0) != Some("class")
+        || ends_in_export(&prefix[..prefix.len() - "class".len()])
+        || declaring_keyword(built.0).is_some()
+        || !built
+            .0
+            .trim_end()
+            .strip_suffix("new")
+            .is_some_and(|r| !r.chars().next_back().is_some_and(ident_char))
+    {
+        return None;
+    }
+    class_span(source, source.len() - declared.1.len())
+}
+
+/// `true` when `source` (masked) exports `name`: `export default name` or an
+/// `export { .. name .. }` list.
+fn exported(source: &str, name: &str) -> bool {
+    let tokens = identifiers(source);
+    if tokens
+        .windows(3)
+        .any(|w| w[0] == "export" && w[1] == "default" && w[2] == name)
+    {
+        return true;
+    }
+    source.match_indices("export").any(|(at, _)| {
+        let rest = source[at + "export".len()..].trim_start();
+        rest.strip_prefix('{')
+            .and_then(|list| list.split('}').next())
+            .is_some_and(|list| identifiers(list).contains(&name))
+    })
 }
 
 /// `true` when `call` may write the asserted path.
@@ -610,12 +878,29 @@ fn call_reaches(
         return true;
     }
     let bodies = match call.receiver.as_deref().map(str::trim) {
-        // A method on anything but `this`, or a construction, cannot be
-        // resolved by name: it reaches the state only through its receiver
-        // or arguments (checked above).
         Some("this" | "super") => declaration_bodies(source, &call.name),
-        Some(receiver) => return receiver_may_run_test_code(receiver, &call.name, source),
-        None if call.is_new => return false,
+        Some(receiver) => {
+            if receiver_may_run_test_code(receiver, &call.name, source) {
+                return true;
+            }
+            // A receiver this file declares: its method may be declared here
+            // too (a class or object-literal method that writes the state),
+            // so resolve it by name. With no declaration here, only a builtin
+            // collection method that writes nothing but its receiver
+            // (checked above) is ruled out.
+            let bodies = declaration_bodies(source, &call.name);
+            if bodies.is_empty() {
+                return !RECEIVER_ONLY_METHODS.contains(&call.name.as_str());
+            }
+            bodies
+        }
+        // A construction runs a constructor body, which can write the state.
+        None if call.is_new => {
+            if GLOBAL_CALLEES.contains(&call.name.as_str()) {
+                return false;
+            }
+            declaration_bodies(source, "constructor")
+        }
         None => {
             let bodies = declaration_bodies(source, &call.name);
             if bodies.is_empty() {
@@ -657,8 +942,10 @@ pub(super) fn observed_may_reach_changed_statement(
     changed_line: &str,
     owner_file_source: Option<&str>,
 ) -> bool {
-    if root_binding == ObservedRoot::Double {
-        return true;
+    match root_binding {
+        ObservedRoot::Opaque => return true,
+        ObservedRoot::Untouched => return false,
+        ObservedRoot::Plain | ObservedRoot::Built => {}
     }
     let Some(segments) = state_path_segments(observed) else {
         return true;

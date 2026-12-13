@@ -1358,3 +1358,71 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #11738: a touched attribute on an enclosing item gates the unchanged
+/// `use` under it (#15035 round-7 review), and the gate reads each item's
+/// attributes once: asking every node's ancestors for a touched attribute
+/// child walked all top-level items for every node, quadratic in a file of
+/// many items.
+#[test]
+fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> {
+    let file = |gate: &str, items: usize| {
+        let mut source = String::new();
+        for index in 0..items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "#[cfg({gate})]\nmod api {{\n    pub use crate::x::helper;\n}}\n"
+        ));
+        for index in items..2 * items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source
+    };
+    let steps_for = |items: usize| -> Result<(ModuleDeclarations, usize), String> {
+        let (old, new) = (file("a", items), file("b", items));
+        let touched = changed(&old, &new)?;
+        let _ = ATTR_GATE_STEPS.with(|steps| steps.replace(0));
+        let modules = ModuleDeclarations::read(
+            [(Path::new("src/lib.rs"), new.as_str())],
+            [(&touched, Some(new.as_str()))],
+        );
+        Ok((modules, ATTR_GATE_STEPS.with(|steps| steps.replace(0))))
+    };
+    let (small, small_steps) = steps_for(200)?;
+    let (large, large_steps) = steps_for(800)?;
+    for modules in [&small, &large] {
+        assert!(
+            modules.changed_names.contains("helper"),
+            "the use under the touched attribute is gated: {:?}",
+            modules.changed_names
+        );
+    }
+    assert!(small_steps > 0, "fixture premise: the gate inspected nodes");
+    // Four times the items: a linear gate inspects about four times the
+    // nodes. Reading each ancestor's children for a touched attribute (the
+    // old gate) inspects every top-level item once per node, about sixteen
+    // times as many.
+    assert!(
+        large_steps <= 6 * small_steps,
+        "{small_steps} steps at 200 items each side, {large_steps} at 800"
+    );
+    // Control: a change elsewhere touches no attribute and gates nothing.
+    let plain_old = file("a", 50);
+    let plain_new = plain_old.replace("x + 7 }", "x + 70 }");
+    let plain = changed(&plain_old, &plain_new)?;
+    let modules = ModuleDeclarations::read(
+        [(Path::new("src/lib.rs"), plain_new.as_str())],
+        [(&plain, Some(plain_new.as_str()))],
+    );
+    assert!(
+        !modules.changed_names.contains("helper"),
+        "{:?}",
+        modules.changed_names
+    );
+    Ok(())
+}

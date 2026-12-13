@@ -51,6 +51,16 @@ fn diff(old: &str, new: &str) -> Result<String, String> {
 }
 
 fn finding(old: &str, new: &str, test_body: &str) -> Result<Value, String> {
+    finding_with(old, new, test_body, &[])
+}
+
+/// [`finding`] with `extra` (path, contents) files beside the owner and test.
+fn finding_with(
+    old: &str,
+    new: &str,
+    test_body: &str,
+    extra: &[(&str, &str)],
+) -> Result<Value, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-effect-target-{}-{}",
@@ -72,6 +82,9 @@ fn finding(old: &str, new: &str, test_body: &str) -> Result<Value, String> {
         "test/m.test.ts",
         &format!("import {{ expect, test }} from 'vitest';\n{test_body}\n"),
     )?;
+    for (path, contents) in extra {
+        write_file(root, path, contents)?;
+    }
     write_file(root, "change.diff", &diff(old, new)?)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -195,11 +208,9 @@ fn helper_case(helper: &str) -> Result<String, String> {
 #[test]
 fn an_unresolvable_method_inside_a_helper_does_not_reach_the_asserted_state() -> Result<(), String>
 {
-    // `console.info`, `forEach` and `trim` are unresolvable methods whose
-    // receivers and arguments do not name `log`.
+    // `forEach` on a literal and `trim` are methods whose receivers and
+    // arguments do not name `log` and that no test code can replace.
     for helper in [
-        "function audit(msg: string): void {\n  console.info(msg);\n}",
-        "function audit(msg: string): void {\n  console.log(msg);\n}",
         "function audit(msg: string): void {\n  [msg].forEach((x) => void x);\n}",
         "function audit(msg: string): void {\n  msg.trim();\n}",
     ] {
@@ -240,10 +251,12 @@ fn a_method_on_an_instance_that_writes_other_state_is_not_observed() -> Result<(
 #[test]
 fn a_same_named_function_is_not_the_called_method() -> Result<(), String> {
     // `new Other().audit(..)` runs the class method, not the top-level
-    // `audit` that writes `log`.
+    // `audit` that writes `log`. Two declarations share the name and the
+    // reading does not scope methods to classes, so the call stays
+    // unresolved and keeps main's reading rather than guess.
     let old = "export const log: string[] = [];\nfunction audit(m: string): void {\n  log.push(m);\n}\nclass Other {\n  audit(m: string): void {\n    void m;\n  }\n}\nexport function process(n: number): number {\n  log.push('start');\n  new Other().audit('x' + n);\n  return n * 2;\n}\n";
     let new = old.replace("  new Other().audit('x' + n);\n", "  ;\n");
-    assert_eq!(class(old, &new, LOG_TEST)?, "weakly_exposed");
+    assert_eq!(class(old, &new, LOG_TEST)?, "exposed");
     Ok(())
 }
 
@@ -302,6 +315,241 @@ fn a_spy_call_record_keeps_the_side_channel_reading() -> Result<(), String> {
             "import {{ vi }} from 'vitest';\nimport {{ process }} from '../src/m';\ntest('p', () => {{\n  const spy = vi.spyOn(console, 'log');\n  process(2);\n  expect({observed}).toBe(1);\n}});"
         );
         assert_eq!(class(old, &new, &test)?, "exposed", "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_arrow_helper_above_the_last_line_is_read_from_its_own_initializer() -> Result<(), String> {
+    // #18766 review: the initializer offset of `const audit = (..) => {..}`
+    // was taken from the end of the file, so an arrow helper on any line but
+    // the last was read from the wrong text.
+    for (helper_body, expected) in [
+        ("log.push(msg);", "exposed"),
+        ("void msg;", "weakly_exposed"),
+    ] {
+        let helper = format!(
+            "const audit = (msg: string): void => {{\n  {helper_body}\n}};\nexport const tail = 1;"
+        );
+        let old = owner("audit('processed ' + n);", &helper);
+        let new = owner(";", &helper);
+        let test = if expected == "exposed" {
+            LOG_TEST.replace("['start']", "['start', 'processed 2']")
+        } else {
+            LOG_TEST.to_string()
+        };
+        assert_eq!(class(&old, &new, &test)?, expected, "{helper}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_the_test_file_replaces_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18766 queue look-ahead (cli_smoke typescript_effect_aliases) and
+    // ninth review: the test file replaces `console.log` with code that
+    // writes the asserted `log`, so deleting `console.log('x')` is observed
+    // even though `console` is a builtin. Each spelling below makes the real
+    // vitest test fail on the deletion.
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  console.log('x');\n", "  ;\n");
+    let file = |before: &str, setup: &str| {
+        format!(
+            "import {{ beforeEach, vi }} from 'vitest';\nimport {{ log, process }} from '../src/m';\n{before}\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
+        )
+    };
+    let push = "(v: string) => { log.push(v); }";
+    for (before, setup) in [
+        ("", format!("console.log = {push};")),
+        ("", format!("console['log'] = {push};")),
+        ("", format!("globalThis.console.log = {push};")),
+        (
+            "",
+            format!("vi.spyOn(console, 'log').mockImplementation({push});"),
+        ),
+        (
+            "",
+            format!("vi.spyOn(console, \"log\").mockImplementation({push});"),
+        ),
+        ("", format!("vi.stubGlobal('console', {{ log: {push} }});")),
+        ("", format!("Object.assign(console, {{ log: {push} }});")),
+        (
+            "",
+            format!("Object.defineProperty(console, 'log', {{ value: {push} }});"),
+        ),
+        (
+            &format!("beforeEach(() => {{ console.log = {push}; }});") as &str,
+            String::new(),
+        ),
+        (
+            &format!("function capture() {{ console.log = {push}; }}"),
+            "capture();".to_string(),
+        ),
+        (&format!("console.log = {push};"), String::new()),
+    ] {
+        let test = file(before, &setup);
+        assert_eq!(class(old, &new, &test)?, "exposed", "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_local_that_may_hold_the_state_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18766 queue look-ahead (typescript_effect_owner_result_alias): a local
+    // copied from other state, built from a call, or written after its
+    // declaration may hold exactly what the changed statement writes.
+    let old = "export const log: string[] = [];\nexport function process(n: number): string[] {\n  log.push('x');\n  return log;\n}\n";
+    let new = old.replace("  log.push('x');\n", "  ;\n");
+    for body in [
+        "  process(2);\n  const seen = log;\n  expect(seen).toEqual(['x']);",
+        "  const r = process(2);\n  expect(r[0]).toBe('x');",
+        "  const out: string[] = [];\n  process(2);\n  out.push(log[0]);\n  expect(out).toEqual(['x']);",
+        "  let captured = '';\n  process(2);\n  captured = log[0];\n  expect(captured).toBe('x');",
+    ] {
+        let test =
+            format!("import {{ log, process }} from '../src/m';\ntest('p', () => {{\n{body}\n}});");
+        assert_eq!(class(old, &new, &test)?, "exposed", "{body}");
+    }
+    // Control: a literal local nothing else touches cannot see the deletion.
+    let test = "import { process } from '../src/m';\ntest('p', () => {\n  const seen = 0;\n  process(2);\n  expect(seen).toBe(0);\n});";
+    assert_eq!(class(old, &new, test)?, "weakly_exposed");
+    Ok(())
+}
+
+#[test]
+fn a_global_receiver_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Ninth review on #18766: a global the owner file does not declare can be
+    // replaced by any file the runner loads (a helper module, a setup file),
+    // not only by the test file. Each of these vitest tests fails on the
+    // deletion of `console.log('x')`, so main's `exposed` reading stands.
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  console.log('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  console.log('x');\n", "  ;\n");
+    let helper = "import { log } from '../src/m';\nexport function capture(): void {\n  console.log = (v: string) => { log.push(v); };\n}\n";
+    let test = "import { log, process } from '../src/m';\nimport { capture } from './helpers';\ntest('p', () => {\n  capture();\n  process(2);\n  expect(log).toEqual(['x']);\n});";
+    let finding = finding_with(old, &new, test, &[("test/helpers.ts", helper)])?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    let setup = "import { log } from '../src/m';\nconsole.log = (v: string) => { log.push(v); };\n";
+    let config = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { setupFiles: ['./test/setup.ts'] } });\n";
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['x']);\n});";
+    let finding = finding_with(
+        old,
+        &new,
+        test,
+        &[("test/setup.ts", setup), ("vitest.config.ts", config)],
+    )?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    // A helper that only logs through `console` keeps the reading too: the
+    // global may be replaced where this file cannot see.
+    for helper in [
+        "function audit(msg: string): void {\n  console.info(msg);\n}",
+        "function audit(msg: string): void {\n  console.log(msg);\n}",
+    ] {
+        assert_eq!(helper_case(helper)?, "exposed", "{helper}");
+    }
+    // Control: a receiver the owner file declares is still resolved.
+    let helper = "const sink = { write(m: string) { void m; } };\nfunction audit(msg: string): void {\n  sink.write(msg);\n}";
+    assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
+    Ok(())
+}
+
+#[test]
+fn a_method_or_constructor_declared_in_the_owner_file_is_read() -> Result<(), String> {
+    // #18766 Graphite review: a method on a receiver the owner file declares,
+    // and a constructor the statement runs, can write module state.
+    for helper in [
+        "const logger = { info(m: string) { log.push(m); } };\nfunction audit(msg: string): void {\n  logger.info(msg);\n}",
+        "class Recorder {\n  constructor(m: string) {\n    log.push(m);\n  }\n}\nfunction audit(msg: string): void {\n  new Recorder(msg);\n}",
+    ] {
+        let old = owner("audit('processed ' + n);", helper);
+        let new = owner(";", helper);
+        let test = LOG_TEST.replace("['start']", "['start', 'processed 2']");
+        assert_eq!(class(&old, &new, &test)?, "exposed", "{helper}");
+    }
+    let old = "export class P {\n  log: string[] = [];\n  logger = { info: (v: string) => { this.log.push(v); } };\n  process(n: number): number {\n    this.log.push('start');\n    this.logger.info('x');\n    return n * 2;\n  }\n}\n";
+    let new = old.replace("    this.logger.info('x');\n", "    ;\n");
+    let test = "import { P } from '../src/m';\ntest('p', () => {\n  const p = new P();\n  p.process(2);\n  expect(p.log).toEqual(['start', 'x']);\n});";
+    assert_eq!(class(old, &new, test)?, "exposed");
+    // Control: a declared method that writes other state is still resolved.
+    let helper = "const logger = { info(m: string) { void m; } };\nfunction audit(msg: string): void {\n  logger.info(msg);\n}";
+    assert_eq!(helper_case(helper)?, "weakly_exposed", "{helper}");
+    Ok(())
+}
+
+#[test]
+fn an_exported_receiver_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Ninth review on #18766: the test can replace a method on a receiver the
+    // owner module exports, so only module-private receivers are resolved.
+    let old = "export const log: string[] = [];\nexport const sink = { write(m: string) { void m; } };\nexport function process(n: number): number {\n  sink.write('x');\n  return n * 2;\n}\n";
+    let new = old.replace("  sink.write('x');\n", "  ;\n");
+    for setup in [
+        "sink.write = (v: string) => { log.push(v); };",
+        "vi.spyOn(sink, 'write').mockImplementation((v: string) => { log.push(v); });",
+    ] {
+        let test = format!(
+            "import {{ vi }} from 'vitest';\nimport {{ log, process, sink }} from '../src/m';\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
+        );
+        assert_eq!(class(old, &new, &test)?, "exposed", "{setup}");
+    }
+    // `export { sink }` exports it too.
+    let old = old.replace("export const sink", "const sink") + "export { sink };\n";
+    let new = old.replace("  sink.write('x');\n", "  ;\n");
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual([]);\n});";
+    assert_eq!(class(&old, &new, test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_private_receiver_the_file_hands_out_keeps_the_side_channel_reading() -> Result<(), String> {
+    // Ninth review on #18766, round 4: the receiver binding is private, but
+    // the owner file exports a way to replace its method. Each vitest test
+    // passes on the old source and fails once `sink.write('x')` is deleted,
+    // so main's `exposed` reading stands.
+    let body =
+        "export function process(n: number): number {\n  sink.write('x');\n  return n * 2;\n}\n";
+    let cases = [
+        (
+            "export class Sink {\n  write(m: string) { void m; }\n}\nconst sink = new Sink();\n",
+            "import { log, process, Sink } from '../src/m';",
+            "Sink.prototype.write = (v: string) => { log.push(v); };",
+        ),
+        (
+            "const sink = { write(m: string) { void m; } };\nexport function wire(f: (m: string) => void): void {\n  sink.write = f;\n}\n",
+            "import { log, process, wire } from '../src/m';",
+            "wire((v: string) => { log.push(v); });",
+        ),
+        (
+            "const sink = { write(m: string) { void m; } };\nexport function get() {\n  return sink;\n}\n",
+            "import { log, process, get } from '../src/m';",
+            "get().write = (v: string) => { log.push(v); };",
+        ),
+        (
+            "class Sink {\n  write(m: string) { void m; }\n}\nconst sink = new Sink();\nexport function make() {\n  return new Sink();\n}\n",
+            "import { log, process, make } from '../src/m';",
+            "Object.getPrototypeOf(make()).write = (v: string) => { log.push(v); };",
+        ),
+        (
+            "const sink = {\n  write(m: string) { void m; },\n  set(f: (m: string) => void) { this.write = f; },\n};\nexport function wire(f: (m: string) => void): void {\n  sink.set(f);\n}\n",
+            "import { log, process, wire } from '../src/m';",
+            "wire((v: string) => { log.push(v); });",
+        ),
+    ];
+    for (declarations, import, setup) in cases {
+        let old = format!("export const log: string[] = [];\n{declarations}{body}");
+        let new = old.replace("  sink.write('x');\n", "  ;\n");
+        let test = format!(
+            "{import}\ntest('p', () => {{\n  {setup}\n  process(2);\n  expect(log).toEqual(['x']);\n}});"
+        );
+        assert_eq!(class(&old, &new, &test)?, "exposed", "{declarations}");
+    }
+    // Controls: a sealed private receiver (an object literal or an instance
+    // of a private class that nothing else names) is still resolved.
+    for declarations in [
+        "const sink = { write(m: string) { void m; } };\n",
+        "class Sink {\n  write(m: string) { void m; }\n}\nconst sink = new Sink();\n",
+    ] {
+        let old = format!("export const log: string[] = [];\n{declarations}{body}");
+        let new = old.replace("  sink.write('x');\n", "  ;\n");
+        let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual([]);\n});";
+        assert_eq!(class(&old, &new, test)?, "weakly_exposed", "{declarations}");
     }
     Ok(())
 }

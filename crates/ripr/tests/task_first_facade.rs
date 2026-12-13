@@ -575,6 +575,58 @@ fn repair_with_python_not_enabled_says_it_was_not_analyzed() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn flat_python_names_a_missing_build_before_the_config_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::dir("flat-python-build-step")?;
+    let root = &fixture.root;
+    run_git(root, &["init", "-q", "-b", "main"])?;
+    std::fs::create_dir(root.join("lib"))?;
+    let source = root.join("lib/pricing.py");
+    std::fs::write(&source, "def fee(amount):\n    return amount * 3\n")?;
+    run_git(root, &["add", "lib/pricing.py"])?;
+    git_commit(root, "add flat Python source")?;
+    std::fs::write(source, "def fee(amount):\n    return amount * 4\n")?;
+
+    let brief = run_ripr(
+        root,
+        &[
+            "agent",
+            "brief",
+            "--root",
+            ".",
+            "--files",
+            "lib/pricing.py",
+            "--json",
+        ],
+    )?;
+    assert_exit(&brief, 0, "flat Python brief");
+    let json: serde_json::Value = serde_json::from_slice(&brief.stdout)?;
+    let warning = json["warnings"]
+        .as_array()
+        .ok_or("brief warnings")?
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .find(|warning| warning.contains("the changed code is Python"))
+        .ok_or("missing Python warning")?;
+    let repair = nonrust_repair_stderr(root, ".")?;
+    for (message, config_step) in [
+        (warning, "add \"python\""),
+        (repair.as_str(), "[languages]\nenabled"),
+    ] {
+        let (before_config, _) = message
+            .split_once(config_step)
+            .ok_or_else(|| format!("missing config step in {message}"))?;
+        assert!(before_config.contains("did not analyze it"), "{message}");
+        assert_eq!(
+            before_config.contains("rebuild ripr with Cargo feature `lang-python`"),
+            !cfg!(feature = "lang-python"),
+            "{message}"
+        );
+    }
+    Ok(())
+}
+
 /// #13571: the printed `ripr.toml` line still names `rust` when the root has a
 /// space in it (the message quotes the root; the Rust marker probe must use
 /// the real path), and a second disabled language is named too.
@@ -1809,14 +1861,21 @@ fn run_ripr_env(
     args: &[&str],
     envs: &[(&str, &str)],
 ) -> Result<Output, String> {
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
-    command.current_dir(current_dir).args(args);
+    let mut command = ripr_command(current_dir);
+    command.args(args);
     for (key, value) in envs {
         command.env(key, value);
     }
     command
         .output()
         .map_err(|error| format!("spawn ripr {args:?}: {error}"))
+}
+
+/// The worktree-built CLI binary, run from `current_dir`.
+fn ripr_command(current_dir: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
+    command.current_dir(current_dir);
+    command
 }
 
 /// Weaken the boundary predicate (`>=` becomes `>`) as an uncommitted
@@ -3936,7 +3995,10 @@ fn unchanged_continue_restarts_only_the_selected_seam_and_preserves_the_attempt(
 /// Control for the restart above: a weak edit at the changed boundary leaves
 /// a related weakly asserting test, so the repair gate refuses a new attempt
 /// for the seam and status withholds its restart. The finish must not print a
-/// start the same build refuses.
+/// start the same build refuses. #17339: nor may it point at the receipt's
+/// `rerun agent verify` (which needs `--before`/`--after` paths) or at another
+/// `continue`; it names the edited test file and the by-hand recheck with an
+/// explicit base, and never reads the gap as closed.
 #[test]
 fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), String> {
     let fixture = Fixture::two_seam("unchanged continue withheld")?;
@@ -3952,6 +4014,7 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
 
     let start = run_ripr(root, &["repair", FIXTURE_SEAM, "--root", "."])?;
     assert_exit(&start, 0, "start selected seam");
+    let attempt_id = attempt_id_from_before(&start)?;
     let tests = root.join("tests/pricing.rs");
     let original = std::fs::read_to_string(&tests).map_err(|e| e.to_string())?;
     let weak = FIXTURE_BOUNDARY_TEST.replace(
@@ -3970,7 +4033,119 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
         !text.contains("Restart: ") && !text.contains("--phase before"),
         "the finish printed a start the repair gate refuses:\n{text}"
     );
+    assert!(
+        !text.contains("rerun agent verify") && !text.contains("closed"),
+        "an ended attempt must not point at agent verify or read as closed:\n{text}"
+    );
+    assert!(
+        text.contains("this attempt has ended with the gap still open")
+            && text.contains("the test you added in `tests/pricing.rs`")
+            && text.contains("ripr check --root")
+            && text.contains("--base <commit before your source change>"),
+        "the next step names the edited test file and the by-hand recheck:\n{text}"
+    );
+    // The named route is honest: a second continue has nothing to run.
+    let second = run_ripr(root, &["continue", "--root", "."])?;
+    assert_exit(&second, 3, "second continue on the ended attempt");
+    assert_refusal_code(
+        &second,
+        "no_current_attempt",
+        "not_started",
+        "second continue",
+    );
+    // Status names the test the attempt added, not an existing related test
+    // the edit cage forbids changing, and rechecks with an explicit base.
+    let status = run_ripr(root, &["status", "--root", "."])?;
+    assert_exit(&status, 0, "status after the ended attempt");
+    let status_text = stdout_text(&status);
+    assert!(
+        status_text
+            .contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
+            && status_text.contains("leaving the existing tests unchanged")
+            && status_text.contains("--base <commit before your source change>")
+            && !status_text.contains("the oracle of the related test"),
+        "{status_text}"
+    );
+    // The selected-attempt reading (`status --attempt`, its JSON, and MCP
+    // `ripr_get_repair_attempt`) names the same added test (#17339 review).
+    let added_test_note = |note: &str| {
+        note.contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
+            && note.contains("--base <commit before your source change>")
+            && !note.contains("the oracle of the related test")
+    };
+    let selected = run_ripr(root, &["status", "--attempt", &attempt_id, "--root", "."])?;
+    assert_exit(&selected, 0, "status --attempt after the ended attempt");
+    let selected_text = stdout_text(&selected);
+    assert!(added_test_note(&selected_text), "{selected_text}");
+    let selected_json = run_ripr(
+        root,
+        &["status", "--attempt", &attempt_id, "--root", ".", "--json"],
+    )?;
+    assert_exit(&selected_json, 0, "status --attempt --json");
+    let report: serde_json::Value = serde_json::from_slice(&selected_json.stdout)
+        .map_err(|error| format!("status --attempt JSON: {error}"))?;
+    let withheld = report["claim_boundary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| line.contains("no new repair attempt is offered"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(withheld.as_slice(), [note] if added_test_note(note)),
+        "{report}"
+    );
+    let mcp = mcp_get_repair_attempt(root, &attempt_id)?;
+    let withheld = mcp["limitations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|line| line.contains("no new repair attempt is offered"))
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(withheld.as_slice(), [note] if added_test_note(note)),
+        "{mcp}"
+    );
     Ok(())
+}
+
+/// One `ripr_get_repair_attempt` call over `ripr mcp --stdio`, returning its
+/// structured content.
+fn mcp_get_repair_attempt(root: &Path, attempt_id: &str) -> Result<serde_json::Value, String> {
+    use std::io::Write as _;
+    let requests = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "task-first-facade", "version": "0"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+            "name": "ripr_get_repair_attempt", "arguments": {"attempt_id": attempt_id}}}),
+    ];
+    let mut child = ripr_command(root)
+        .args(["mcp", "--stdio"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("spawn ripr mcp: {error}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("mcp stdin")?;
+        for request in &requests {
+            writeln!(stdin, "{request}").map_err(|error| format!("write mcp: {error}"))?;
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("wait ripr mcp: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|reply| reply["id"] == 2)
+        .map(|reply| reply["result"]["structuredContent"].clone())
+        .filter(|content| content.is_object())
+        .ok_or_else(|| format!("no ripr_get_repair_attempt result:\n{stdout}"))
 }
 
 /// Control 4: one current attempt — `ripr continue` advances that exact
@@ -4359,8 +4534,8 @@ fn continue_two_attempts_requires_explicit_selection() -> Result<(), String> {
 }
 
 /// #11111 review: `ripr continue` shares only the retry template with the
-/// repair selection; its choices stay the bare current attempt ids (an
-/// attempt has no separate change description to show). With a root that
+/// repair selection; its choices are the current attempt ids, each with the
+/// changed location it repairs (#15266). With a root that
 /// quotes differently in PowerShell, the retry keeps its `<attempt-id>`
 /// placeholder in both spellings and prints the PowerShell form instead of a
 /// disclosure about the placeholder. No attempt advances without a pick.
@@ -4413,10 +4588,16 @@ fn continue_selection_retry_pairs_powershell_form_for_apostrophe_root() -> Resul
         "must state the bounded choice:\n{stderr}"
     );
     for id in &ids {
+        // #15266: each choice also names the changed code it repairs, read
+        // from the attempt's retained packet, so no `ripr status` is needed.
         assert_eq!(
-            lines.iter().filter(|line| line.trim() == id).count(),
+            lines
+                .iter()
+                .filter(|line| line.trim().starts_with(id.as_str()))
+                .filter(|line| line.contains("repairs src/lib.rs:2"))
+                .count(),
             1,
-            "attempt {id} must be listed once as its own choice:\n{stderr}"
+            "attempt {id} must be listed once with its changed location:\n{stderr}"
         );
     }
     if cfg!(windows) {
