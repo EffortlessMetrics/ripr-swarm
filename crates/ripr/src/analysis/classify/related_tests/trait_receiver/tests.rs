@@ -1133,6 +1133,26 @@ fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), S
     Ok(())
 }
 
+/// Configuration-gated rows never supply evidence the bounded resolver has
+/// not established: a row removed in every build cannot compete, while an
+/// unresolved feature gate withholds the factory reading.
+#[test]
+fn method_return_factory_resolution_respects_cfg_availability() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
+    let disabled_inherent = format!(
+        "{WRITER}#[cfg(any())]\n\
+        impl BytesMut {{\n    pub fn writer(self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
+    );
+    assert!(direct(&disabled_inherent, WRITER_WRITE_ALL, body)?);
+
+    let conditional_inherent = format!(
+        "{WRITER}#[cfg(feature = \"writer\")]\n\
+        impl BytesMut {{\n    pub fn writer(self) -> Writer<Self> where Self: Sized {{ Writer {{ buf: self }} }}\n}}\n"
+    );
+    assert!(!direct(&conditional_inherent, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
 /// The method-return reading fails closed when the factory method or its
 /// return is not established, and when a same-named inherent method can take
 /// the call instead of the trait default.

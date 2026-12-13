@@ -19,6 +19,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, string_literal_spans, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
+use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
@@ -8469,6 +8470,13 @@ enum FactoryReceiverMode {
     Typed,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FactoryAvailability {
+    Available,
+    Unavailable,
+    Unknown,
+}
+
 /// The parsed function item behind an indexed method fact, located by the
 /// fact's start line and checked by name. Nested items make containment
 /// ambiguous, so the innermost matching item wins and anything unreadable
@@ -8519,6 +8527,41 @@ fn indexed_factory_receiver_mode(
     } else {
         FactoryReceiverMode::Ref
     })
+}
+
+/// Whether a method row is compiled in both ordinary and test builds. A row
+/// removed in every build (`cfg(any())`) cannot compete; a feature, target,
+/// test-only or otherwise conditional row may compete in some builds, so the
+/// bounded resolver must refuse rather than invent feature resolution.
+fn indexed_factory_availability(
+    function: &FunctionSummary,
+    index: &RustIndex,
+) -> FactoryAvailability {
+    let Some(node) = indexed_function_node(function, index) else {
+        return FactoryAvailability::Unknown;
+    };
+    let mut unknown = false;
+    for ancestor in node.syntax().ancestors() {
+        let Some(owner) = ast::AnyHasAttrs::cast(ancestor) else {
+            continue;
+        };
+        for attr in ast::HasAttrs::attrs(&owner) {
+            let text = attr.syntax().text().to_string();
+            match (
+                attribute_build_availability(&text, true),
+                attribute_build_availability(&text, false),
+            ) {
+                (Some(false), Some(false)) => return FactoryAvailability::Unavailable,
+                (Some(true), Some(true)) => {}
+                _ => unknown = true,
+            }
+        }
+    }
+    if unknown {
+        FactoryAvailability::Unknown
+    } else {
+        FactoryAvailability::Available
+    }
 }
 
 /// Whether the receiver expression is the owned value this slice can type.
@@ -8590,6 +8633,11 @@ fn method_return_initializer_names_type(
         };
         if !function.item.has_self_param {
             continue;
+        }
+        match indexed_factory_availability(function, context.index) {
+            FactoryAvailability::Available => {}
+            FactoryAvailability::Unavailable => continue,
+            FactoryAvailability::Unknown => return false,
         }
         if matches!(function.item.container, FunctionContainer::Unknown) {
             return false;
