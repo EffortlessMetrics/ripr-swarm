@@ -67,10 +67,11 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
     // one withholds. The whole-text reading blanks strings, templates, regex
     // literals and comments across lines (a `//` in a URL, a `/* .. */` line
     // between the clauses); each line read alone does not depend on an earlier
-    // line the scan may have misread (JSX text). A line whose two readings
-    // disagree in count leaves only the line-alone reading.
+    // line the scan may have misread (JSX text), and is read only when the
+    // whole-text scan lost track: alone, the inside of a multi-line template or
+    // comment would read as code.
     let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let whole = code_only(source);
+    let (whole, closed) = lex_code(source);
     let whole_lines: Vec<&str> = whole.lines().map(str::trim).collect();
     let alone: Vec<String> = source
         .lines()
@@ -81,9 +82,12 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
         if *line != wanted {
             return false;
         }
-        let mut readings = vec![&alone_lines];
+        let mut readings = Vec::new();
         if whole_lines.len() == lines.len() {
             readings.push(&whole_lines);
+        }
+        if !closed || readings.is_empty() {
+            readings.push(&alone_lines);
         }
         readings
             .iter()
@@ -225,8 +229,16 @@ fn lex_code(text: &str) -> (String, bool) {
                 .rposition(|byte| *byte == b'!')
                 .and_then(|bang| out.get(..bang))
                 .is_some_and(ends_in_operator_word);
+        // `</p>`: a JSX closing tag, never a comparison with a regex.
+        // `<Foo a={1} />`: the `/>` after an attribute ends a JSX tag.
+        let closing_tag = (previous == Some(b'<') && out.last() == Some(&b'<'))
+            || (next == Some(b'>')
+                && previous.is_some_and(|before| {
+                    before.is_ascii_alphanumeric() || b"}\"'".contains(&before)
+                }));
         let opens_regex = byte == b'/'
             && !postfix
+            && !closing_tag
             && !non_null
             && (previous.is_none_or(|before| b"(,=:[!&|?{};<>+-*%~^".contains(&before))
                 || ends_in_operator_word(&out));

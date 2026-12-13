@@ -732,3 +732,98 @@ fn number_predicates_read_a_literal_argument() {
         Some(&owner)
     ));
 }
+
+#[test]
+fn jsx_closing_tags_and_multi_line_text_keep_the_reading() {
+    // `</p>` is a closing tag, not a regex that runs to the line break.
+    for before in [
+        "  const a = <p>hi</p>;",
+        "  const a = <Foo a={1} />;",
+        "  const a = (\n    <div>\n      <b>t</b>\n    </div>\n  );",
+    ] {
+        assert!(permits_after(before, &["5", "true"]), "{before}");
+    }
+    // A join inside a multi-line template or block comment is not code.
+    let single = "  if (x >= 5) return 1;";
+    for owner in [
+        format!("function pick(x) {{\n  const s = `a &&\n  b ||`;\n{single}\n}}"),
+        format!("function pick(x) {{\n  const s = `\n  a &&\n`;\n{single}\n}}"),
+        format!("function pick(x) {{\n{single}\n  /*\n  && y\n  */\n}}"),
+    ] {
+        assert!(
+            other_clauses_permit(
+                single,
+                "x",
+                "5",
+                &strings(&["5"]),
+                &strings(&["x"]),
+                Some(&owner)
+            ),
+            "{owner}"
+        );
+    }
+    // A template spanning lines is not a lost scan.
+    assert!(permits_after("  const t = `a\nb`;", &["5", "true"]));
+}
+
+#[test]
+fn every_non_null_value_and_loop_word_is_read_before_a_slash() {
+    for before in [
+        "  const r = rows[0]! / 2;",
+        "  const r = f()! / 2;",
+        "  const r = ab_! / 2;",
+        "  const r = $! / 2;",
+        "  for (const k of /'/.exec('a') ?? []) {}",
+    ] {
+        assert!(permits_after(before, &["5", "true"]), "{before}");
+    }
+}
+
+#[test]
+fn a_long_balanced_group_after_the_name_still_withholds_past_the_window() {
+    // The name's own bracket never closes inside the window, even though the
+    // window holds closed inner groups.
+    let groups = vec!["(o.a)"; 600].join(", ");
+    assert!(!permits_after(
+        &format!("  [enabled, {groups}] = rows"),
+        &["5", "true"]
+    ));
+}
+
+#[test]
+fn number_predicate_edges() {
+    let params = ["x", "m"];
+    let safe = "  if (Number.isSafeInteger(m) && x >= 5) return 1;";
+    assert!(permits(safe, X5, &params, &["5", "9007199254740991"]));
+    assert!(permits(safe, X5, &params, &["5", "-9007199254740991"]));
+    assert!(!permits(safe, X5, &params, &["5", "9007199254740992"]));
+    assert!(!permits(safe, X5, &params, &["5", "-9007199254740992"]));
+    assert!(!permits(safe, X5, &params, &["5", "0.5"]));
+    // `Number.isNaN` never coerces: a string is not NaN.
+    assert!(permits(
+        "  if (!Number.isNaN(m) && x >= 5) return 1;",
+        X5,
+        &params,
+        &["5", "'a'"]
+    ));
+    // An unknown argument stays unknown under `||` and negation.
+    for line in [
+        "  if (Number.isInteger(m) || x >= 5) return 1;",
+        "  if (!Number.isInteger(m) && x >= 5) return 1;",
+        "  if (!Number.isNaN(m) && x >= 5) return 1;",
+    ] {
+        assert!(!permits(line, X5, &params, &["5", "foo"]), "{line}");
+    }
+}
+
+#[test]
+fn a_regex_of_a_closing_angle_is_still_a_regex() {
+    assert!(permits_after(
+        "  const s = 'a'.replace(/>/g, '');",
+        &["5", "true"]
+    ));
+    assert!(!permits_after(
+        "  const s = 'a'.replace(/>/g, ''); enabled = false;",
+        &["5", "true"]
+    ));
+}
