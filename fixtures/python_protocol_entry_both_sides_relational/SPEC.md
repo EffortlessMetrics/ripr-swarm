@@ -15,6 +15,8 @@ Spec: RIPR-SPEC-0108
 
 One `weakly_exposed` finding with a `relational_check` oracle. `hash(x)` runs `type(x).__hash__`, and both operands place a `Ver` instance in the builtin's argument, so the comparison relates the owner to itself.
 
+The finding carries one Python repair card with `unknown` alignment and reason `no_strong_oracle`, pinned in the per-fixture repair-card inventory (`gap_decision_ledger/tests/python_repair_card_inventory.rs`). The literal-expectation control keeps its `exposed` verdict and carries no card.
+
 Expected class (checked against `expected/check.json` by `check-fixture-contracts`):
 
 ```expected-classes
