@@ -1506,6 +1506,7 @@ pub(crate) fn derived_boundary_operand_limitation(
         left,
         right,
         nullish: false,
+        ..
     } = boundary
     else {
         return None;

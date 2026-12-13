@@ -613,10 +613,13 @@ pub(crate) fn typescript_changed_boundary_text<'a>(
     let direct = parsed_new.direct;
     // Preserve whole-line source provenance for the existing module-bound
     // input reader only when the sole root comparison yields the same label.
-    let boundary = typescript_boundary_discriminator_with_shape(&selected);
+    let boundary = typescript_boundary_discriminator_with_shape(&selected)
+        .map(|(boundary, nullish, _)| (boundary, nullish));
     if direct
         && boundary.is_some()
-        && typescript_boundary_discriminator_with_shape(new_line) == boundary
+        && typescript_boundary_discriminator_with_shape(new_line)
+            .map(|(boundary, nullish, _)| (boundary, nullish))
+            == boundary
     {
         Cow::Borrowed(new_line)
     } else {

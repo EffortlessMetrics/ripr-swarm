@@ -4784,14 +4784,15 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         equality_negation,
         reexport_index,
     } = *context;
-    let (left, right, nullish_boundary) = match boundary {
+    let (left, right, nullish_boundary, operator) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
         TsPredicateBoundary::Unparsed => return TypeScriptPredicateActivation::Unresolved,
         TsPredicateBoundary::Parsed {
             left,
             right,
             nullish,
-        } => (left.as_str(), right.as_str(), *nullish),
+            operator,
+        } => (left.as_str(), right.as_str(), *nullish, *operator),
     };
     if !candidate.relation.uses_oracle() {
         return TypeScriptPredicateActivation::Unresolved;
@@ -5038,6 +5039,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         &effective_left,
                         &effective_right,
                         owner,
+                        operator,
                     )
                 })
             };
@@ -6450,12 +6452,13 @@ pub(crate) enum TsPredicateBoundary {
     /// An ambiguous fallback shape or a comparison the adapter cannot parse:
     /// nothing statically ties a test to the changed branch.
     Unparsed,
-    /// The `left == right` discriminator, and whether it is a nullish
-    /// coalesce.
+    /// The `left == right` discriminator, whether it is a nullish coalesce,
+    /// and the comparison operator before the discriminator was normalized.
     Parsed {
         left: String,
         right: String,
         nullish: bool,
+        operator: &'static str,
     },
 }
 
@@ -6474,7 +6477,9 @@ pub(crate) fn ts_predicate_boundary(
     if probe_shape.family != ProbeFamily::Predicate {
         return TsPredicateBoundary::NotPredicate;
     }
-    let Some((boundary, nullish)) = typescript_boundary_discriminator_with_shape(line_text) else {
+    let Some((boundary, nullish, operator)) =
+        typescript_boundary_discriminator_with_shape(line_text)
+    else {
         return TsPredicateBoundary::Unparsed;
     };
     let Some((left, right)) = boundary.split_once(" == ") else {
@@ -6484,6 +6489,7 @@ pub(crate) fn ts_predicate_boundary(
         left: left.to_string(),
         right: right.to_string(),
         nullish,
+        operator,
     }
 }
 
@@ -8866,6 +8872,7 @@ fn boundary_literal_reaches_read_argument(
     left: &str,
     right: &str,
     owner: &TypeScriptOwner,
+    operator: &str,
 ) -> bool {
     let operand = if is_boundary_literal(right) {
         left
@@ -8882,7 +8889,7 @@ fn boundary_literal_reaches_read_argument(
                 .position(|name| name == base)
                 .and_then(|index| arguments.get(index))
                 .is_some_and(|argument| {
-                    object_argument_pins_literal(argument, field, literal)
+                    object_argument_pins_literal(argument, field, literal, operator)
                         || (field == "length"
                             && argument_pins_length(owner, base, argument, literal))
                 });
@@ -8899,8 +8906,8 @@ fn boundary_literal_reaches_read_argument(
     };
     arguments.iter().enumerate().any(|(idx, argument)| {
         readable(idx)
-            && (argument_stands_alone_as_literal(argument, literal)
-                || object_argument_pins_literal(argument, operand, literal))
+            && (argument_stands_alone_as_literal(argument, literal, operator)
+                || object_argument_pins_literal(argument, operand, literal, operator))
     })
 }
 
@@ -8944,15 +8951,43 @@ fn argument_pins_length(
         })
 }
 
+/// Whether a decimal literal token is a BigInt (`4n`) rather than a Number
+/// (`4` or `4.0`). This keeps the token grammar aligned with
+/// [`numeric_literal_value`] while preserving the numeric kind that function
+/// intentionally erases for ordering and loose numeric comparisons.
+fn decimal_numeric_literal_is_bigint(token: &str) -> Option<bool> {
+    let token = token.trim().replace('_', "");
+    let (digits, bigint) = token
+        .strip_suffix('n')
+        .map_or((token.as_str(), false), |digits| (digits, true));
+    if digits.is_empty()
+        || !digits.starts_with(|ch: char| ch.is_ascii_digit())
+        || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        || digits.matches('.').count() > 1
+        || (bigint && digits.contains('.'))
+    {
+        return None;
+    }
+    Some(bigint)
+}
+
 /// `true` when the whole argument is exactly the literal value: a plain
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
-/// operand).
-fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
+/// operand). Strict numeric equality also requires the same numeric kind:
+/// JavaScript never equates a BigInt with a Number through `===` or `!==`,
+/// while ordering comparisons still compare their numeric values.
+fn argument_stands_alone_as_literal(argument: &str, literal: &str, operator: &str) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
     if let Some(expected) = numeric_literal_value(literal) {
-        return numeric_literal_value(argument).is_some_and(|value| value == expected);
+        let same_value = numeric_literal_value(argument).is_some_and(|value| value == expected);
+        if matches!(operator, "===" | "!==") {
+            return same_value
+                && decimal_numeric_literal_is_bigint(argument)
+                    == decimal_numeric_literal_is_bigint(literal);
+        }
+        return same_value;
     }
     if let Some(body) = literal
         .strip_prefix(['"', '\'', '`'])
@@ -8973,7 +9008,12 @@ fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
 /// `applyDiscount({ total: 50 })` for `total >= 50`. A same-value field
 /// binding keeps the effective input known, unlike containment in a larger
 /// expression.
-fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) -> bool {
+fn object_argument_pins_literal(
+    argument: &str,
+    operand: &str,
+    literal: &str,
+    operator: &str,
+) -> bool {
     let key = last_identifier_segment(operand);
     if key.is_empty() {
         return false;
@@ -8993,7 +9033,7 @@ fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) ->
             return false;
         };
         name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal)
+            && argument_stands_alone_as_literal(value.trim(), literal, operator)
     })
 }
 
@@ -12204,6 +12244,7 @@ fn classify_resolved_owner_once(
                 left,
                 right,
                 nullish: false,
+                ..
             } => Some((left.clone(), right.clone())),
             _ => None,
         });
