@@ -27632,7 +27632,7 @@
       "runner_dependent": false,
       "samples": [
         {
-          "detail": "fixtures/python-verdict-corpus abstention_rate: 71/413; committed expected records, not fresh analyzer execution",
+          "detail": "fixtures/python-verdict-corpus abstention_rate: 73/415; committed expected records, not fresh analyzer execution",
           "population": {
             "cases": [
               {"abstention_expected":false,"case_id":"py-almost-default-value","classification_cluster":["exposed"],"definition_sha256":"6fb484fb1158e535b0f7db2f7e6a42ab486dd434cc0baa0ef96b004b7863e3cd","denominator":1,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"discriminated"},
@@ -27870,6 +27870,8 @@
               {"abstention_expected":false,"case_id":"py-raises-callable-unittest","classification_cluster":["weakly_exposed"],"definition_sha256":"8bc9d7a57bba4a425ca7d0eb989727d428e66e5ddce9ce7923e7235af38f5299","denominator":1,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-rivals-alias-import","classification_cluster":["no_static_path"],"definition_sha256":"586dadcc81b04b9993a9577ec2aa905bc9180729fadb9541535ffbb080c3acbb","denominator":1,"numerator":1,"origin":"authored","outcome":"abstained","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-rivals-own-import-credited","classification_cluster":["exposed"],"definition_sha256":"5ffece235dfa4f0cf0c257348917bc2a927b0d57be95691cc89e66c1c20de176","denominator":1,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"discriminated"},
+              {"abstention_expected":false,"case_id":"py-route-client-decorated-fixture","classification_cluster":["static_unknown"],"definition_sha256":"10ab9f6ba6097cb3ece2bf28a3d9993a783060854c0e25cc8dacae526e22ab12","denominator":1,"numerator":1,"origin":"authored","outcome":"abstained","stop_reasons":["static_probe_unknown"],"truth":"not_discriminated"},
+              {"abstention_expected":false,"case_id":"py-route-client-imported-autouse-patch","classification_cluster":["static_unknown"],"definition_sha256":"dbee4e6b395a76b9313a2a6bcd4d2209b10e7aef81e119f3756adbddca36fa42","denominator":1,"numerator":1,"origin":"authored","outcome":"abstained","stop_reasons":["static_probe_unknown"],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-route-clients-factory-built-app","classification_cluster":["weakly_exposed"],"definition_sha256":"24fec95d8ec3186f991163e3b67747581100af2ccf2a52b9186bab56d4ff868b","denominator":1,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-route-clients-fixture-own-app","classification_cluster":["weakly_exposed"],"definition_sha256":"262ac95cdd8e6c22f605df773037d17e9d6d816682f709d5bda9a142213682ee","denominator":1,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-route-clients-fixture-rival-app","classification_cluster":["no_static_path"],"definition_sha256":"12643be56d9c97c801c8ad2b95bb4bed5a9080d4209cf81edb4b361f200dc907","denominator":1,"numerator":1,"origin":"authored","outcome":"abstained","stop_reasons":[],"truth":"not_discriminated"},
@@ -28054,7 +28056,7 @@
           },
           "repo": null,
           "status": "meets_target",
-          "value": 0.1719
+          "value": 0.1759
         }
       ],
       "source": "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate",
@@ -28062,7 +28064,7 @@
       "target": 0.32,
       "title": "Python verdict-corpus cases where ripr abstains",
       "unit": "ratio",
-      "value": 0.1719
+      "value": 0.1759
     },
     {
       "baseline": {
@@ -28315,6 +28317,8 @@
               {"abstention_expected":false,"case_id":"py-raises-callable-unittest","classification_cluster":["weakly_exposed"],"definition_sha256":"8bc9d7a57bba4a425ca7d0eb989727d428e66e5ddce9ce7923e7235af38f5299","denominator":0,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-rivals-alias-import","classification_cluster":["no_static_path"],"definition_sha256":"586dadcc81b04b9993a9577ec2aa905bc9180729fadb9541535ffbb080c3acbb","denominator":0,"numerator":0,"origin":"authored","outcome":"abstained","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-rivals-own-import-credited","classification_cluster":["exposed"],"definition_sha256":"5ffece235dfa4f0cf0c257348917bc2a927b0d57be95691cc89e66c1c20de176","denominator":1,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"discriminated"},
+              {"abstention_expected":false,"case_id":"py-route-client-decorated-fixture","classification_cluster":["static_unknown"],"definition_sha256":"10ab9f6ba6097cb3ece2bf28a3d9993a783060854c0e25cc8dacae526e22ab12","denominator":0,"numerator":0,"origin":"authored","outcome":"abstained","stop_reasons":["static_probe_unknown"],"truth":"not_discriminated"},
+              {"abstention_expected":false,"case_id":"py-route-client-imported-autouse-patch","classification_cluster":["static_unknown"],"definition_sha256":"dbee4e6b395a76b9313a2a6bcd4d2209b10e7aef81e119f3756adbddca36fa42","denominator":0,"numerator":0,"origin":"authored","outcome":"abstained","stop_reasons":["static_probe_unknown"],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-route-clients-factory-built-app","classification_cluster":["weakly_exposed"],"definition_sha256":"24fec95d8ec3186f991163e3b67747581100af2ccf2a52b9186bab56d4ff868b","denominator":0,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-route-clients-fixture-own-app","classification_cluster":["weakly_exposed"],"definition_sha256":"262ac95cdd8e6c22f605df773037d17e9d6d816682f709d5bda9a142213682ee","denominator":0,"numerator":0,"origin":"authored","outcome":"ideal","stop_reasons":[],"truth":"not_discriminated"},
               {"abstention_expected":false,"case_id":"py-route-clients-fixture-rival-app","classification_cluster":["no_static_path"],"definition_sha256":"12643be56d9c97c801c8ad2b95bb4bed5a9080d4209cf81edb4b361f200dc907","denominator":0,"numerator":0,"origin":"authored","outcome":"abstained","stop_reasons":[],"truth":"not_discriminated"},

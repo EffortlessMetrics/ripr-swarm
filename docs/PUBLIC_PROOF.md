@@ -68,7 +68,7 @@ By board, so the weak areas show before the full table:
 | Trust | Authored Python edits the project's tests fully catch that ripr still flags as a gap | 0.0% | <= 5.0% | meets the bar | no earlier measurement (observed at 76651d1) |
 | Trust | Authored Python edits the project's tests miss that ripr credits as caught | 0.0% | <= 0.0% | meets the bar | no earlier measurement (observed at 76651d1) |
 | Trust | Authored Python edits the project's tests miss that ripr reports as fine | 0.0% | <= 0.0% | meets the bar | no earlier measurement (observed at 76651d1) |
-| Trust | Python verdict-corpus cases where ripr abstains | 17.2% | <= 32.0% | meets the bar | no earlier measurement |
+| Trust | Python verdict-corpus cases where ripr abstains | 17.6% | <= 32.0% | meets the bar | no earlier measurement |
 | Trust | Discriminated Python cases where ripr abstains instead of giving earned credit | **5.8%** | <= 0.0% | below the bar | no earlier measurement |
 | Trust | Wrong Perl verdicts on the hand-checked Perl verdict corpus (producer packets) | 0.0% | <= 5.0% | meets the bar | no earlier measurement (observed at d94c7e2) |
 | Trust | Hand-checked Perl edits the tests fully catch that ripr still flags as a gap (producer packets) | 0.0% | <= 5.0% | meets the bar | no earlier measurement (observed at d94c7e2) |

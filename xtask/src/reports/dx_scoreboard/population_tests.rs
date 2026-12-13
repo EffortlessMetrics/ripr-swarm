@@ -1991,8 +1991,8 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
             "trust.verdict_corpus_python_abstention",
             "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate",
             "abstention_rate",
-            71,
-            413,
+            73,
+            415,
             "meets_target",
         ),
         (
