@@ -2595,13 +2595,28 @@ fn preview_safe_action_does_not_deny_a_named_missing_check() {
             && named_action.contains("add or strengthen a test by hand"),
         "the decline and its manual step are unchanged: {named_action}"
     );
+    // Two weakness entries print the label as "Missing check (1 of 2)";
+    // that line still names a missing check, so the reason must not deny it.
+    let mut windowed = named.clone();
+    windowed.missing.push(
+        "No related Python test asserts the returned header row; add an exact-value assertion"
+            .to_string(),
+    );
+    let windowed_action = python_preview_safe_action(&windowed, false);
+    assert!(
+        windowed_action.contains(
+            "static evidence names the missing check but no exact value for it to assert"
+        ) && !windowed_action.contains("names no concrete missing check"),
+        "{windowed_action}"
+    );
     // Control: a propagation-unknown finding prints its `missing` text as
     // an analyzer limit, not a Missing check, so it keeps the old line.
     let mut limited = named.clone();
     limited.class = ExposureClass::PropagationUnknown;
     let limited_action = python_preview_safe_action(&limited, false);
     assert!(
-        !limited_action.contains("names the missing check"),
+        !limited_action.contains("names the missing check")
+            && limited_action.contains("names no concrete missing check"),
         "{limited_action}"
     );
     let none: Vec<String> = Vec::new();
