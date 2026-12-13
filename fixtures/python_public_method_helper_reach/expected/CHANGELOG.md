@@ -34,3 +34,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_public_method_helper_reach (4)
+
+Reason:
+RIPR-SPEC-0201: aliased-patch negative control shifts test line numbers only
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`

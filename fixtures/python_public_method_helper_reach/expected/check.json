@@ -56,7 +56,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain", "infection yes: Changed Python predicate can alter branch selection: `if value >= self.limit:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: if value >= self.limit: (line 6)", "related test tests/test_gauge.py:18 test_show_with_limit uses exact value oracle, not graded against this probe: assert gauge.show(9) == \"[4]\"", "related test tests/test_gauge.py:8 test_show_small uses exact value oracle, not graded against this probe: assert gauge.show(2) == \"[2]\""],
+      "evidence_path": ["reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain", "infection yes: Changed Python predicate can alter branch selection: `if value >= self.limit:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches unknown sink: if value >= self.limit: (line 6)", "related test tests/test_gauge.py:25 test_show_with_limit uses exact value oracle, not graded against this probe: assert gauge.show(9) == \"[4]\"", "related test tests/test_gauge.py:10 test_show_small uses exact value oracle, not graded against this probe: assert gauge.show(2) == \"[2]\""],
       "flow_sinks": [
         {"kind":"unknown","text":"if value >= self.limit:","line":6}
       ],
@@ -79,7 +79,7 @@
         {
           "name": "test_show_with_limit",
           "file": "tests/test_gauge.py",
-          "line": 18,
+          "line": 25,
           "oracle_strength": "unknown",
           "oracle_kind": "exact_value",
           "oracle": "assert gauge.show(9) == \"[4]\"",
@@ -89,7 +89,7 @@
         {
           "name": "test_show_small",
           "file": "tests/test_gauge.py",
-          "line": 8,
+          "line": 10,
           "oracle_strength": "unknown",
           "oracle_kind": "exact_value",
           "oracle": "assert gauge.show(2) == \"[2]\"",
