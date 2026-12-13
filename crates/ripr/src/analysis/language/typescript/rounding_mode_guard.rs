@@ -253,7 +253,7 @@ fn owner_may_reenter(owner: &TypeScriptOwner, source: &str, root: &Path) -> bool
     if !super::mock_payload_guard::identifier_offsets(&body, &owner.name).is_empty() {
         return true;
     }
-    let Ok(file) = std::fs::read_to_string(root.join(&owner.file)) else {
+    let Some(file) = super::read_source_text(&root.join(&owner.file)) else {
         return true;
     };
     let calls = |text: &str| {
@@ -377,8 +377,7 @@ pub(crate) fn observed_call_arguments(
             .collect();
         // No hook, file-level helper or other test-file code may feed the
         // owner an input this reader never sees.
-        let loop_rows = std::fs::read_to_string(root.join(&test.file))
-            .ok()
+        let loop_rows = super::read_source_text(&root.join(&test.file))
             .map(super::bounded_read::normalize_crlf)
             .and_then(|file| ts_enclosing_loop_rows(&file, &test.body_text));
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
