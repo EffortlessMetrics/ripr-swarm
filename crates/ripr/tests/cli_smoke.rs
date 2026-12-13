@@ -187,6 +187,9 @@ mod pilot_wall_budget;
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
 #[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_related_miss.rs"]
+mod python_related_miss;
+#[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_source_admission.rs"]
 mod python_source_admission;
 #[cfg(feature = "lang-python")]
