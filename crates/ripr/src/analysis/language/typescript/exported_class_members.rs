@@ -37,6 +37,7 @@
 
 use super::class_entries::{assigns_member_named, rebinds_this_member};
 use super::module_class_nodes::mentions_literal_key;
+use super::module_entries::{blank_spans, returned_functions, returned_generators};
 use super::*;
 use oxc_ast::ast::{Class, ClassElement, MethodDefinitionKind, PropertyKey};
 use std::collections::BTreeMap;
@@ -47,8 +48,13 @@ use std::collections::BTreeMap;
 pub(super) struct ExportedClassMember<'s> {
     pub(super) key: String,
     pub(super) entry: TypeScriptModuleEntry,
-    /// The member's whole text, its bare calls the entry's calls.
+    /// The member's whole text, the scope of its calls.
     pub(super) text: &'s str,
+    /// `text` with the functions and generators its body returns blanked:
+    /// calling the member runs none of their bodies (`makeTask(n) { return ()
+    /// => runTask(n); }` never calls `runTask`), so their bare calls are not
+    /// the entry's calls.
+    pub(super) calls: std::borrow::Cow<'s, str>,
 }
 
 /// An exported class declaration the graph may follow, before the
@@ -152,15 +158,29 @@ pub(super) fn exported_class_members<'s>(
                 MethodDefinitionKind::Set => continue,
             };
             // A method or getter the module may replace (`this.add = ...`,
-            // `Queue.prototype.add = ...`, `["add"]`) may be anything when
-            // called. `new Class(...)` always runs the declared constructor.
+            // `Queue.prototype.add = ...`, `["add"]`,
+            // `Object.defineProperty(Queue.prototype, 'add', ...)`) may be
+            // anything when called. The descriptor call names the member in
+            // a string the masked text blanks, so it is read on the source
+            // too; a match inside a comment or string only withholds the
+            // entry. `new Class(...)` always runs the declared constructor.
             if method_kind != TypeScriptMethodKind::Constructor
                 && (rebinds_this_member(class_text, name)
                     || assigns_member_named(masked, name)
+                    || assigns_member_named(source, name)
                     || mentions_literal_key(source, name))
             {
                 continue;
             }
+            let text = span_text(source, method.span);
+            let calls = match method.value.body.as_ref() {
+                Some(body) => {
+                    let returned = returned_functions(&body.statements);
+                    let dormant = returned_generators(&body.statements);
+                    blank_spans(text, method.span.start, returned.iter().chain(&dormant))
+                }
+                None => std::borrow::Cow::Borrowed(text),
+            };
             members.push(ExportedClassMember {
                 key: format!("{class_name}::{name}"),
                 entry: TypeScriptModuleEntry {
@@ -180,7 +200,8 @@ pub(super) fn exported_class_members<'s>(
                         method_kind,
                     }),
                 },
-                text: span_text(source, method.span),
+                text,
+                calls,
             });
         }
     }

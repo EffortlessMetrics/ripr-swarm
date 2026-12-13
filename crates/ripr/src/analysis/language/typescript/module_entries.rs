@@ -489,7 +489,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     for member in &exported_members {
         let node = ModuleNode {
             call_texts: vec![CallText {
-                calls: std::borrow::Cow::Borrowed(member.text),
+                calls: std::borrow::Cow::Borrowed(member.calls.as_ref()),
                 scope: member.text,
             }],
             ..ModuleNode::default()
@@ -501,7 +501,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
         let mut edges = top_level;
         edges.extend(constructed_method_calls(
-            member.text,
+            &member.calls,
             member.text,
             &method_nodes_of_classes,
         ));
@@ -943,52 +943,7 @@ fn add_function_node<'a>(
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
 ) {
     let scope = span_text(source, span);
-    // Blank the returned functions by building the owned text once from
-    // sorted span segments — clipping overlaps so the blanked region is
-    // exactly the union of the segments, matching copy-then-`replace_range`
-    // for any overlap shape — instead of copying the whole scope and
-    // allocating a throwaway blank string per returned function (#10087).
-    // Functions with no directly returned functions (the common case) borrow
-    // the scope instead of copying it at all (#10096 review).
-    // A returned generator (#16249) is blanked too: neither the factory nor
-    // its product runs that body.
-    let mut blanks: Vec<(usize, usize)> = returned
-        .iter()
-        .chain(dormant)
-        .map(|inner| {
-            (
-                inner.start.saturating_sub(span.start) as usize,
-                inner.end.saturating_sub(span.start) as usize,
-            )
-        })
-        .filter(|(start, end)| {
-            *start <= *end
-                && *end <= scope.len()
-                && scope.is_char_boundary(*start)
-                && scope.is_char_boundary(*end)
-        })
-        .collect();
-    blanks.sort_unstable();
-    let calls = if blanks.is_empty() {
-        std::borrow::Cow::Borrowed(scope)
-    } else {
-        let mut own = String::with_capacity(scope.len());
-        let mut cursor = 0usize;
-        for (start, end) in blanks {
-            // Clip to the cursor: a segment overlapping the previous one only
-            // contributes its tail, so the blanked region is the union — the
-            // same result the old per-range `replace_range` produced.
-            let start = start.max(cursor);
-            if start >= end {
-                continue;
-            }
-            own.push_str(&scope[cursor..start]);
-            own.extend(std::iter::repeat_n(' ', end - start));
-            cursor = end;
-        }
-        own.push_str(&scope[cursor..]);
-        std::borrow::Cow::Owned(own)
-    };
+    let calls = blank_spans(scope, span.start, returned.iter().chain(dormant));
     let node = nodes.entry(name).or_default();
     node.call_texts.push(CallText { calls, scope });
     node.returned_texts
@@ -1502,9 +1457,64 @@ fn declares_member_named(text: &str, name: &str) -> bool {
     })
 }
 
+/// `scope` (which starts at source byte `base`) with each of `spans` blanked
+/// to spaces, borrowed when nothing is blanked. Shared by function nodes and
+/// exported class members (#17560), whose returned functions run only when
+/// the caller calls what they return.
+pub(super) fn blank_spans<'a, 'b>(
+    scope: &'a str,
+    base: u32,
+    spans: impl Iterator<Item = &'b oxc_span::Span>,
+) -> std::borrow::Cow<'a, str> {
+    // Blank the returned functions by building the owned text once from
+    // sorted span segments — clipping overlaps so the blanked region is
+    // exactly the union of the segments, matching copy-then-`replace_range`
+    // for any overlap shape — instead of copying the whole scope and
+    // allocating a throwaway blank string per returned function (#10087).
+    // Functions with no directly returned functions (the common case) borrow
+    // the scope instead of copying it at all (#10096 review).
+    // A returned generator (#16249) is blanked too: neither the factory nor
+    // its product runs that body.
+    let mut blanks: Vec<(usize, usize)> = spans
+        .map(|inner| {
+            (
+                inner.start.saturating_sub(base) as usize,
+                inner.end.saturating_sub(base) as usize,
+            )
+        })
+        .filter(|(start, end)| {
+            *start <= *end
+                && *end <= scope.len()
+                && scope.is_char_boundary(*start)
+                && scope.is_char_boundary(*end)
+        })
+        .collect();
+    blanks.sort_unstable();
+    if blanks.is_empty() {
+        std::borrow::Cow::Borrowed(scope)
+    } else {
+        let mut own = String::with_capacity(scope.len());
+        let mut cursor = 0usize;
+        for (start, end) in blanks {
+            // Clip to the cursor: a segment overlapping the previous one only
+            // contributes its tail, so the blanked region is the union — the
+            // same result the old per-range `replace_range` produced.
+            let start = start.max(cursor);
+            if start >= end {
+                continue;
+            }
+            own.push_str(&scope[cursor..start]);
+            own.extend(std::iter::repeat_n(' ', end - start));
+            cursor = end;
+        }
+        own.push_str(&scope[cursor..]);
+        std::borrow::Cow::Owned(own)
+    }
+}
+
 /// Spans of the function expressions the body returns from its own top-level
 /// `return` statements. Nested returns (inside `if` or loops) are not followed.
-fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
+pub(super) fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
     statements
         .iter()
         .filter_map(|statement| match statement {
@@ -1518,7 +1528,7 @@ fn returned_functions(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
 /// Spans of the generator function expressions the body returns from its own
 /// top-level `return` statements. Calling the product runs none of their
 /// bodies (#16249), so they belong to neither the factory nor the product.
-fn returned_generators(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
+pub(super) fn returned_generators(statements: &[Statement<'_>]) -> Vec<oxc_span::Span> {
     statements
         .iter()
         .filter_map(|statement| match statement {

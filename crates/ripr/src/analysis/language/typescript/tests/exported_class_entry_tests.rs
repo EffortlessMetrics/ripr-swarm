@@ -258,3 +258,84 @@ fn a_weak_oracle_behind_the_entry_is_never_exposed() -> Result<(), String> {
     assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
+
+/// A method that returns a callback runs none of the callback's body:
+/// `makeTask(n)` builds `() => runTask(n)` and returns it uncalled, so
+/// `runTask` is no call of `makeTask` (Devin, PR #18254). A helper the
+/// method calls before returning still is.
+const CALLBACK_SRC: &str = "const runTask = (n: number): number => {\n  return n + 1;\n};\nconst prepare = (n: number): number => {\n  return n * 2;\n};\nconst drainTask = (n: number): number => {\n  return n - 1;\n};\nexport default class Queue {\n  makeTask(n: number): () => number {\n    prepare(n);\n    return () => runTask(n);\n  }\n  makeDrain(n: number) {\n    return function* () {\n      yield drainTask(n);\n    };\n  }\n}\n";
+
+const RUN_TASK_LINE: usize = 2;
+
+#[test]
+fn a_returned_callback_is_no_call_of_the_method() {
+    assert!(
+        class_entries(CALLBACK_SRC, "runTask").is_empty(),
+        "the returned arrow's call must not make `makeTask` an entry of `runTask`"
+    );
+    assert!(
+        class_entries(CALLBACK_SRC, "drainTask").is_empty(),
+        "a returned generator's body must not make `makeDrain` an entry"
+    );
+    // Positive control: the helper called before the return is a call.
+    assert_eq!(
+        class_entries(CALLBACK_SRC, "prepare"),
+        [(
+            "makeTask".to_string(),
+            "Queue".to_string(),
+            TypeScriptMethodKind::Ordinary
+        )]
+    );
+}
+
+#[test]
+fn a_test_of_the_returned_callback_type_does_not_reach_its_body() -> Result<(), String> {
+    assert!(
+        CALLBACK_SRC
+            .lines()
+            .nth(RUN_TASK_LINE - 1)
+            .is_some_and(|line| line.contains("n + 1"))
+    );
+    let test = test_source("  expect(typeof new Queue().makeTask(1)).toBe('function');");
+    let finding = finding_for(
+        "exported-class-returned-callback",
+        CALLBACK_SRC,
+        &test,
+        RUN_TASK_LINE,
+        "runTask",
+    )?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+/// `Object.defineProperty(Queue.prototype, 'drain', ...)` names the member
+/// in a string literal, which the masked source blanks; the replacement is
+/// still a replacement, so the member is no entry (Devin, PR #18254).
+#[test]
+fn a_descriptor_replacement_withholds_the_member() {
+    for (member, helper) in [("drain", "drainLimit"), ("title", "label")] {
+        for quote in ['\'', '"', '`'] {
+            let replaced = format!(
+                "{SRC}Object.defineProperty(Queue.prototype, {quote}{member}{quote}, {{ get: () => () => 0 }});\n"
+            );
+            assert!(
+                class_entries(&replaced, helper).is_empty(),
+                "{member} with {quote}: a replaced member must give no entry"
+            );
+        }
+    }
+    let defined = format!(
+        "{SRC}Object.defineProperties(Queue.prototype, {{ drain: {{ value: () => 0 }} }});\n"
+    );
+    assert!(class_entries(&defined, "drainLimit").is_empty());
+    // Control: a descriptor on another property keeps the member, and the
+    // constructor always runs on `new Queue(...)`.
+    let other =
+        format!("{SRC}Object.defineProperty(Queue.prototype, 'size', {{ get: () => 0 }});\n");
+    assert_eq!(class_entries(&other, "drainLimit").len(), 1);
+    assert_eq!(class_entries(&other, "label").len(), 1);
+    let ctor = format!(
+        "{SRC}Object.defineProperty(Queue.prototype, 'constructor', {{ value: Queue }});\n"
+    );
+    assert_eq!(class_entries(&ctor, "validate").len(), 1);
+}
