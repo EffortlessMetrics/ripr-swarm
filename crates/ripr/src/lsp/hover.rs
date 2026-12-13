@@ -213,7 +213,7 @@ pub(super) fn diagnostic_hover_response(diagnostic: &Diagnostic) -> Hover {
             kind: MarkupKind::Markdown,
             value: diagnostic_hover_markdown(diagnostic),
         }),
-        range: Some(hover_range(diagnostic.range)),
+        range: Some(hover_range(diagnostic)),
     }
 }
 
@@ -242,7 +242,7 @@ pub(super) fn finding_hover_response_among(
             kind: MarkupKind::Markdown,
             value,
         }),
-        range: Some(hover_range(diagnostic.range)),
+        range: Some(hover_range(diagnostic)),
     }
 }
 
@@ -377,7 +377,7 @@ pub(super) fn classified_seam_hover_response(
             kind: MarkupKind::Markdown,
             value: classified_seam_hover_markdown(seam, snapshot),
         }),
-        range: Some(hover_range(diagnostic.range)),
+        range: Some(hover_range(diagnostic)),
     }
 }
 
@@ -467,12 +467,35 @@ pub(super) fn is_line_level_diagnostic(diagnostic: &Diagnostic) -> bool {
 /// The range a hover highlights. A zero-width diagnostic is hoverable across
 /// its whole line, so its hover highlights that line rather than an empty
 /// span the cursor is never inside.
-fn hover_range(range: Range) -> Range {
+fn hover_range(diagnostic: &Diagnostic) -> Range {
+    let range = diagnostic.range;
     if range.start == range.end {
         line_span_range(range.start.line)
     } else {
-        range
+        precise_hover_extent(diagnostic)
     }
+}
+
+/// The range hover matches for a precise diagnostic: its range, with the end
+/// moved to the producer's `data.hover_end_character` when the display range
+/// was capped short of a longer expression (#6799). Only an end on the same
+/// line and past the range end is honored, so the metadata can extend the
+/// expression's own span but never shrink it or reach another line.
+fn precise_hover_extent(diagnostic: &Diagnostic) -> Range {
+    let mut range = diagnostic.range;
+    let hover_end = diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data.get("hover_end_character"))
+        .and_then(Value::as_u64)
+        .and_then(|end| u32::try_from(end).ok());
+    if let Some(end) = hover_end
+        && range.start.line == range.end.line
+        && end > range.end.character
+    {
+        range.end.character = end;
+    }
+    range
 }
 
 /// True if `diagnostic`'s range covers `position`. Useful for callers
@@ -482,7 +505,7 @@ pub(super) fn diagnostic_covers_position(diagnostic: &Diagnostic, position: &Pos
     if is_line_level_diagnostic(diagnostic) {
         return position.line == diagnostic.range.start.line;
     }
-    position_in_range(position, &diagnostic.range)
+    position_in_range(position, &precise_hover_extent(diagnostic))
 }
 
 pub(super) fn is_gap_diagnostic(diagnostic: &Diagnostic) -> bool {

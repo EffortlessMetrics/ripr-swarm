@@ -150,7 +150,12 @@ Diagnostic `data.line_level` carries producer-owned precision into hover coverag
 and same-kind ordering (#6799). Coarse Rust origins, seams and gap records are
 line-level; exact origins and nonempty fallback expression spans are precise.
 A precise span equal to the display cap (`0..120`) stays half-open and cannot
-reach unrelated text beyond its endpoint. Older diagnostics without this
+reach unrelated text beyond its endpoint.
+A precise range is capped at that display width. When a single-line
+expression is longer, its finding diagnostic also carries
+`data.hover_end_character`, the expression's true end in the negotiated
+encoding, so hover still covers the expression's tail but not the text after
+it. Older diagnostics without this
 optional boolean retain whole-line behavior only for a zero-width range.
 A withheld-findings marker takes both its range and its `line_level` from the
 finding it is anchored on. An empty range is line-level whatever its origin.

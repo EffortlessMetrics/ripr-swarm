@@ -817,11 +817,28 @@ fn producer_hover_precision_survives_full_line_range_collision() -> Result<(), S
         assert_eq!(precise.range.end.character, width.min(120) as u32);
         let line = precise.range.start.line;
         let inside = Position { line, character: 1 };
+        // The display range is capped, but hover follows the expression's
+        // true end: a capped expression keeps its tail, and the true
+        // endpoint stays half-open either way.
+        let hover_end = precise
+            .data
+            .as_ref()
+            .and_then(|data| data.get("hover_end_character"))
+            .and_then(serde_json::Value::as_u64);
+        assert_eq!(hover_end, (width > 120).then_some(width as u64));
         let endpoint = Position {
             line,
-            character: precise.range.end.character,
+            character: width as u32,
+        };
+        let tail = Position {
+            line,
+            character: width as u32 - 1,
         };
         assert!(diagnostic_covers_position(&precise, &inside));
+        assert!(
+            diagnostic_covers_position(&precise, &tail),
+            "expression tail must stay hoverable at width {width}"
+        );
         assert!(
             !diagnostic_covers_position(&precise, &endpoint),
             "precise endpoint must stay half-open at width {width}"
@@ -893,7 +910,9 @@ fn producer_hover_precision_survives_full_line_range_collision() -> Result<(), S
         let hover = backend
             .hover_for_position(&super::tests::hover_params(uri.clone(), line, 1))
             .ok_or("missing precise backend hover")?;
-        assert_eq!(hover.range, Some(precise.range));
+        let mut expected_hover_range = precise.range;
+        expected_hover_range.end.character = width as u32;
+        assert_eq!(hover.range, Some(expected_hover_range));
         let tower_lsp_server::ls_types::HoverContents::Markup(markup) = hover.contents else {
             return Err("expected precise hover markup".to_string());
         };
@@ -912,6 +931,7 @@ fn producer_hover_precision_survives_full_line_range_collision() -> Result<(), S
         let serialized = serde_json::to_string(&precise).map_err(|e| e.to_string())?;
         let restored: Diagnostic = serde_json::from_str(&serialized).map_err(|e| e.to_string())?;
         assert!(!diagnostic_covers_position(&restored, &endpoint));
+        assert!(diagnostic_covers_position(&restored, &tail));
         assert_eq!(
             fs::read_to_string(root.path().join("src/lib.rs")).map_err(|e| e.to_string())?,
             source
@@ -960,6 +980,38 @@ fn hover_precision_metadata_is_additive_and_never_guessed_from_width() {
         &diagnostic,
         &Position::new(4, 0)
     ));
+    // `hover_end_character` only extends a precise range on its own line;
+    // a smaller or malformed value never shrinks it.
+    diagnostic.range.end.character = 120;
+    for data in [
+        serde_json::json!({"hover_end_character": 40}),
+        serde_json::json!({"hover_end_character": -1}),
+        serde_json::json!({"hover_end_character": "160"}),
+    ] {
+        diagnostic.data = Some(data);
+        assert!(diagnostic_covers_position(
+            &diagnostic,
+            &Position::new(3, 119)
+        ));
+        assert!(!diagnostic_covers_position(
+            &diagnostic,
+            &Position::new(3, 120)
+        ));
+    }
+    diagnostic.data = Some(serde_json::json!({"hover_end_character": 160}));
+    assert!(diagnostic_covers_position(
+        &diagnostic,
+        &Position::new(3, 159)
+    ));
+    assert!(!diagnostic_covers_position(
+        &diagnostic,
+        &Position::new(3, 160)
+    ));
+    assert!(!diagnostic_covers_position(
+        &diagnostic,
+        &Position::new(4, 0)
+    ));
+    diagnostic.range.end = diagnostic.range.start;
     // An empty range stays line-level even under a malformed explicit
     // `false`, so it can never become an unhoverable half-open range.
     diagnostic.data = Some(serde_json::json!({"line_level": false}));

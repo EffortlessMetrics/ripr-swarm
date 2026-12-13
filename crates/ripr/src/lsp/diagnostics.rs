@@ -2462,12 +2462,18 @@ pub(super) fn withheld_preview_row_diagnostic(
 
 /// #6799: a withheld-findings marker borrows its anchor finding's range, so
 /// it also borrows the producer's word on whether that range is line-level.
-/// A coarse anchor's 0..120 span must not read as a column-precise marker.
+/// A coarse anchor's 0..120 span must not read as a column-precise marker,
+/// and a capped precise anchor keeps its hover end on the marker too.
 pub(super) fn marker_with_anchor_line_level(
     mut marker: Diagnostic,
     anchor: &Diagnostic,
 ) -> Diagnostic {
     let line_level = super::hover::is_line_level_diagnostic(anchor);
+    let hover_end = anchor
+        .data
+        .as_ref()
+        .and_then(|data| data.get("hover_end_character"))
+        .cloned();
     if let Some(data) = marker
         .data
         .as_mut()
@@ -2477,6 +2483,9 @@ pub(super) fn marker_with_anchor_line_level(
             "line_level".to_string(),
             serde_json::Value::Bool(line_level),
         );
+        if let Some(end) = hover_end {
+            data.insert("hover_end_character".to_string(), end);
+        }
     }
     marker
 }
@@ -4613,6 +4622,7 @@ fn diagnostic_for_finding_with_causal(
         })
         // An empty range has no column to hover, whatever the origin kind.
         || range.start == range.end;
+    let hover_end = precise_hover_end(&range, line_level, finding, position_encoding);
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
@@ -4629,6 +4639,12 @@ fn diagnostic_for_finding_with_causal(
         },
     });
     if let Some(obj) = data.as_object_mut() {
+        if let Some(end) = hover_end {
+            obj.insert(
+                "hover_end_character".to_string(),
+                serde_json::Value::from(end),
+            );
+        }
         if let Some(language) = &finding.language {
             obj.insert(
                 "language".to_string(),
@@ -4721,6 +4737,33 @@ fn diagnostic_for_finding_with_causal(
         tags: None,
         data: Some(data),
     }
+}
+
+/// #6799: a precise range is capped at the display width, so an expression
+/// longer than the cap keeps its true end for hover only. Without it, the
+/// tail of a long expression starting at column 0 would lose its hover once
+/// the capped `0..120` range stopped reading as whole-line. The end is the
+/// expression's own width from the range start, so text after the
+/// expression stays uncovered. `None` when nothing was cut off, for a
+/// line-level range, and for a multi-line expression.
+fn precise_hover_end(
+    range: &Range,
+    line_level: bool,
+    finding: &Finding,
+    position_encoding: &PositionEncodingKind,
+) -> Option<u32> {
+    let expression = finding.probe.expression.as_str();
+    if line_level || range.start.line != range.end.line || expression.contains(['\n', '\r']) {
+        return None;
+    }
+    let end = range
+        .start
+        .character
+        .saturating_add(crate::lsp::position::character_width(
+            expression,
+            position_encoding,
+        ));
+    (end > range.end.character).then_some(end)
 }
 
 fn diagnostic_range_for_finding(
