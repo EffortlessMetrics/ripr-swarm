@@ -249,6 +249,15 @@ fn a_get_default_stays_credited_when_the_table_can_change() -> Result<(), String
         classify(RATES, RATES_OLD, helper, calls)?,
         ExposureClass::Exposed
     );
+    // Code outside the test functions that the name reader cannot read (an
+    // f-string field holding a quote) is not known to leave the table alone,
+    // so the rule steps aside there too, as the constant rules do.
+    let unread = "from src.shop import lookup\n\n\ndef _label(row):\n    return f\"{row['name']}\"";
+    let plain = "def test_lookup():\n    assert lookup(\"gold\") == 10\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, unread, plain)?,
+        ExposureClass::Exposed
+    );
     // A helper that does not name the table leaves the rule in place.
     let other_helper = "from src.shop import lookup\n\n\ndef _noop():\n    return 1";
     let calls_other = "def test_lookup():\n    _noop()\n    assert lookup(\"gold\") == 10\n";
