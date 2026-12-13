@@ -2,8 +2,13 @@
 
 use super::*;
 
+#[path = "tests_extract_inline_loader.rs"]
+mod inline_loader;
+
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "local_registration.rs"]
+mod local_registration;
 use hook_identity::HookCalls;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -336,6 +341,14 @@ fn extract_tests_expanding_suite_factories(
             &mut scope,
             &mut tests,
         );
+        local_registration::collect(
+            &ret.program,
+            file,
+            &SourceText::new(source),
+            &imports,
+            &scope,
+            &mut tests,
+        );
         // Comments, module specifiers and call-statement name literals are
         // the only text the rebinding check skips, each at its exact AST
         // span; every other string, template and regex stays visible, so no
@@ -412,7 +425,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
-        let loads = dynamic_load_specifiers(source);
+        let mut loads = dynamic_load_specifiers(source);
+        inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
             let loads: Shared<_> = loads.into();
             for test in &mut tests {
@@ -4365,7 +4379,7 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee))
+        .for_registration(callee_root_name(&call.callee), callback)
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)

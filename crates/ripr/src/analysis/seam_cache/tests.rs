@@ -210,6 +210,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     let scans = RepoModuleTreeScanCache::at(root);
     let counts = RepoSeamCountCache::at(root);
     let scoped = RepoScopedInventoryCache::at(root);
+    let macro_sites = RepoMacroSiteScanCache::at(root).entry_dir().0;
     let mut produced: Vec<&std::path::Path> = vec![
         &full.dir,
         &full.sharded_dir,
@@ -222,7 +223,7 @@ fn producer_directories_match_the_maintenance_inventory() -> Result<(), String> 
     produced.push(ts_facts.dir_path());
     #[cfg(feature = "lang-python")]
     produced.push(py_facts.dir_path());
-    produced.extend([&scans.dir, &counts.dir, &scoped.dir].map(PathBuf::as_path));
+    produced.extend([&scans.dir, &macro_sites, &counts.dir, &scoped.dir].map(PathBuf::as_path));
     let actual: BTreeSet<_> = produced
         .into_iter()
         .map(|path| {

@@ -109,6 +109,7 @@ Not measured, and why:
 Each line below is computed from the receipts above. Detail sections follow.
 
 - **Wrong gaps.** On changes from real repositories ripr reported a gap on 0 of 22 whose tests caught every listed mutant (0.0%): no case recorded. On the authored cases, which were written to fill empty corpus cells, it did so on 0 of 425 (0.0%).
+  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 477 cases; the counts on this line come from the current verdict-corpus receipt, which holds 878 cases (0 of 447 over all of them).
 - **Mostly unsure.** On real-repository changes it abstained on 30 of 41 cases (73.2%); on the authored cases, 284 of 837 (33.9%). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.
 - **How real mutants compare.** Of 12 mutants on seams ripr called ungripped, real mutation testing caught 0 that ripr said nothing would catch; ripr agreed on 12. No false-gap examples are recorded.
 - **Thin ground truth.** Only 75 of 1745 mutants (4.3%) enter an agreement rate. 493 join a ripr seam precisely, and 418 of those still do not enter a rate.
