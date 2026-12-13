@@ -383,8 +383,8 @@ fn a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict() -> Re
 
 /// A method of another object that shares the owner's name is not the
 /// module function (#19538 review): `"a-b".count("-")`, `text.count(sep)`,
-/// `[1][0].count(1)`, a comment and a docstring mention leave the owner
-/// `count` unreached, so `count(0)`, 0 under both versions, still reads
+/// `[1][0].count(1)`, a comment, a docstring mention and f-string text
+/// outside a replacement field leave the owner `count` unreached, so `count(0)`, 0 under both versions, still reads
 /// `weakly_exposed`. A bare call, a call through the module's own import and
 /// a call inside an f-string field each keep `exposed`.
 #[test]
@@ -401,7 +401,7 @@ fn a_same_named_method_of_another_receiver_keeps_the_demotion() -> Result<(), St
         )
     };
     let unrelated = classify(
-        "\n\ndef separators():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    return \"a-b\".count(\"-\")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n",
+        "\n\ndef separators():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    return \"a-b\".count(\"-\")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n\n\ndef label(n):\n    return f\"{n} accounts, {{count(1)}}\"\n",
     )?;
     assert_eq!(
         unrelated.class,

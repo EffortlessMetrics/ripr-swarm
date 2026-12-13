@@ -33,6 +33,7 @@ use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
 use super::call_variant::{PythonCallVariantEvidence, spellings};
+use super::module_callees::calls_own_name;
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
@@ -557,8 +558,8 @@ fn fstring_names(text: &str) -> Option<Vec<String>> {
 /// binds (the module imported by name, `import src.lib`). Another receiver
 /// (`"a-b".count("-")`, `sep.count(x)`, `self.count()`, `xs[0].count()`)
 /// calls another object's method, which is not the module function. An
-/// f-string replacement field naming the owner, or source the lexer refuses,
-/// counts. Comments and string literals do not.
+/// f-string replacement field spelling `owner(` (on any receiver), or source
+/// the lexer refuses, counts. Comments and string literals do not.
 fn module_reenters_owner(source: &str, owner: &str, method: bool) -> bool {
     let mut tokens = Vec::new();
     for result in lex(source, Mode::Module) {
@@ -567,8 +568,7 @@ fn module_reenters_owner(source: &str, owner: &str, method: bool) -> bool {
         };
         if let Tok::String { value, kind, .. } = &tok
             && kind.is_any_fstring()
-            && value.contains('{')
-            && value.contains(owner)
+            && calls_own_name(&fstring_fields(value), owner)
         {
             return true;
         }
@@ -603,6 +603,35 @@ fn module_reenters_owner(source: &str, owner: &str, method: bool) -> bool {
         }
         matches!(tokens.get(at), Some(Tok::Name { name: root }) if imported.contains(&root.as_str()))
     })
+}
+
+/// The replacement-field text of an f-string body, one field per line:
+/// `{n} of {count(4)}` gives `n` and `count(4)`. Doubled braces are literal
+/// text, not fields.
+fn fstring_fields(value: &str) -> String {
+    let mut fields = String::new();
+    let mut depth = 0usize;
+    let mut chars = value.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' if depth == 0 && chars.peek() == Some(&c) => {
+                chars.next();
+            }
+            '{' => {
+                if depth > 0 {
+                    fields.push(c);
+                }
+                depth += 1;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                fields.push(if depth == 0 { '\n' } else { c });
+            }
+            _ if depth > 0 => fields.push(c),
+            _ => {}
+        }
+    }
+    fields
 }
 
 /// Names the module's `import` statements bind, at any depth: the `as` name,

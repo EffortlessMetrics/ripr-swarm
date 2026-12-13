@@ -2753,12 +2753,14 @@ name one of the module's imports binds. The finding then keeps the verdict the
 other rules give. A method call on another receiver (`"a-b".count("-")`,
 `sep.count(x)`, `self.count()`) is not the module function and does not stop
 the rules for a function owner named `count`; neither does a mention in a
-comment or string literal. An f-string replacement field that names the owner
-does.
+comment or string literal, nor does f-string text outside a replacement field.
+A replacement field that spells `owner(` does.
 
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
-(`sys.modules[__name__].owner(...)`).
+(`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`)
+or through a variable bound to the module (`lib = src.lib`). The owner passed
+as a value (`map(owner, xs)`) is not read as a call here.
 
 Tests:
 `constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`,
