@@ -241,6 +241,46 @@ fn value_names_must_be_bound_in_the_owner_before_the_property() {
 }
 
 #[test]
+fn a_module_with_top_level_code_refuses() {
+    let inert = ts_module_only_declares;
+    assert!(inert(
+        "import { decode } from \"./encoding\";\nimport type { T } from './t';\n\nconst tag = Symbol.for(\"a:b\");\nexport const RE = /\\/([^/]+)$/i;\nconst N = 10;\nconst S = \"s\";\n\n// a comment\nexport interface Parsed extends Base<T> {\n  host: string;\n}\n\nexport type Path = Pick<Parsed, \"host\" | \"hash\">;\n\nexport function parse(input = \"\", proto?: string): Parsed {\n  return { host: input };\n}\n\nexport async function load(\n  input: string,\n): Promise<string | undefined> {\n  return input;\n}\nfunction bare(x) {\n}\n"
+    ));
+    for refused in [
+        "S.for = (k) => k;\n",
+        "const S = (Object.getOwnPropertySymbols(Array.prototype)[0] as any).constructor;\n",
+        "  S.for = (k) => k;\n",
+        "for (const k of Object.keys(me)) { me[k] = wrap(me[k]); }\n",
+        "import * as me from \"./parse\";\n",
+        "import \"./patch\";\n",
+        "import me from \"./parse\";\n",
+        "import { a } from \"./a\"; patch();\n",
+        "export * from \"./other\";\n",
+        "export { parse };\n",
+        "export default parse;\n",
+        "class K { static { patch(); } }\n",
+        "enum E { A = patch() }\n",
+        "const x = patch();\n",
+        "const x = [patch()];\n",
+        "const x = { a: patch() };\n",
+        "const x = `${patch()}`;\n",
+        "const x: string = \"a\";\n",
+        "let x = 1;\n",
+        "function f() {} S.for = function (k) { return k; }\n",
+        "function f() {}; patch();\n",
+        "function f(): (a: number) => void {}\n",
+        "export const parse = (input: string) => input;\n",
+        "type X = A; patch();\n",
+        "if (x) { patch(); }\n",
+        "(me as any)[\"p\\x61rse\"] = wrapper;\n",
+        "function f() {\n",
+        "}\n",
+    ] {
+        assert!(!inert(refused), "{refused}");
+    }
+}
+
+#[test]
 fn a_module_that_can_rebind_the_owner_refuses() {
     let rebinds = |module: &str| ts_module_may_rebind_owner(module, "parse");
     assert!(!rebinds(

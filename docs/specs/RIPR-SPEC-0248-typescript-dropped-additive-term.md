@@ -359,6 +359,14 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   and the literal's closing brace ends the return statement and is followed
   only by the owner's closing brace (`}[alias]` returns a member, not the
   object);
+- every statement at the top level of the owner's module is a declaration that
+  runs no code when the module loads: a named import, a `function`, an
+  `interface`, a one-line `type` alias, or a `const` whose initializer is a
+  string, number, `true`, `false`, `null`, regular expression, `Symbol(...)` or
+  `Symbol.for(...)`. An assignment, call, loop, `class`, `enum`, computed
+  `const` initializer, namespace or side-effect import or re-export at module
+  level refuses, because such code can patch `Symbol.for`, the copy function
+  or the module's own exports before any test runs;
 - the owner's module names the owner only directly before a `(` (its function
   declaration or a call) or directly after `const`, so no alias, assignment,
   destructuring target or re-export can make the exported name stand for a

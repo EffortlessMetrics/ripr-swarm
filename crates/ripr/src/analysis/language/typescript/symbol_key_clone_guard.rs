@@ -117,6 +117,129 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
     })
 }
 
+/// `true` when every statement at the top level of the module is a
+/// declaration that runs no code of its own when the module loads: a named
+/// import, a `function`, an `interface`, a one-line `type` alias, or a `const`
+/// whose initializer is a string, number, `true`, `false`, `null`, regular
+/// expression, `Symbol(...)` or `Symbol.for(...)`. Any other statement (an
+/// assignment, a call, a loop, a `class`, an `enum`, a `const` with a computed
+/// initializer, a namespace or side-effect import, a re-export) answers
+/// `false`: module-level code can patch `Symbol.for`, the copy function or
+/// the module's own exports before any test runs, in ways no word list names.
+pub(crate) fn ts_module_only_declares(module_source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(module_source);
+    // The module's top-level text: everything inside a bracket pair is
+    // dropped, the brackets themselves stay.
+    let mut top = String::new();
+    let mut depth = 0usize;
+    for ch in masked.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                if depth == 0 {
+                    top.push(ch);
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' => {
+                let Some(outer) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = outer;
+                if depth == 0 {
+                    top.push(ch);
+                }
+            }
+            _ if depth == 0 => top.push(ch),
+            _ => {}
+        }
+    }
+    depth == 0
+        && top
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .all(is_inert_declaration)
+}
+
+/// One top-level line, brackets emptied, that is an allowed declaration.
+fn is_inert_declaration(line: &str) -> bool {
+    let line = line.strip_suffix(';').unwrap_or(line);
+    if line.contains([';', '`']) {
+        return false;
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut tokens = line.split_whitespace().peekable();
+    let exported = tokens.next_if_eq(&"export").is_some();
+    let is_async = tokens.next_if_eq(&"async").is_some();
+    let Some(keyword) = tokens.next() else {
+        return false;
+    };
+    if is_async && keyword != "function" {
+        return false;
+    }
+    let rest: String = tokens.collect();
+    let after_name = |text: &str| -> Option<String> {
+        let name_len = text.find(|c: char| !is_word(c)).unwrap_or(text.len());
+        let starts_with_digit = text.starts_with(|c: char| c.is_ascii_digit());
+        (name_len > 0 && !starts_with_digit).then(|| text[name_len..].to_string())
+    };
+    match keyword {
+        "import" if !exported => {
+            let clause = rest.strip_prefix("type").unwrap_or(&rest);
+            matches!(clause, "{}from\"\"" | "{}from''")
+        }
+        "function" => after_name(&rest).is_some_and(|tail| {
+            tail.strip_prefix("()").is_some_and(|tail| {
+                tail == "{}"
+                    || tail
+                        .strip_prefix(':')
+                        .and_then(|tail| tail.strip_suffix("{}"))
+                        .is_some_and(|ty| {
+                            !ty.is_empty()
+                                && ty.chars().all(|c| {
+                                    is_word(c)
+                                        || matches!(
+                                            c,
+                                            '|' | '&'
+                                                | '<'
+                                                | '>'
+                                                | ','
+                                                | '.'
+                                                | '?'
+                                                | '"'
+                                                | '\''
+                                                | '['
+                                                | ']'
+                                        )
+                                })
+                        })
+            })
+        }),
+        "interface" => after_name(&rest)
+            .is_some_and(|tail| tail.ends_with("{}") && !tail.contains(['=', '(', ')'])),
+        "type" => after_name(&rest).is_some_and(|tail| tail.starts_with(['=', '<'])),
+        "const" => after_name(&rest).is_some_and(|tail| {
+            tail.strip_prefix('=').is_some_and(|init| {
+                let number = !init.is_empty()
+                    && init.starts_with(|c: char| c.is_ascii_digit())
+                    && init
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+                let regex = init
+                    .strip_prefix("//")
+                    .is_some_and(|flags| flags.chars().all(|c| c.is_ascii_lowercase()));
+                number
+                    || regex
+                    || matches!(
+                        init,
+                        "\"\"" | "''" | "true" | "false" | "null" | "Symbol()" | "Symbol.for()"
+                    )
+            })
+        }),
+        _ => false,
+    }
+}
+
 /// `true` when the module declares `ident` exactly once, at column zero, as
 /// `const ident = Symbol(...)` or `Symbol.for(...)` (optionally exported), the
 /// call being the whole initializer (`Symbol.for("a").toString()` is a string
@@ -127,6 +250,9 @@ pub(crate) fn ts_file_may_rebind_structured_clone(test_file_source: &str) -> boo
 /// well, and so does one that spells `structuredClone` or `stubGlobal`
 /// anywhere, a string included (`vi.stubGlobal("structuredClone", ...)`).
 pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
+    if !ts_module_only_declares(module_source) {
+        return false;
+    }
     let masked = ts_mask_literals_and_comments(module_source);
     // The owner's module can install its own copy function or patch a global
     // through the global object; any of these words refuses, and so does a
