@@ -527,7 +527,12 @@ Follow-up tests and fixtures should cover:
 
 ## Implementation Mapping
 
-Follow-up implementation belongs to Campaign 25:
+The [workflow](../REPORT_PACKET_INDEX_WORKFLOW.md) documents `ripr reports index`.
+The [report producer](../../crates/ripr/src/output/report_packet_index.rs) and
+[fixture corpus](../../fixtures/boundary_gap/expected/report-packet-index/corpus.json)
+are the current implementation and examples.
+
+Campaign 25 work items:
 
 - `fixtures/report-packet-index-corpus` pins the complete, sparse, missing
   front-panel, blocked-gate, missing-proof, missing-receipt, coverage/grip,

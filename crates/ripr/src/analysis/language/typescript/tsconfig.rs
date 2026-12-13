@@ -522,6 +522,18 @@ impl TsAliasMap {
         self.packages.build_source_in(package)
     }
 
+    /// Resolve a `#` subpath import through the `imports` field of the
+    /// `package.json` nearest to `importer` (see `workspace_packages.rs`).
+    /// The caller gives a `paths` key that claims the specifier precedence.
+    pub(crate) fn resolve_subpath_import(
+        &self,
+        importer: &Path,
+        specifier: &str,
+    ) -> Option<PathBuf> {
+        self.packages
+            .resolve_subpath_import(&self.root, importer, specifier)
+    }
+
     pub(crate) fn own_build_entry(
         &self,
         importer: &Path,

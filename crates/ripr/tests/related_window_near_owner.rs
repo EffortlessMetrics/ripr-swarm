@@ -139,6 +139,71 @@ fn wrapper_tests_fill_the_window_before_file_only_neighbours() -> Result<(), Str
     Ok(())
 }
 
+/// Only the named caller link changes between the two runs. All five neighbours
+/// have the same relation and oracle strength in both public projections.
+#[test]
+fn named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls() -> Result<(), String> {
+    let source = include_str!("fixtures/owner_call_ranking.rs");
+    let disconnected = source.replace("    twice(value)", "    beside(value)");
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/owner_call_ranking.json"))
+            .map_err(|error| format!("read expected call ordering: {error}"))?;
+    for (case, source) in [
+        ("connected", source),
+        ("disconnected", disconnected.as_str()),
+    ] {
+        let scratch = Scratch::create()?;
+        scratch.write("Cargo.toml", MANIFEST)?;
+        scratch.write("src/lib.rs", source)?;
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .arg("check")
+            .arg("--root")
+            .arg(&scratch.0)
+            .args(["--format", "repo-exposure-json"])
+            .output()
+            .map_err(|error| format!("run repo-exposure check: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{case}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("{case}: read repo-exposure JSON: {error}"))?;
+        let rows = report
+            .get("seams")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|seams| {
+                seams.iter().find(|seam| {
+                    seam.get("owner").and_then(serde_json::Value::as_str)
+                        == Some("src/lib.rs::measured")
+                        && seam.get("kind").and_then(serde_json::Value::as_str)
+                            == Some("predicate_boundary")
+                })
+            })
+            .and_then(|seam| seam.get("related_tests"))
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| format!("{case}: missing measured predicate related tests"))?;
+        let actual: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!([
+                    row.get("name"),
+                    row.get("relation_reason"),
+                    row.get("relation_confidence"),
+                    row.get("oracle_strength")
+                ])
+            })
+            .collect();
+        if expected.get(case).and_then(serde_json::Value::as_array) != Some(&actual) {
+            return Err(format!(
+                "{case}: unexpected public test ranking: {actual:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn javascript_boundary_headline_follows_the_asserted_input() -> Result<(), String> {
@@ -258,5 +323,130 @@ fn python_headline_pairs_the_assertion_with_its_boundary_call() -> Result<(), St
             .iter()
             .any(|s| s.starts_with("related_test_observer_missing: "))
     );
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+fn python_boundary_finding(body: &str, other: Option<&str>) -> Result<Finding, String> {
+    let scratch = Scratch::create()?;
+    scratch.write("src/score.py", "def eligible(n):\n    return n > 10\n")?;
+    scratch.write(
+        "change.diff",
+        "diff --git a/src/score.py b/src/score.py\n--- a/src/score.py\n+++ b/src/score.py\n@@ -1,2 +1,2 @@\n def eligible(n):\n-    return n >= 10\n+    return n > 10\n",
+    )?;
+    scratch.write(
+        "tests/test_score.py",
+        &format!("import pytest\nfrom src.score import eligible\n\n{body}"),
+    )?;
+    if let Some(other) = other {
+        scratch.write("tests/test_other.py", other)?;
+    }
+    let mut output = analyze_change(&scratch, LanguageId::Python)?;
+    assert_eq!(output.findings.len(), 1);
+    Ok(output.findings.remove(0))
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Result<(), String> {
+    for (inputs, assertion, expected) in [
+        ("10, 20", "assert eligible(n) == True", Some("test_target")),
+        ("20, 10", "assert eligible(n) == True", Some("test_target")),
+        (
+            "10, 20",
+            "assert eligible(\n        n\n    ) == True",
+            Some("test_target"),
+        ),
+        ("10, 20", "eligible(n); assert eligible(20) == True", None),
+        ("10, 10", "assert eligible(n) == True", Some("test_target")),
+        (
+            "10, 20",
+            "eligible(n)\n    assert eligible(20) == True",
+            None,
+        ),
+        (
+            "10, 20",
+            "assert eligible(n) == True and eligible(20) == True",
+            None,
+        ),
+    ] {
+        let body = format!(
+            "@pytest.mark.parametrize('n', [{inputs}])\ndef test_target(n):\n    {assertion}\n\ndef test_above():\n    assert eligible(30) == True\n"
+        );
+        let finding = python_boundary_finding(&body, None)?;
+        assert_eq!(finding.related_tests.len(), 2);
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .map(|test| test.name.as_str()),
+            expected,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
+    for (body, expected) in [
+        ("assert eligible(10) == True", Some("test_split")),
+        (
+            "result = eligible(10)\n    assert result == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(\n        10\n    ) == True",
+            Some("test_split"),
+        ),
+        (
+            "assert eligible(10) == True  # boundary",
+            Some("test_split"),
+        ),
+        ("eligible(10); assert eligible(20) == True", None),
+        (
+            "eligible(10); eligible(15)\n    assert eligible(20) == True",
+            None,
+        ),
+        (
+            "eligible(10)\n    result = eligible(20)\n    assert result == True",
+            None,
+        ),
+        ("eligible(10)\n    assert eligible(20) == True", None),
+    ] {
+        let finding = python_boundary_finding(&format!("def test_split():\n    {body}\n"), None)?;
+        assert_eq!(finding.related_tests.len(), 1);
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .map(|test| test.name.as_str()),
+            expected,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), String> {
+    let other =
+        "from src.score import eligible\ndef test_eligible():\n    assert eligible is not None\n";
+    for (body, expected) in [
+        ("assert eligible(10) == True", Some("tests/test_score.py")),
+        ("eligible(10)\n    assert eligible(20) == True", None),
+    ] {
+        let finding =
+            python_boundary_finding(&format!("def test_eligible():\n    {body}\n"), Some(other))?;
+        assert_eq!(finding.related_tests.len(), 2);
+        assert!(finding.evidence.iter().any(|item| item == "related_test_uncertain: test_name_similarity (test_eligible) at tests/test_other.py:2"));
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .and_then(|test| test.file.to_str())
+                .map(|p| p.replace('\\', "/")),
+            expected.map(str::to_string)
+        );
+    }
     Ok(())
 }

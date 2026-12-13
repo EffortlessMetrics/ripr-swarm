@@ -246,6 +246,165 @@ fn a_diff_that_also_changes_the_guard_keeps_the_pin_unproven() -> Result<(), Str
     Ok(())
 }
 
+fn one_line_shipping_findings(before: &str, assertions: &str) -> Result<Vec<Finding>, String> {
+    let after = "pub fn shipping(weight: u32) -> u32 {
+    if weight > 25 { 18 } else { 5 }
+}";
+    TempRepo::create(&lib(after, assertions), &fn_diff(before, after))?.findings()
+}
+
+/// #17440 item 12: an arm pin and a predicate boundary remain separate when
+/// both tokens change on a one-line tail `if`. The old-value assertion at 30
+/// catches the arm edit even though it is not the boundary input for 20/25.
+#[test]
+fn a_one_line_condition_and_arm_edit_credits_only_the_arm_pin() -> Result<(), String> {
+    let before = "pub fn shipping(weight: u32) -> u32 {
+    if weight > 20 { 15 } else { 5 }
+}";
+    for pinned in [15, 18] {
+        let assertion = format!("assert_eq!(shipping(30), {pinned});");
+        let findings = one_line_shipping_findings(before, &assertion)?;
+        let arm = finding_on_line(&findings, 2, "18")?;
+        if arm.class != ExposureClass::Exposed {
+            return Err(format!("the arm must be exposed for {assertion}: {arm:?}"));
+        }
+        let predicate = findings
+            .iter()
+            .find(|finding| finding.probe.family == ProbeFamily::Predicate)
+            .ok_or_else(|| format!("missing changed threshold: {findings:?}"))?;
+        if predicate.class == ExposureClass::Exposed {
+            return Err(format!(
+                "the non-boundary input credited the threshold: {predicate:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn one_line_condition_and_arm_controls_keep_each_edit_and_other_arm_distinct() -> Result<(), String>
+{
+    let value_only = "pub fn shipping(weight: u32) -> u32 {
+    if weight > 25 { 15 } else { 5 }
+}";
+    let value_findings = one_line_shipping_findings(value_only, "assert_eq!(shipping(30), 15);")?;
+    let arm = finding_on_line(&value_findings, 2, "18")?;
+    if arm.class != ExposureClass::Exposed {
+        return Err(format!("uncredited value-only edit: {arm:?}"));
+    }
+
+    let condition_only = "pub fn shipping(weight: u32) -> u32 {
+    if weight > 20 { 18 } else { 5 }
+}";
+    let findings = one_line_shipping_findings(condition_only, "assert_eq!(shipping(30), 18);")?;
+    let predicate = findings
+        .iter()
+        .find(|finding| finding.probe.family == ProbeFamily::Predicate)
+        .ok_or_else(|| format!("missing condition-only finding: {findings:?}"))?;
+    if predicate.class == ExposureClass::Exposed {
+        return Err(format!(
+            "non-boundary input credited the condition: {predicate:?}"
+        ));
+    }
+    if findings.iter().any(|finding| {
+        finding.probe.family == ProbeFamily::ReturnValue && finding.probe.expression.trim() == "18"
+    }) {
+        return Err(format!(
+            "condition-only edit created an arm finding: {findings:?}"
+        ));
+    }
+
+    for before in [
+        value_only,
+        "pub fn shipping(weight: u32) -> u32 {
+    if weight > 20 { 15 } else { 5 }
+}",
+    ] {
+        let findings = one_line_shipping_findings(before, "assert_eq!(shipping(10), 5);")?;
+        let arm = finding_on_line(&findings, 2, "18")?;
+        if arm.class == ExposureClass::Exposed {
+            return Err(format!("unreached arm was credited: {arm:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn switching_arms_cannot_credit_the_arm_value_edit() -> Result<(), String> {
+    for (before_threshold, input, pinned) in [(20, 22, 15), (30, 28, 18)] {
+        let before = format!(
+            "pub fn shipping(weight: u32) -> u32 {{\n    if weight > {before_threshold} {{ 15 }} else {{ 5 }}\n}}"
+        );
+        let assertion = format!("assert_eq!(shipping({input}), {pinned});");
+        let findings = one_line_shipping_findings(&before, &assertion)?;
+        let arm = finding_on_line(&findings, 2, "18")?;
+        if arm.class == ExposureClass::Exposed {
+            return Err(format!(
+                "input {input} switches branches and cannot isolate the changed arm: {:?}",
+                arm.class
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The exact same shipping change can share the line with the signature.
+#[test]
+fn a_single_line_owner_credits_only_a_reached_arm() -> Result<(), String> {
+    let owner = |threshold: u32, charge: u32| {
+        format!(
+            "pub fn shipping(weight: u32) -> u32 {{ if weight > {threshold} {{ {charge} }} else {{ 5 }} }}"
+        )
+    };
+    let after = owner(25, 18);
+    for (old_threshold, input, expected, exposed) in [
+        (20, 30, 15, true),
+        (20, 30, 18, true),
+        (25, 30, 15, true),
+        (20, 10, 5, false),
+        (20, 22, 15, false),
+        (30, 28, 18, false),
+    ] {
+        let before = owner(old_threshold, 15);
+        let assertion = format!("assert_eq!(shipping({input}), {expected});");
+        let findings =
+            TempRepo::create(&lib(&after, &assertion), &fn_diff(&before, &after))?.findings()?;
+        let arm = finding_on_line(&findings, 1, "18")?;
+        if (arm.class == ExposureClass::Exposed) != exposed {
+            return Err(format!(
+                "compact owner at {input} with pin {expected}: {arm:?}"
+            ));
+        }
+        if old_threshold != 25
+            && !findings
+                .iter()
+                .any(|finding| finding.probe.family == ProbeFamily::Predicate)
+        {
+            return Err(format!(
+                "missing compact owner's changed threshold: {findings:?}"
+            ));
+        }
+    }
+    // Both new arms spell 18. The parser column includes the visibility
+    // and indentation stripped from the indexed function body.
+    let before =
+        "    pub(crate) fn shipping(weight: u32) -> u32 { if weight > 20 { 15 } else { 18 } }";
+    let after =
+        "    pub(crate) fn shipping(weight: u32) -> u32 { if weight > 25 { 18 } else { 18 } }";
+    let findings = TempRepo::create(
+        &lib(after, "assert_eq!(shipping(30), 15);"),
+        &fn_diff(before, after),
+    )?
+    .findings()?;
+    let arm = finding_on_line(&findings, 1, "18")?;
+    if arm.class != ExposureClass::Exposed {
+        return Err(format!(
+            "visibility or indentation displaced the changed arm: {arm:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// The subset reads `Some(..)` and `None` by spelling, so a file that binds
 /// one of those names keeps the pin unproven (#14786 review). The same owner
 /// without the rival binding is the control.
