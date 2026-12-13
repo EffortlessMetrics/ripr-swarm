@@ -931,6 +931,19 @@ fn the_standard_write_exception_needs_the_impls_own_import_shape() -> Result<(),
         "impl io::Write for Writer<B>::write_all",
         inline
     )?);
+    let shadowed_std = format!(
+        "pub mod std {{\n\
+            pub mod io {{\n\
+                pub type Result<T> = core::result::Result<T, ()>;\n\
+                pub trait Write {{\n\
+                    fn write(&mut self, src: &[u8]) -> Result<usize>;\n\
+                    fn write_all(&mut self, src: &[u8]) -> Result<()>;\n\
+                }}\n\
+            }}\n\
+        }}\n\
+        {WRITER}"
+    );
+    assert!(!direct(&shadowed_std, WRITER_WRITE_ALL, inline)?);
     Ok(())
 }
 

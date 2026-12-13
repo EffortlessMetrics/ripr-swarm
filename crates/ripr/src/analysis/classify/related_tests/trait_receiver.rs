@@ -417,6 +417,11 @@ fn owner_is_the_one_standard_trait_method(
         return false;
     };
     *standard == owner_trait
+        // A workspace trait of the same leaf may be what `std::io::Write`,
+        // `io::Write` or bare `Write` resolves to here (`mod std` can shadow
+        // the extern crate in an unleading path). This bounded exception has
+        // no module resolver, so any workspace namesake keeps the old refusal.
+        && super::same_leaf_trait_declarations(owner_trait, index).is_empty()
         && match owner_trait {
             "Write" => trait_path_is_standard_write(trait_path, owner, owner_trait, index),
             _ => false,
