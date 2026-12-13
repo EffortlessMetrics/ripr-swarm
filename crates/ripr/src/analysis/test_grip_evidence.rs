@@ -35,6 +35,8 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
 use local_operand_alias::boundary_local_operand_parameter_index;
@@ -6292,7 +6294,16 @@ fn oracle_discriminates_seam_in_test(
                 );
         return direct_read
             || assertion_observes_collection_argument(
-                receiver, owner, index, test, oracle, pin_syntax,
+                receiver,
+                owner,
+                index,
+                test,
+                oracle,
+                pin_syntax,
+                Some(&crate::analysis::classify::VectorPushComparison::inventory(
+                    seam.display_line(),
+                    count_reads,
+                )),
             )
             || (count_reads
                 && assertion_pins_pushed_collection_count(
