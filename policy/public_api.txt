@@ -81,6 +81,14 @@ pub const ripr::output::start_here_state::START_HERE_UNSAFE_COMMAND # unstable
 pub const ripr::output::start_here_state::START_HERE_UNSAFE_PATH # unstable
 pub const ripr::output::start_here_state::START_HERE_UNSUPPORTED_SCHEMA # unstable
 pub const ripr::output::start_here_state::START_HERE_WRONG_ROOT # unstable
+pub const ripr::review_input::REVIEW_ANALYZER_GENERATION # unstable
+pub const ripr::review_input::REVIEW_INDEX_MAX_BYTES # unstable
+pub const ripr::review_input::REVIEW_INDEX_MAX_ENTRIES # unstable
+pub const ripr::review_input::REVIEW_INDEX_SCHEMA_VERSION # unstable
+pub const ripr::review_input::REVIEW_INPUT_PROJECTION_LIMIT # unstable
+pub const ripr::review_input::REVIEW_INPUT_SCHEMA_VERSION # unstable
+pub const ripr::review_input::REVIEW_INPUT_SELECTION_POLICY # unstable
+pub const ripr::review_input::REVIEW_INPUT_SELECTION_POLICY_VERSION # unstable
 pub enum ripr::analysis::AnalysisMode # unstable
 pub enum ripr::app::Mode # unstable
 pub enum ripr::domain::language_availability::AutoDetectionPolicy # unstable
@@ -185,6 +193,13 @@ pub fn ripr::set_verbose # unstable
 # contract; covered_by: cargo test -p ripr --test cli_progress,
 # cargo xtask check-public-api.
 pub fn ripr::set_stderr_diagnostics # unstable
+pub fn ripr::config::load_for_root # unstable
+pub fn ripr::config::repo_exposure_config_identity_hash # unstable
+pub fn ripr::review_input::canonical_projection # unstable
+pub fn ripr::review_input::canonical_projection_all # unstable
+pub fn ripr::review_input::canonical_projection_from_index # unstable
+pub fn ripr::review_input::canonical_root_identity # unstable
+pub fn ripr::review_input::projection_summary # unstable
 pub mod ripr::analysis # unstable
 pub mod ripr::app # unstable
 pub mod ripr::app::pr_evidence # unstable
@@ -213,6 +228,7 @@ pub mod ripr::output::json # unstable
 pub mod ripr::output::receipt_lifecycle # unstable
 pub mod ripr::output::start_here_state # unstable
 pub mod ripr::provider_contract # unstable
+pub mod ripr::review_input # unstable
 pub struct ripr::analysis::AnalysisOptions # unstable
 pub struct ripr::analysis::AnalysisResult # unstable
 pub struct ripr::analysis::PreviewLanguageAdvisory # unstable
@@ -236,6 +252,10 @@ pub struct ripr::lsp::diagnostic_budget::DiagnosticBudgetResult # unstable
 pub struct ripr::lsp::diagnostic_budget::DiagnosticSelectionKey # unstable
 pub struct ripr::lsp::diagnostic_budget::OmittedDiagnosticItem # unstable
 pub struct ripr::lsp::diagnostic_budget::SelectedDiagnosticItem # unstable
+pub struct ripr::review_input::CanonicalFindingIndexV1 # unstable
+pub struct ripr::review_input::ReviewFindingProjectionV1 # unstable
+pub struct ripr::review_input::ReviewInputV1 # unstable
+pub struct ripr::review_input::ReviewRelatedTestProjectionV1 # unstable
 pub use ripr::AnalysisScope # stable
 pub use ripr::CheckInput # stable
 pub use ripr::CheckOutput # stable

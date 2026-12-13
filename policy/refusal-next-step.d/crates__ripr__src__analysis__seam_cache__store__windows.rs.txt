@@ -1,0 +1,5 @@
+crates/ripr/src/analysis/seam_cache/store/windows.rs|classified seam cache encoded shard ceiling must be positive
+crates/ripr/src/analysis/seam_cache/store/windows.rs|compact cache producer returned {} seams for window {index}, expected {requested}
+crates/ripr/src/analysis/seam_cache/store/windows.rs|compact cache window limit must be positive
+crates/ripr/src/analysis/seam_cache/store/windows.rs|create sharded cache dir failed: {err}
+crates/ripr/src/analysis/seam_cache/store/windows.rs|create sharded cache generation dir failed: {err}

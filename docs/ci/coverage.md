@@ -402,6 +402,13 @@ the test. Without either setting, the three panel harnesses look for a
 prebuilt analyzer and eval refresh can build the workspace debug analyzer
 on a cold checkout.
 
+That pre-built analyzer is an ordinary, uninstrumented build, so LCOV does not
+include analyzer entrypoint hits from the tests that spawn it. Public `ripr`
+#1800 bound those tests to the instrumented analyzer through an exported
+`RIPR_TEST_BINARY`; swarm's coverage workflow and harnesses do not use that
+binding. `xtask/src/test_binary.rs` carries the resolver and its unit tests
+only. #16128 tracks adopting it.
+
 To view the LCOV report in a browser (if you have `genhtml` installed):
 
 ```bash

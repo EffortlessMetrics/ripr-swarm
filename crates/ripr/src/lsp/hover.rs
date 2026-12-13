@@ -1167,6 +1167,7 @@ const SOURCE_TEXT_AFTER_COLON_PREFIXES: &[&str] = &[
 /// `every_fixture_stage_summary_vocabulary_word_is_rewritten` until listed.
 const PRODUCER_VOCABULARY_PHRASES: &[&str] = &[
     "Discriminator unconfirmed",   // user-text-exempt: matches producer text
+    "Discriminator uncredited",    // user-text-exempt: matches producer text
     "no strong discriminator",     // user-text-exempt: matches producer text
     "No strong discriminator",     // user-text-exempt: matches producer text
     "error variant discriminator", // user-text-exempt: matches producer text

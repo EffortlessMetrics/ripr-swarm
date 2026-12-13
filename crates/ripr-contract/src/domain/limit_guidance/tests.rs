@@ -50,18 +50,19 @@ fn static_limit_kinds_all_is_a_gap_free_ordinal_sequence() {
             StaticLimitKind::RustPinnedShapeUnresolved => 27,
             StaticLimitKind::RustImplicitCallUnresolved => 28,
             StaticLimitKind::RustIndirectOwnerCallUnresolved => 29,
-            StaticLimitKind::RustCallerLoopSelectorUnresolved => 30,
-            StaticLimitKind::ProofHarnessNotEvaluated => 31,
-            StaticLimitKind::RustInherentReceiverUnestablished => 32,
-            StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 33,
-            StaticLimitKind::TypescriptWorkspaceReadLimited => 34,
-            StaticLimitKind::RustFutureNeverPolled => 35,
-            StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
-            StaticLimitKind::RustGatedDoctestUnread => 37,
-            StaticLimitKind::RustUnownedLiteralReaderUnresolved => 38,
+            StaticLimitKind::RustObserverDispatchUnresolved => 30,
+            StaticLimitKind::RustCallerLoopSelectorUnresolved => 31,
+            StaticLimitKind::ProofHarnessNotEvaluated => 32,
+            StaticLimitKind::RustInherentReceiverUnestablished => 33,
+            StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated => 34,
+            StaticLimitKind::TypescriptWorkspaceReadLimited => 35,
+            StaticLimitKind::RustFutureNeverPolled => 36,
+            StaticLimitKind::ActivationBoundaryInputUnresolved => 37,
+            StaticLimitKind::RustGatedDoctestUnread => 38,
+            StaticLimitKind::RustUnownedLiteralReaderUnresolved => 39,
         }
     }
-    const COUNT: usize = 39;
+    const COUNT: usize = 40;
     assert_eq!(StaticLimitKind::ALL.len(), COUNT);
     let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
     assert_eq!(

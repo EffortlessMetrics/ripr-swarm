@@ -490,6 +490,17 @@ Updated:
 ## Pending — match_arm_tuple_terminal_imported_formatter (39)
 
 Reason:
+RIPR-SPEC-0311: untied-spot count retained when match-arm owner identity is unestablished (#12241)(#16016)
+
+Command:
+`cargo xtask goldens bless match_arm_tuple_terminal_imported_formatter --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — match_arm_tuple_terminal_imported_formatter (40)
+
+Reason:
 RIPR-SPEC-0122: Hidden rows name the old line of removed code (#17421)
 
 Command:

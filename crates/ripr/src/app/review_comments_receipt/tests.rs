@@ -25,6 +25,7 @@ fn stale_revision_fallback_changes_cache_identity() {
         Path::new("."),
         "HEAD",
         "HEAD",
+        &crate::app::Mode::Fast,
         30_000,
         &artifacts,
         Some(Duration::ZERO),
@@ -33,6 +34,7 @@ fn stale_revision_fallback_changes_cache_identity() {
         Path::new("."),
         "not-a-git-sha",
         "also-not-a-sha",
+        &crate::app::Mode::Fast,
         30_000,
         &artifacts,
         Some(Duration::ZERO),
@@ -48,6 +50,7 @@ fn sample_receipt() -> ReviewCommentsReceiptRun {
         Path::new("."),
         "origin/main",
         "HEAD",
+        &crate::app::Mode::Fast,
         30_000,
         &["comments.json".to_string()],
         None,
@@ -217,6 +220,7 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
         &dir,
         "HEAD",
         "HEAD",
+        &crate::app::Mode::Fast,
         30_000,
         &artifacts,
         Some(Duration::from_secs(30)),
@@ -231,6 +235,7 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
         &dir,
         "HEAD",
         "HEAD",
+        &crate::app::Mode::Fast,
         30_000,
         &artifacts,
         Some(Duration::ZERO),
@@ -241,7 +246,15 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
             skipped.base_sha, skipped.head_sha
         ));
     }
-    let ceiling = ReviewCommentsReceiptRun::new(&dir, "HEAD", "HEAD", 30_000, &artifacts, None);
+    let ceiling = ReviewCommentsReceiptRun::new(
+        &dir,
+        "HEAD",
+        "HEAD",
+        &crate::app::Mode::Fast,
+        30_000,
+        &artifacts,
+        None,
+    );
     if ceiling.base_sha != resolved.base_sha {
         return Err(format!(
             "the no-budget fixed-ceiling path must still resolve, got {:?}",

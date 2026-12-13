@@ -124,13 +124,13 @@ fn several_changed_ranges_are_gated_unless_every_one_preserves_length() {
 }
 
 #[test]
-fn an_unmapped_local_operand_names_the_input_that_would_settle_it() {
+fn an_unmapped_local_operand_does_not_promise_literal_resolution() {
     let local = unresolved_boundary_summary(
         "boundary operand `unit` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches",
     );
     assert!(local.ends_with(
-        "activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide"
-    ));
+            "activation/infection is unknown; inspect how existing test inputs reach this operand; literal inputs do not guarantee that ripr can trace the required value mapping"
+        ));
     // A reason that is not about an operand keeps its own ending.
     let other = unresolved_boundary_summary("a compared argument is computed");
     assert!(other.ends_with("activation/infection is unknown"));
@@ -244,12 +244,12 @@ fn predicate_infection_names_an_unmatched_constant_boundary() {
 
     assert_eq!(evidence.state, StageState::Unknown);
     assert!(
-        evidence
-            .summary
-            .starts_with("Predicate compares against constant DISCOUNT_THRESHOLD; ripr cannot see its value statically"),
-        "{}",
-        evidence.summary
-    );
+            evidence
+                .summary
+                .starts_with("Predicate compares against constant DISCOUNT_THRESHOLD; ripr cannot see its value statically"),
+            "{}",
+            evidence.summary
+        );
 
     let parameter = probe(ProbeFamily::Predicate, "amount >= threshold");
     assert_eq!(

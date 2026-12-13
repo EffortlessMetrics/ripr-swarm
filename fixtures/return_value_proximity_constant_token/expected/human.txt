@@ -12,25 +12,25 @@ Start here:
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:11
   Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change, but no assertion tells the old and new behavior apart
-  Gap ID (for scripts): gap:rust:src/lib.rs:impl Size::is_at_least_mib:predicate_boundary:predicate:self.0==mib
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:impl Size::is_at_least_mib:return_value:return_value:self.0>=mib
   Changed behavior: self.0 >= MIB
-  Missing check: No detected boundary input for the changed predicate
+  Missing check: No strong assertion was detected
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
-  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
-  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
+  Next step: Replace broad assertions with exact equality or a property that constrains the changed returned value
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach is_at_least_mib: is_at_least_mib_smoke
-    - infection weak: Tests have literals [2, 1, 2, 2097152], but no detected value matches changed boundary [0]
+    - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/return_value_proximity_constant_token/input --diff <cwd>/fixtures/return_value_proximity_constant_token/diff.patch --mode fast probe:src_lib.rs:predicate:d3160dcd
-  ripr context --root <cwd>/fixtures/return_value_proximity_constant_token/input --diff <cwd>/fixtures/return_value_proximity_constant_token/diff.patch --mode fast --at probe:src_lib.rs:predicate:d3160dcd
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+  ripr explain --root <cwd>/fixtures/return_value_proximity_constant_token/input --diff <cwd>/fixtures/return_value_proximity_constant_token/diff.patch --mode fast probe:src_lib.rs:return_value:3656f499
+  ripr context --root <cwd>/fixtures/return_value_proximity_constant_token/input --diff <cwd>/fixtures/return_value_proximity_constant_token/diff.patch --mode fast --at probe:src_lib.rs:return_value:3656f499
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; follow the Next step above, then rerun `ripr check`
 Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/return_value_proximity_constant_token/input --at src/lib.rs:11 --kind predicate
+  ripr agent stub --root <cwd>/fixtures/return_value_proximity_constant_token/input --at src/lib.rs:11 --kind return_value
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,7 +46,7 @@ Write a test for it:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:11 (weak); kind: return_value; reason: No strong assertion was detected
+    - ./src/lib.rs:11 (weak); kind: predicate; reason: No detected boundary input for the changed predicate
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

@@ -53,6 +53,7 @@ mod root_type_rival;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
+pub(in crate::analysis) use operator_dispatch::assertion_observes_named_add_result;
 pub(in crate::analysis::classify) mod tuple_receiver;
 pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 

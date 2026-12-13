@@ -212,8 +212,12 @@ fn direct_effect_observer_retains_strong_credit() -> Result<(), String> {
     ] {
         for family in ["side_effect", "call_deletion"] {
         let finding = finding(&source, diff, "recorder.sent.borrow_mut().push(payload.to_owned())", family)?;
-        assert_eq!(finding["classification"], "exposed", "{finding}");
-        assert_eq!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
+        // The strong oracle is kept on the row, but the #12010 identity gate
+        // finds no sink identity for a recorder read through the argument
+        // the owner writes, so the discriminator reads weak (#17712).
+        assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
+        assert_eq!(finding["ripr"]["discriminate"]["state"], "weak", "{finding}");
+        assert_eq!(finding["related_tests"][0]["oracle_strength"], "strong", "{finding}");
         }
     }
     Ok(())
@@ -1134,7 +1138,10 @@ fn independent_token_observer_survives_implicit_refusal() -> Result<(), String> 
                 expression,
                 family,
             )?;
-            assert_eq!(row["ripr"]["discriminate"]["state"], "yes", "{row}");
+            // The token observer survives the implicit refusal as an
+            // unflagged strong row; the #12010 identity gate holds the
+            // discriminator itself at weak (#17712).
+            assert_eq!(row["ripr"]["discriminate"]["state"], "weak", "{row}");
             assert!(
                 row["related_tests"]
                     .as_array()

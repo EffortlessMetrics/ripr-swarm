@@ -683,7 +683,10 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   honesty-corpus rows. The assertion-operand cases are
   `fixtures/rust_field_construction_closure_operand_shadow` and
   `fixtures/rust_field_construction_match_operand_shadow`. The two closure
-  controls pass an owner result directly or through a custom default.
+  controls pass an owner result directly or through a custom default. On
+  the composed history-sync tree (#16016) both controls read
+  `weakly_exposed`: the #12010 sink-identity rule does not yet resolve a
+  closure-projected field read (#17109).
 - Decision 12: the unit tests in
   `crates/ripr/src/analysis/classify/variant_field_pattern/equality/tests.rs`;
   fixtures `fixtures/rust_err_variant_field_whole_equality` (credited) and

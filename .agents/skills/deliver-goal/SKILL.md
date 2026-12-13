@@ -81,6 +81,14 @@ Make reasonable reversible engineering decisions from the governing sources and 
 
 `NOT_ESTABLISHED` is an evidence state, not an escape from available investigation. Stop short of the parent outcome only for an explicit user stop, a material non-derivable owner decision, or when no authorized executable work remains because of named capability, prerequisite or authorization limits. State what was attempted, what remains and who/what can make the next transition. Do not falsely complete the parent or claim background monitoring that has not been arranged.
 
+# Repository sync route
+
+Use [the staged sync guide](../../../docs/SOURCE_PROMOTION.md#staged-integration)
+for public/swarm convergence: exact public main into swarm first, conflicts and
+repairs there through ancestry-preserving PRs, qualification of the exact swarm
+head, then the ancestry-preserving return to public. Keep release publication
+separate.
+
 # Release membership
 
 After pinning, the reviewed immutable pin receipt is sole membership authority. Qualification, source preflight and finalization consume its exact ref, ancestry, ordered SHA digest, PR dispositions and manifests unchanged. Ordinary main/swarm movement never repins it. Supersede a pin only for a release-invalidating qualification or source-preflight failure under the governing transaction. Do not close, draft, lock, relabel or retarget unrelated PRs to freeze release scope; rolling work may continue without entering the pinned release.

@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — return_value_proximity_constant_token (3)
+
+Reason:
+RIPR-SPEC-0094: history-sync join keeps the delta-token confirmation gate; classes unchanged, stage text differs from main (#17712)
+
+Command:
+`cargo xtask goldens bless return_value_proximity_constant_token --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

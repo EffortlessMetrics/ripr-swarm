@@ -31,8 +31,13 @@ computes `3` and the new one `4`, so the derived equality fails for the
 changed field (RIPR-SPEC-0225 decision 12) and the finding reads `exposed`.
 
 ```expected-classes
-probe:src_lib.rs:field_construction:423989d5 -> exposed
+probe:src_lib.rs:field_construction:423989d5 -> weakly_exposed
 ```
+
+History-sync join (#17712): the joined tree carries the public
+oracle-identity rule, which withholds `exposed` here until the asserted
+value's identity is resolved. The block records the joined reading; the
+intended reading above is restored by #17712.
 
 ## Must Not
 

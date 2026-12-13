@@ -527,6 +527,20 @@ fn a_base_side_rebinding_in_another_file_is_seen() -> Result<(), String> {
         "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,1 @@\n-use helper::vec;\n pub mod a;\n",
     )?;
     assert!(base_side_may_rebind_trusted_macros(&files, &index));
+    // A removed assertion import can also substitute the old observer.
+    for (import, rebound) in [
+        ("use observer::assert_eq;", true),
+        ("use observer::{check as assert_eq};", true),
+        ("use observer::*;", true),
+        ("use observer::check as unrelated;", false),
+    ] {
+        let files = changed(&format!(
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,1 @@\n-{import}\n pub mod a;\n"
+        ))?;
+        if base_side_may_rebind_trusted_macros(&files, &index) != rebound {
+            return Err(format!("unexpected base assertion identity for {import}"));
+        }
+    }
     // Control: an unrelated removed line rebinds nothing.
     let files = changed(
         "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,1 @@\n-pub fn gone() {}\n pub mod a;\n",
@@ -662,7 +676,7 @@ fn read_deleted_guard(
     new: &str,
     owner: &str,
     deleted: &str,
-) -> Result<Option<DeletedGuardAgreement>, String> {
+) -> Result<Option<DeletedGuardReturn>, String> {
     let path = "src/lib.rs";
     let facts = RaRustSyntaxAdapter.summarize_file(Path::new(path), new)?;
     let changed_file = crate::analysis::diff::parse_unified_diff(&unified_diff_at(path, old, new))
@@ -705,16 +719,161 @@ fn read_deleted_guard(
         expected_sinks: Vec::new(),
         required_oracles: Vec::new(),
     };
-    Ok(deleted_guard_agreement(
-        &probe,
-        &function,
-        &changed_file,
-        &index,
-        &modules,
-    ))
+    Ok(
+        deleted_guard_return(&probe, &function, &changed_file, &index, &modules, false)
+            .filter(DeletedGuardReturn::established_agreement),
+    )
+}
+
+#[test]
+fn deleted_guard_pin_requires_taken_argument_and_distinct_assertion_outcomes() -> Result<(), String>
+{
+    let guard = DeletedGuardReturn {
+        tail: "vec![9]".to_string(),
+        before_value: Const::List {
+            vec: true,
+            elements: vec![],
+        },
+        after_value: Const::List {
+            vec: true,
+            elements: vec![Const::Int(9)],
+        },
+        taken_argument: Some(0),
+        return_type: "Vec<u32>".to_string(),
+        trusted_source: true,
+    };
+    for (text, expected) in [
+        ("assert_eq!(pick(0), Vec::<u32>::new());", true),
+        ("assert_eq!(vec![9], pick(0));", true),
+        ("assert_eq!(pick(1), Vec::<u32>::new());", false),
+        ("assert_ne!(pick(0), vec![2]);", false),
+        ("assert_eq!(pick(0), pick(0));", false),
+        ("assert_eq!(pick(0), vec![2]);", false),
+        ("assert_eq!(pick(0), Vec::<u32>::from([2]));", false),
+        ("assert_eq!(other(0), Vec::<u32>::new());", false),
+        ("assert_eq!(vec![9], vec![9], \"{:?}\", pick(0));", false),
+    ] {
+        let got = guard.compared_call("pick", text).is_some();
+        if got != expected {
+            return Err(format!(
+                "{text}: expected a guard pin {expected}, got {got}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn deleted_guard_pin_combines_only_compatible_straight_comparisons() -> Result<(), String> {
+    let guard = DeletedGuardReturn {
+        tail: "vec![9]".to_string(),
+        before_value: Const::List {
+            vec: true,
+            elements: vec![],
+        },
+        after_value: Const::List {
+            vec: true,
+            elements: vec![Const::Int(9)],
+        },
+        taken_argument: Some(0),
+        return_type: "Vec<u32>".to_string(),
+        trusted_source: true,
+    };
+    let baseline = "assert_eq!(pick(0), Vec::<u32>::new());";
+    let alternate = "assert_eq!(pick(0), vec![9]);";
+    for (body, count, result) in [
+        (format!("{baseline} {baseline}"), 2, true),
+        (format!("{baseline} {alternate}"), 2, false),
+        (
+            format!("{baseline} assert_eq!(pick(0), vec![2]);"),
+            2,
+            false,
+        ),
+        (format!("return; {baseline}"), 1, false),
+        (format!("if false {{ {baseline} }}"), 1, false),
+        (
+            "assert_eq!(pick(0), Vec::<u32>::new()).extra();".to_string(),
+            1,
+            false,
+        ),
+    ] {
+        let code = format!("fn test() {{ {body} }}");
+        if guard.straight_comparisons("pick", &code, count, true) != result {
+            return Err(format!("unexpected whole-test result for {code}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn deleted_guard_prelude_names_are_resolved_in_the_whole_owner_module() -> Result<(), String> {
+    let owner = "pub fn pick(x: u32) -> Vec<u8> { vec![9] }";
+    for (prefix, trusted) in [
+        ("", true),
+        (
+            "struct Unrelated; fn other() {} mod sibling { pub struct Other; }",
+            true,
+        ),
+        ("use std::fmt::Debug;", true),
+        (
+            "#[cfg(test)] mod tests { use super::*; #[test] fn run() { assert_eq!(pick(0), vec![9]); } }",
+            true,
+        ),
+        ("use inject::emit_vec as test; #[test] fn seed() {}", false),
+        (
+            "use inject::{emit_vec as r#test}; #[test] fn seed() {}",
+            false,
+        ),
+        ("use inject::test; #[test] fn seed() {}", false),
+        ("mod inner { use inject::*; #[test] fn seed() {} }", false),
+        (
+            "use inject::emit_vec as test; mod inner { use super::*; #[test] fn seed() {} }",
+            false,
+        ),
+        (
+            "mod inner { use inject::emit_vec as test; } #[test] fn seed() {}",
+            true,
+        ),
+        ("use std::vec::Vec;", true),
+        (
+            "mod std { pub mod vec { pub struct Vec; } } use std::vec::Vec;",
+            false,
+        ),
+        ("struct Vec<T>(T);", false),
+        ("type Vec<T> = pretend::Container<T>;", false),
+        ("use pretend::Container as Vec;", false),
+        ("use pretend::*;", false),
+        ("mod removed; use removed::Container as Vec;", false),
+        ("mod external;", false),
+        (
+            "mod sibling { #[macro_export] macro_rules! vec { () => {} } }",
+            false,
+        ),
+        ("include!(\"bindings.rs\");", false),
+    ] {
+        let source = format!("{prefix}\n{owner}");
+        if guard_prelude_identity(&source, 2, "pick") != trusted {
+            return Err(format!("unexpected guard prelude binding for {prefix:?}"));
+        }
+    }
+    Ok(())
 }
 
 const GUARD: &str = "if x == 0 { return Vec::new(); }";
+
+#[test]
+fn deleted_guard_agreement_refuses_a_removed_nominal_empty_constructor() -> Result<(), String> {
+    let new = "pub fn pick(x: u32) -> Vec<u8> {\n    vec![]\n}\n";
+    let old = format!(
+        "pub fn pick(x: u32) -> Vec<u8> {{\n    {GUARD}\n    Vec::new()\n}}\nstruct Vec<T>(std::vec::Vec<T>);\nimpl Vec<u8> {{ fn new() -> Self {{ Self(vec![9]) }} }}\n"
+    );
+    if read_deleted_guard(&old, new, "pick", GUARD)?.is_some() {
+        return Err(
+            "the removed constructor returned [9], not the candidate's empty vector".into(),
+        );
+    }
+    Ok(())
+}
 
 #[test]
 fn deleted_guard_returning_the_remaining_tail_value_agrees() -> Result<(), String> {

@@ -1,0 +1,3 @@
+crates/ripr/src/analysis/seam_inventory/compact_prefill.rs|compact prefill fallback provenance does not match the index
+crates/ripr/src/analysis/seam_inventory/compact_prefill.rs|compact prefill file payload limit exceeded
+crates/ripr/src/analysis/seam_inventory/compact_prefill.rs|compact prefill index is missing {}

@@ -89,6 +89,9 @@ fn a_setter_that_may_keep_the_default_leaves_the_credit() -> Result<(), String> 
     // reach the assertion: the name alone proves no override.
     let setter = "pub fn attempts(mut self, attempts: u32) -> Self { self.attempts = attempts.max(self.attempts); self }";
     let finding = finding(setter)?;
-    assert_eq!(finding["classification"], "exposed", "{finding}");
+    // The credit survives the builder-override abstention, but the #12010
+    // sink-identity gate keeps it weak: the assertion reads the built
+    // struct's field, never the changed default the owner call returned.
+    assert_eq!(finding["classification"], "weakly_exposed", "{finding}");
     Ok(())
 }

@@ -403,6 +403,7 @@ Updated:
 ## Pending — rust_slice_table_call_exit (32)
 
 Reason:
+RIPR-SPEC-0001 / RIPR-SPEC-0197: retain fixture classifications while refreshing composed producer guidance and assertion-local sink identity; owner-call proximity alone does not establish discriminator credit
 RIPR-SPEC-0224: report no established path for an assertion-free file-proximity row (#14808).
 
 Command:
@@ -410,6 +411,20 @@ Command:
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_slice_table_call_exit (33)
+
+Reason:
+RIPR-SPEC-0001 For rust_slice_table_call_exit, admit the discriminator only with assertion evidence linked to the changed result.
+
+Command:
+`cargo xtask goldens bless rust_slice_table_call_exit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
 - `expected/human-full.txt`
 
 ## Pending — rust_slice_table_call_exit (33)
@@ -438,6 +453,17 @@ Updated:
 
 Reason:
 RIPR-SPEC-0001: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless rust_slice_table_call_exit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_slice_table_call_exit (36)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
 
 Command:
 `cargo xtask goldens bless rust_slice_table_call_exit --reason "..."`

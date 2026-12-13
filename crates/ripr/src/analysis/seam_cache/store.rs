@@ -20,6 +20,9 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+mod windows;
+pub(super) use windows::publish_compact_windows;
+
 #[cfg(test)]
 std::thread_local! {
     static STORE_IO_HIGH_WATER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

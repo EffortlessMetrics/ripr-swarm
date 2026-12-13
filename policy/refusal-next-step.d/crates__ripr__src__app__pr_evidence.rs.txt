@@ -1,4 +1,27 @@
+crates/ripr/src/app/pr_evidence.rs|canonical finding index exceeds byte limit ({} > {})
+crates/ripr/src/app/pr_evidence.rs|canonical finding index exceeds entry limit
 crates/ripr/src/app/pr_evidence.rs|generated PR evidence error packet failed contract validation:\n{} - {violation} \n
 crates/ripr/src/app/pr_evidence.rs|generated PR evidence failed contract validation:\n{} - {violation} \n
 crates/ripr/src/app/pr_evidence.rs|git {} failed\nstdout:\n{stdout}\nstderr:\n{stderr}
+crates/ripr/src/app/pr_evidence.rs|invalid UTF-8 in git revision: {error}
+crates/ripr/src/app/pr_evidence.rs|missing or unreadable {PR_CHECK_JSON}: {error}
+crates/ripr/src/app/pr_evidence.rs|missing or unreadable {PR_CHECK_SUBJECT_JSON}: {error}
+crates/ripr/src/app/pr_evidence.rs|missing or unreadable {PR_REVIEW_INPUT_JSON}: {error}
 crates/ripr/src/app/pr_evidence.rs|pr-evidence changed-file inventory: decoded path {} is not valid UTF-8
+crates/ripr/src/app/pr_evidence.rs|producer review input does not match ReviewInputV1: {error}
+crates/ripr/src/app/pr_evidence.rs|producer review input exceeds {REVIEW_INPUT_MAX_BYTES} byte limit
+crates/ripr/src/app/pr_evidence.rs|read {} failed: {error}
+crates/ripr/src/app/pr_evidence.rs|resolve review input root failed: {err}
+crates/ripr/src/app/pr_evidence.rs|ripr check output findings must be an array
+crates/ripr/src/app/pr_evidence.rs|ripr check output must be a JSON object
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} canonical_finding_index is invalid: {error}
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} check_byte_count does not match {PR_CHECK_JSON}
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} check_sha256 does not match {PR_CHECK_JSON}
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} is missing canonical_finding_index
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} is not valid JSON: {error}
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} review_input_byte_count does not match {PR_REVIEW_INPUT_JSON}
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} review_input_sha256 does not match {PR_REVIEW_INPUT_JSON}
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} schema_version is unsupported
+crates/ripr/src/app/pr_evidence.rs|{PR_CHECK_SUBJECT_JSON} {field} does not match the requested revision
+crates/ripr/src/app/pr_evidence.rs|{PR_REVIEW_INPUT_JSON} is not the canonical projection
+crates/ripr/src/app/pr_evidence.rs|{PR_REVIEW_INPUT_JSON} is not valid ReviewInputV1: {error}

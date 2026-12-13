@@ -69,3 +69,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_into_from_const_shadows_unit (7)
+
+Reason:
+RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+
+Command:
+`cargo xtask goldens bless rust_into_from_const_shadows_unit --reason "..."`
+
+Updated:
+- `expected/human.txt`

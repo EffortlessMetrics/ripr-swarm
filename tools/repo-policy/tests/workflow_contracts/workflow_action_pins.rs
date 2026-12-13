@@ -533,8 +533,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
     }
     assert_eq!(
         totals,
-        [68, 1, 2],
-        "68 owned-build setups, one source MSRV, two intentional stable controls"
+        [71, 1, 2],
+        "71 owned-build setups (one is the #17352 source promotion control job), one source MSRV, two intentional stable controls"
     );
     Ok(())
 }

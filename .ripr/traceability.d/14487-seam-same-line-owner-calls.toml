@@ -1,6 +1,8 @@
 # Seam activation reads a test line's first owner call plus each further
 # same-line call a discriminating assertion directly observes, when the
-# owner-identity guard holds, so check and the gate agree (#14487).
+# owner-identity guard holds, so check and the gate agree (#14487). A proved
+# value-preserving negation observes the boundary the same way the probe
+# path does (#13373), so check and the gate agree on it too.
 [[extend]]
 id = "RIPR-SPEC-0005"
 tests = [
