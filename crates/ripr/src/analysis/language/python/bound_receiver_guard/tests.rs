@@ -31,7 +31,11 @@ fn classify(
         .lines()
         .enumerate()
         .find(|(_, line)| {
-            line.trim_start().starts_with("self.total +=") || line.trim() == "return by + 2"
+            let line = line.trim_start();
+            line.starts_with("self.total +=")
+                || line.starts_with("self.total[")
+                || line.starts_with("self.items[")
+                || line.trim() == "return by + 2"
         })
         .ok_or("fixture must carry the changed line")?;
     classify_change_with_source(
@@ -90,6 +94,81 @@ fn a_field_store_the_return_reads_keeps_its_credit() -> Result<(), String> {
     Ok(())
 }
 
+const LOCAL_FLOW: &str = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        self.total += amount * 2\n        t = self.total\n        return t\n";
+
+fn ledger_with(extra: &str, tail: &str) -> String {
+    format!(
+        "class Ledger:\n    def __init__(self):\n        self.total = 0\n        self.log = []\n        self.items = {{}}\n\n    def add(self, amount):\n{extra}{tail}"
+    )
+}
+
+const ASSERT_RETURN: &str = "    ledger = Ledger()\n    assert ledger.add(3) == 3";
+
+#[test]
+fn a_read_on_a_line_that_cannot_reach_the_result_does_not_keep_credit() -> Result<(), String> {
+    // 1A: a read on a non-return line.
+    let source = ledger_with(
+        "        self.total += amount * 2\n        self.log.append(self.total)\n",
+        "        return amount\n",
+    );
+    assert_withheld(&ledger(&source, ASSERT_RETURN)?);
+    Ok(())
+}
+
+#[test]
+fn a_second_augmented_store_is_not_a_read() -> Result<(), String> {
+    // 1B
+    let source = ledger_with(
+        "        self.total += amount * 2\n        self.total += 1\n",
+        "        return amount\n",
+    );
+    assert_withheld(&ledger(&source, ASSERT_RETURN)?);
+    Ok(())
+}
+
+#[test]
+fn a_string_or_comment_mention_is_not_a_read() -> Result<(), String> {
+    // 1C
+    let source = ledger_with(
+        "        self.total += amount * 2\n        print(\"self.total changed\")\n        # self.total\n",
+        "        return amount\n",
+    );
+    assert_withheld(&ledger(&source, ASSERT_RETURN)?);
+    Ok(())
+}
+
+#[test]
+fn a_local_read_back_through_the_return_keeps_its_credit() -> Result<(), String> {
+    assert_credited_by_receiver(&ledger(
+        LOCAL_FLOW,
+        "    ledger = Ledger()\n    assert ledger.add(3) == 6",
+    )?);
+    Ok(())
+}
+
+#[test]
+fn a_subscript_store_the_result_does_not_carry_is_not_credited() -> Result<(), String> {
+    // 2
+    for store in [
+        "        self.items[amount] = amount * 2\n",
+        "        self.total[1] = amount * 2\n",
+        "        self.total[1] += amount * 2\n",
+    ] {
+        let source = ledger_with(store, "        return amount\n");
+        assert_withheld(&ledger(&source, ASSERT_RETURN)?);
+    }
+    // The same store read back by the return keeps its credit.
+    let source = ledger_with(
+        "        self.items[amount] = amount * 2\n",
+        "        return self.items[amount]\n",
+    );
+    assert_credited_by_receiver(&ledger(
+        &source,
+        ASSERT_RETURN.replace("== 3", "== 6").as_str(),
+    )?);
+    Ok(())
+}
+
 #[test]
 fn a_changed_return_expression_keeps_its_credit() -> Result<(), String> {
     assert_credited_by_receiver(&counter("    c = Counter()\n    assert c.bump(3) == 5")?);
@@ -112,6 +191,7 @@ fn a_method_replaced_on_the_instance_is_not_credited() -> Result<(), String> {
         "    c = Counter()\n    c.bump = lambda by: 5\n    assert c.bump(3) == 5",
         "    c = Counter()\n    c.bump = lambda by: 5\n    got = c.bump(3)\n    assert got == 5",
         "    c = Counter()\n    setattr(c, \"bump\", lambda by: 5)\n    assert c.bump(3) == 5",
+        "    c = Counter()\n    c.bump, c.x = (lambda by: 5), 1\n    assert c.bump(3) == 5",
     ] {
         assert_withheld(&counter(body)?);
     }
@@ -132,6 +212,7 @@ fn the_field_store_rule_reads_the_owner_body() -> Result<(), String> {
     assert!(at(LEDGER, 6)?);
     assert!(!at(READBACK, 6)?);
     // `return self` can carry any field.
+    assert!(!at(LOCAL_FLOW, 6)?);
     assert!(!at(&LEDGER.replace("return amount", "return self"), 6)?);
     // A store of another field, or a changed return line, is not this shape.
     assert!(!at(LEDGER, 7)?);
@@ -155,6 +236,22 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
         "    with patch.object(c, \"bump\"):\n        pass",
         "bump"
     )?);
+    // 3: a tuple, list or starred target.
+    assert!(replaces("    c.bump, c.x = (lambda by: 5), 1", "bump")?);
+    assert!(replaces("    [c.x, c.bump] = 1, 2", "bump")?);
+    assert!(replaces("    *c.bump, c.x = 1, 2", "bump")?);
+    assert!(replaces("    c.bump += 1", "bump")?);
+    // 4: a multi-line patch, a dotted patch target, a decorator.
+    assert!(replaces(
+        "    with patch.object(\n        c,\n        \"bump\",\n    ):\n        pass",
+        "bump"
+    )?);
+    assert!(replaces("    mocker.patch(\"pkg.Counter.bump\")", "bump")?);
+    assert!(!replaces(
+        "    mocker.patch(\"pkg.Counter.bumped\")",
+        "bump"
+    )?);
+    assert!(!replaces("    print(\"c.bump = 1\")", "bump")?);
     assert!(!replaces("    assert c.bump(3) == 5", "bump")?);
     assert!(!replaces("    assert c.bump == 5", "bump")?);
     assert!(!replaces("    c.bump_all = 1", "bump")?);

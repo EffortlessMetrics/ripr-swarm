@@ -5,105 +5,399 @@
 //! observation of the changed line. Two shapes make that reading false, and
 //! both withhold the credit here (fail closed, never invent credit):
 //!
-//! 1. The changed line is a `self.<field>` store the returned value need not
-//!    carry (`self.total += amount * 2` before `return amount`): the result is
-//!    the same before and after the edit. [`unreturned_field_store`] answers
-//!    true when no other line of the owner reads `self.<field>` (or returns
-//!    `self`), so the value cannot depend on the store. A store whose field
-//!    the owner reads elsewhere, and a store a test reads back through the
-//!    field itself (the side-effect branch), keep their credit.
-//! 2. The test replaces the method on the receiver before calling it
-//!    (`v.bump = lambda ...`, `setattr(v, "bump", ...)`, `patch.object(v,
-//!    "bump", ...)`): the call never runs the owner. [`test_replaces_method`]
-//!    reads the test body for such a write.
+//! 1. The changed line is a `self.<field>` store (`self.f = v`, `self.f += v`,
+//!    `self.f[k] = v`) the returned value need not carry
+//!    (`self.total += amount * 2` before `return amount`): the result is the
+//!    same before and after the edit. [`unreturned_field_store`] parses the
+//!    owner and answers true unless a read of `self.<field>` can reach the
+//!    returned value: it sits in a `return`/`yield` expression, or in the
+//!    right side of the single assignment to a local name that a
+//!    `return`/`yield` expression reads (one level of local flow), or the
+//!    owner returns `self` (alone or in a tuple/list). A read on any other
+//!    line (a call argument, a branch condition), an augmented store, a
+//!    string or comment mention, or a flow through a second local does not
+//!    count, so the credit is withheld. A store a test reads back through the
+//!    field itself (the side-effect branch) is not decided here.
+//! 2. The test replaces the method on the receiver before calling it, so the
+//!    call never runs the owner. [`test_replaces_method`] parses the test body
+//!    and reports an assignment whose target (a tuple/list/starred element
+//!    included) is `<recv>.<method>`, or a call whose callee names `setattr`,
+//!    `patch` or `monkeypatch` and that carries a string constant whose last
+//!    dotted segment is the method (`setattr(c, "add", f)`,
+//!    `patch.object(c,\n "add")`, `mocker.patch("pkg.Ledger.add")`), also
+//!    through a `@patch(...)` decorator. An unparsable body withholds.
 
 use super::effect_alignment::self_attribute_write;
-use super::related_tests::{is_python_identifier_char, python_text_hides_code};
+use super::module_constants::walk_expr;
+use super::related_tests::is_python_identifier_char;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use std::collections::BTreeSet;
 
 /// Whether the changed `line_text` of method owner `owner` stores to a
-/// `self.<field>` that no other line of the owner reads, so the owner's
-/// returned value cannot carry the change. `owner_source` is the owner's
-/// file; fails closed to `false` (credit unchanged) when the line is not a
-/// plain field store or the owner span is not readable.
+/// `self.<field>` that no part of the owner can carry into its returned
+/// value. `owner_source` is the owner's file; fails closed to `false` (credit
+/// unchanged) when the line is not a field store or the owner is not a method,
+/// and to `true` (credit withheld) when the owner cannot be parsed.
 pub(super) fn unreturned_field_store(
     owner_source: &str,
     owner: &PythonOwner,
     line: usize,
     line_text: &str,
 ) -> bool {
-    if !matches!(owner.owner_kind, Some(OwnerKind::Method)) {
+    if !matches!(owner.owner_kind, Some(OwnerKind::Method))
+        || !(owner.start_line..=owner.end_line).contains(&line)
+    {
         return false;
     }
-    let Some(field) = self_attribute_write(line_text.trim()) else {
+    let Some(field) = stored_field(line_text.trim()) else {
         return false;
     };
-    let needle = format!("self.{field}");
-    let mut span = 0usize;
-    for (index, text) in owner_source.lines().enumerate() {
-        let number = index + 1;
-        if number < owner.start_line || number > owner.end_line {
+    let span = owner_source
+        .lines()
+        .skip(owner.start_line.saturating_sub(1))
+        .take(owner.end_line.saturating_sub(owner.start_line) + 1)
+        .collect::<Vec<_>>()
+        .join("\n");
+    // `if 1:` keeps the method's own indentation valid for the parser; the
+    // wrapper line shifts source lines by one.
+    let wrapped = format!("if 1:\n{span}");
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), &wrapped)
+    else {
+        return true;
+    };
+    let Some(Stmt::If(wrapper)) = module.body.first() else {
+        return true;
+    };
+    let body = match wrapper.body.first() {
+        Some(Stmt::FunctionDef(function)) => &function.body,
+        Some(Stmt::AsyncFunctionDef(function)) => &function.body,
+        _ => return true,
+    };
+    let line_of = |offset: usize| {
+        owner.start_line + wrapped[..offset.min(wrapped.len())].matches('\n').count() - 1
+    };
+    !field_reaches_result(body, field, line, &line_of)
+}
+
+/// The field a `self.<field>` store writes: `self.f = v`, `self.f += v` or a
+/// subscript store `self.f[k] (op)= v`.
+fn stored_field(code: &str) -> Option<&str> {
+    if let Some(field) = self_attribute_write(code) {
+        return Some(field);
+    }
+    let rest = code.strip_prefix("self.")?;
+    let name_len = rest
+        .find(|ch: char| !is_python_identifier_char(ch))
+        .unwrap_or(rest.len());
+    let (field, mut tail) = rest.split_at(name_len);
+    if field.is_empty() || !tail.starts_with('[') {
+        return None;
+    }
+    // Skip every `[...]` group, then require an assignment operator.
+    while tail.starts_with('[') {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (idx, ch) in tail.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(idx + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        tail = tail[end?..].trim_start();
+    }
+    self_attribute_write(&format!("self.{field}{tail}")).map(|_| field)
+}
+
+#[derive(Default)]
+struct OwnerFlow<'a> {
+    /// Expressions a `return` or `yield` hands back.
+    results: Vec<Expr>,
+    /// `(bound names, right side)` of each plain assignment.
+    assigns: Vec<(Vec<&'a str>, &'a Expr)>,
+    /// Names bound by anything other than a plain single-target assignment
+    /// (loops, `with`, augmented assignment, imports, ...) or twice.
+    rebound: BTreeSet<&'a str>,
+}
+
+fn field_reaches_result(
+    body: &[Stmt],
+    field: &str,
+    changed_line: usize,
+    line_of: &dyn Fn(usize) -> usize,
+) -> bool {
+    let mut flow = OwnerFlow::default();
+    let mut returns_self = false;
+    let mut bound_once = BTreeSet::new();
+    for statement in leaf_statements(body) {
+        let range = statement.range();
+        let (first, last) = (
+            line_of(usize::from(range.start())),
+            line_of(usize::from(range.end())),
+        );
+        if (first..=last).contains(&changed_line) {
             continue;
         }
-        span += 1;
-        if number == line {
-            continue;
-        }
-        let code = text.split('#').next().unwrap_or(text).trim();
-        if returns_self(code) || (reads_field(code, &needle) && !plain_store_of(code, field)) {
-            return false;
+        let exprs: Vec<&Expr> = match statement {
+            Stmt::Return(stmt) => {
+                if let Some(value) = &stmt.value {
+                    flow.results.push((**value).clone());
+                }
+                continue;
+            }
+            Stmt::Assign(stmt) => {
+                let mut names = Vec::new();
+                let mut plain = true;
+                for target in &stmt.targets {
+                    plain &= target_names(target, &mut names);
+                }
+                if plain {
+                    for name in &names {
+                        if !bound_once.insert(*name) {
+                            flow.rebound.insert(name);
+                        }
+                    }
+                    flow.assigns.push((names, &stmt.value));
+                }
+                vec![&*stmt.value]
+            }
+            Stmt::AnnAssign(stmt) => {
+                let mut names = Vec::new();
+                if target_names(&stmt.target, &mut names)
+                    && let Some(value) = &stmt.value
+                {
+                    for name in &names {
+                        if !bound_once.insert(*name) {
+                            flow.rebound.insert(name);
+                        }
+                    }
+                    flow.assigns.push((names, value));
+                }
+                stmt.value.iter().map(|value| &**value).collect()
+            }
+            Stmt::AugAssign(stmt) => {
+                let mut names = Vec::new();
+                target_names(&stmt.target, &mut names);
+                flow.rebound.extend(names);
+                vec![&*stmt.value]
+            }
+            Stmt::Expr(stmt) => vec![&*stmt.value],
+            _ => Vec::new(),
+        };
+        // A `yield` anywhere in a statement's expressions is a result.
+        for expr in exprs {
+            walk_expr(expr, &mut |inner| match inner {
+                Expr::Yield(yielded) => flow.results.extend(yielded.value.as_deref().cloned()),
+                Expr::YieldFrom(yielded) => flow.results.push((*yielded.value).clone()),
+                _ => {}
+            });
         }
     }
-    span > 0
-}
-
-/// `return self` (not `return self.x` or `return selfish`).
-fn returns_self(code: &str) -> bool {
-    code.strip_prefix("return self").is_some_and(|rest| {
-        !rest.starts_with(|ch: char| is_python_identifier_char(ch) || ch == '.')
+    let mut result_names: BTreeSet<Option<String>> = BTreeSet::new();
+    for expr in &flow.results {
+        returns_self |= hands_back_self(expr);
+        walk_expr(expr, &mut |inner| match inner {
+            Expr::Attribute(attribute) if reads_self_field(attribute, field) => {
+                result_names.insert(None);
+            }
+            Expr::Name(name) => {
+                result_names.insert(Some(name.id.to_string()));
+            }
+            _ => {}
+        });
+    }
+    if returns_self || result_names.contains(&None) {
+        return true;
+    }
+    flow.assigns.iter().any(|(names, value)| {
+        names.iter().any(|name| {
+            result_names.contains(&Some((*name).to_string())) && !flow.rebound.contains(name)
+        }) && {
+            let mut read = false;
+            walk_expr(value, &mut |inner| {
+                if let Expr::Attribute(attribute) = inner {
+                    read |= reads_self_field(attribute, field);
+                }
+            });
+            read
+        }
     })
 }
 
-fn reads_field(code: &str, needle: &str) -> bool {
-    code.match_indices(needle).any(|(idx, _)| {
-        !code[..idx].ends_with(is_python_identifier_char)
-            && !code[idx + needle.len()..].starts_with(is_python_identifier_char)
-    })
+fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
+    attribute.attr.as_str() == field
+        && matches!(attribute.ctx, ast::ExprContext::Load)
+        && matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self")
 }
 
-/// `self.field = value` whose value does not read the field.
-fn plain_store_of(code: &str, field: &str) -> bool {
-    let needle = format!("self.{field}");
-    code.strip_prefix(needle.as_str())
-        .and_then(|rest| rest.trim_start().strip_prefix('='))
-        .is_some_and(|value| !value.starts_with('=') && !reads_field(value, &needle))
+/// `self`, or a tuple/list/starred element list holding it directly.
+fn hands_back_self(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(name) => name.id.as_str() == "self",
+        Expr::Tuple(tuple) => tuple.elts.iter().any(hands_back_self),
+        Expr::List(list) => list.elts.iter().any(hands_back_self),
+        Expr::Starred(starred) => hands_back_self(&starred.value),
+        _ => false,
+    }
 }
 
-/// Whether the test body replaces `method` on an object: an assignment
-/// `<recv>.<method> = ...`, or a `setattr(...)`, `patch...(...)` or
-/// `monkeypatch...(...)` line that names the method as a string.
+/// Collect the local names a target binds; false when it binds through an
+/// attribute or subscript instead.
+fn target_names<'a>(target: &'a Expr, names: &mut Vec<&'a str>) -> bool {
+    let elements = match target {
+        Expr::Name(name) => {
+            names.push(name.id.as_str());
+            return true;
+        }
+        Expr::Tuple(tuple) => &tuple.elts,
+        Expr::List(list) => &list.elts,
+        Expr::Starred(starred) => return target_names(&starred.value, names),
+        _ => return false,
+    };
+    let mut plain = true;
+    for element in elements {
+        plain &= target_names(element, names);
+    }
+    plain
+}
+
+/// The non-compound statements of a suite, in source order, without entering
+/// nested function or class bodies.
+fn leaf_statements(body: &[Stmt]) -> Vec<&Stmt> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Stmt> = body.iter().rev().collect();
+    while let Some(statement) = stack.pop() {
+        let suites: Vec<&[Stmt]> = match statement {
+            Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::With(stmt) => vec![&stmt.body],
+            Stmt::AsyncWith(stmt) => vec![&stmt.body],
+            Stmt::Try(stmt) => {
+                let mut suites = vec![&stmt.body[..]];
+                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                    suites.push(&handler.body);
+                }
+                suites.push(&stmt.orelse);
+                suites.push(&stmt.finalbody);
+                suites
+            }
+            Stmt::TryStar(stmt) => {
+                let mut suites = vec![&stmt.body[..]];
+                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                    suites.push(&handler.body);
+                }
+                suites.push(&stmt.orelse);
+                suites.push(&stmt.finalbody);
+                suites
+            }
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => Vec::new(),
+            _ => {
+                out.push(statement);
+                continue;
+            }
+        };
+        for suite in suites.into_iter().rev() {
+            stack.extend(suite.iter().rev());
+        }
+    }
+    out
+}
+
+/// Whether the test body replaces `method` on an object: an assignment with
+/// `<recv>.<method>` anywhere in its target, or a `setattr`/`patch`/
+/// `monkeypatch` call (or `@patch` decorator) carrying a string constant whose
+/// last dotted segment is the method. An unparsable body replaces (withholds).
 pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
-    let body = test.body_text.as_str();
-    let dotted = format!(".{method}");
-    let assigned = body.match_indices(dotted.as_str()).any(|(idx, _)| {
-        let rest = &body[idx + dotted.len()..];
-        !rest.starts_with(is_python_identifier_char)
-            && !python_text_hides_code(body, idx)
-            && rest
-                .trim_start_matches([' ', '\t'])
-                .strip_prefix('=')
-                .is_some_and(|after| !after.starts_with('='))
-    });
-    assigned
-        || body.lines().any(|text| {
-            ["setattr", "patch", "monkeypatch"]
+    let decorated = test
+        .decorators
+        .iter()
+        .any(|decorator| decorator.contains("patch") && names_method(decorator, method));
+    if decorated {
+        return true;
+    }
+    let Some((_, body)) = super::sink_alignment::parse_test_function_scope(&test.body_text) else {
+        return true;
+    };
+    let mut replaced = false;
+    super::module_constants::visit_statements(&body, &mut |statement| match statement {
+        Stmt::Assign(stmt) => {
+            replaced |= stmt
+                .targets
                 .iter()
-                .any(|call| text.contains(call))
-                && [format!("\"{method}\""), format!("'{method}'")]
+                .any(|target| target_has_attr(target, method));
+        }
+        Stmt::AugAssign(stmt) => replaced |= target_has_attr(&stmt.target, method),
+        Stmt::AnnAssign(stmt) => replaced |= target_has_attr(&stmt.target, method),
+        _ => {}
+    });
+    super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && callee_text(&call.func).is_some_and(|callee| {
+                ["setattr", "patch", "monkeypatch"]
                     .iter()
-                    .any(|quoted| text.contains(quoted.as_str()))
-        })
+                    .any(|k| callee.contains(k))
+            })
+        {
+            for argument in call
+                .args
+                .iter()
+                .chain(call.keywords.iter().map(|k| &k.value))
+            {
+                walk_expr(argument, &mut |inner| {
+                    if let Expr::Constant(constant) = inner
+                        && let Constant::Str(text) = &constant.value
+                    {
+                        replaced |= text.rsplit('.').next() == Some(method);
+                    }
+                });
+            }
+        }
+    });
+    replaced
+}
+
+/// Whether the target tree holds `<anything>.<method>` as an assigned name.
+fn target_has_attr(target: &Expr, method: &str) -> bool {
+    match target {
+        Expr::Attribute(attribute) => attribute.attr.as_str() == method,
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|elt| target_has_attr(elt, method)),
+        Expr::List(list) => list.elts.iter().any(|elt| target_has_attr(elt, method)),
+        Expr::Starred(starred) => target_has_attr(&starred.value, method),
+        _ => false,
+    }
+}
+
+/// The dotted callee text of `name(...)`, `a.b.c(...)` or `a.b(...)(...)`.
+fn callee_text(func: &Expr) -> Option<String> {
+    match func {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => Some(format!(
+            "{}.{}",
+            callee_text(&attribute.value).unwrap_or_default(),
+            attribute.attr
+        )),
+        Expr::Call(call) => callee_text(&call.func),
+        _ => None,
+    }
+}
+
+/// A quoted string in decorator text whose last dotted segment is `method`.
+fn names_method(text: &str, method: &str) -> bool {
+    text.split(['"', '\''])
+        .skip(1)
+        .step_by(2)
+        .any(|quoted| quoted.rsplit('.').next() == Some(method))
 }
 
 #[cfg(test)]
