@@ -1094,13 +1094,16 @@ Diff options:
 
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
-  --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
-                                A decision with status config_error is refused.
-  --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
-  --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
-                                unambiguously joined current canonical gap id. One of
-                                --remove-resolved or --migrate-legacy-identities is
-                                required; adopting new debt is never supported.
+  --current PATH                Current gate-decision JSON from `ripr gate
+                                evaluate`. A decision with status config_error
+                                is refused.
+  --remove-resolved             Shrink-only mode; remove identities absent from
+                                current evidence.
+  --migrate-legacy-identities   Replace reviewed legacy fallback identities with
+                                the unambiguously joined current canonical gap
+                                id. One of --remove-resolved or
+                                --migrate-legacy-identities is required;
+                                adopting new debt is never supported.
   --out PATH                    Updated baseline path. Defaults to --baseline.
 
 The baseline create command writes a stable reviewed historical-debt ledger
@@ -1249,13 +1252,16 @@ Usage:
 
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
-  --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
-                                A decision with status config_error is refused.
-  --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
-  --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
-                                unambiguously joined current canonical gap id. One of
-                                --remove-resolved or --migrate-legacy-identities is
-                                required; adopting new debt is never supported.
+  --current PATH                Current gate-decision JSON from `ripr gate
+                                evaluate`. A decision with status config_error
+                                is refused.
+  --remove-resolved             Shrink-only mode; remove identities absent from
+                                current evidence.
+  --migrate-legacy-identities   Replace reviewed legacy fallback identities with
+                                the unambiguously joined current canonical gap
+                                id. One of --remove-resolved or
+                                --migrate-legacy-identities is required;
+                                adopting new debt is never supported.
   --out PATH                    Updated baseline path. Defaults to --baseline.
 
 The baseline update command refreshes a reviewed baseline ledger.
@@ -2170,7 +2176,8 @@ Options:
                            like check: the local origin/HEAD ref, then
                            origin/main, origin/master, main, and master.
   --head REV               Head revision for git diff. Defaults to HEAD.
-  --mode MODE              instant, draft, fast, deep, or ready. Defaults to draft.
+  --mode MODE              instant, draft, fast, deep, or ready. Defaults to
+                           draft.
   --format FORMAT          human or json. Defaults to human. text, md and
                            markdown are accepted aliases for the same plain-text
                            human report; none of them renders Markdown.
@@ -3172,12 +3179,13 @@ Options:
   --mode MODE       instant, draft, fast, deep, or ready. Defaults to draft
                     unless ripr.toml sets one.
   --max-seams N     Maximum ranked gaps in the pilot summary. Defaults to 5.
-  --timeout-ms MS   Maximum analysis budget before writing a partial summary. Defaults to
-                    30000; when the default passes, the same run continues for up to
-                    240000 more (270000 ms total from start, plus up to about 5 s of
-                    cancel grace before the partial summary is written). An explicit value
-                    is a hard limit with no extension. Milliseconds, unlike
-                    `ripr check --timeout SECS`; 0 is refused.
+  --timeout-ms MS   Maximum analysis budget before writing a partial summary.
+                    Defaults to 30000; when the default passes, the same run
+                    continues for up to 240000 more (270000 ms total from start,
+                    plus up to about 5 s of cancel grace before the partial
+                    summary is written). An explicit value is a hard limit with
+                    no extension. Milliseconds, unlike `ripr check --timeout
+                    SECS`; 0 is refused.
   --format FORMAT   human (default) or json. `--format json` writes the same
                     pilot-summary.json document to stdout and suppresses the
                     human terminal; packet files are still written.
@@ -4950,13 +4958,13 @@ Options:
   --check-parity       Compare selected current seams with a full static
                        inventory; explicit and potentially expensive.
   --root PATH          Workspace root. Defaults to the current directory, then
-                       walks up to the enclosing workspace or package, or the git
-                       top level; `--root .` pins this directory.
-                       A relative --out or --changed-test path resolves
-                       against the resolved root, so from a subdirectory pass
-                       the test path as seen from the root (tests/t.rs, not
-                       ../tests/t.rs); --before and --gap-ledger paths are read
-                       as typed from the current directory.
+                       walks up to the enclosing workspace or package, or the
+                       git top level; `--root .` pins this directory. A relative
+                       --out or --changed-test path resolves against the
+                       resolved root, so from a subdirectory pass the test path
+                       as seen from the root (tests/t.rs, not ../tests/t.rs);
+                       --before and --gap-ledger paths are read as typed from
+                       the current directory.
   --json               Emit the structured current-state report.
   --out PATH           Write the report to a file instead of stdout.
 
