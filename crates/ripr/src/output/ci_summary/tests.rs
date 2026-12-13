@@ -1300,6 +1300,31 @@ fn check_finding(language: &str, classification: &str, file: &str, line: u64) ->
 }
 
 #[test]
+fn context_rows_do_not_make_changed_preview_files_clean() -> TestResult {
+    // #17806 with #17884: context rows no longer block a clean headline, so
+    // the preview-language caveat alone must keep it from reading clean, and
+    // the unchanged-code line comes after the preview lines.
+    let fixture = Fixture::new("headline-preview-context")?;
+    let mut report = preview_only_report();
+    report["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    report["summary"] = json!({"comments": 0, "summary_only": 1});
+    fixture.json("target/ripr/review/comments.json", &report)?;
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [check_finding("python", "weakly_exposed", "src/app.py", 9)]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(!head.contains("No changed-behavior spot"), "{head}");
+    let preview = head.find("- First: `src/app.py:9`").ok_or("preview line")?;
+    let context = head
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context line")?;
+    assert!(preview < context, "{head}");
+    Ok(())
+}
+
+#[test]
 fn changed_python_or_typescript_files_are_never_reported_as_clean() -> TestResult {
     // #17884: a Python pull request with one weakly exposed change read
     // "No changed-behavior spot with weak test evidence", because the review
@@ -1429,7 +1454,7 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     )?;
     let summary = unfinished.render(&[])?;
     let head = block(&summary, HEADLINE);
-    assert!(head.contains("reported subset"), "{head}");
+    assert!(head.contains("may be incomplete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
     Ok(())
 }

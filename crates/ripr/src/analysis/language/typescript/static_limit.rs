@@ -201,6 +201,15 @@ pub(crate) fn owner_extraction_partial_limitation(
     }
 }
 
+/// The recovery line for a changed line inside an owner shape the extractor
+/// does not index (#17565). No static finding exists for that line, so the
+/// action the user can take now is to run the tests that cover it.
+pub(crate) fn owner_extraction_partial_recovery(shape: &str) -> String {
+    format!(
+        "ripr cannot trace into this {shape}, so the changed line has no static finding. Run the tests that cover it to check the change."
+    )
+}
+
 /// Collect `typescript_relative_import_unresolved` limitations from tests
 /// whose RELATIVE import name-matches the owner but resolves to no workspace
 /// file (#4104-C).
