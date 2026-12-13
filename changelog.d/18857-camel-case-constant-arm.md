@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust `match` whose earlier arm is a bare CamelCase constant, such as `Zero => 1` with `const Zero: Option<u32> = Some(0);`, no longer reads that constant as an enum variant. A test input the constant takes, such as `pick(Some(0))`, no longer counts as selecting a later changed arm, so the finding stays `weakly_exposed`; an earlier arm that is a declared variant the input rules out keeps its credit (#18857).
