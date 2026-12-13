@@ -1153,6 +1153,39 @@ fn method_return_factory_resolution_respects_cfg_availability() -> Result<(), St
     Ok(())
 }
 
+/// A reference impl is evidence for the reference type, not for the owned
+/// type substituted into a factory return's generic coverage proof.
+#[test]
+fn a_reference_impl_does_not_prove_the_owned_factory_coverage_bound() -> Result<(), String> {
+    let local_required_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write for Writer<B> {\nfn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\nfn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n}\n",
+        "impl<B: BufMut + Sized> WriteAll for Writer<B> {\nfn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n",
+        1,
+    );
+    assert_ne!(local_required_impl, WRITER);
+    let generic_store = local_required_impl
+        .replace("WriteAll", "StoreAll")
+        .replace("write_all", "store_all");
+    let owner = "impl StoreAll for Writer<B>::store_all";
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    let bounded_store = generic_store.replacen(
+        "impl<B: BufMut + Sized> StoreAll",
+        "impl<B: BufMut + Marker + Sized> StoreAll",
+        1,
+    );
+    assert_ne!(bounded_store, generic_store);
+    let marked = format!(
+        "{bounded_store}pub trait Marker {{\n    fn mark(&self);\n}}\n\
+        impl Marker for &mut BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
+    );
+    assert!(!direct(&marked, owner, body)?);
+
+    let concrete_marker =
+        format!("{marked}impl Marker for BytesMut {{\n    fn mark(&self) {{}}\n}}\n");
+    assert!(direct(&concrete_marker, owner, body)?);
+    Ok(())
+}
+
 /// The method-return reading fails closed when the factory method or its
 /// return is not established, and when a same-named inherent method can take
 /// the call instead of the trait default.

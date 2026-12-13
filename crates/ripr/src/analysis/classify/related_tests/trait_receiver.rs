@@ -251,7 +251,8 @@ fn trait_bound_is_proved(trait_name: &str, ty: &str, index: &RustIndex) -> bool 
             FunctionContainer::TraitImpl { trait_path, self_ty }
                 if trait_path.split_whitespace().collect::<String>() == trait_name
                     && compact_impl_type_name(self_ty).as_deref() == Some(ty)
-                    && (!self_ty.contains('<') || compact_type_text(self_ty) == ty))
+                    && (!self_ty.contains('<') || compact_type_text(self_ty) == ty)
+                    && !self_ty.trim_start().starts_with('&'))
     })
 }
 
