@@ -185,7 +185,7 @@ pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
-    ambiguous_helper_entry_called_by_tests, callee_is_unique, chain_entry_pin_admits,
+    ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_return_to_observed_hops, chain_forwards_to_observed_hops,
     chain_passes_effect_target_to_observed_hops, helper_only_reach,
     hop_reach_keeps_weak_oracle_gap, resolve_chain, returned_ledger,
@@ -234,7 +234,7 @@ pub(in crate::analysis) use owner_pin::{
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
     OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
-    owner_record_read_masked_anywhere, use_may_rebind_owner,
+    owner_record_read_masked_anywhere, same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
@@ -256,8 +256,9 @@ pub(in crate::analysis) use propagation_witness::{
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
 pub(in crate::analysis) use reach::{
-    UnseenReachNames, includes_external_docs_with, invokes_opaque_macro, is_proximity_only,
-    is_trait_impl_method, names_identifier_outside_fn_definition, out_of_root_member_identity,
+    UnseenReachNames, chain_language_dispatch_caller, includes_external_docs_with,
+    invokes_opaque_macro, is_proximity_only, is_trait_impl_method,
+    names_identifier_outside_fn_definition, out_of_root_member_identity,
     owner_may_be_reached_unseen, owner_runs_through_language_dispatch,
     owner_tested_through_production_caller, owner_unreferenced_in_workspace, reach_evidence,
     reach_evidence_with_diff, relation_establishes_reach,
