@@ -30,17 +30,20 @@
 //! assignments and expression statements, ending in `return <value>`. Nested
 //! scopes, branches, loops, `with`, `try` and `global` refuse, and so does any
 //! `yield`, `lambda` or `:=` spelled anywhere in the body text (a deferred or
-//! generator call never runs on the helper's return). A test that binds the
+//! generator call never runs on the helper's return), and so does a generator
+//! expression nothing consumes (`holds_an_unconsumed_generator`, #19530). A
+//! test's call of the helper that a `lambda` on its line defers is not a call
+//! (`calls_outside_a_lambda`). A test that binds the
 //! helper's name itself (a fixture or a local) does not reach it. The helper's
 //! parameters and assignment targets are kept as `local_names`, so a relation
 //! never reads `owner(` in the helper as the owner when the helper binds that
 //! name itself (`def run(total): return total(1)`).
 
 use super::owners_tests::test_imports;
-use super::related_tests::{contains_call_name, is_bare_call_site, text_binds_name};
+use super::related_tests::{is_bare_call_site, text_binds_name};
 use super::source_utils::text_for_range;
 use super::{PythonImport, PythonTest};
-use rustpython_parser::ast::{Expr, Ranged, Stmt, StmtFunctionDef};
+use rustpython_parser::ast::{Arguments, Expr, Ranged, Stmt, StmtFunctionDef};
 use rustpython_parser::text_size::TextRange;
 use std::path::Path;
 
@@ -78,7 +81,7 @@ pub(super) fn attach_value_helpers(
         test.value_helpers = helpers
             .iter()
             .filter(|helper| {
-                contains_call_name(&test.body_text, &helper.name)
+                calls_outside_a_lambda(&test.body_text, &format!("{}(", helper.name))
                     && !test.fixtures.contains(&helper.name)
                     && !text_binds_name(&test.body_text, &helper.name)
             })
@@ -199,7 +202,8 @@ fn collect_method_value_helpers(
                         && !calls_a_method_on_self(&body_text)
                         && !body_text.contains("yield")
                         && !body_text.contains("lambda")
-                        && !body_text.contains(":="))
+                        && !body_text.contains(":=")
+                        && !holds_an_unconsumed_generator(&body_text))
                     .then(|| PythonValueHelper {
                         name: function.name.to_string(),
                         body_text,
@@ -209,9 +213,20 @@ fn collect_method_value_helpers(
                 })
                 .collect();
             (!helpers.is_empty()).then(|| ClassValueHelpers {
-                tests: methods()
-                    .filter(|function| function.name.as_str().starts_with("test"))
-                    .map(|function| format!("{}.{}", class.name, function.name))
+                // A test may be `async def` (`IsolatedAsyncioTestCase`); the
+                // helper it calls is still a synchronous method (#19530).
+                tests: class
+                    .body
+                    .iter()
+                    .filter_map(|stmt| match stmt {
+                        Stmt::FunctionDef(function) => Some((&function.name, &function.args)),
+                        Stmt::AsyncFunctionDef(function) => Some((&function.name, &function.args)),
+                        _ => None,
+                    })
+                    .filter(|(name, args)| {
+                        name.as_str().starts_with("test") && first_argument_is_self(args)
+                    })
+                    .map(|(name, _)| format!("{}.{}", class.name, name))
                     .collect(),
                 helpers,
             })
@@ -220,7 +235,10 @@ fn collect_method_value_helpers(
 }
 
 fn first_parameter_is_self(function: &StmtFunctionDef) -> bool {
-    let args = &function.args;
+    first_argument_is_self(&function.args)
+}
+
+fn first_argument_is_self(args: &Arguments) -> bool {
     args.posonlyargs
         .iter()
         .chain(args.args.iter())
@@ -293,9 +311,82 @@ fn test_may_rebind_self(body: &str) -> bool {
 /// Whether `body` calls `self.<name>(` at a call site that is code, with
 /// `self` as the whole receiver (not `other.self.name(` or `myself.name(`).
 fn calls_self_method(body: &str, name: &str) -> bool {
-    let needle = format!("self.{name}(");
-    body.match_indices(&needle)
-        .any(|(idx, _)| is_bare_call_site(body, idx))
+    calls_outside_a_lambda(body, &format!("self.{name}("))
+}
+
+/// Whether `body` has a bare call site of `needle` (`name(` or
+/// `self.name(`) that a `lambda` earlier on its line does not defer
+/// (#19530): `queue.submit(lambda: run(1))` builds a callback the test may
+/// never invoke, so it is not a call of the helper.
+fn calls_outside_a_lambda(body: &str, needle: &str) -> bool {
+    body.match_indices(needle).any(|(idx, _)| {
+        is_bare_call_site(body, idx) && {
+            let line_start = body[..idx].rfind('\n').map_or(0, |at| at + 1);
+            !has_word(&body[line_start..idx], "lambda")
+        }
+    })
+}
+
+/// Whether `text` holds `word` as a whole identifier.
+fn has_word(text: &str, word: &str) -> bool {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(word).any(|(idx, _)| {
+        !text[..idx].chars().next_back().is_some_and(is_ident)
+            && !text[idx + word.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_ident)
+    })
+}
+
+/// Whether a straight-line helper body holds a generator expression that
+/// nothing consumes (#19530): a comprehension whose innermost open bracket is
+/// a `(` that is not a call's (`return (total(n) for n in values)`). Its
+/// element expression runs only when something iterates it, so a call there
+/// is not reached by calling the helper. A generator passed straight to a
+/// call (`sum(total(n) for n in values)`) is read as consumed, and list, set
+/// and dict comprehensions run eagerly. A straight-line body has no `for`
+/// statement, so every code `for` is a comprehension's.
+fn holds_an_unconsumed_generator(body: &str) -> bool {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    body.match_indices("for").any(|(idx, _)| {
+        if body[..idx].chars().next_back().is_some_and(is_ident)
+            || body[idx + 3..].chars().next().is_some_and(is_ident)
+            || super::related_tests::line_prefix_looks_like_comment_or_string(body, idx)
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        for (at, ch) in body[..idx].char_indices().rev() {
+            match ch {
+                ')' | ']' | '}' => depth += 1,
+                '(' | '[' | '{' if depth > 0 => depth -= 1,
+                '(' => {
+                    let before = body[..at].trim_end_matches([' ', '\t']);
+                    let word_start = before
+                        .char_indices()
+                        .rev()
+                        .take_while(|(_, prev)| is_ident(*prev))
+                        .last()
+                        .map_or(before.len(), |(start, _)| start);
+                    let word = &before[word_start..];
+                    // `return (`, `in (` and the like open a plain group.
+                    let is_callee = if word.is_empty() {
+                        before.ends_with([')', ']'])
+                    } else {
+                        !matches!(
+                            word,
+                            "return" | "in" | "and" | "or" | "not" | "if" | "else" | "is" | "await"
+                        )
+                    };
+                    return !is_callee;
+                }
+                '[' | '{' => return false,
+                _ => {}
+            }
+        }
+        false
+    })
 }
 
 fn collect_value_helpers(
@@ -334,6 +425,7 @@ fn collect_value_helpers(
             !body_text.contains("yield")
                 && !body_text.contains("lambda")
                 && !body_text.contains(":=")
+                && !holds_an_unconsumed_generator(body_text)
         })
         .map(|(function, body_text)| PythonValueHelper {
             name: function.name.to_string(),

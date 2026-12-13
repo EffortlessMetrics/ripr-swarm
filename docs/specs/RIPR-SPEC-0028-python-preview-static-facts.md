@@ -741,7 +741,17 @@ target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
 when the test's text may rebind `self` after its receiver parameter (a tuple
 or loop target, a nested `def` or a `lambda` parameter), or when the test is
 defined in another class, a subclass included. A name assembled at run time,
-a write from another file and a `__getattribute__` hook are not seen.
+a write from another file and a `__getattribute__` hook are not seen. A test
+method may be `async def`; the helper stays synchronous.
+For both helper kinds (#19530): a helper call that a `lambda` earlier on its
+line defers (`queue.submit(lambda: run(1))`) is not a call of the helper; a
+helper body holding a generator expression that nothing consumes
+(`return (total(n) for n in values)`, a group that is not a call's argument)
+does not relate, while a generator handed straight to a call
+(`sum(total(n) for n in values)`) and a list, set or dict comprehension do;
+and a method owner is not related by a helper that calls its name only on a
+dict, set or string literal (`{"key": 1}.get("key")`). A name, a call result
+or a subscript as the receiver keeps the attribute-name reading.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
