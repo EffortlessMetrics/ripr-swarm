@@ -1269,8 +1269,10 @@ The normal required workflow does not query runner inventory, read
 report consumers. Ordinary H admission allocates neither hosted producer, the
 docs gate, nor extension product jobs. It runs one job, `Repository policy
 preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
-admitted PR preview so a PR-local policy finding is refused before enqueue
-instead of failing every deeper queue composition (#17438; rationale and
+admitted PR preview, deferring only the test-valued `covered_by` build and
+listing to G (enumerated in full on the Rust route; the docs-only route skips
+only an unaffected change set, which now also means one that deletes or renames no path and changes only valid UTF-8 text), so a PR-local policy finding is refused before
+enqueue instead of failing every deeper queue composition (#17438; rationale and
 numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
 Its Result requires current metadata verdicts, that preflight to succeed and all
 product children to be skipped, and reports the `admission` proof phase. Every
@@ -2393,6 +2395,15 @@ default-branch detection where the event names no default branch.
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file
 contents, configuration and its own version, so a stale entry is a miss.
+Restore and save are separate steps: the save runs only after a completed
+check that wrote a cache file (newer than the check's start) and when the
+restore was not an exact hit. A ripr that writes no cache (0.10.0 and
+earlier) adds no `actions/cache` warning, and entries restored from an
+earlier commit that the check left untouched are not stored again (#18041).
+A warm run that only refreshes its `.build-use` retention marker saves
+nothing either. As before, a check that could not complete saves nothing. The
+check waits one second before running ripr so coarse file times still order
+its writes.
 
 Output: the report goes to the job log and to a file. A text report also goes
 to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`
@@ -2668,9 +2679,13 @@ configure the workflow, so changing a mode never means editing the file:
   trying; the job summary, annotations and artifacts do not depend on it.
   When the upload works, GitHub code scanning adds a `ripr` check and turns
   each diff finding on a changed line into a pull request review comment from
-  `github-advanced-security[bot]`, including findings ripr could not judge.
-  `RIPR_COMMENT_MODE` does not control those comments; `"false"` here is the
-  switch that stops them.
+  `github-advanced-security[bot]`. `RIPR_COMMENT_MODE` does not control those
+  comments; `"false"` here is the switch that stops them. Findings ripr could
+  not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
+  left out of the uploaded file, which records how many in its run property
+  `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
+  and the `ripr-reports` artifact (#17422). `ripr check --format sarif` run
+  directly, for example through the `ripr-check` action, still lists them.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a
@@ -3461,8 +3476,9 @@ The security workflow's hosted `cargo-deny` job installs `cargo-deny` as a
 normal command-line binary before running the check; it does not require Docker. The job also installs the Rust toolchain because `cargo-deny` shells
 out to `cargo metadata` while evaluating the workspace. It uses `deny.toml` to
 enforce RustSec advisories, license policy, banned crates, and approved
-dependency sources. Duplicate dependency findings are warnings while the
-`ra_ap_syntax` dependency graph is being baselined.
+dependency sources. A crate built at two versions fails `bans` unless it is in
+the reasoned `[bans] skip` baseline in `deny.toml` (#17933); the job pins
+cargo-deny 0.20.2.
 
 The security workflow also supplies GitHub Dependency Review for high-severity
 vulnerability alerts and denied license families. These security jobs remain
@@ -3856,8 +3872,6 @@ Planned CI work:
 - add README state and Markdown link checks
 - ratchet Codecov project and patch status requirements after the first stable
   coverage baseline
-- decide when duplicate dependency findings should become blocking after the
-  cargo-deny baseline is stable
 - add SARIF schema validation for generated artifacts
 - decide when to promote the opt-in SARIF baseline policy into repository
   workflows
