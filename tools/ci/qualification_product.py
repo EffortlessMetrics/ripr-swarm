@@ -29,6 +29,7 @@ REQUIRED_STEPS = (
     "Verify transferred native policy preflight",
     "Check native queue group before test build",
     "Build the test binaries one memory-heavy crate at a time",
+    "Isolate policy configuration outputs",
     "Repository policy preflight",
     "Check covered-by with the prepared workspace binary",
     "Check native queue group before required tests",

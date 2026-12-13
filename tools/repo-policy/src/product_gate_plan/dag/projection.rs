@@ -648,6 +648,17 @@ mod tests {
         let policy = "Repository policy preflight";
         let (_, original) = step(native, policy)?;
         let (policy_position, moved) = step(shared, policy)?;
+        let (isolation, _) = step(shared, "Isolate policy configuration outputs")?;
+        assert!(isolation < policy_position);
+        assert_eq!(
+            moved["env"]["CARGO_TARGET_DIR"].as_str(),
+            Some("${{ steps.policy-output.outputs.directory }}")
+        );
+        assert_eq!(
+            moved["env"]["CARGO_BUILD_BUILD_DIR"].as_str(),
+            Some("${{ github.workspace }}/target")
+        );
+        assert_eq!(moved["env"].as_hash().map(|vars| vars.len()), Some(3));
         assert_eq!(moved["run"], original["run"]);
         assert_eq!(
             moved["env"]["RIPR_POLICY_PREFLIGHT_RECEIPT"],

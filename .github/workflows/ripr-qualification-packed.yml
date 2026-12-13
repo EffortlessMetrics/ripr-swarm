@@ -332,11 +332,26 @@ jobs:
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: python3 -I tools/ci/guide-help.py freeze --captures "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE" || echo "::notice::optional guide help handoff unavailable"
 
+      # Workspace tests can enable features absent from the xtask run graph.
+      # Keep the policy binary in its own Cargo target directory. Compatible
+      # compiler units continue to use the workspace's original build directory.
+      - name: Isolate policy configuration outputs
+        id: policy-output
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$GITHUB_WORKSPACE/target"
+          test ! -L "$GITHUB_WORKSPACE/target"
+          directory=$(mktemp -d "$RUNNER_TEMP/ripr-policy-products.XXXXXX")
+          printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
+
       - name: Repository policy preflight
         timeout-minutes: 20
         id: precommit
         env:
           RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+          CARGO_BUILD_BUILD_DIR: ${{ github.workspace }}/target
+          CARGO_TARGET_DIR: ${{ steps.policy-output.outputs.directory }}
         # Includes dependency, process (with CLI exit vocabulary), and network
         # policy. Preserve their original reports without launching them twice.
         # This records the outer xtask build, not nested coverage builds.

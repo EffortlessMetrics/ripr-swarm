@@ -164,6 +164,7 @@ def test(cli):
                 shards[0]["producer.json"]=j(doc)
             return change
         for step, result in [("Build the test binaries one memory-heavy crate at a time","skipped"),
+                             ("Isolate policy configuration outputs","skipped"),
                              ("Repository policy preflight","failure"),("Repository policy preflight","skipped"),
                              ("Verify transferred native policy preflight","cancelled"),("Restore native policy preflight","skipped")]:
             def deny_step(shards, job, run, name=step, conclusion=result):
