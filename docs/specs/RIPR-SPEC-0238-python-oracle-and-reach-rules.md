@@ -272,7 +272,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `parse(t) == reference_parse(t)`) keeps its credit. A dotted call resolves
    to an owner only through an imported name, `self`/`cls`, or a receiver the
    test built from an owner call; `d.get('k')`, `''.join(..)` and `f(x).get(..)`
-   do not match a same-named owner. Known limits, all keeping credit rather
+   do not match a same-named owner. A builtin protocol entry (`hash`, `len`,
+   `str`, `repr`, `bool`, `iter`, `next`, `reversed`; the builtin itself, not
+   imported, rebound or a method) is a call of the dunder it runs when its
+   argument constructs a workspace class that defines that dunder, inline or
+   through a name bound from such a construction: `hash(v) ==
+   hash(Ver("1.0"))` with `v = Ver("1.0")` relates `__hash__` to itself and
+   is weak, while `hash(Ver("1.0")) == hash(("1", "0"))` and
+   `len(cache) == len(expected)` over a plain list keep their credit
+   (#17849). Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth
    of four; a test file that does not parse contributes no bindings; owner
    matching is by name, so same-named methods of different classes reached
