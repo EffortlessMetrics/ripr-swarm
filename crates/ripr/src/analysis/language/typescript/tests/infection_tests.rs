@@ -221,6 +221,12 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
             "fallback_literal",
         ),
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
+        (
+            "floor-factor",
+            "  return Math.floor(n * 0.9);",
+            "  return Math.floor(n * 0.8);",
+            "floor_multiplier",
+        ),
     ] {
         let finding = shape_change(label, old, new)?;
         assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
@@ -252,6 +258,34 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
             "{label}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn rounded_multiplier_edits_keep_exact_checks_and_ordinary_packets() -> Result<(), String> {
+    let check = |label, old: &str, new: &str, test: &str| {
+        let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+        finding_for(label, &source, 2, old, new, test)
+    };
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.8);";
+    let weak = weak_test("price(20)");
+    let uncertain = check("floor-weak", old, new, &weak)?;
+    assert_eq!(uncertain.class, ExposureClass::InfectionUnknown);
+    assert!(uncertain.ripr.infect.summary.contains("Math.floor"));
+
+    let exact = weak.replace("toBeGreaterThan(0)", "toBe(18)");
+    let observed = check("floor-exact", old, new, &exact)?;
+    assert_eq!(observed.class, ExposureClass::Exposed);
+
+    let ordinary = check(
+        "ordinary-subtraction",
+        "  return amount - 10;",
+        "  return amount - 20;",
+        &weak_test("price(30)"),
+    )?;
+    assert_eq!(ordinary.class, ExposureClass::WeaklyExposed);
+    assert!(!ordinary.activation.missing_discriminators.is_empty());
     Ok(())
 }
 
