@@ -139,6 +139,7 @@ mod fixture_receivers;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod getter_query_guard;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
@@ -1218,7 +1219,8 @@ impl TypeScriptAdapter {
             &source_cache,
             &options.root,
             alias_map_ref,
-            is_test_file,
+            // #17705: a runner-included test is not a barrel either.
+            is_test,
             &export_facts_by_file,
         );
 
@@ -2247,7 +2249,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::IncreaseConfiguredLimit,
-                        "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.",
+                        crate::analysis_outcome::TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
                     )?,
                 )
                 .with_detail(format!(
