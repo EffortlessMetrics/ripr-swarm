@@ -326,3 +326,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — one_hop_field_projection_discarded (26)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless one_hop_field_projection_discarded --reason "..."`
+
+Updated:
+- `expected/github.txt`
+
+## Pending — one_hop_field_projection_discarded (27)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
+
+Command:
+`cargo xtask goldens bless one_hop_field_projection_discarded --reason "..."`
+
+Updated:
+- `expected/github.txt`

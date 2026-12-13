@@ -400,6 +400,31 @@ fn render_escapes_annotations_and_includes_effective_stop_reason_for_unknowns() 
     // visible scars (#4065).
     assert!(rendered.contains("Add: case, with 100%25 coverage%0Athen verify%0Doutcome"));
     assert!(rendered.contains("Stop reason: static_probe_unknown"));
+    // #17342: the next step and the stop reason are separate sentences.
+    assert!(
+        rendered.contains("outcome. Stop reason: static_probe_unknown"),
+        "{rendered}"
+    );
+}
+
+/// #17342: a labelled segment starts a new sentence, and a segment that
+/// already ends one gains no second period.
+#[test]
+fn end_sentence_closes_only_an_open_sentence() {
+    for (before, after) in [
+        (
+            "Static RIPR exposure finding",
+            "Static RIPR exposure finding.",
+        ),
+        ("Stop reason: a, b", "Stop reason: a, b."),
+        ("Add a test.", "Add a test."),
+        ("Is it?", "Is it?"),
+        ("", ""),
+    ] {
+        let mut message = before.to_string();
+        super::end_sentence(&mut message);
+        assert_eq!(message, after);
+    }
 }
 
 /// Property section of a workflow-command line (`file=...,title=...`),
@@ -952,7 +977,7 @@ fn render_includes_canonical_gap_id_when_present() {
     let rendered = render(&output);
 
     assert!(rendered.contains(
-        "Canonical gap: gap:python:src/pricing.py:discount:predicate_boundary:predicate:amount>=threshold"
+        "Canonical gap: `gap:python:src/pricing.py:discount:predicate_boundary:predicate:amount>=threshold`"
     ));
 }
 
@@ -1751,7 +1776,7 @@ fn a_fold_keeps_every_folded_canonical_gap_id() {
     );
     assert!(
         located[0].contains(
-            " Canonical gap: gap:rust:predicate Also canonical gap: gap:rust:return_value"
+            " Canonical gap: `gap:rust:predicate`. Also canonical gap: `gap:rust:return_value`"
         ),
         "{rendered}"
     );

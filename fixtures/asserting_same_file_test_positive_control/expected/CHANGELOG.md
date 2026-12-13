@@ -240,3 +240,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — asserting_same_file_test_positive_control (20)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless asserting_same_file_test_positive_control --reason "..."`
+
+Updated:
+- `expected/github.txt`
+
+## Pending — asserting_same_file_test_positive_control (21)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation canonical gap ids are quoted in backticks so the closing period is not copied with the id (#17342)
+
+Command:
+`cargo xtask goldens bless asserting_same_file_test_positive_control --reason "..."`
+
+Updated:
+- `expected/github.txt`

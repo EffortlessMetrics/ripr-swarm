@@ -147,3 +147,15 @@ Updated:
 - `expected/human-full.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — typescript_private_method_unknown (12)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period before the next labelled segment (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_private_method_unknown --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/github.txt`

@@ -315,3 +315,14 @@ Updated:
 - `expected/human-full.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — atomic_ordering_swap_strong_object_oracle (25)
+
+Reason:
+RIPR-SPEC-0008: GitHub annotation segments end with a period and quote the canonical gap id (#17342)
+
+Command:
+`cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
+
+Updated:
+- `expected/github.txt`
