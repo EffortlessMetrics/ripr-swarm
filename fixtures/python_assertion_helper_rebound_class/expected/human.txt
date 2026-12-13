@@ -25,10 +25,6 @@ Start here:
     the changed owner's output; static evidence cannot confirm the changed behavior is
     discriminated. Add an assertion on the changed owner's output
   Related test: tests/test_stats.py:13 test_writes (ripr could not confirm that this assertion observes the changed behavior)
-  Suggested test file: tests/test_stats.py
-  Suggested test: test_writes
-  Test node: tests/test_stats.py::test_writes
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_assertion_helper_rebound_class/input && python -m pytest tests/test_stats.py::test_writes) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `record_write`

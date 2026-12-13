@@ -55,6 +55,17 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// every other return shape, which keeps factory discovery fail-closed.
     #[serde(default)]
     pub(in crate::analysis::language::python) direct_class_return: Option<String>,
+    /// A classmethod (sole `@classmethod` decorator, not async) whose every
+    /// return is `return cls(...)` and whose body ends in one: it hands back
+    /// an instance of the class it is called on (#18811). Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) returns_cls_call: bool,
+    /// For a method of the class: the names of the class's classmethods that
+    /// return an instance of the class (`returns_cls_call`) and are defined
+    /// once in it. Shared by every method of the class; filled by
+    /// [`apply_class_facts`], empty when unknown (#18811).
+    #[serde(default)]
+    pub(in crate::analysis::language::python) constructor_classmethods: std::sync::Arc<Vec<String>>,
     /// For a module-level function owner: the module-scope names bound once to
     /// a call result and never rebound, objects the function can mutate
     /// through an attribute write. Filled after extraction; empty when unknown.
@@ -215,8 +226,12 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
             )
         })
         .collect();
+    let constructors = constructor_classmethods_by_class(owners);
     let reached = dunder_entries_by_method(owners);
     for owner in owners.iter_mut() {
+        if let Some(names) = constructors.get(&(owner.file.clone(), owner.class_path.clone())) {
+            owner.class_facts.constructor_classmethods = std::sync::Arc::clone(names);
+        }
         if let Some((methods, enter_returns_self)) =
             grouped.get(&(owner.file.clone(), owner.class_path.clone()))
         {
@@ -231,6 +246,48 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
             owner.class_facts.dunder_entries = entries.clone();
         }
     }
+}
+
+type ConstructorClassMethods = HashMap<(std::path::PathBuf, String), std::sync::Arc<Vec<String>>>;
+
+/// Per (file, class): the classmethods that return an instance of the class
+/// (`return cls(...)`) and are the only definition of their name in it
+/// (#18811). A class with no such classmethod has no entry.
+fn constructor_classmethods_by_class(owners: &[PythonOwner]) -> ConstructorClassMethods {
+    let mut definitions: HashMap<(&std::path::Path, &str, &str), (usize, bool)> = HashMap::new();
+    for owner in owners.iter().filter(|owner| {
+        !owner.class_path.is_empty()
+            && matches!(
+                owner.owner_kind,
+                Some(OwnerKind::Method | OwnerKind::ClassMethod)
+            )
+    }) {
+        let entry = definitions
+            .entry((
+                owner.file.as_path(),
+                owner.class_path.as_str(),
+                owner.name.as_str(),
+            ))
+            .or_insert((0, true));
+        entry.0 += 1;
+        entry.1 &= owner.class_facts.returns_cls_call;
+    }
+    let mut grouped: HashMap<(std::path::PathBuf, String), Vec<String>> = HashMap::new();
+    for ((file, class, name), (count, returns_cls)) in definitions {
+        if count == 1 && returns_cls {
+            grouped
+                .entry((file.to_path_buf(), class.to_string()))
+                .or_default()
+                .push(name.to_string());
+        }
+    }
+    grouped
+        .into_iter()
+        .map(|(key, mut names)| {
+            names.sort();
+            (key, std::sync::Arc::new(names))
+        })
+        .collect()
 }
 
 /// The Python operators that run a binary dunder on their left operand, with

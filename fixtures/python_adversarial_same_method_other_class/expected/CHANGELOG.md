@@ -765,3 +765,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class (46)
+
+Reason:
+RIPR-SPEC-0238: a syntactic method call on a receiver not bound to the changed owner's class keeps its relation row but no longer yields a repair card (#18549)
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
