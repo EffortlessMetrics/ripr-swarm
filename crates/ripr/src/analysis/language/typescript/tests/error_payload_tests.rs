@@ -37,24 +37,33 @@ fn finding_for(label: &str, matcher: &str, with_old_line: bool) -> Result<Findin
             "{label}: the extractor must read an exact error payload, got {assertion:?}"
         ));
     }
+    finding_for_change(label, &test, with_old_line.then_some(REMOVED), ADDED.1)
+}
+
+fn finding_for_change(
+    label: &str,
+    test: &str,
+    removed: Option<&str>,
+    added: &str,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
-    ts_write_file(&root.join("src/lib.ts"), OWNER)?;
-    ts_write_file(&root.join("tests/parse.test.ts"), &test)?;
+    ts_write_file(&root.join("src/lib.ts"), &OWNER.replace(ADDED.1, added))?;
+    ts_write_file(&root.join("tests/parse.test.ts"), test)?;
     let mut changed = ChangedFile {
         path: PathBuf::from("src/lib.ts"),
         added_lines: vec![crate::analysis::diff::ChangedLine {
             line: ADDED.0,
-            text: ADDED.1.to_string(),
+            text: added.to_string(),
             new_side_line: ADDED.0,
         }],
         removed_lines: Vec::new(),
     };
-    if with_old_line {
+    if let Some(removed) = removed {
         changed
             .removed_lines
             .push(crate::analysis::diff::ChangedLine {
                 line: ADDED.0,
-                text: REMOVED.to_string(),
+                text: removed.to_string(),
                 new_side_line: ADDED.0,
             });
     }
@@ -110,5 +119,93 @@ fn rule4_string_payload_credits_only_when_it_separates_the_messages() -> Result<
     let unpaired = finding_for("rule4-neither-unpaired", "toThrow(\"x\")", false)?;
     assert_eq!(unpaired.class, ExposureClass::Exposed);
     assert_observed_kind(&unpaired, "exact_error_variant");
+    Ok(())
+}
+
+/// #6594. The selected assertion and its credit on this edit are distinct.
+/// The class still records a miss, and the recommendation must not prescribe
+/// the same class check that already failed to distinguish these messages.
+#[test]
+fn a_message_miss_explains_the_extracted_assertion_and_its_usable_strength() -> Result<(), String> {
+    use crate::domain::ConfidenceCap;
+
+    for (label, matcher) in [
+        ("class", "toThrow(Error)"),
+        ("neither", "toThrow(\"other\")"),
+    ] {
+        let finding = finding_for(label, matcher, true)?;
+        let [row] = finding.related_tests.as_slice() else {
+            return Err(format!("{label}: expected one related test"));
+        };
+        assert_eq!(row.oracle_kind, OracleKind::ExactErrorVariant);
+        assert_eq!(row.oracle_strength, OracleStrength::Strong);
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+        assert_observed_kind(&finding, "broad_error");
+        let observe = &finding.ripr.reveal.observe;
+        assert_eq!(observe.state, StageState::Weak);
+        assert!(
+            observe.summary.contains("`exact_error_variant`"),
+            "{}",
+            observe.summary
+        );
+        assert!(
+            finding
+                .confidence_basis
+                .contains(&ConfidenceCap::ObservationNotConfirmed)
+        );
+        assert!(
+            !finding
+                .confidence_basis
+                .contains(&ConfidenceCap::OracleBelowStrong)
+        );
+        let next = finding
+            .recommended_next_step
+            .as_deref()
+            .ok_or("missing next step")?;
+        assert!(next.contains("matches only one"), "{next}");
+        assert!(!next.contains("class reference"), "{next}");
+    }
+    Ok(())
+}
+
+#[test]
+fn message_advice_requires_two_distinct_readable_messages_and_an_exact_check() -> Result<(), String>
+{
+    let class = test_source("toThrow(Error)");
+    let mixed =
+        format!("{class}\ntest('pin', () => {{ expect(() => parse('')).toThrow('blank'); }});\n");
+    let findings = [
+        finding_for_change(
+            "cause-only",
+            &class,
+            Some(r#"    throw new Error("blank", { cause: "old" });"#),
+            r#"    throw new Error("blank", { cause: "new" });"#,
+        )?,
+        finding_for_change(
+            "opaque",
+            &class,
+            Some(r#"    throw new Error("empty " + s);"#),
+            r#"    throw new Error("blank " + s);"#,
+        )?,
+        finding_for_change("bare", &test_source("toThrow()"), Some(REMOVED), ADDED.1)?,
+        finding_for_change("unpaired", &class, None, ADDED.1)?,
+        finding_for_change("mixed", &mixed, Some(REMOVED), ADDED.1)?,
+    ];
+    assert_observed_kind(&findings[0], "broad_error");
+    assert_eq!(
+        findings[0].related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert_observed_kind(&findings[4], "exact_error_variant");
+    for finding in findings {
+        let observe = &finding.ripr.reveal.observe;
+        assert!(
+            !observe.summary.contains("Effective oracle kind"),
+            "{}",
+            observe.summary
+        );
+        let next = finding.recommended_next_step.as_deref().unwrap_or_default();
+        assert!(!next.contains("matches only one"), "{next}");
+    }
     Ok(())
 }
