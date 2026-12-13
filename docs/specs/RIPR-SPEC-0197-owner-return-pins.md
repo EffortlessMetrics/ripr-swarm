@@ -352,7 +352,9 @@ wrong credits.
    `async` block that is the only argument of a crate-qualified `block_on`
    free function is admitted too (#14106): `futures::executor::block_on`,
    `futures_executor::block_on`, `tokio_test::block_on`, `pollster::block_on`,
-   `smol::block_on` and `async_std::task::block_on` each poll the block to
+   `smol::block_on`, `async_std::task::block_on`,
+   `futures_lite::future::block_on` and `async_io::block_on` (#17398) each
+   poll the block to
    completion on the test thread before the call returns, so its panic is the
    test's own. The file must hold no item, binding or alias named like the
    path's crate, under the same `use` rule as `tokio::spawn`, and the block
@@ -2361,7 +2363,8 @@ and only per pinned call:
    index, cast, parenthesis, macro, constant, float, `+`/`-`/`*`) refuses.
 2. The pinned call evaluates every operand on some run. ripr reads each
    argument on each run: a plain literal, a column of a constant-row `for`
-   table in the test (RIPR-SPEC-0186) whose loop body holds the call, or, for an assertion borrowed from a
+   table in the test (RIPR-SPEC-0186) whose loop body holds the call (or of a
+   constant-row `[..].iter().for_each(|row| ..)` table, example 10), or, for an assertion borrowed from a
    check helper (rule 7), the helper's parameter at each of the test's
    eager calls. On at least one run every operand but the last must take
    the value that does not short-circuit (`true` for `&&`, `false` for
@@ -2930,6 +2933,54 @@ recognized assertion after the forward, records no limit, and its tests still
 read `no_assertion` until that expectation-handle oracle is recognized by the
 oracle producers themselves. Only helpers with a recognized assertion
 (`assert_eq!` and the other parser-backed macros) after the forward are named.
+
+#### Opaque parameter calls (#9478)
+
+A helper that calls a parameter outside the eager grammar above (inside a
+loop or an assertion) used to lose all credit, including its own calls. That
+dropped real reach: bitflags' `src/tests/contains.rs` passes
+`TestFlags::contains` to a helper `case(value, &rows, mut inherent: impl
+FnMut(&T, T) -> bool)` whose loop asserts both `inherent(&value, *input)` and
+`Flags::contains(&value, *input)`, and a mutant of `Flags::contains` that the
+test kills read `reachable_unrevealed` with no related test.
+
+Such a helper is credited when the test hands it no call-making closure (the
+#9997 check above, so a closure literal or a binding of one keeps the closure
+route's ordering rules), every name the helper both binds and calls is a plain
+identifier parameter bound nowhere else (`mut` admitted: whatever the call
+runs, it is credited to nothing), and the helper is otherwise plain. The
+parameter calls are opaque: they are not added to the test. An assertion is
+copied only when it calls a function the helper names and every name the
+helper binds that it reads is on an allowlist: an immutable plain parameter
+the helper does not call, bound once, whose type cannot be written through,
+or, to a fixed point, an immutable `for` binding whose iterable reads
+only such names or unbound paths. Paths, functions, constants and macro names
+the helper does not bind are free to read. `assert_eq!(*expected,
+Flags::contains(&value, *input))` is copied. `assert_eq!(*expected,
+inherent(&value, *input))`, `let got = f(v); assert_eq!(got, owner(v))` (a
+self-comparison when the test passes the owner as `f`), and any assertion
+reading a local a parameter call may have filled (`s.push(f(v))`,
+`m.insert(k, f(v))`, `Cell::set`, `extend`, a `&mut` alias, `iter_mut()`, a
+store inside a macro argument block) are not. A forward taint walk was
+reviewed and rejected: two rounds of review each found stores it missed, and
+the allowlist needs no list of stores. The type test is an allowlist too,
+because type text cannot show what a path names: `type Slot<'a> = &'a mut
+bool` or a struct holding `&'a mut bool` lets `*slot = f(v)` write through an
+immutable binding. Read-only by value are primitives, `String`, the helper's
+own type parameters, and tuples, arrays and slices of those; behind a shared
+reference any path is read-only unless its text names `mut`, `impl` or `dyn`.
+A by-value parameter of a workspace type therefore reads as unlendable. A
+write through interior mutability
+behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
+documented residual. A local `let check = Flags::contains;` called in the helper is not a
+parameter and keeps the helper closed.
+
+This adds reach and observation facts only. The function value is not read
+as a call, so an owner reached only through it stays unrelated, and an owner
+the helper calls itself is classified by the ordinary rules (bitflags'
+`Flags::contains` reads `static_unknown` under
+`rust_assertion_context_unresolved`, because the pinned rows come from a loop
+over a slice).
 
 ### Selected tier literals through a returned binding (#13037)
 
@@ -3810,6 +3861,16 @@ assertions. This repair shares the existing callback without that larger migrati
 9. Given a trait default `next_word` and `impl Reader for Fixed` overriding
    it, a test asserting `assert_eq!(reader.next_word(), 7)` on a `Fixed`
    receiver does not confirm a change to the default.
+10. Given `fn over(qty: u32) -> bool { qty >= 10 }` changed from
+    `qty > 10` and a test running
+    `[(10, true), (9, false)].iter().for_each(|(q, e)| assert_eq!(over(*q), *e));`
+    (or `.into_iter()` with `over(q)`), the finding reads `exposed`, as the
+    equivalent `for` table does (#14215): the closure runs once per row of a
+    non-empty literal array. The same closure after `filter`, `take` or
+    `skip`, over an empty array, over a non-literal iterable or a row
+    computed by a call, or holding a nested closure, `return`, `?`, `break`
+    or `continue` (also inside an assertion macro) stays below `exposed`. A closure bound with `let` and called with literal rows is not
+    read yet and stays below `exposed`.
 
 ## Test Mapping
 
@@ -3888,6 +3949,14 @@ assertions. This repair shares the existing callback without that larger migrati
   a return or `?` written in the callback literal, and the benign
   `format!("hi {}", "bob")` operand positive) pin
   observation-fact admission, not a changed-sink or owner-return claim.
+
+- Opaque parameter calls (#9478): the controls in
+  `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
+  (bitflags-shaped positive; call-making closure, assertion on a parameter
+  result, parameter-fed self-comparison, mutably borrowed argument, ten
+  local-store shapes from review, writes through a `&mut` alias or a struct
+  holding one, and called non-parameter binding
+  negatives; the parameter-name and lendable-name readers).
 
 - Forwarded closure callbacks (#9981 forwarding residual):
   `plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_assertion`

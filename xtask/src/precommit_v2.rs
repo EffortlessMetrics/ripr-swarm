@@ -364,11 +364,24 @@ fn run_composition_in(
     };
     report.impact_plan = build_impact_plan(&report.change_set, &package_roots);
 
-    let mut coverage = coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan);
+    let mut coverage = admission_coverage_override(
+        ci_policy,
+        std::env::var(CI_POLICY_COVERAGE_ENV).ok().as_deref(),
+        keep_skip_only_for_utf8_text(
+            coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
+            &report.change_set,
+            |path| std::fs::read(root.join(path)).ok(),
+        ),
+    );
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
             .skipped
             .push(COVERAGE_ENUMERATION_SKIPPED.to_string());
+    }
+    if coverage == CoverageEnumeration::DeferredToMergeQueue {
+        report
+            .skipped
+            .push(COVERAGE_ENUMERATION_DEFERRED.to_string());
     }
     if coverage == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource {
         let unreached = unreached_coverage_packages(
@@ -1034,14 +1047,42 @@ pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
 }
 
 /// Skipped-row text for a local run that built no `covered_by` test binary.
-const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: no Rust source, manifest, workspace-wide Rust control file or policy/ path changed. Hosted qualification enumerates them.";
+const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: only readable UTF-8 text changed, no Rust source, manifest, workspace-wide Rust control file or policy/ path changed, and no path was deleted or renamed. This run supplies no fresh listing.";
+
+/// Environment switch for the hosted H admission policy preflight (#17438).
+const CI_POLICY_COVERAGE_ENV: &str = "RIPR_CI_POLICY_COVERAGE";
+
+/// The only value that changes anything: H admission defers the selector
+/// build and listing to the merge-queue run, which always enumerates.
+const CI_POLICY_COVERAGE_DEFERRED: &str = "deferred-to-merge-queue";
+
+/// Skipped-row text for an H admission run that deferred the enumeration.
+const COVERAGE_ENUMERATION_DEFERRED: &str = "check-file-policy did not build or list test-valued covered_by selectors: H admission defers them to the merge-queue ci-policy run (#17438).";
+
+/// H admission may defer the `covered_by` build; nothing else may. Only
+/// `ci-policy` honours the switch, only for its one exact value; any other
+/// value, or a local run, keeps the decision already made, which never builds
+/// less than the deferral would (#17438).
+fn admission_coverage_override(
+    ci_policy: bool,
+    requested: Option<&str>,
+    decided: CoverageEnumeration,
+) -> CoverageEnumeration {
+    if ci_policy && requested == Some(CI_POLICY_COVERAGE_DEFERRED) {
+        CoverageEnumeration::DeferredToMergeQueue
+    } else {
+        decided
+    }
+}
 
 /// Whether this run must build test binaries to enumerate the test-valued
 /// `covered_by` selectors (#13705).
 ///
 /// A selector's listing depends on Rust sources, manifests, the workspace-wide
-/// Rust control files and the policy declarations. When the complete local
-/// change set touches none of them, the listing equals the merge base's, which
+/// Rust control files, the policy declarations and the existence of every
+/// tracked file a Rust source names with `include_str!`. When the complete
+/// local change set touches none of them and deletes or renames no path, the
+/// listing equals the merge base's, which
 /// hosted qualification already enumerated, so the build is skipped. This is
 /// the same premise that skips local Clippy. Any other local run enumerates,
 /// resolving library unit-test selectors in source where it can, because the
@@ -1062,12 +1103,57 @@ fn coverage_enumeration(
         || plan.workspace_clippy
         || !plan.impacted_packages.is_empty()
         || rust_or_policy_changed
+        || removes_a_tracked_path(change_set)
     {
         // Local runs do not build a library test target for a selector that
         // resolves in source; hosted qualification lists it.
         CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
     } else {
         CoverageEnumeration::SkipUnaffectedChangeSet
+    }
+}
+
+/// Whether the change set deletes or renames away any path.
+///
+/// Rust sources read tracked non-Rust files at compile time
+/// (`include_str!("../../docs/PR_AUTOMATION.md")` and many more), so deleting
+/// or renaming a document can break a test binary's compilation and therefore
+/// its listing without touching any Rust path (#17698 review). Editing,
+/// adding or copying a file keeps every path a build could name, so only a
+/// removal forfeits the unaffected-change-set skip. Merge-queue cohorts list
+/// changes with `--no-renames`, so a queued rename arrives as a deletion.
+fn removes_a_tracked_path(change_set: &ChangeSet) -> bool {
+    change_set
+        .changes
+        .iter()
+        .any(|change| matches!(change.kind.as_str(), "deleted" | "renamed"))
+}
+
+/// Keeps an unaffected-change-set skip only when every changed path that still
+/// exists is valid UTF-8.
+///
+/// `include_str!` compiles only valid UTF-8, so an edit that leaves a tracked
+/// document's path in place but adds an invalid byte can still break a test
+/// binary that embeds it (#17698 review). `check-text-encoding` rejects only a
+/// BOM, so the decision reads the changed files itself. A file it cannot read
+/// counts as not valid. Any other decision passes through unchanged.
+fn keep_skip_only_for_utf8_text(
+    decided: CoverageEnumeration,
+    change_set: &ChangeSet,
+    read: impl Fn(&str) -> Option<Vec<u8>>,
+) -> CoverageEnumeration {
+    if decided != CoverageEnumeration::SkipUnaffectedChangeSet {
+        return decided;
+    }
+    let all_text = change_set
+        .changes
+        .iter()
+        .filter(|change| change.kind != "deleted")
+        .all(|change| read(&change.path).is_some_and(|bytes| std::str::from_utf8(&bytes).is_ok()));
+    if all_text {
+        decided
+    } else {
+        CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
     }
 }
 
@@ -2224,6 +2310,33 @@ mod tests {
             CoverageEnumeration::SkipUnaffectedChangeSet,
             "tip-only selection would incorrectly omit the provisional prefix"
         );
+        let renamed_doc = Scope {
+            protected_main: "a".repeat(40),
+            accepted_base: "a".repeat(40),
+            event_base: "a".repeat(40),
+            head: "b".repeat(40),
+            entries: vec![Entry {
+                base: "a".repeat(40),
+                head: "b".repeat(40),
+                changes: vec![
+                    Change {
+                        status: "D".to_owned(),
+                        path: "docs/PR_AUTOMATION.md".to_owned(),
+                    },
+                    Change {
+                        status: "A".to_owned(),
+                        path: "docs/PR_AUTOMATION_RENAMED.md".to_owned(),
+                    },
+                ],
+            }],
+        };
+        let changed = cohort_change_set(&renamed_doc);
+        let plan = build_impact_plan(&changed, &roots);
+        assert_eq!(
+            coverage_enumeration(false, &changed, &plan),
+            CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+            "a queued docs rename arrives as a deletion and must enumerate"
+        );
     }
 
     /// #13705: the test-binary builds behind `covered_by` enumeration are
@@ -2298,6 +2411,55 @@ mod tests {
                 format!("a rename from {old_path} must enumerate"),
             )?;
         }
+        // A document that Rust reads with `include_str!` can be deleted or
+        // renamed without any Rust or policy path changing; the removal alone
+        // can break a test binary's compilation, so it must enumerate.
+        for (kind, path, old_path) in [
+            ("deleted", "docs/PR_AUTOMATION.md", None),
+            (
+                "renamed",
+                "docs/PR_AUTOMATION_RENAMED.md",
+                Some("docs/PR_AUTOMATION.md"),
+            ),
+        ] {
+            let mut change_set = single_path_change_set(path, old_path, true);
+            change_set.changes[0].kind = kind.to_string();
+            require(
+                decide(false, &change_set)
+                    == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+                format!("a {kind} document can break an include_str! build and must enumerate"),
+            )?;
+        }
+        // Edits, additions and copies keep every path a build could name.
+        for kind in ["modified", "added", "copied"] {
+            let mut change_set = single_path_change_set("docs/PR_AUTOMATION.md", None, true);
+            change_set.changes[0].kind = kind.to_string();
+            require(
+                decide(false, &change_set) == CoverageEnumeration::SkipUnaffectedChangeSet,
+                format!("a {kind} document removes no path and keeps the skip"),
+            )?;
+        }
+        // An edit that keeps the path but adds an invalid UTF-8 byte can break
+        // `include_str!`, so the skip survives only for valid UTF-8 text.
+        let edited = single_path_change_set("docs/PR_AUTOMATION.md", None, true);
+        let skip = decide(false, &edited);
+        require(
+            keep_skip_only_for_utf8_text(skip.clone(), &edited, |_| Some(b"prose\n".to_vec()))
+                == CoverageEnumeration::SkipUnaffectedChangeSet,
+            "a valid UTF-8 edit keeps the skip",
+        )?;
+        for bytes in [Some(b"prose\xff\n".to_vec()), None] {
+            require(
+                keep_skip_only_for_utf8_text(skip.clone(), &edited, |_| bytes.clone())
+                    == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
+                format!("{bytes:?} is not provably UTF-8 text and must enumerate"),
+            )?;
+        }
+        require(
+            keep_skip_only_for_utf8_text(CoverageEnumeration::Enumerate, &edited, |_| None)
+                == CoverageEnumeration::Enumerate,
+            "a decision other than the skip passes through",
+        )?;
         // The decision does not rest on the impact plan alone.
         require(
             coverage_enumeration(
@@ -2318,6 +2480,47 @@ mod tests {
                 ) == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource,
             "an impacted package or workspace widening must enumerate",
         )
+    }
+
+    /// #17438: only `ci-policy` with the exact switch value defers; a local
+    /// run, a missing value or any other value keeps the decided enumeration.
+    #[test]
+    fn only_the_exact_admission_switch_defers_and_only_for_ci_policy() {
+        use CoverageEnumeration::{
+            DeferredToMergeQueue, Enumerate, EnumerateResolvingLibrarySelectorsInSource,
+            SkipUnaffectedChangeSet,
+        };
+        assert_eq!(
+            admission_coverage_override(true, Some("deferred-to-merge-queue"), Enumerate),
+            DeferredToMergeQueue
+        );
+        for value in [
+            None,
+            Some(""),
+            Some("deferred"),
+            Some("Deferred-To-Merge-Queue"),
+            Some("deferred-to-merge-queue "),
+            Some("skip"),
+        ] {
+            assert_eq!(
+                admission_coverage_override(true, value, Enumerate),
+                Enumerate,
+                "{value:?}"
+            );
+        }
+        for decided in [
+            EnumerateResolvingLibrarySelectorsInSource,
+            SkipUnaffectedChangeSet,
+        ] {
+            assert_eq!(
+                admission_coverage_override(
+                    false,
+                    Some("deferred-to-merge-queue"),
+                    decided.clone()
+                ),
+                decided
+            );
+        }
     }
 
     /// The composition hands the decision to the policy leg and discloses a

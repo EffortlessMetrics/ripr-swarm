@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod blueprint_prefix;
 mod bounded_read;
 mod fact_serde;
 mod fact_store;
@@ -318,6 +319,7 @@ mod deleted_lines;
 mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
+pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
@@ -371,6 +373,7 @@ mod hypothesis;
 mod imported_raise_class_tests;
 mod method_result_local;
 mod module_constants;
+mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
@@ -401,6 +404,7 @@ mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
 mod source_facts;
+mod table_readers;
 mod table_reads;
 mod table_rows;
 mod value_helpers;
@@ -1521,21 +1525,47 @@ fn pep758_except_clause(line: &str) -> bool {
     if !rest.starts_with(char::is_whitespace) {
         return false;
     }
-    let Some((types, _)) = rest.split_once(':') else {
-        return false;
-    };
-    let types = types.trim();
+    // The clause ends at the first colon outside brackets, so a slice in a
+    // type expression (`errors.A[1:2]`) stays part of the types. A stray
+    // closer means the line is not a well-formed clause.
     let mut depth = 0usize;
     let mut top_level_comma = false;
-    for ch in types.chars() {
+    let mut end = None;
+    for (index, ch) in rest.char_indices() {
         match ch {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ')' | ']' | '}' => {
+                let Some(outer) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = outer;
+            }
             ',' if depth == 0 => top_level_comma = true,
+            ':' if depth == 0 => {
+                end = Some(index);
+                break;
+            }
             _ => {}
         }
     }
-    top_level_comma && !types.split_whitespace().any(|word| word == "as")
+    let Some(end) = end else {
+        return false;
+    };
+    let types = rest[..end].trim();
+    if !top_level_comma || types.split_whitespace().any(|word| word == "as") {
+        return false;
+    }
+    // #17710 review: a top-level comma alone also matches real syntax errors
+    // such as `except A,, B:`. Name PEP 758 only when the parenthesized
+    // rewrite the recovery suggests parses; otherwise keep the ordinary
+    // parse-failure recovery.
+    let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
+    rustpython_parser::parse(
+        &rewrite,
+        rustpython_parser::Mode::Module,
+        "<pep758-rewrite>",
+    )
+    .is_ok()
 }
 
 impl LanguageAdapter for PythonAdapter {
@@ -2960,6 +2990,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod table_readers_tests;
 #[cfg(test)]
 mod type_checking_block_tests;
 #[cfg(test)]
