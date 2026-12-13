@@ -24,7 +24,7 @@ Start here:
     assertion observes a `resolveValue(...)` call whose argument is written as a value of the kind
     the changed test checks (`typeof input == "object"`); a call that passes a value of another
     kind, or the kind's name as a string, does not discriminate the changed comparison
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `typeof input == "object"`; no actionable repair packet is emitted until verify, receipt,
     and edit-boundary fields are available

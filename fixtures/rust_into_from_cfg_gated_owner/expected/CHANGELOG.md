@@ -69,3 +69,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_into_from_cfg_gated_owner (7)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_into_from_cfg_gated_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`

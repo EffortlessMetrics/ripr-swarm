@@ -140,6 +140,8 @@ impl Finding {
                     reason.is_proximity_only() || reason == super::RelationReason::OwnerNamedTest
                 })
             });
+        // #12907: plain words; the count is every matched row, before the
+        // display window drops any.
         // #17145: an exposed class comes from aggregate related-test evidence,
         // so claiming that no discriminating test exists would contradict the
         // verdict printed beside it. Say only what is true on every path: the
@@ -152,17 +154,17 @@ impl Finding {
                 "the retained rows do not say which test observes the change"
             };
             return format!(
-                "Observing test not singled out: the exposed verdict rests on related-test evidence, but {rows} ({} matched before the display limit).",
+                "Observing test not singled out: the exposed verdict rests on related-test evidence, but {rows} ({} matched).",
                 self.related_tests_total()
             );
         }
         let detail = if only_location_matches {
-            "only name or file matches were retained, with no established test path"
+            "related tests match it only by name or file, with no established call path"
         } else {
-            "the retained rows do not identify an observer"
+            "no related test is seen observing the changed behavior"
         };
         format!(
-            "No discriminating test identified: {detail} ({} matched before the display limit).",
+            "ripr found no test that checks this change: {detail} ({} matched).",
             self.related_tests_total()
         )
     }

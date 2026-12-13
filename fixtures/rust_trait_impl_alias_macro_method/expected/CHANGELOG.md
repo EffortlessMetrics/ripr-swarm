@@ -92,3 +92,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_trait_impl_alias_macro_method (9)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_trait_impl_alias_macro_method --reason "..."`
+
+Updated:
+- `expected/human.txt`

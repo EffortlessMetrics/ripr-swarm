@@ -22,7 +22,7 @@ Start here:
   Changed behavior: actions[key]();
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `dispatch`; verify the
     suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
-  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
   Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect
     the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before
     issuing a repair packet.; no actionable repair packet is emitted

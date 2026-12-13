@@ -332,3 +332,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — unreached_workspace_trait_impl_borrows_no_oracle (27)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless unreached_workspace_trait_impl_borrows_no_oracle --reason "..."`
+
+Updated:
+- `expected/human.txt`

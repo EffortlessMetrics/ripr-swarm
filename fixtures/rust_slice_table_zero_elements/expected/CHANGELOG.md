@@ -405,3 +405,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_slice_table_zero_elements (33)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_slice_table_zero_elements --reason "..."`
+
+Updated:
+- `expected/human.txt`

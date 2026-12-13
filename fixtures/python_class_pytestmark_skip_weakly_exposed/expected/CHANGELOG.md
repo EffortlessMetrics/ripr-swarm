@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_class_pytestmark_skip_weakly_exposed (2)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless python_class_pytestmark_skip_weakly_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`

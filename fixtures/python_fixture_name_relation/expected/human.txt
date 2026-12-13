@@ -23,7 +23,7 @@ Start here:
   Changed behavior: return amount + 2
   Missing check: Only heuristic Python test links were found for `calculate_fee`; verify the
     suggested test location or add a direct pytest or unittest call with an exact-value assertion
-  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
   Evidence: reach weak · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 heuristic Python test link(s) found for owner `calculate_fee`; relation is uncertain

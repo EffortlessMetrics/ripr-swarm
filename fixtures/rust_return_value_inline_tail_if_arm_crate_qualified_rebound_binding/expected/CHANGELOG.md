@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_return_value_inline_tail_if_arm_crate_qualified_rebound_binding (5)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless rust_return_value_inline_tail_if_arm_crate_qualified_rebound_binding --reason "..."`
+
+Updated:
+- `expected/human.txt`

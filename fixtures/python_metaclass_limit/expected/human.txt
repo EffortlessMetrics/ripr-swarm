@@ -21,7 +21,7 @@ Start here:
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: class InvoiceRecord(metaclass=AuditMeta):
   Analyzer limit: code generated at run time; the Python preview adapter saw metaprogramming syntax and does not infer runtime-created behavior
-  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 heuristic Python test link(s) found for owner `InvoiceRecord`; relation is uncertain

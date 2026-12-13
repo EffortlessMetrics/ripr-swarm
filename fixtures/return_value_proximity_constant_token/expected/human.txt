@@ -16,7 +16,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Size::is_at_least_mib:predicate_boundary:predicate:self.0==mib
   Changed behavior: self.0 >= MIB
   Missing check: No detected boundary input for the changed predicate
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion not established
     Terms: rerun with `--legend` for the stage, state and summary definitions

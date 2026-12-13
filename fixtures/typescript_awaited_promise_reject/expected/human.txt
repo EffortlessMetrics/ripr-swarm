@@ -22,7 +22,7 @@ Start here:
   Changed behavior: return await Promise.reject(new Error("missing id"));
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `loadProfile`; verify
     the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
-  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
   Next step — TypeScript preview advisory: broad error evidence does not establish the missing check
     `rejects Error matching "missing id"`; add an exact payload to `toThrow` (string, object, or
     class reference) and no actionable repair packet is emitted until verify, receipt, and

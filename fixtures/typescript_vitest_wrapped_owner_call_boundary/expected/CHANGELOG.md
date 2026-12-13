@@ -59,3 +59,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_wrapped_owner_call_boundary (6)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_wrapped_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

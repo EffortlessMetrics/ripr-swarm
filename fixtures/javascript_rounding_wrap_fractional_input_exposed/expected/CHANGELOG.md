@@ -25,3 +25,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_rounding_wrap_fractional_input_exposed (3)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless javascript_rounding_wrap_fractional_input_exposed --reason "..."`
+
+Updated:
+- `expected/human.txt`
