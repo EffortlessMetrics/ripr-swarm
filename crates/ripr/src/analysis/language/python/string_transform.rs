@@ -70,14 +70,6 @@ pub(super) fn python_string_transform_evidence(
     {
         return None;
     }
-    // A function of the owner's module that calls the owner (a fallback the
-    // owner itself calls, say) can re-enter the changed line with an input no
-    // test row spells, so the rows are not every input the test drives. The
-    // check is textual over the module and fails closed; without the module
-    // source the rule does not apply.
-    if !owner_source.is_some_and(|source| !calls_own_name(source, &owner.name)) {
-        return None;
-    }
     let ChangedChain {
         param,
         old_steps,
@@ -85,6 +77,15 @@ pub(super) fn python_string_transform_evidence(
         old_text,
         new_text,
     } = changed_chain(old_line, new_line)?;
+    // A function of the owner's module that calls the owner (a fallback the
+    // owner itself calls, say) can re-enter the changed line with an input no
+    // test row spells, so the rows are not every input the test drives. The
+    // check is textual over the module (a mention in a docstring or comment
+    // counts) and fails closed; without the module
+    // source the rule does not apply.
+    if !owner_source.is_some_and(|source| !calls_own_name(source, &owner.name)) {
+        return None;
+    }
     if !owner
         .parameters
         .iter()
@@ -293,7 +294,16 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
             Step::Replace(from, _) => Some(from),
             _ => None,
         })
-        .flat_map(|from| [from.clone(), from.to_ascii_uppercase(), format!(" {from} ")])
+        // `a{from}b` survives a `strip` step that would eat a searched string
+        // made of spaces or padded with them.
+        .flat_map(|from| {
+            [
+                from.clone(),
+                from.to_ascii_uppercase(),
+                format!(" {from} "),
+                format!("a{from}b"),
+            ]
+        })
         // A candidate either chain cannot evaluate within budget is not an
         // example.
         .find(|candidate| {

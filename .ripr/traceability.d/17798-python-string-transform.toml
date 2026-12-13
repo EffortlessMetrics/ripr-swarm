@@ -15,6 +15,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/string_transform_tests.rs::a_searched_string_that_needs_an_escape_names_no_example",
   "crates/ripr/src/analysis/language/python/string_transform_tests.rs::an_edit_a_later_step_undoes_asks_for_no_input",
   "crates/ripr/src/analysis/language/python/string_transform_tests.rs::a_module_function_that_calls_the_owner_back_is_not_decided_by_the_string_rule",
+  "crates/ripr/src/analysis/language/python/string_transform_tests.rs::a_searched_space_after_strip_is_witnessed_between_letters",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/string_transform.rs",

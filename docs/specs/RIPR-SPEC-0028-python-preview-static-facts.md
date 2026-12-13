@@ -2817,10 +2817,13 @@ literal rule (#16973) and uses the same gates.
   related call binds the parameter to such a string literal, and every way a
   test reaches the owner is a direct call the row reader enumerates.
 - Both chains give the same text for every one of those inputs.
-- No other function of the owner's module calls the owner, so no helper can
-  re-enter the changed line with an input the rows do not show.
-- Some string the chains themselves name is transformed differently by the
-  two versions. When a later step undoes the edit
+- The owner's module does not spell the owner's name followed by `(` anywhere
+  but its `def` (a mention in a docstring or comment counts), so no helper of
+  that module can re-enter the changed line with an input the rows do not
+  show.
+- Some string built from the strings the chains name (each searched string,
+  its upper-case form, and the string padded with spaces or set between two
+  letters) is transformed differently by the two versions. When a later step undoes the edit
   (`.replace("_", "-").replace("+", "-")` against
   `.replace("_", "+").replace("+", "-")`), no such string is found and the
   rule does not apply.

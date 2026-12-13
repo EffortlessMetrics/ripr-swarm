@@ -410,3 +410,28 @@ fn a_module_function_that_calls_the_owner_back_is_not_decided_by_the_string_rule
     );
     Ok(())
 }
+
+/// A searched space after `strip` is separated by no string of spaces alone;
+/// the witness is the searched string between two letters.
+#[test]
+fn a_searched_space_after_strip_is_witnessed_between_letters() -> Result<(), String> {
+    let finding = classify_edit(
+        "def slug(text):\n    return text.strip().replace(\" \", \"-\")\n",
+        2,
+        "    return text.strip().replace(\" \", \"_\")",
+        "def test_it():\n    assert slug(\"ab\") == \"ab\"\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact
+                .value
+                .ends_with("evaluate differently, such as `\"a b\"`")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
