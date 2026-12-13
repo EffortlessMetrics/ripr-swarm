@@ -33,7 +33,7 @@
 //! reach only. It binds no result forwarding, so a test related through it
 //! can lead the related-test list but cannot become `exposed` on this hop.
 
-use super::{HelperHop, split_call_arguments_at_paren};
+use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex};
 use std::collections::BTreeSet;
@@ -99,7 +99,7 @@ pub(super) fn own_crate_test_helper_hop(
     ) {
         return None;
     }
-    let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+    let arguments = super::call_arguments(caller, call, paren)?;
     Some(HelperHop {
         caller: caller.clone(),
         call_text: call.text.to_string(),

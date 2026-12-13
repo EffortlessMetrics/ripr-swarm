@@ -343,6 +343,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_nested_result
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_attribute_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias_nested_root
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_python_classes_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_test_subclass_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_reload_rebind_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_adjacent_list_tokens
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_compact_loop
@@ -379,6 +381,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_reflect
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_reflection_unconnected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_scalar_get_receiver
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_subscript_method_call
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_unittest_plain_case_base_not_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_unittest_project_case_base_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_array_element_drop_exit
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_array_element_drop_exit_return_value
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_array_element_drop_plain
@@ -608,6 +612,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_su
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_path_remap
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_module_reach_super_import_wrong_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_dropped_conjunct_not_promoted
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_multi_line_err_payload_sibling_pin
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_cfg
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_nested_use_dependency_glob
@@ -1112,6 +1117,22 @@ case fixtures/gap-decision-ledger/corpus.json#static_unknown_report_only
 case fixtures/gap-decision-ledger/corpus.json#suppressed_gap_not_zero
 case fixtures/gap-decision-ledger/corpus.json#unknown_gap_needs_human_design
 case fixtures/gap-decision-ledger/corpus.json#waived_gap_not_zero
+case fixtures/go-judged-corpus/manifest.json#assembly-boundary
+case fixtures/go-judged-corpus/manifest.json#build-exclusion
+case fixtures/go-judged-corpus/manifest.json#cgo-boundary
+case fixtures/go-judged-corpus/manifest.json#complete-zero
+case fixtures/go-judged-corpus/manifest.json#direct-exact
+case fixtures/go-judged-corpus/manifest.json#dynamic-subtest
+case fixtures/go-judged-corpus/manifest.json#equivalent-clamp
+case fixtures/go-judged-corpus/manifest.json#external-visibility
+case fixtures/go-judged-corpus/manifest.json#go-cmp
+case fixtures/go-judged-corpus/manifest.json#interface-dispatch
+case fixtures/go-judged-corpus/manifest.json#opaque-helper
+case fixtures/go-judged-corpus/manifest.json#partial-source
+case fixtures/go-judged-corpus/manifest.json#policy-threshold
+case fixtures/go-judged-corpus/manifest.json#sibling-switch-row
+case fixtures/go-judged-corpus/manifest.json#testify
+case fixtures/go-judged-corpus/manifest.json#wrong-owner
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_actionable_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_already_observed_real_exporter_eval
 case fixtures/perl-real-repo-evals/corpus.json#cpan_alpha_dynamic_dispatch_real_exporter_eval
@@ -1860,6 +1881,8 @@ golden fixtures/python_parametrize_tuple_unpack/expected human-full.txt human.tx
 golden fixtures/python_parametrized_boundary_repair_gap/expected human.txt
 golden fixtures/python_patched_callee_reachable_h/expected human-full.txt human.txt
 golden fixtures/python_patched_callee_reachable_unrevealed/expected github.txt human.txt sarif.json
+golden fixtures/python_plain_case_base_python_classes_collected/expected human-full.txt human.txt
+golden fixtures/python_plain_case_base_test_subclass_collected/expected human-full.txt human.txt
 golden fixtures/python_property_based_limit/expected human.txt
 golden fixtures/python_protocol_entry_augmented_bracket_rebind_no_exposed_credit/expected human-full.txt human.txt
 golden fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/expected human-full.txt human.txt
@@ -1934,6 +1957,8 @@ golden fixtures/python_unittest_list_equal_effectful_argument/expected human-ful
 golden fixtures/python_unittest_list_equal_equal_values/expected human-full.txt human.txt
 golden fixtures/python_unittest_list_equal_nested_class/expected human-full.txt human.txt
 golden fixtures/python_unittest_oracle_shapes/expected human.txt
+golden fixtures/python_unittest_plain_case_base_not_collected/expected human-full.txt human.txt
+golden fixtures/python_unittest_project_case_base_collected/expected human-full.txt human.txt
 golden fixtures/python_unreached_get_default/expected human-full.txt human.txt
 golden fixtures/python_unreached_get_default_control/expected human-full.txt human.txt
 golden fixtures/python_unreached_match_arm/expected human-full.txt human.txt
@@ -2038,6 +2063,7 @@ golden fixtures/rust_map_overwrite_count/expected human-full.txt human.txt
 golden fixtures/rust_missing_discriminator_evidence/expected human.txt
 golden fixtures/rust_mixed_direct_macro_reach/expected human-full.txt human.txt
 golden fixtures/rust_multi_line_dropped_conjunct/expected human-full.txt human.txt
+golden fixtures/rust_multi_line_err_payload_sibling_pin/expected human-full.txt human.txt
 golden fixtures/rust_multi_site_helper_reach/expected human.txt
 golden fixtures/rust_nested_use_cfg/expected human-full.txt human.txt
 golden fixtures/rust_nested_use_dependency_alias/expected human-full.txt human.txt
@@ -2120,6 +2146,7 @@ golden fixtures/rust_transitive_reach_positive/expected human-full.txt human.txt
 golden fixtures/rust_transitive_reach_same_name_other_type/expected human-full.txt human.txt
 golden fixtures/rust_transitive_reach_test_helper_chain/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
+golden fixtures/rust_tuple_guard_unrelated_neighbour/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_literal_control/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_self_computed/expected human-full.txt human.txt
@@ -2256,6 +2283,8 @@ golden fixtures/typescript_adversarial_token_substring/expected human-full.txt h
 golden fixtures/typescript_awaited_promise_reject/expected human.txt
 golden fixtures/typescript_body_local_class_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_body_local_class_shadow_control/expected human-full.txt human.txt
+golden fixtures/typescript_boolean_projection_exact_control/expected human-full.txt human.txt
+golden fixtures/typescript_boolean_projection_strict_equal/expected human-full.txt human.txt
 golden fixtures/typescript_boundary_folded_const_transformed_local/expected human-full.txt human.txt
 golden fixtures/typescript_boundary_gap/expected human.txt
 golden fixtures/typescript_boundary_literal_in_other_parameter/expected human-full.txt human.txt

@@ -373,6 +373,8 @@ fn queued_squash_of_the_live_head_is_accepted_whether_the_ref_names_head_or_base
 -> Result<(), String> {
     let world = World::new()?;
     let shell = resolve_shell(&workflow()?)?;
+    // A branch outside both the group and the PR has no part in admission.
+    world.publish("refs/heads/unrelated", &world.other_head)?;
     for ref_sha in [world.head.clone(), world.base.clone()] {
         let run = honest(&world, &world.head, &ref_sha)?;
         let outcome = run_resolve(&world, &shell, &run)?;
@@ -390,6 +392,22 @@ fn queued_squash_of_the_live_head_is_accepted_whether_the_ref_names_head_or_base
         assert_eq!(
             outcome.outputs.get("queue_entry").map(String::as_str),
             Some("entry-42")
+        );
+        let objects = git(
+            &world.scratch.0.join("clone"),
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+        )?;
+        assert!(
+            objects.lines().any(|oid| oid == world.head),
+            "the object listing must include the admitted PR head"
+        );
+        assert!(
+            !objects.lines().any(|oid| oid == world.other_head),
+            "queue admission fetched the unrelated branch's commit"
         );
     }
     Ok(())

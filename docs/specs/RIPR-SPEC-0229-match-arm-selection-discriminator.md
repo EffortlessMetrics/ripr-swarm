@@ -526,6 +526,16 @@ implies but does not spell out:
   file declares no `const` or `static` of that name, imports no item by
   that name, and has no glob import of a module, since Rust compares a
   pattern that names a constant by value;
+- a bare CamelCase pattern with no path and no payload (`Zero =>`) is a
+  variant only when the owner's file declares no `const` or `static` of
+  that name, imports no item by that name except from a CamelCase type
+  (`use Kind::Zero`), renames no import to it, has no glob import of a
+  module (a glob of a CamelCase type's variants does not count) and no
+  item macro, since Rust resolves such a name to a constant first and
+  compares it by value: with `const Zero: Option<u32> = Some(0);` the
+  `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
+  `None` is demoted only by an explicit declaration or import of that
+  name. Otherwise the arm is not provable;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
@@ -540,6 +550,14 @@ implies but does not spell out:
   call on the closing brace, or `let x = match ..;` followed by anything but
   the bare `x`) can remap the arm's result, so no assertion confirms that
   arm (#12143). A bare `let`-then-return and a tail `match` do not remap.
+- A diff that changes only the arm's one-line body, in a part the arm does
+  not evaluate on every run (a branch of `A => if strict { 10 } else { 21 }`,
+  a closure, a short-circuit operand, a skipping combinator), is read the
+  same way (#17871): the input shows the arm ran, not that the changed part
+  did, so no assertion confirms that arm. A body edit the arm always
+  evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
+  is not evaluated, so a call that does take the changed branch is also left
+  unconfirmed.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -643,6 +661,8 @@ the diff changes `None => 1` to `None => 0`.
 
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
+- `fixtures/match_arm_selected_untaken_inner_branch_control`,
+  `fixtures/match_arm_selected_whole_body_edit_credited` (#17871)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)
