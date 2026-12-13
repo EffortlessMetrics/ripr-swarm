@@ -198,8 +198,11 @@ Only the test function's own body is read. The walker enters `if`, `for`,
 2. a single `is` whose one side is the literal `True` or `False` and whose
    two sides are not the same tokens (`f(x) is False`, `True is f(x)`):
    `exact_value` / strong, like `== True|False`, whatever `f` returns (#15250);
-   any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
-   `in`, `not in`, including `is None` and `is not True|False`):
+   a whole assertion comparing a call result to `None` with a single `is`,
+   in either operand order, likewise records `exact_value` / strong. Its
+   exposure credit follows the concrete return-or-raise rule in RIPR-SPEC-0028
+   (#18100 J2). Any other comparison (`!=`, `<`, `<=`, `>`, `>=`, `is`, `is not`,
+   `in`, `not in`, including `is not None|True|False`):
    `relational_check` / weak;
 3. a call to `isinstance`: `relational_check` / weak;
 4. any other call: the call table below, else `smoke_only` / smoke;

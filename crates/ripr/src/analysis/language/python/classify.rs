@@ -1005,6 +1005,13 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
+    let none_pins = if no_behavior.sole_line_replacement {
+        old_line_text.zip(owner_source).and_then(|(old, source)| {
+            super::none_identity::witnesses(owner, line, old, source, &related_candidates)
+        })
+    } else {
+        None
+    };
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,
@@ -1015,6 +1022,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            none_pins: none_pins.as_ref(),
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -1567,7 +1575,16 @@ fn classify_change_for_owner_inner<'a>(
         None
     };
     let missing_alternative = match_gap.is_some();
-    let boundary = match_gap.or(boundary);
+    // A matched assertion whose exact Python input flips the None result
+    // already witnesses this edit. A textual argument reader can miss that
+    // input (e.g. a string escape); keep its independently observed rows.
+    let boundary = match_gap.or(boundary).filter(|evidence| {
+        matches!(evidence.activation, BoundaryActivation::Observed)
+            || !none_pins
+                .as_ref()
+                .zip(alignment.credited.as_ref())
+                .is_some_and(|(pins, credit)| pins.credits(credit, &related_candidates))
+    });
     // Fail closed (#15287): a boundary no strong related call is established to
     // reach is a gap whether the calls were readable and off the boundary
     // (`Missing`) or passed test-side inputs the reader cannot see
@@ -2005,16 +2022,27 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit.or_else(|| {
-            boundary
-                .as_ref()
-                .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
-                .map(|read| PythonStaticLimit {
-                    kind: StaticLimitKind::UnsupportedSyntax,
-                    evidence: format!("static_limit unsupported_syntax: {}", read.reason),
-                    missing: read.reason.clone(),
-                })
-        })
+        static_limit
+            .or_else(|| {
+                boundary
+                    .as_ref()
+                    .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
+                    .map(|read| PythonStaticLimit {
+                        kind: StaticLimitKind::UnsupportedSyntax,
+                        evidence: format!("static_limit unsupported_syntax: {}", read.reason),
+                        missing: read.reason.clone(),
+                    })
+            })
+            .or_else(|| {
+                (matches!(family, ProbeFamily::Predicate)
+                    && !alignment.observes()
+                    && none_pins.as_ref().is_some_and(|pins| pins.unresolved))
+                    .then(|| PythonStaticLimit {
+                        kind: StaticLimitKind::UnsupportedSyntax,
+                        evidence: "static_limit unsupported_syntax: a direct None assertion observes the return, but the predicate path for its literal input could not be evaluated".to_string(),
+                        missing: format!("An existing assertion checks whether `{}` returns None. Static analysis could not determine whether that call returns None on both versions of the predicate.", owner.name),
+                    })
+            })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
@@ -2494,6 +2522,18 @@ fn classify_change_for_owner_inner<'a>(
                 owner.name, gap.reason,
             )],
         )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && let Some(reason) = none_pins
+            .as_ref()
+            .and_then(|pins| pins.same_result.as_ref())
+    {
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Yes,
+            StageState::Weak,
+            vec![reason.clone()],
+        )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // A strong oracle reaches the owner, but its assertion observes a value
         // other than the changed owner's output, so static evidence cannot
@@ -2569,6 +2609,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                none_pins: None,
             },
         );
         let reason = strength_only.alignment_reason;

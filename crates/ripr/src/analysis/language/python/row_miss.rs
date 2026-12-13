@@ -274,6 +274,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            none_pins: None,
         },
     );
     if alignment.observes() {
@@ -301,6 +302,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            none_pins: None,
         },
     );
     match row_states.first().map(|state| state.state) {

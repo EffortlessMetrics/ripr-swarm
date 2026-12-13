@@ -464,6 +464,30 @@ mock expectations, and custom `assert_*` helpers.
 - `self.assertTrue(...)` / `assertFalse(...)` → smoke oracle, except the bounded bool-owner exception below
   `assert f(..) is True|False` (one `is`, either operand order) is an exact
   identity pin for any owner and arguments (#15250), like `== True|False`.
+  A standalone `assert f(..) is None` or `assert None is f(..)` records an
+  exact result pin (#18100 J2). For a single-line replacement, an assertion
+  on a direct imported free-function call with literal positional inputs
+  establishes discrimination when the call returns None on one side and
+  raises or returns another literal on the other. A raise counts only when
+  it names an ordinary builtin exception class (for example `ValueError`)
+  with literal arguments and no cause, in a module that does not bind that
+  name. A runner skip (`unittest.SkipTest`, `pytest.skip.Exception` or a
+  local subclass) skips the test instead of failing it, so it, a bare
+  re-raise, a computed argument or cause, and a `BaseException` exit such as
+  `SystemExit` leave the outcome unresolved. The assertion must be a
+  direct statement reached after at most literal expressions, simple local
+  assignments of literals, or `pass`. A surrounding exception handler or context
+  manager can absorb a raise. Inline comments and multiline formatting do
+  not change its parsed call, and a fully supplied argument supersedes a
+  literal default. The reader follows string equality and literal string
+  membership guards, including a bare return
+  and falling off the end of the function. When the direct call's predicate
+  path is unreadable, a named static limit records the existing return pin.
+  When the existing input gives the same result on both versions, the
+  finding names the existing pin. It suggests a concrete alternative input
+  only when a literal from the changed guard demonstrably distinguishes
+  the two versions. The assertion alone cannot establish exposure to a side
+  effect or to two equal None outcomes.
   Bool-owner exception (#13620): `self.assertTrue(f(lit, ..))`,
   `self.assertFalse(f(lit, ..))` and `self.assertIs(f(lit, ..), True|False)`
   are re-read as `f(lit, ..) == True|False` exact pins only when `f` is a
@@ -472,7 +496,7 @@ mock expectations, and custom `assert_*` helpers.
   file does not patch or rebind `f`, and, for the unittest forms, the file
   defines none of `assertTrue`/`assertFalse`/`assertIs`/`assertEqual` and every
   class base is `unittest.TestCase` or `TestCase` imported from `unittest`.
-  `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
+  `is not`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
   exception above; the unittest forms never do).

@@ -813,6 +813,9 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// Direct `is None` pins of the owner's return the changed line decides
+    /// (`none_identity.rs`, #18100 J2).
+    pub(super) none_pins: Option<&'a super::none_identity::Witnesses>,
 }
 
 pub(super) struct AlignmentPrep<'a> {
@@ -1170,6 +1173,10 @@ pub(super) fn classify_sink_alignment_prepared(
     .0
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the per-change proof inputs are independent and some analysis routes lack a source pair"
+)]
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     line_text: &str,
@@ -1191,6 +1198,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        none_pins,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1267,6 +1275,12 @@ pub(super) fn sink_alignment_and_rows(
     // Apply the guard to the gate text, after per-assertion expansion.
     units
         .retain(|unit| super::oracles::unittest_list::observes_owner(&unit.text, unit.test, owner));
+    // An exact None result only credits the edit when this particular call
+    // completes with None on exactly one side. A print-only edit still
+    // returns None, and an unrelated assertion cannot supply the witness.
+    units.retain(|unit| {
+        super::none_identity::admits(none_pins, &unit.related.file, unit.line, &unit.text)
+    });
     if units.is_empty() {
         let row_alignments = row_sink_alignments_for_evaluated_related(
             owner,

@@ -8229,3 +8229,260 @@ fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Resul
     assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
     Ok(())
 }
+
+// #18100 J2, adapted from CTFd's country-code validator. The two accepted
+// country codes fall through to None on both versions; the empty code raises
+// on the new side and the newly accepted code raises on the old side.
+#[test]
+fn direct_none_identity_uses_the_actual_return_or_raise() -> Result<(), String> {
+    let source = "def validate(code):\n    if code == 'x':\n        return\n    if code not in ('US', 'DE'):\n        raise ValueError('invalid')\n";
+    for (pin, strength, expected) in [
+        (
+            "assert validate('') is None",
+            OracleStrength::Strong,
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert None is validate('x'), 'expected a normal return'",
+            OracleStrength::Strong,
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert validate('US') is None",
+            OracleStrength::Strong,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert validate('US') is not None",
+            OracleStrength::Weak,
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
+        assert_eq!(finding.class, expected, "{pin}: {finding:?}");
+        assert_eq!(finding.related_tests[0].oracle_strength, strength, "{pin}");
+    }
+    for pin in [
+        r#"assert validate("\x78") is None"#,
+        "assert validate('' 'x') is None",
+        "assert validate('') is None  # normal return",
+        "note = 'préface'; assert validate('') is None",
+        "assert (\n        validate('')\n        is None\n    )",
+        "assert validate(\n        ''\n    ) is None",
+    ] {
+        let defaulted = source.replace("def validate(code):", "def validate(code='US'):");
+        let finding = none_identity_case(&defaulted, 2, "    if code == '':", pin)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
+    }
+    for pin in [
+        "try:\n        assert validate('') is None\n    except ValueError:\n        pass",
+        "with silence(ValueError):\n        assert validate('') is None",
+        "if True:\n        return\n    assert validate('') is None",
+        "for _ in (1,):\n        return\n    assert validate('') is None",
+    ] {
+        let finding = none_identity_case(source, 2, "    if code == '':", pin)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{pin}: {finding:?}");
+    }
+    let same = none_identity_case(
+        source,
+        2,
+        "    if code == '':",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        same.missing.iter().any(|reason| {
+            reason.contains("same assertion result")
+                && reason.contains("assert validate('') is None")
+                && reason.contains("passes before the edit")
+        }),
+        "{}",
+        same.missing.join("\n")
+    );
+    let wider = "def validate(code):\n    if code in ('US', 'DE'):\n        return None\n    raise ValueError('invalid')\n";
+    let now_accepted = none_identity_case(
+        wider,
+        2,
+        "    if code in ('US',):",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        now_accepted.missing.iter().any(|reason| {
+            reason.contains("assert validate('DE') is None")
+                && reason.contains("passes after the edit")
+        }),
+        "{}",
+        now_accepted.missing.join("\n")
+    );
+    let equivalent =
+        "def validate(code):\n    if code == 'x':\n        return None\n    return None\n";
+    let unchanged = none_identity_case(
+        equivalent,
+        2,
+        "    if code == '':",
+        "assert validate('US') is None",
+    )?;
+    assert!(
+        unchanged
+            .missing
+            .iter()
+            .any(|reason| reason.ends_with("same assertion result on both versions.")),
+        "{}",
+        unchanged.missing.join("\n")
+    );
+    // CTFd's full validator uses an imported lookup after the first guard.
+    // The direct return pin already exists even when that path is unreadable.
+    let opaque = "from countries import lookup\n\ndef validate(code):\n    if code.strip() == 'x':\n        return\n    if lookup(code) is None:\n        raise ValueError('invalid')\n";
+    let finding = none_identity_case(
+        opaque,
+        4,
+        "    if code.strip() == '':",
+        "assert validate('') is None",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::UnsupportedSyntax)
+    );
+    assert!(finding.activation.missing_discriminators.is_empty());
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("suggested_test_file: ")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn direct_none_identity_never_confuses_a_side_effect_with_the_return() -> Result<(), String> {
+    for (source, line, old, pin, expected) in [
+        (
+            "def validate(code):\n    return 1\n",
+            2,
+            "    return None",
+            "assert validate('') is None",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def validate(code):\n    return 2\n",
+            2,
+            "    return 1",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    print('b')\n",
+            2,
+            "    print('a')",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    if code == 'x':\n        return None\n    return None\n",
+            2,
+            "    if code == '':",
+            "assert validate('') is None",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def validate(code):\n    return 1\n",
+            2,
+            "    return None",
+            "assert other(validate('')) is None",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = none_identity_case(source, line, old, pin)?;
+        assert_eq!(finding.class, expected, "{source}\n{pin}: {finding:?}");
+    }
+    Ok(())
+}
+
+// #18100 J2 review: a guard edit that makes the call raise a runner skip
+// turns the exact None pin into a skipped test, not a failing one, so the
+// raise is not an observed difference. Only an ordinary builtin failure,
+// raised with literal arguments and no cause, from a module that does not
+// rebind the name, counts as the call not returning None.
+#[test]
+fn direct_none_identity_does_not_read_a_skip_raise_as_a_failure() -> Result<(), String> {
+    let shaped = |raise: &str| {
+        format!(
+            "import unittest\nimport pytest\n\nclass Unavailable(unittest.SkipTest):\n    pass\n\ndef validate(region):\n    if region == 'US':\n        {raise}\n    return None\n"
+        )
+    };
+    let positive = shaped("raise ValueError('region unavailable')");
+    let finding = none_identity_case(
+        &positive,
+        8,
+        "    if region == 'CA':",
+        "assert validate('US') is None",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "control: {finding:?}"
+    );
+    for raise in [
+        "raise unittest.SkipTest('region unavailable')",
+        "raise Unavailable('region unavailable')",
+        "raise pytest.skip.Exception('region unavailable')",
+        "raise",
+        "raise ValueError(str(region))",
+        "raise ValueError('x') from Unavailable()",
+        "raise SystemExit(0)",
+    ] {
+        let finding = none_identity_case(
+            &shaped(raise),
+            8,
+            "    if region == 'CA':",
+            "assert validate('US') is None",
+        )?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{raise}: {finding:?}"
+        );
+    }
+    let rebound = positive.replacen(
+        "import pytest\n",
+        "import pytest\nValueError = unittest.SkipTest\n",
+        1,
+    );
+    let finding = none_identity_case(
+        &rebound,
+        9,
+        "    if region == 'CA':",
+        "assert validate('US') is None",
+    )?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::Exposed,
+        "rebound ValueError: {finding:?}"
+    );
+    Ok(())
+}
+
+fn none_identity_case(source: &str, line: usize, old: &str, pin: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let tests = format!(
+        "from src.subject import validate\n\ndef other(*args):\n    return None\n\ndef test_validate():\n    {pin}\n"
+    );
+    let tests = extract_tests(Path::new("tests/test_subject.py"), &tests);
+    assert_eq!(tests.len(), 1);
+    super::classify_change_with_context(
+        file,
+        line,
+        source.lines().nth(line - 1).ok_or("missing changed line")?,
+        Some(old),
+        &extract_owners(file, source),
+        &tests,
+        super::PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "expected a finding for the validator".to_owned())
+}

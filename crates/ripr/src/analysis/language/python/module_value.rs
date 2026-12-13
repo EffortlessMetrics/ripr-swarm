@@ -3672,7 +3672,7 @@ pub(super) fn assertion_expression(assertion: &PythonAssertion) -> Option<Expr> 
     assertion_text_expression(&assertion.gate_text)
 }
 
-fn assertion_text_expression(text: &str) -> Option<Expr> {
+pub(super) fn assertion_text_expression(text: &str) -> Option<Expr> {
     let text = text.trim();
     if !text.starts_with("assert ") {
         return None;
