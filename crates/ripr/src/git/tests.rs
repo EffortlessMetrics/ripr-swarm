@@ -2372,3 +2372,36 @@ fn probe_work_tree_root_separates_root_from_inside_and_errors_when_absent() -> R
     );
     Ok(())
 }
+
+fn outside_changes_fixture(root_has_changes: bool) -> OutsideRootChanges {
+    OutsideRootChanges {
+        root: PathBuf::from("/repo/pkg a"),
+        top: PathBuf::from("/repo"),
+        paths: vec!["b/x.py".to_string(), "b/y.py".to_string()],
+        root_has_changes: false,
+    }
+    .with_root_changes(root_has_changes)
+}
+
+#[test]
+fn outside_root_note_for_an_unchanged_root_keeps_its_original_wording() {
+    let changes = outside_changes_fixture(false);
+    assert!(!changes.root_has_changes());
+    assert_eq!(
+        changes.note(),
+        "ripr: the analysis root `/repo/pkg a` has no changes, but 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`). Run `ripr check --root /repo` to analyze them."
+    );
+}
+
+#[test]
+fn outside_root_note_for_a_changed_root_says_the_files_were_not_analyzed() {
+    let changes = outside_changes_fixture(true);
+    assert!(changes.root_has_changes());
+    let note = changes.note();
+    assert_eq!(
+        note,
+        "ripr: 2 file(s) changed elsewhere in this repository (`b/x.py`, `b/y.py`) are outside the analysis root `/repo/pkg a` and were not analyzed. Run `ripr check --root /repo` to analyze them too."
+    );
+    assert!(!note.contains("has no changes"), "{note}");
+    assert_eq!(format!("ripr: {}.", changes.partial_scope_sentence()), note);
+}

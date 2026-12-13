@@ -963,9 +963,34 @@ pub(crate) struct OutsideRootChanges {
     root: PathBuf,
     top: PathBuf,
     paths: Vec<String>,
+    /// #17537: the analysis root's own diff held changed files, so the
+    /// outside files are a part of the diff that was left out, not the only
+    /// changes in the repository.
+    root_has_changes: bool,
 }
 
 impl OutsideRootChanges {
+    /// Record whether the analysis root's own diff held changed files.
+    pub(crate) fn with_root_changes(mut self, root_has_changes: bool) -> Self {
+        self.root_has_changes = root_has_changes;
+        self
+    }
+
+    pub(crate) fn root_has_changes(&self) -> bool {
+        self.root_has_changes
+    }
+
+    /// #17537: one sentence for a run whose root did have changes, saying the
+    /// result covers only part of the diff. No `ripr: ` prefix, no final period.
+    pub(crate) fn partial_scope_sentence(&self) -> String {
+        format!(
+            "{} are outside the analysis root `{}` and were not analyzed. Run `{}` to analyze them too",
+            self.summary(),
+            crate::output::path::human_path(&self.root),
+            self.command()
+        )
+    }
+
     /// The root-bound command that analyzes the repository top level, quoted
     /// so a path with spaces or shell metacharacters pastes as one argument.
     pub(crate) fn command(&self) -> String {
@@ -998,6 +1023,9 @@ impl OutsideRootChanges {
     }
 
     pub(crate) fn note(&self) -> String {
+        if self.root_has_changes {
+            return format!("ripr: {}.", self.partial_scope_sentence());
+        }
         format!(
             "ripr: the analysis root `{}` has no changes, but {}. Run `{}` to analyze them.",
             crate::output::path::human_path(&self.root),
@@ -1083,6 +1111,7 @@ pub(crate) fn outside_root_changes(
         root: canonical_root,
         top,
         paths,
+        root_has_changes: false,
     })
 }
 

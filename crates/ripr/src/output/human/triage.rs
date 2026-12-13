@@ -633,7 +633,11 @@ pub(crate) fn render_human_triage(
             // only untracked files (intent-to-add) or a new edit can add scope.
             // #16956: an analysis root nested below the repository top level
             // cannot see edits elsewhere; "make a change" would be wrong.
-            if let Some(changes) = output.outside_root_changes.as_ref() {
+            if let Some(changes) = output
+                .outside_root_changes
+                .as_ref()
+                .filter(|changes| !changes.root_has_changes())
+            {
                 out.push_str(&format!(
                     "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
                     super::escape_terminal_display(&changes.summary()),

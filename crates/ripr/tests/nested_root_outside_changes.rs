@@ -70,6 +70,14 @@ impl Fixture {
         .map_err(|e| e.to_string())
     }
 
+    fn edit_inner(&self) -> Result<(), String> {
+        std::fs::write(
+            self.top.join("sub/src/lib.rs"),
+            "pub fn g() -> i32 {\n    2\n}\n",
+        )
+        .map_err(|e| e.to_string())
+    }
+
     fn stderr_from(&self, dir: &Path, extra: &[&str]) -> Result<String, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
             .arg("check")
@@ -276,5 +284,82 @@ fn edited_renames_are_named_once_under_a_low_rename_limit() -> Result<(), String
     assert!(stderr.contains("2 file(s) changed elsewhere"), "{stderr}");
     assert!(stderr.contains("`moved/xone.rs`"), "{stderr}");
     assert!(!stderr.contains("src/one.rs"), "{stderr}");
+    Ok(())
+}
+
+const PARTIAL_NOTE: &str = "were not analyzed. Run `ripr check --root ";
+
+#[test]
+fn root_with_findings_names_changed_files_outside_it_in_human_output() -> Result<(), String> {
+    // #17537: the root's own file is analyzed and has findings, while an edit
+    // elsewhere in the repository is left out. The result must not read as
+    // complete for the whole diff.
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let stdout = fixture.check_from(&fixture.top.join("sub"), &[])?;
+    assert!(
+        stdout.contains("Analysis outcome: findings below"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Scope note: 1 file(s) changed elsewhere in this repository (`src/lib.rs`) are outside the analysis root"), "{stdout}");
+    assert!(stdout.contains(PARTIAL_NOTE), "{stdout}");
+    assert!(stdout.contains("to analyze them too"), "{stdout}");
+    assert!(!stdout.contains("has no changes"), "{stdout}");
+    let outcome = stdout.find("Analysis outcome:").unwrap_or(usize::MAX);
+    let note = stdout.find("Scope note: 1 file(s)").unwrap_or(0);
+    assert!(outcome < note, "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn root_with_findings_prints_the_stderr_note_and_keeps_json_stdout_valid() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stderr = fixture.stderr_from(&sub, &["--format", "json"])?;
+    assert!(
+        stderr.contains("1 file(s) changed elsewhere in this repository (`src/lib.rs`) are outside the analysis root"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(PARTIAL_NOTE), "{stderr}");
+    assert!(!stderr.contains("has no changes"), "{stderr}");
+    let stdout = fixture.check_from(&sub, &["--format", "json"])?;
+    assert!(stdout.trim_start().starts_with('{'), "{stdout}");
+    assert!(stdout.trim_end().ends_with('}'), "{stdout}");
+    assert!(!stdout.contains("changed elsewhere"), "{stdout}");
+    assert!(
+        stdout.contains("sub/src/lib.rs") || stdout.contains("src/lib.rs"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn root_with_findings_and_no_outside_changes_has_no_scope_note() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stdout = fixture.check_from(&sub, &[])?;
+    assert!(stdout.contains("Analysis outcome:"), "{stdout}");
+    assert!(!stdout.contains("changed elsewhere"), "{stdout}");
+    let stderr = fixture.stderr_from(&sub, &["--format", "json"])?;
+    assert!(!stderr.contains("changed elsewhere"), "{stderr}");
+    Ok(())
+}
+
+#[test]
+fn explicit_base_keeps_the_scope_note_off_when_the_root_has_findings() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.git(&["branch", "review-base"])?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stdout = fixture.check_from(&sub, &["--base", "review-base"])?;
+    assert!(stdout.contains("Analysis outcome:"), "{stdout}");
+    assert!(!stdout.contains("changed elsewhere"), "{stdout}");
+    let stderr = fixture.stderr_from(&sub, &["--base", "review-base", "--format", "json"])?;
+    assert!(!stderr.contains("changed elsewhere"), "{stderr}");
     Ok(())
 }
