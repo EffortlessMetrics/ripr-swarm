@@ -750,10 +750,13 @@ fn effect_target_tokens(expression: &str) -> Vec<String> {
 /// **not** clear `observation_unverified`. Only a real expectation/snapshot
 /// observer does.
 fn effect_observer_confirms(assertion: &OracleFact) -> bool {
-    matches!(
-        assertion.kind,
-        OracleKind::MockExpectation | OracleKind::Snapshot | OracleKind::WholeObjectEquality
-    ) && !compares_block_expression(&assertion.text)
+    match assertion.kind {
+        OracleKind::MockExpectation | OracleKind::Snapshot => true,
+        // Only an equality compares operands; a mock's braced `returning`
+        // closure is not a compared value.
+        OracleKind::WholeObjectEquality => !compares_block_expression(&assertion.text),
+        _ => false,
+    }
 }
 
 /// #18413: whether the assertion holds a block, `if`, `match` or similar
