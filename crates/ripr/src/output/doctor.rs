@@ -66,8 +66,24 @@ fn doctor_unborn_first_commit_route(root: &Path) -> String {
 /// they had just been given. The CLI path prints the same line for the same
 /// state, so both read it from here rather than keeping two copies of the
 /// text.
+///
+/// #17835: the line is built in two parts so the run's timing sits beside
+/// "failed", where it reads as how long the checks took. Appended to the end
+/// of the sentence it read as "its fix in 48ms". The tail names the problems
+/// in words first and the `!` mark second, so it still makes sense when a
+/// screen reader does not speak the mark.
+const DOCTOR_FAILED_HEAD: &str = "! doctor checks failed";
+const DOCTOR_FAILED_TAIL: &str = "; each problem above is on a `!` line with its fix";
+
+/// The closing line of a failing run, with `timing` (empty, or
+/// ` in 48ms (slowest: ...)`) placed after "failed".
+pub(crate) fn doctor_failed_line(timing: &str) -> String {
+    format!("{DOCTOR_FAILED_HEAD}{timing}{DOCTOR_FAILED_TAIL}")
+}
+
+#[cfg(test)]
 pub(crate) const DOCTOR_FAILED_LINE: &str =
-    "! doctor checks failed; each `!` line above names the check and its fix\n";
+    "! doctor checks failed; each problem above is on a `!` line with its fix\n";
 
 /// Name of the check doctor adds only when `ripr check` would refuse the
 /// default output location (#14114). Absent on a usable root, so a healthy
@@ -1402,7 +1418,10 @@ impl DoctorReport {
         }
         match self.status {
             DoctorStatus::Pass => out.push_str("✓ doctor checks passed\n"),
-            DoctorStatus::Fail => out.push_str(DOCTOR_FAILED_LINE),
+            DoctorStatus::Fail => {
+                out.push_str(&doctor_failed_line(""));
+                out.push('\n');
+            }
         }
         out
     }
@@ -1811,7 +1830,14 @@ pub(crate) fn rust_toolchain_scope(
     }
     let mut others: Vec<&'static str> = Vec::new();
     for language in detected.iter().chain(enabled) {
-        if *language != LanguageId::Rust && !others.contains(&language.as_str()) {
+        // The `typescript` entry enables a detected JavaScript project; it is
+        // not a second language in scope (#17787).
+        let covered_javascript = *language == LanguageId::TypeScript
+            && others.contains(&LanguageId::JavaScript.as_str());
+        if *language != LanguageId::Rust
+            && !covered_javascript
+            && !others.contains(&language.as_str())
+        {
             others.push(language.as_str());
         }
     }
@@ -2039,6 +2065,7 @@ fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) ->
             text,
             manifest_dir,
         ))
+        .chain(auto_discovered_bin_roots(manifest_dir, text))
         .filter(|crate_root| manifest_dir.join(crate_root).is_file())
         .map(|crate_root| relative_dir.join(crate_root))
         .collect();
@@ -2052,6 +2079,38 @@ fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) ->
     !crate_roots
         .iter()
         .any(|crate_root| crate::analysis::seeds_diff_probes(crate_root, &context))
+}
+
+/// Cargo also builds binaries it auto-discovers under `src/bin` (`*.rs` and
+/// `*/main.rs`) unless `[package] autobins = false`. The manifest's explicit
+/// `path` entries miss them, so without this a package whose only production
+/// code is an auto-discovered binary would be demoted as having no check
+/// subject. An unreadable `src/bin` yields nothing here; the other roots still
+/// decide, and an empty root list never demotes.
+fn auto_discovered_bin_roots(manifest_dir: &Path, text: &str) -> Vec<PathBuf> {
+    let autobins_off = toml::from_str::<toml::Value>(text).ok().and_then(|value| {
+        value
+            .get("package")
+            .and_then(|package| package.get("autobins"))
+            .and_then(toml::Value::as_bool)
+    }) == Some(false);
+    if autobins_off {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(manifest_dir.join("src/bin")) else {
+        return Vec::new();
+    };
+    let mut roots = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let path = entry.path();
+        if path.is_dir() {
+            roots.push(Path::new("src/bin").join(&name).join("main.rs"));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            roots.push(Path::new("src/bin").join(&name));
+        }
+    }
+    roots
 }
 
 /// Locate the Cargo.toml the `cargo_toml` check should credit.
@@ -2420,7 +2479,13 @@ fn evaluate_doctor_core_with_probe_for_profile(
                                 format!("`ripr check` has no default base here: {message}"),
                             ),
                             Ok(base) => {
-                                if crate::analysis::origin_lacks_head_pointer(root, timeout) {
+                                // `analysis.base_ref` (#17771) governs the base; origin/HEAD no longer
+                                // influences it, so the advisory would mislead.
+                                let base_configured =
+                                    matches!(crate::config::configured_base_ref(root), Ok(Some(_)));
+                                if !base_configured
+                                    && crate::analysis::origin_lacks_head_pointer(root, timeout)
+                                {
                                     report.add_advisory_check("git_origin_head", "origin/HEAD is missing or stale. Fetch the remote default branch, then run `git remote set-head origin --auto`. This can change the base used by `ripr check`.".to_string());
                                 }
 
@@ -2487,8 +2552,8 @@ fn evaluate_doctor_core_with_probe_for_profile(
         record_output_location_refusal(&mut report, refusal);
     }
     match &config {
-        Ok(config) if !config.deprecation_warnings.is_empty() => {
-            report.add_advisory_check("config", config.deprecation_warnings.join("; "))
+        Ok(config) if !config.load_warnings.is_empty() => {
+            report.add_advisory_check("config", config.load_warnings.join("; "))
         }
         Ok(config) => report.add_check(
             "config",

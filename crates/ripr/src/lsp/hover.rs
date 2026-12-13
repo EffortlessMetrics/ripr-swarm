@@ -14,6 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
+use crate::output::markdown::code_span;
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -259,10 +260,10 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
     let mut lines = vec!["## Other removed code at this position".to_string()];
     for (line, finding) in removed.iter().take(MAX_LINE_HOVER_FINDINGS) {
         lines.push(format!(
-            "- old line {line}: `{}` (`{}`, finding `{}`)",
-            finding.probe.expression,
-            finding.class.as_str(),
-            finding.id
+            "- old line {line}: {} ({}, finding {})",
+            code_span(&finding.probe.expression),
+            code_span(finding.class.as_str()),
+            code_span(&finding.id)
         ));
     }
     if removed.len() > MAX_LINE_HOVER_FINDINGS {
@@ -907,15 +908,17 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
 fn fix_instruction_label(summary: &crate::domain::FixInstructionSummary) -> String {
     use crate::domain::FixInstructionState;
     match summary.state {
+        // #17835: plain words. These lines are read by editor users, so they
+        // say what to do, not which internal state produced the line.
         FixInstructionState::FixSiteReady => {
-            "fix site ready — navigate to the test and inspect the oracle"
+            "test location found — open the related test and check what it asserts"
         }
         FixInstructionState::StaticLimitation => {
-            "static limitation — no bounded repair instruction available"
+            "none — this is a limit of static analysis, so ripr offers no repair step"
         }
-        FixInstructionState::Stale => "stale — refresh analysis before acting",
-        FixInstructionState::InspectOnly => "inspect only — informational, nothing to fix",
-        FixInstructionState::Unavailable => "unavailable — no producer-owned witness",
+        FixInstructionState::Stale => "out of date — refresh the analysis before acting",
+        FixInstructionState::InspectOnly => "nothing to fix — this is for information only",
+        FixInstructionState::Unavailable => "none — ripr has no evidence to base a fix on",
     }
     .to_string()
 }
@@ -1133,11 +1136,90 @@ const SOURCE_TEXT_AFTER_COLON_PREFIXES: &[&str] = &[
     "Detected test input literal matching changed boundary",
 ];
 
+/// Producer phrases whose "discriminator" or "seam" the hover may rewrite
+/// (#12284). A word is rewritten only inside one of these phrases, so an
+/// unlisted producer that appends source text without backticks is left
+/// verbatim instead of being rewritten: the failure is a producer word shown
+/// as-is, never a name the user's code does not contain. Every phrase has a
+/// space, so no single identifier, test name or path can match one. A new
+/// producer phrase that reaches a fixture stage summary fails
+/// `every_fixture_stage_summary_vocabulary_word_is_rewritten` until listed.
+const PRODUCER_VOCABULARY_PHRASES: &[&str] = &[
+    "Discriminator unconfirmed",   // user-text-exempt: matches producer text
+    "no strong discriminator",     // user-text-exempt: matches producer text
+    "No strong discriminator",     // user-text-exempt: matches producer text
+    "error variant discriminator", // user-text-exempt: matches producer text
+    "safe Python discriminator claim", // user-text-exempt: matches producer text
+    "Missing discriminator",       // user-text-exempt: matches producer text
+    "missing discriminator",       // user-text-exempt: matches producer text
+    "missing discriminators",      // user-text-exempt: matches producer text
+    "without a discriminator",     // user-text-exempt: matches producer text
+    "No equality-boundary discriminator", // user-text-exempt: matches producer text
+    "concrete discriminator",      // user-text-exempt: matches producer text
+    "the changed discriminator",   // user-text-exempt: matches producer text
+    "confirm the discriminator",   // user-text-exempt: matches producer text
+    "ArrayBuffer discriminator",   // user-text-exempt: matches producer text
+    "ArrayBuffer discriminators",  // user-text-exempt: matches producer text
+    "SharedArrayBuffer discriminator", // user-text-exempt: matches producer text
+    "copy discriminator",          // user-text-exempt: matches producer text
+    "stable-byte discriminators",  // user-text-exempt: matches producer text
+    "TypeScript discriminators",   // user-text-exempt: matches producer text
+    "has discriminators",          // user-text-exempt: matches producer text
+    "wrapper seam's",              // user-text-exempt: matches producer text
+    "the configured Rust seam",    // user-text-exempt: matches producer text
+    "to the Rust seam",            // user-text-exempt: matches producer text
+];
+
+/// The rewritten vocabulary: a phrase word in this set is the one the hover
+/// says in plain words.
+fn is_vocabulary_word(word: &str) -> bool {
+    matches!(
+        word,
+        "discriminator" // user-text-exempt: names the producer word
+            | "Discriminator" // user-text-exempt: names the producer word
+            | "discriminators" // user-text-exempt: names the producer word
+            | "Discriminators" // user-text-exempt: names the producer word
+            | "seam" // user-text-exempt: names the producer word
+            | "Seam" // user-text-exempt: names the producer word
+            | "seams" // user-text-exempt: names the producer word
+            | "Seams" // user-text-exempt: names the producer word
+    )
+}
+
+/// A hyphen joins an id such as `seam-happy`, so it does not end a phrase.
+fn is_phrase_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Byte offsets of the vocabulary words that sit inside a whole-word match of
+/// a [`PRODUCER_VOCABULARY_PHRASES`] entry.
+fn producer_vocabulary_word_starts(text: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    for phrase in PRODUCER_VOCABULARY_PHRASES {
+        for (at, _) in text.match_indices(phrase) {
+            let before = text[..at].chars().next_back();
+            let after = text[at + phrase.len()..].chars().next();
+            if before.is_some_and(is_phrase_word_char) || after.is_some_and(is_phrase_word_char) {
+                continue;
+            }
+            let mut offset = 0;
+            for word in phrase.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+                if is_vocabulary_word(word) {
+                    starts.push(at + offset);
+                }
+                offset += word.len() + 1;
+            }
+        }
+    }
+    starts
+}
+
 /// Hover-only glossary pass over a producer stage summary (#12213). The
 /// summary strings are shared with JSON, SARIF and the CLI Evidence line (which
 /// the glossary exempts), so they are not rewritten at the source; the editor
 /// hover shows "check" where the producer wrote "discriminator". Whole words
-/// only, so identifiers like `missing_discriminators` are never touched.
+/// only, so identifiers like `missing_discriminators` are never touched, and
+/// only inside a known producer phrase (#12284).
 ///
 /// Backticked spans, bracketed literal lists and the source-text tail of the known producer forms
 /// above are never rewritten: a hover must not tell someone to look for a name
@@ -1159,6 +1241,7 @@ fn plain_hover_summary(text: &str) -> String {
     let mut word = String::new();
     let mut in_code = false;
     let mut bracket_depth = 0usize;
+    let phrase_words = producer_vocabulary_word_starts(text);
     let flush = |word: &mut String, out: &mut String, verbatim: bool| {
         match word.as_str() {
             _ if verbatim => out.push_str(word),
@@ -1184,7 +1267,10 @@ fn plain_hover_summary(text: &str) -> String {
         flush(
             &mut word,
             &mut out,
-            in_code || bracket_depth > 0 || word_start >= tail_start,
+            in_code
+                || bracket_depth > 0
+                || word_start >= tail_start
+                || !phrase_words.contains(&word_start),
         );
         match c {
             '`' => in_code = !in_code,
@@ -1199,7 +1285,10 @@ fn plain_hover_summary(text: &str) -> String {
     flush(
         &mut word,
         &mut out,
-        in_code || bracket_depth > 0 || word_start >= tail_start,
+        in_code
+            || bracket_depth > 0
+            || word_start >= tail_start
+            || !phrase_words.contains(&word_start),
     );
     out
 }

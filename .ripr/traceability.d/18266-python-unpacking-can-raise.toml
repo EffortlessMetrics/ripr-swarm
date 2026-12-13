@@ -1,0 +1,6 @@
+# RIPR-SPEC-0224: an unpacking target can raise (#17974 follow-up, review comment 7579233728 on #18266).
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/python/later_raise/tests.rs::an_unpacking_target_can_raise",
+]
