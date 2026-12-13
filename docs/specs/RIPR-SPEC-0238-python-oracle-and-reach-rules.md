@@ -1220,8 +1220,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or `yield` (and, on the local path, the assignment) must start after the
    store in source order or in the same loop body as the store; a guard
    clause or earlier return (`if big: return self.total` before the store)
-   cannot see it, and a `return` that is a direct child of the loop body
-   ends the iteration, so it never carries. Outside a shared loop, a read in
+   cannot see it, and a read inside a loop-body statement that returns or
+   raises on every path (a `return`, an `if` whose branches both return, a
+   `match` with an irrefutable case, a `with` around a return) ends the loop,
+   so it never carries that way. Outside a shared loop, a read in
    another branch of an `if` that holds the store (its `else` or an
    `elif`), another `case` of a `match`, or another handler or the `else`
    of a `try` does not carry either, since one call runs one of them. The
@@ -1231,8 +1233,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    parsed, so a mention in a string or comment, a read on any other line (a
    call argument, a branch condition), an augmented store of the field, and a
    flow through a second local or a rebound local (bound twice, by an
-   augmented or non-plain target, a `for` or `with` header, or a walrus) do
-   not count. The credit is
+   augmented or non-plain target, a `for` or `with` header, an
+   `except ... as` name, a `case` capture, or a walrus) do not count. The credit is
    then withheld: `self.total += amount * 2` before `return amount` is not
    observed by `assert ledger.add(3) == 3`, while `return self.total` keeps
    it, and a test that reads the field back is judged by the side-effect rule

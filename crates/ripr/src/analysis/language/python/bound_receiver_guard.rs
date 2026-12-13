@@ -21,12 +21,14 @@
 //!    count, so the credit is withheld.
 //!    A read counts only when its `return`/`yield` (and, on the local path,
 //!    its assignment) starts after the store in source order or in the same
-//!    loop (a later iteration reads what an earlier one stored; a `return`
-//!    that is a direct child of the loop body ends the iteration and never
-//!    carries), and outside a shared loop not in another branch of an `if`,
-//!    `match` or `try` (handlers and `else`) holding the store: a guard clause, an earlier return or an `else`
+//!    loop (a later iteration reads what an earlier one stored; a read inside
+//!    a loop-body statement that returns or raises on every path ends the
+//!    loop and never carries that way), and outside a shared loop not in
+//!    another branch of an `if`, `match` or `try` (handlers and `else`)
+//!    holding the store: a guard clause, an earlier return or an `else`
 //!    return cannot see the store. A local rebound by a second or non-plain
-//!    assignment, a `for`/`with` header or a walrus does not carry.
+//!    assignment, a `for`/`with` header, an `except ... as` name, a `case`
+//!    capture or a walrus does not carry.
 //!    A store a test reads back through the
 //!    field itself (the side-effect branch) is not decided here.
 //! 2. The test replaces the method on the receiver before calling it, so the
@@ -203,11 +205,81 @@ fn stored_field(code: &str) -> Option<&str> {
 #[derive(Default)]
 struct OwnerFlow<'a> {
     /// Expressions a `return` or `yield` hands back, with the line the
-    /// statement starts on and whether it is a `return` that is a direct
-    /// child of a loop body (it ends the iteration, so it never carries).
-    results: Vec<(Expr, usize, bool)>,
+    /// statement starts on.
+    results: Vec<(Expr, usize)>,
     /// `(bound names, right side, start line)` of each plain assignment.
     assigns: Vec<(Vec<&'a str>, &'a Expr, usize)>,
+}
+
+/// Whether a statement returns or raises on every path (conservative: only
+/// `return`, `raise`, and `if`/`match`/`with`/`try` built from them).
+fn always_exits(statement: &Stmt) -> bool {
+    let suite_exits = |suite: &[Stmt]| suite.iter().any(always_exits);
+    match statement {
+        Stmt::Return(_) | Stmt::Raise(_) => true,
+        Stmt::If(stmt) => suite_exits(&stmt.body) && suite_exits(&stmt.orelse),
+        Stmt::With(stmt) => suite_exits(&stmt.body),
+        Stmt::AsyncWith(stmt) => suite_exits(&stmt.body),
+        Stmt::Match(stmt) => {
+            stmt.cases.iter().any(|case| {
+                case.guard.is_none()
+                    && matches!(&case.pattern, ast::Pattern::MatchAs(pattern) if pattern.pattern.is_none())
+            }) && stmt.cases.iter().all(|case| suite_exits(&case.body))
+        }
+        Stmt::Try(stmt) => {
+            suite_exits(&stmt.finalbody)
+                || ((suite_exits(&stmt.body) || suite_exits(&stmt.orelse))
+                    && stmt
+                        .handlers
+                        .iter()
+                        .all(|ast::ExceptHandler::ExceptHandler(handler)| suite_exits(&handler.body)))
+        }
+        _ => false,
+    }
+}
+
+/// The names `except ... as name` clauses bind.
+fn handler_names(handlers: &[ast::ExceptHandler], names: &mut BTreeSet<String>) {
+    for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+        names.extend(handler.name.iter().map(|name| name.to_string()));
+    }
+}
+
+/// The names a `case` pattern captures.
+fn pattern_names(pattern: &ast::Pattern, names: &mut BTreeSet<String>) {
+    match pattern {
+        ast::Pattern::MatchAs(stmt) => {
+            names.extend(stmt.name.iter().map(|name| name.to_string()));
+            if let Some(inner) = &stmt.pattern {
+                pattern_names(inner, names);
+            }
+        }
+        ast::Pattern::MatchStar(stmt) => {
+            names.extend(stmt.name.iter().map(|name| name.to_string()));
+        }
+        ast::Pattern::MatchSequence(stmt) => {
+            for inner in &stmt.patterns {
+                pattern_names(inner, names);
+            }
+        }
+        ast::Pattern::MatchOr(stmt) => {
+            for inner in &stmt.patterns {
+                pattern_names(inner, names);
+            }
+        }
+        ast::Pattern::MatchMapping(stmt) => {
+            names.extend(stmt.rest.iter().map(|name| name.to_string()));
+            for inner in &stmt.patterns {
+                pattern_names(inner, names);
+            }
+        }
+        ast::Pattern::MatchClass(stmt) => {
+            for inner in stmt.patterns.iter().chain(&stmt.kwd_patterns) {
+                pattern_names(inner, names);
+            }
+        }
+        ast::Pattern::MatchValue(_) | ast::Pattern::MatchSingleton(_) => {}
+    }
 }
 
 /// The line range a suite spans, `None` when it is empty.
@@ -218,17 +290,18 @@ fn suite_lines(suite: &[Stmt], line_of: &dyn Fn(usize) -> usize) -> Option<(usiz
     ))
 }
 
-/// Control facts of an owner body: the line ranges of loop bodies, the start
-/// lines of `return` statements that are direct children of one, and groups
+/// Control facts of an owner body: the line range of each loop body with the
+/// ranges of its children that return or raise on every path (they end the
+/// loop, so nothing in them reads a later iteration's store), and groups
 /// of suites one call runs at most one of: an `if` body and its `else`, the
 /// cases of a `match`, and a `try`'s handlers and its `else`.
 #[derive(Default)]
 struct ControlContext {
-    loops: Vec<(usize, usize)>,
-    direct_returns: BTreeSet<usize>,
+    loops: Vec<((usize, usize), Vec<(usize, usize)>)>,
     branches: Vec<Vec<(usize, usize)>>,
-    /// Local names a `for`/`with` header, a walrus, a non-plain or augmented
-    /// target, or a second assignment binds: flow through them is not read.
+    /// Local names a `for`/`with` header, an `except ... as`, a `case`
+    /// capture, a walrus, a non-plain or augmented target, or a second
+    /// assignment binds: flow through them is not read.
     rebound: BTreeSet<String>,
 }
 
@@ -259,20 +332,43 @@ fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut C
             loop_body.and_then(|b| b.first()),
             loop_body.and_then(|b| b.last()),
         ) {
+            let terminating = loop_body
+                .iter()
+                .filter(|child| always_exits(child))
+                .map(|child| {
+                    (
+                        line_of(usize::from(child.range().start())),
+                        line_of(usize::from(child.range().end())),
+                    )
+                })
+                .collect();
             context.loops.push((
-                line_of(usize::from(first.range().start())),
-                line_of(usize::from(last.range().end())),
+                (
+                    line_of(usize::from(first.range().start())),
+                    line_of(usize::from(last.range().end())),
+                ),
+                terminating,
             ));
-            for child in loop_body {
-                if matches!(child, Stmt::Return(_)) {
-                    context
-                        .direct_returns
-                        .insert(line_of(usize::from(child.range().start())));
+        }
+        // Names a loop or `with` header, an `except ... as`, or a `case`
+        // pattern or guard binds rebind a local.
+        match statement {
+            Stmt::Match(stmt) => {
+                for case in &stmt.cases {
+                    pattern_names(&case.pattern, &mut context.rebound);
+                    if let Some(guard) = &case.guard {
+                        walk_expr(guard, &mut |inner| {
+                            if let Expr::NamedExpr(named) = inner
+                                && let Expr::Name(name) = &*named.target
+                            {
+                                context.rebound.insert(name.id.to_string());
+                            }
+                        });
+                    }
                 }
             }
-        }
-        // Names a loop or `with` header binds rebind a local.
-        match statement {
+            Stmt::Try(stmt) => handler_names(&stmt.handlers, &mut context.rebound),
+            Stmt::TryStar(stmt) => handler_names(&stmt.handlers, &mut context.rebound),
             Stmt::For(stmt) => {
                 let mut names = Vec::new();
                 target_names(&stmt.target, &mut names);
@@ -343,11 +439,7 @@ fn field_reaches_result(
         let exprs: Vec<&Expr> = match statement {
             Stmt::Return(stmt) => {
                 if let Some(value) = &stmt.value {
-                    flow.results.push((
-                        (**value).clone(),
-                        first,
-                        context.direct_returns.contains(&first),
-                    ));
+                    flow.results.push(((**value).clone(), first));
                 }
                 continue;
             }
@@ -401,9 +493,9 @@ fn field_reaches_result(
             walk_expr(expr, &mut |inner| match inner {
                 Expr::Yield(yielded) => flow
                     .results
-                    .extend(yielded.value.as_deref().cloned().map(|v| (v, first, false))),
+                    .extend(yielded.value.as_deref().cloned().map(|v| (v, first))),
                 Expr::YieldFrom(yielded) => {
-                    flow.results.push(((*yielded.value).clone(), first, false));
+                    flow.results.push(((*yielded.value).clone(), first));
                 }
                 _ => {}
             });
@@ -411,11 +503,12 @@ fn field_reaches_result(
     }
     // A statement carries the store only when it starts after the store in
     // source order and not in another branch of an `if`, `match` or `try`
-    // holding the store (one call runs only one of them), or sits in a loop body with it (a
-    // later iteration reads what an earlier one stored) and is not a
-    // loop-body `return`, which ends the iteration before the store can run
-    // again. Anything else (a guard clause, an earlier return, an `else`
-    // return) cannot see the store.
+    // holding the store (one call runs only one of them), or sits in a loop
+    // body with it (a later iteration reads what an earlier one stored) and
+    // not inside a loop-body statement that returns or raises on every
+    // path, which ends the loop before the store can run again. Anything
+    // else (a guard clause, an earlier return, an `else` return) cannot see
+    // the store.
     let exclusive = |first: usize| {
         let within = |(start, end): (usize, usize), at: usize| (start..=end).contains(&at);
         context.branches.iter().any(|group| {
@@ -424,16 +517,19 @@ fn field_reaches_result(
             matches!((store_suite, read_suite), (Some(a), Some(b)) if a != b)
         })
     };
-    let carries = |first: usize, direct_return: bool| {
+    let carries = |first: usize| {
         (first > store_end && !exclusive(first))
-            || (!direct_return
-                && context.loops.iter().any(|&(start, end)| {
-                    (start..=end).contains(&changed_line) && (start..=end).contains(&first)
-                }))
+            || context.loops.iter().any(|&((start, end), ref terminating)| {
+                (start..=end).contains(&changed_line)
+                    && (start..=end).contains(&first)
+                    && !terminating
+                        .iter()
+                        .any(|&(child_start, child_end)| (child_start..=child_end).contains(&first))
+            })
     };
     let mut result_names: BTreeSet<Option<String>> = BTreeSet::new();
-    for (expr, first, direct_return) in &flow.results {
-        if !carries(*first, *direct_return) {
+    for (expr, first) in &flow.results {
+        if !carries(*first) {
             continue;
         }
         returns_self |= hands_back_self(expr);
@@ -451,7 +547,7 @@ fn field_reaches_result(
         return true;
     }
     flow.assigns.iter().any(|(names, value, first)| {
-        carries(*first, false)
+        carries(*first)
             && names.iter().any(|name| {
                 result_names.contains(&Some((*name).to_string()))
                     && !context.rebound.contains(*name)
