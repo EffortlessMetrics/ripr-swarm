@@ -6239,6 +6239,9 @@ pub(super) fn deletion_only_scope_disclosure(
         requested_base,
         &deleted,
     )?;
+    if let Some(initial) = sentence.get_mut(..1) {
+        initial.make_ascii_uppercase();
+    }
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
     Some(sentence)
