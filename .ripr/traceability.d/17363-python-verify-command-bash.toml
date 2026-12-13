@@ -6,6 +6,8 @@ tests = [
   "crates/ripr/tests/installed_python_typescript_journeys.rs::python_real_pytest_replays_printed_verify_and_discriminates_boundary",
   "crates/ripr/tests/installed_python_typescript_journeys.rs::python_printed_verify_runs_in_selected_root_from_foreign_cwd",
   "crates/ripr/tests/pypi_consumer/project_environment.rs::installed_check_prints_a_verify_command_for_the_selected_project_environment",
+  "crates/ripr/tests/python_nested_project_verify_cwd.rs::nested_project_verify_runs_from_the_project_directory_on_every_surface",
+  "crates/ripr/tests/python_repair_route_format_parity.rs::cardless_weak_python_finding_carries_the_same_route_on_every_format",
 ]
 code = [
   "crates/ripr/src/output/human/sections.rs::render_finding_digest_block",
