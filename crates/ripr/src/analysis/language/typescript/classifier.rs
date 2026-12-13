@@ -6,7 +6,9 @@ use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receive
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
-use changed_constant::{TsChangedConstant, typescript_changed_constant};
+use changed_constant::{
+    TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
+};
 
 mod nullish_param_guard;
 
@@ -8883,6 +8885,10 @@ fn boundary_literal_reaches_read_argument(
         right
     };
     if let Some((base, field)) = operand.split_once('.') {
+        // #18978: a plain array literal pins its own element count.
+        if field == "length" && array_argument_pins_length(owner, base, arguments, literal) {
+            return true;
+        }
         // A single static member can read an object pin at its base
         // parameter's position. A standalone scalar cannot pin that field.
         return oxc_syntax::identifier::is_identifier_name(field)
@@ -8894,10 +8900,12 @@ fn boundary_literal_reaches_read_argument(
                 .is_some_and(|argument| {
                     object_argument_pins_literal(argument, field, literal)
                         || (field == "length"
-                            && numeric_literal_value(literal).is_some_and(|value| {
-                                array_literal_length(argument)
-                                    .is_some_and(|length| length.to_string() == value)
-                            }))
+                            && numeric_literal_value(literal).as_deref() == Some("0")
+                            && argument
+                                .trim()
+                                .strip_prefix('[')
+                                .and_then(|rest| rest.strip_suffix(']'))
+                                .is_some_and(|body| body.trim().is_empty()))
                 });
     }
     if !can_read_positional_argument(operand, owner) {
@@ -8915,59 +8923,6 @@ fn boundary_literal_reaches_read_argument(
             && (argument_stands_alone_as_literal(argument, literal)
                 || object_argument_pins_literal(argument, operand, literal))
     })
-}
-
-/// The element count of a plain array literal argument (`[]`, `["", "a"]`),
-/// read for a `.length` boundary (#18978). A spread, a hole, a comment or
-/// any text after the closing bracket (`[a][0]`) reads no count.
-fn array_literal_length(argument: &str) -> Option<usize> {
-    let body = argument.trim().strip_prefix('[')?.strip_suffix(']')?;
-    if body.contains("//") || body.contains("/*") {
-        return None;
-    }
-    // The opening bracket must close at the end: the body never closes more
-    // brackets than it opens outside quotes.
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in body.chars() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' | '`' => quote = Some(ch),
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
-            _ => {}
-        }
-    }
-    if quote.is_some() || depth != 0 {
-        return None;
-    }
-    if body.trim().is_empty() {
-        return Some(0);
-    }
-    // A trailing comma adds no element; any other empty piece is a hole.
-    let trimmed = body.trim_end();
-    let trimmed = trimmed.strip_suffix(',').unwrap_or(trimmed);
-    if trimmed.trim_end().ends_with(',') {
-        return None;
-    }
-    let pieces = split_top_level_arguments(trimmed);
-    if pieces
-        .iter()
-        .any(|piece| piece.is_empty() || piece.starts_with("..."))
-    {
-        return None;
-    }
-    Some(pieces.len())
 }
 
 /// `true` when the whole argument is exactly the literal value: a plain
@@ -11358,6 +11313,10 @@ fn classify_resolved_owner_once(
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
+    // #18978: past the boundary readers above, a changed constant's label
+    // and missing-discriminator readers name the discriminating comparison
+    // (or none), not the edited line's own comparison.
+    let boundary_text = label_text;
     let mut predicate_activations: Vec<TypeScriptPredicateActivation> = related_candidates
         .iter()
         .map(|candidate| row_activation(candidate, None))
@@ -11732,9 +11691,9 @@ fn classify_resolved_owner_once(
                 owner.name
             )
         } else if boundary_witnessed {
-            ts_observation_guard_limitation(&probe_shape, label_text, changed_field.as_ref())
+            ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
         } else {
-            ts_predicate_boundary_limitation(&probe_shape, label_text, &owner.name)
+            ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name)
         };
         (
             ExposureClass::WeaklyExposed,
@@ -12079,8 +12038,12 @@ fn classify_resolved_owner_once(
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
     {
-        let mut facts =
-            typescript_missing_discriminators(&probe_shape, line, label_text, flow_sink.as_ref());
+        let mut facts = typescript_missing_discriminators(
+            &probe_shape,
+            line,
+            boundary_text,
+            flow_sink.as_ref(),
+        );
         // #17566: on a one-line object literal the line-text reader names the
         // first field (`tag == 'div'`); when the old and new lines tell which
         // single field changed, name that field instead.

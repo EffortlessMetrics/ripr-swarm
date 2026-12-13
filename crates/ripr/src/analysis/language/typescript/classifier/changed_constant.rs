@@ -323,3 +323,76 @@ fn ordered_number(operand: &str) -> Option<f64> {
 mod boundary_tests;
 #[cfg(test)]
 mod tests;
+
+/// `true` when the argument at `base`'s parameter position is a plain array
+/// literal whose element count is the boundary literal (#18978).
+pub(super) fn array_argument_pins_length(
+    owner: &TypeScriptOwner,
+    base: &str,
+    arguments: &[String],
+    literal: &str,
+) -> bool {
+    let Some(value) = numeric_literal_value(literal) else {
+        return false;
+    };
+    owner
+        .params
+        .iter()
+        .position(|name| name == base)
+        .and_then(|index| arguments.get(index))
+        .and_then(|argument| array_literal_length(argument))
+        .is_some_and(|length| length.to_string() == value)
+}
+
+/// The element count of a plain array literal argument (`[]`, `["", "a"]`),
+/// read for a `.length` boundary (#18978). A spread, a hole, a comment or
+/// any text after the closing bracket (`[a][0]`) reads no count.
+fn array_literal_length(argument: &str) -> Option<usize> {
+    let body = argument.trim().strip_prefix('[')?.strip_suffix(']')?;
+    if body.contains("//") || body.contains("/*") {
+        return None;
+    }
+    // The opening bracket must close at the end: the body never closes more
+    // brackets than it opens outside quotes.
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in body.chars() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    if quote.is_some() || depth != 0 {
+        return None;
+    }
+    if body.trim().is_empty() {
+        return Some(0);
+    }
+    // A trailing comma adds no element; any other empty piece is a hole.
+    let trimmed = body.trim_end();
+    let trimmed = trimmed.strip_suffix(',').unwrap_or(trimmed);
+    if trimmed.trim_end().ends_with(',') {
+        return None;
+    }
+    let pieces = split_top_level_arguments(trimmed);
+    if pieces
+        .iter()
+        .any(|piece| piece.is_empty() || piece.starts_with("..."))
+    {
+        return None;
+    }
+    Some(pieces.len())
+}
