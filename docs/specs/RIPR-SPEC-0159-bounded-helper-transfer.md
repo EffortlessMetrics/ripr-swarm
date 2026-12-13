@@ -260,6 +260,20 @@ can only hint that a caller "may lead here" without changing anything.
   enter that hop; bind the hop like extras already bind wrappers
   (`tests_call_function`). Bare unresolved `parse(...)` still enters
   (#7268 / #7080).
+  When the uniqueness-stop name is the changed owner's own name, so no
+  hop is resolved (a free `fn kb` beside `ByteSize::kb`), a call spelled
+  through another same-named function's own self type does not enter the
+  owner: `ByteSize::kb(..)` never targets the free function and
+  `Other::kb(..)` never targets `ByteSize::kb`, so a suite that calls
+  only the sibling leaves the owner `no_static_path`. Only that positive
+  identification removes an entry. A qualifier that is no same-named
+  impl's self type (a module path such as `units::kb(..)`, a type alias,
+  a renamed import) is not resolved and enters exactly as the name-only
+  rule above decides, a bare `kb(...)` still enters, and an owner whose
+  impl context is unknown (a trait default method, a blanket impl)
+  competes for every type path (#18921). Known limit: the qualifier is
+  matched by name, so a module or renamed import spelled exactly like a
+  sibling's self type (`mod Foo` beside `impl Foo`) is read as that type.
   A wrapper-local or test-local `fn`/`let` of the refused name, including
   on a lexical-fallback file, is not an entry. An `fn` item on the call
   line (`fn parse() { ... }`) is not a free-function entry.
@@ -693,16 +707,29 @@ A chain prefix containing a module-qualified hop uses only these stricter
 method-entry rules. Ordinary direct/self-method forwarders retain the separate
 rule in examples 10 and 11; that route cannot restore a refused qualified
 entry. A qualified hop above a tested lower entry does not change that lower
-entry's authority. The qualified-hop provenance also refuses result forwarding and effect-target
-propagation; the existing bare-call effect rule cannot restore either.
+entry's authority. The qualified-hop provenance refuses effect-target
+propagation; the existing bare-call effect rule cannot restore it.
 
-This is reach only. The helper's result is not shown to be forwarded to the
-test's assertion, so findings remain below `exposed`; the version-requirement
-example reads `infection_unknown` with `helper_result_not_forwarded`. Named limit: the route does not
-look at how a hop uses the callee; a call inside a loop, a branch or a `match`
-arm still reads as reached because the chain records one call site and no
-control-flow condition. That is acceptable only because the route credits
-reach and nothing else.
+**Result forwarding through a qualified tail (#5330).** A module-qualified hop
+forwards its callee's result only when the caller's whole tail is exactly the
+qualified call as spelled (`pub fn is_big(v: u32) -> bool { eval::big(v) }`,
+`crate::eval::big(v)`, `self::eval::big(v)`), under the same tail rule and
+rebinding, `return`, `?` and opaque-macro refusals as a bare-name direct hop.
+Identity is the qualified route's resolution above, so the qualified tail
+proves no less than the bare `big(v)` tail that already forwards. A tail that
+contains the call but is not exactly it (`!eval::big(v)`,
+`eval::big(v) || v > 5`, a wrapping call) forwards nothing. The #8387
+integration-test helper hop records no qualifier and stays reach only.
+
+Otherwise this is reach only: where a qualified hop does not forward, the
+helper's result is not shown to reach the test's assertion, so findings remain
+below `exposed`; the version-requirement example reads `infection_unknown`
+with `helper_result_not_forwarded`.
+Named limit: the reach route does not look at how a hop uses the callee; a
+call inside a loop, a branch or a `match` arm still reads as reached because
+the chain records one call site and no control-flow condition. That is
+acceptable because only a hop whose tail is exactly the call forwards a
+result, and such a tail has no loop, branch or arm around the call.
 
 ## Relation to RIPR-SPEC-0114
 
@@ -886,13 +913,26 @@ public-wrapper and unrelated-import positives, the below-`exposed` bound, and
 the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
 `[lib] name` refusals);
 `analysis/classify/helper_transfer/qualified_hop.rs` `tests` (the qualifier
-resolution and each decline); corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
+resolution and each decline);
+`crates/ripr/tests/module_qualified_hop_forwarding.rs` (#5330 qualified tail
+forwarding: the bare baseline, the `eval::`, `crate::eval::` and
+`self::eval::` positives, the reshaped and wrapped tail refusals and the
+non-unique callee refusal); fixtures
+`rust_module_qualified_hop_forwards_result` and
+`rust_module_qualified_hop_reshaped_result_not_credited` with their
+honesty-corpus rows; corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
 example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).
 `crates/ripr/tests/computed_edge_argument_fold.rs` (computed chain-edge argument:
 single- and two-hop positives, and the unfoldable-expression, rebound,
 narrow/generic type, non-literal input, two-call and macro refusals) and
 `argument_fold.rs` `tests` (`folded_hop_argument`); corpus case
 `tokens-add-fee-integration-api`.
+`crates/ripr/tests/helper_wrapper_reach.rs`
+(`free_owner_sharing_its_name_with_an_associated_fn_is_not_entered_by_a_type_qualified_call`,
+`shared_name_owner_keeps_its_reach_when_the_test_call_targets_it`) and
+`helper_transfer.rs::tests::uniqueness_stop_on_the_owner_does_not_credit_a_qualified_sibling`
+(#18921: the uniqueness stop on the changed owner's own name, with its bare-call,
+targeting-call, sibling-type, unknown-context, receiver, module-path and type-alias controls).
 
 ## Non-Goals
 
