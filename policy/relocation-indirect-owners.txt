@@ -35,6 +35,7 @@ crates/ripr/src/analysis/language/typescript/tests/snapshot_subject_binding_test
 crates/ripr/src/analysis/language/typescript/tests_extract_finder_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
 crates/ripr/src/analysis/language_outcome/diff_aggregate_tests.rs
+crates/ripr/src/analysis/linguist_attributes_tests.rs
 crates/ripr/src/analysis/pipeline/injected_adapter_panic_tests.rs
 crates/ripr/src/analysis/scip/generated/scip.rs
 crates/ripr/src/analysis/seam_inventory/between_passes_tests.rs
@@ -101,6 +102,8 @@ crates/ripr/src/cli/commands/check_route_budget_tests.rs
 crates/ripr/src/cli/commands/check_tests.rs
 crates/ripr/src/cli/commands/check_write_artifact_stripped_name_tests.rs
 crates/ripr/src/cli/commands/ci_packet.rs
+crates/ripr/src/cli/commands/ci_packet/sarif_upload.rs
+crates/ripr/src/cli/commands/ci_packet/sarif_upload_tests.rs
 crates/ripr/src/cli/commands/ci_packet_tests.rs
 crates/ripr/src/cli/commands/ci_summary.rs
 crates/ripr/src/cli/commands/ci_summary_tests.rs
