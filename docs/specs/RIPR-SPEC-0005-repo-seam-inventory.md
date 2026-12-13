@@ -101,6 +101,13 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
+when the owner's `impl` is not a root item of the test's file and that file
+declares its own root `struct`, `enum` or `union` of the name (#18930): a
+root item shadows any glob import, so the head is the file's type and the
+test never runs the owner. A file that also names the type in a non-glob
+`use` keeps the existing reading, since such an import can only sit in a
+nested module. The rule only withholds the direct relation.
 Bare generic annotations retain function-pointer, associated-type and
 const-expression arguments; punctuation inside those arguments cannot truncate
 the type or hide a qualified trailing path.
@@ -476,6 +483,15 @@ bring is the standard one (#14390). The exemption holds only while the
 manifest proves the aliased crate is the standard one, so a Cargo-renamed
 `core`, an `alloc` alias (which has no such proof) and an alias of any other
 crate (`extern crate other as std;`) still refuse.
+
+`#[macro_use] extern crate std;` or `#[macro_use] extern crate core;` (the
+`no_std` crate's `std` feature gate) is not a macro-binding site either: the
+macros it imports are the standard ones the prelude supplies (#17106). The
+same manifest proof applies, so `alloc`, a Cargo-renamed `core` and any other
+crate keep the refusal. A binding site in an integration test, bench or
+example root that Cargo's automatic discovery makes a crate stays in that
+crate, as a binary root's does: no crate can depend on such a target, so a
+wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage
 

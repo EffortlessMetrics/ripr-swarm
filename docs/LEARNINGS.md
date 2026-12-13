@@ -3,6 +3,22 @@
 This log captures repo knowledge that should survive individual PRs and chat
 sessions. It is intentionally short and actionable.
 
+## 2026-12-10: Semantic analyzer changes take no seam-cache generation bump (#6852)
+
+Persisted cache entries are keyed on `build_identity::cache_identity()`
+(#4564): the build commit, the `build.rs` source digest for a dirty or
+commit-less build, and the compiled language features. Two builds whose
+extraction or classification differs never share entries, so bumping
+`CACHE_SCHEMA_VERSION` and its sharded, compact and file-fact twins for a
+semantic change protects nothing. On 2026-12-09 those bumps were ordering
+open Rust PRs by generation number instead of readiness: one PR held 1.248
+in the merge queue for over 20 hours, two were held out of the queue behind
+it, another claimed the same pair, and each renumber recaptured about 69
+honesty-corpus reports. Bump a generation only when a stored envelope's
+shape changes. This supersedes the "re-derive schema version numbers"
+entry below for semantic changes; that entry still applies to a real shape
+bump.
+
 ## 2026-11-03: Backlog-campaign merge operations: funnel order, label discipline, dual runs, one writer, exact-head review
 
 Nov 1-3 backlog-campaign triage across a crowded PR funnel distilled five

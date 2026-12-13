@@ -61,3 +61,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_operator_closure_param_shadows_braced_struct (6)
+
+Reason:
+RIPR-SPEC-0122: a gap the admission policy withheld (gap_evidence_unresolved) prints no test stub or hand-written test route; its limitation guidance is the only next action (#17360)
+
+Command:
+`cargo xtask goldens bless rust_operator_closure_param_shadows_braced_struct --reason "..."`
+
+Updated:
+- `expected/human.txt`

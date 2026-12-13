@@ -1,0 +1,10 @@
+# The MCP repair card names the refused or ambiguous seam the list reports (#18039).
+[[extend]]
+id = "RIPR-SPEC-0215"
+tests = [
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::gate_refused_unbound_item_card_names_the_refused_seam",
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::ambiguous_unbound_item_card_names_the_candidate_seams",
+]
+code = [
+  "crates/ripr/src/mcp/repair_card.rs",
+]

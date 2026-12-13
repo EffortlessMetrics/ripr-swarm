@@ -41,8 +41,8 @@ Next: drill into the top finding:
 
 Hidden:
   All 2 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/lib.rs:5 (unrevealed); kind: error_path; reason: No detected assertion observes the changed value, error, field, or effect
-    - ./src/lib.rs:5 (weak); kind: return_value; reason: No assertion was tied to the changed value
+    - ./src/lib.rs (old line 5) (unrevealed); kind: error_path; reason: No detected assertion observes the changed value, error, field, or effect
+    - ./src/lib.rs (old line 5) (weak); kind: return_value; reason: No assertion was tied to the changed value
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
     unrevealed = linked to a test, with no apparent check

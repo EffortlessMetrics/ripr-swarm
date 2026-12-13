@@ -35,8 +35,6 @@ Next: drill into the top finding:
   ripr explain --root <cwd>/fixtures/rust_trait_inherent_by_value_twin/input --diff <cwd>/fixtures/rust_trait_inherent_by_value_twin/diff.patch --mode fast probe:src_lib.rs:return_value:6fe145b8
   ripr context --root <cwd>/fixtures/rust_trait_inherent_by_value_twin/input --diff <cwd>/fixtures/rust_trait_inherent_by_value_twin/diff.patch --mode fast --at probe:src_lib.rs:return_value:6fe145b8
   no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_trait_inherent_by_value_twin/input --at src/lib.rs:8 --kind return_value
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

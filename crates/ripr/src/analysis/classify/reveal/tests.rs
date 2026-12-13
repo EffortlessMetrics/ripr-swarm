@@ -196,15 +196,21 @@ fn direct_collection_count_read_confirms_only_call_deletion() {
     let confirms = |count_reads: bool, assertion_text: &str| {
         let test = test_with_body_assertions(
             "send_records_one_event",
-            "fn send_records_one_event() {\n    let mut events = Vec::new();\n    send(&mut events, 7);\n}",
-            vec![oracle(
-                assertion_text,
-                OracleKind::ExactValue,
-                OracleStrength::Strong,
-            )],
+            &format!(
+                "fn send_records_one_event() {{\n    let mut events = Vec::new();\n    send(&mut events, 7);\n    {assertion_text}\n}}"
+            ),
+            vec![OracleFact {
+                line: 4,
+                ..oracle(
+                    assertion_text,
+                    OracleKind::ExactValue,
+                    OracleStrength::Strong,
+                )
+            }],
         );
         collection_observer_confirms(
             "events.push(0 + id)",
+            &|_, _, _| true,
             count_reads,
             &test,
             &test.assertions[0],
@@ -219,6 +225,64 @@ fn direct_collection_count_read_confirms_only_call_deletion() {
     assert!(!confirms(true, "assert_eq!(other.len(), 1);"));
     assert!(!confirms(false, "assert_eq!(other, vec![7]);"));
 }
+/// The mutation is observable only while the read still names the passed vector.
+#[test]
+fn direct_collection_read_tracks_replacements_in_source_order() {
+    for (setup, trailing, preserved) in [
+        ("let v = vec![11];", "", false),
+        ("v = vec![11];", "", false),
+        ("let (v, _) = (vec![11], ());", "", false),
+        ("(v, _) = (vec![11], ());", "", false),
+        ("[v] = [vec![11]];", "", false),
+        ("let mut v = vec![11]; unrelated(&mut v);", "", false),
+        ("let mut v = Vec::new(); add(&mut v, 11);", "", true),
+        (
+            "let mut v = vec![11]; unrelated::add(&mut v, 11);",
+            "",
+            false,
+        ),
+        ("let mut v = vec![11]; other.add(&mut v, 11);", "", false),
+        ("let mut v = vec![11]; add(11, &mut v);", "", false),
+        ("{ let v = vec![11]; drop(v); }", "", true),
+        ("let label = \"let v = vec![11]\";", "", true),
+        ("let mut out = [0; 2]; out[v.len()] = 1;", "", true),
+        ("", "let v = vec![11];", true),
+        ("let f = || {", "}; f();", true),
+        ("let v = vec![11]; let f = || {", "}; f();", false),
+        ("let f = |v: Vec<u32>| {", "}; f(vec![11]);", false),
+        ("while let Some(v) = inputs.next() {", "}", false),
+        ("for v in [vec![11]] {", "}", false),
+        ("if let Some(v) = Some(vec![11]) {", "}", false),
+    ] {
+        let check = "assert_eq!(v, vec![11]);";
+        let body = format!(
+            "fn observes() {{\n    let mut v = Vec::new();\n    add(&mut v, 11);\n    {setup} {check} {trailing}\n}}"
+        );
+        let fact = OracleFact {
+            line: 4,
+            ..oracle(check, OracleKind::ExactValue, OracleStrength::Strong)
+        };
+        let test = test_with_body_assertions("observes", &body, vec![fact]);
+        assert_eq!(
+            collection_observer_confirms(
+                "v.push(x)",
+                &|test, fact, receiver| {
+                    use ra_ap_syntax::AstNode;
+                    super::super::propagation_witness::collection_argument::collection_binding_reaches_read(
+                        test, fact, receiver, |call, position| {
+                            position == 0 && call.expr().is_some_and(|expr| expr.syntax().text() == "add")
+                        })
+                },
+                false,
+                &test,
+                &test.assertions[0]
+            ),
+            preserved,
+            "{setup} / {trailing}"
+        );
+    }
+}
+
 /// #7976, RIPR-SPEC-0228 rule 3 for argument-free reads: a call on the
 /// binding between the owner call and the read may rewrite the field,
 /// and a `#[should_panic]` test passes when the values differ.
@@ -385,7 +449,9 @@ fn keyed_field_read_refuses_should_panic_tests() {
         assertion_admitted: &|_, _| true,
         sibling_exclusion_admitted: &|_, _| true,
         proximity_may_reach_owner: &|_| false,
+        proximity_calls_owner_reaching: &|_| false,
         assertion_pins_other_function: &|_, _| false,
+        assertion_reads_other_receiver_method: &|_, _| false,
         closed_constant_call: &|_, _, _| false,
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
@@ -1133,6 +1199,96 @@ fn finalized_related_tests_lead_with_diff_touched_tests_within_a_tier() {
     assert_eq!(total, 11);
     assert_eq!(names[0], "strong_direct_call", "a higher tier still leads");
     assert_eq!(names[1], "case_09", "the touched test leads its tier");
+}
+
+/// #8387 (serde_json `d8bbd39`): when every related test is linked only by
+/// file, module or name, the test the diff adds leads the whole list, ahead
+/// of same-file doctests in a higher link tier. Its confidence is unchanged.
+#[test]
+fn diff_touched_test_leads_a_list_with_no_established_relation() {
+    let mut input: Vec<_> = (0..3)
+        .map(|index| {
+            related(
+                &format!("doc_{index:02}"),
+                10 + index,
+                Some(RelationReason::SameTestFile),
+            )
+        })
+        .collect();
+    input.push(related(
+        "added_for_this_change",
+        40,
+        Some(RelationReason::WeakTokenSubstring),
+    ));
+    input.push(related(
+        "unrelated_token",
+        50,
+        Some(RelationReason::WeakTokenSubstring),
+    ));
+    let added_file = input[3].file.clone();
+    let files = [crate::analysis::diff::ChangedFile {
+        path: added_file.clone(),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line: 41,
+            text: String::new(),
+            new_side_line: 41,
+        }],
+        removed_lines: Vec::new(),
+    }];
+    let tests = [TestSummary {
+        name: "added_for_this_change".to_string(),
+        file: added_file.clone(),
+        start_line: 40,
+        end_line: 45,
+        body: Default::default(),
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        assertions: Vec::new(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
+        generated: None,
+    }];
+    let touched = crate::analysis::classify::DiffTouchedTests::from_changed_files(&files, &tests);
+    assert!(
+        touched.touches(&added_file, 40),
+        "setup: added test touched"
+    );
+    assert!(
+        related_test_rank(&input[0]) > related_test_rank(&input[3]),
+        "setup: the doctest rows sit in a higher link tier"
+    );
+
+    let (plain, _) = finalize_related_tests(input.clone(), None);
+    assert_eq!(
+        plain[0].name, "doc_00",
+        "without the diff signal: {plain:?}"
+    );
+
+    let (ranked, total) = finalize_related_tests(input.clone(), Some(&touched));
+    let names: Vec<&str> = ranked.iter().map(|test| test.name.as_str()).collect();
+    assert_eq!(total, 5);
+    assert_eq!(names[0], "added_for_this_change", "{names:?}");
+    assert_eq!(&names[1..4], ["doc_00", "doc_01", "doc_02"], "{names:?}");
+    assert_eq!(
+        ranked[0].relation_confidence, input[3].relation_confidence,
+        "ranking only: confidence unchanged"
+    );
+
+    // Any established relation keeps today's tiered order.
+    let mut with_reach = input;
+    with_reach.push(related(
+        "calls_owner",
+        60,
+        Some(RelationReason::DirectOwnerCall),
+    ));
+    let (tiered, _) = finalize_related_tests(with_reach, Some(&touched));
+    let tiered: Vec<&str> = tiered.iter().map(|test| test.name.as_str()).collect();
+    let added = tiered
+        .iter()
+        .position(|name| *name == "added_for_this_change");
+    let doc = tiered.iter().position(|name| *name == "doc_00");
+    assert!(added > doc, "a reach-bearing list is unchanged: {tiered:?}");
 }
 
 fn nine_file_location_rows_and_one_demoted_row() -> Vec<RelatedTest> {
@@ -2053,7 +2209,9 @@ fn discriminate_with_owner_pin(
             assertion_admitted: &|_, _| true,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -2158,7 +2316,9 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assertion_admitted: &|_, _| true,
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
+                proximity_calls_owner_reaching: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2346,7 +2506,9 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 assertion_has_known_implicit_observer: &|_, _| None,
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
+                proximity_calls_owner_reaching: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2465,7 +2627,9 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 assertion_has_known_implicit_observer: &|_, _| None,
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
+                proximity_calls_owner_reaching: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -2491,6 +2655,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
             None,
             &|_| false,
             &|_, _| false,
+            &|_, _, _| true,
         )
         .owner_pin_credited
     };
@@ -2901,7 +3066,9 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -3002,7 +3169,9 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -3331,6 +3500,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
             owner_shadowed: false,
+            proximity_token_withheld: false,
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
@@ -4423,7 +4593,9 @@ fn reveal_with_assigned_field_read(
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -4923,7 +5095,9 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5003,7 +5177,9 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5052,7 +5228,9 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5122,7 +5300,9 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5194,7 +5374,9 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5446,7 +5628,9 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5500,7 +5684,9 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -5985,7 +6171,9 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     sibling_exclusion_admitted: &|_, _| true,
                     // The observer sibling may reach the owner (#9167).
                     proximity_may_reach_owner: &|_| true,
+                    proximity_calls_owner_reaching: &|_| false,
                     assertion_pins_other_function: &|_, _| false,
+                    assertion_reads_other_receiver_method: &|_, _| false,
                     closed_constant_call: &|_, _, _| false,
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
@@ -6074,7 +6262,9 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 },
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| true,
+                proximity_calls_owner_reaching: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6166,7 +6356,9 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 assertion_has_known_implicit_observer: &|_, _| None,
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|_| false,
+                proximity_calls_owner_reaching: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6506,7 +6698,9 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|test| test.name == "from_str_fortnight",
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -6621,7 +6815,9 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 assertion_has_known_implicit_observer: &|_, _| None,
                 sibling_exclusion_admitted: &|_, _| true,
                 proximity_may_reach_owner: &|test| test.name == "a_large_refund_hits_the_limit",
+                proximity_calls_owner_reaching: &|_| false,
                 assertion_pins_other_function: &|_, _| false,
+                assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
@@ -6679,7 +6875,9 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -6753,6 +6951,134 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
     );
     assert_ne!(ok_beside.summary, PROXIMITY_VARIANT_CONFIRMATION_WITHHELD);
     assert_eq!(ok_beside.state, StageState::Yes, "{}", ok_beside.summary);
+}
+
+/// #18943: a same-file test that may reach the owner through an unindexed call
+/// still credits strength, but its shared constant name (`MIB`) does not
+/// confirm that the assertion observes the owner's result beside a test that
+/// calls the owner. A lower-case shared name keeps the #4486 credit, and the
+/// owner-calling test keeps its own.
+#[test]
+fn proximity_test_constant_token_cannot_confirm_a_return_value_beside_a_reaching_test() {
+    let probe = probe(ProbeFamily::ReturnValue, "self.0 >= MIB");
+    let smoke = test_with_assertions("smoke", Vec::new());
+    let constant = test_with_assertions(
+        "mib_constant",
+        vec![oracle(
+            "assert_eq!(units.len() as u64 * MIB, 2_097_152);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )],
+    );
+    let (_, beside, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[
+            (&smoke, RelationReason::DirectOwnerCall),
+            (&constant, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_ne!(beside.state, StageState::Yes, "{}", beside.summary);
+    assert_eq!(beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
+    // With no owner-calling test the established reading is unchanged.
+    let (_, alone, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[(&constant, RelationReason::SameTestFile)],
+        &|_| true,
+    );
+    assert_eq!(alone.state, StageState::Yes, "{}", alone.summary);
+    // The owner-calling test's own constant assertion keeps its credit.
+    let (_, called, _) = reveal_evidence(&probe, &[(&constant, RelationReason::DirectOwnerCall)]);
+    assert_eq!(called.state, StageState::Yes, "{}", called.summary);
+}
+
+/// #18943: the withholding is narrow. A qualified spelling of the constant is
+/// still the constant; a lower-case shared name, an opaque-macro body on
+/// either side keep their established credit.
+#[test]
+fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exemptions() {
+    let probe = probe(ProbeFamily::ReturnValue, "self.0 >= MIB");
+    let smoke = test_with_assertions("smoke", Vec::new());
+    let strong = |text: &str| vec![oracle(text, OracleKind::ExactValue, OracleStrength::Strong)];
+    for text in [
+        "assert_eq!(units.len() as u64 * Self::MIB, 2_097_152);",
+        "assert_eq!(units.len() as u64 * Size::MIB, 2_097_152);",
+    ] {
+        let constant = test_with_assertions("mib_constant", strong(text));
+        let (_, beside, _) = reveal_evidence_proximity_reach(
+            &probe,
+            &[
+                (&smoke, RelationReason::DirectOwnerCall),
+                (&constant, RelationReason::SameTestFile),
+            ],
+            &|_| true,
+        );
+        assert_ne!(beside.state, StageState::Yes, "{text}: {}", beside.summary);
+        assert_eq!(beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
+    }
+    // A lower-case shared token is not constant-like: same-file credit as before.
+    let lower_probe = probe_named_lower();
+    let lower = test_with_assertions(
+        "lower",
+        strong("assert_eq!(units.len() as u64 * limit, 2);"),
+    );
+    let (_, lower_beside, _) = reveal_evidence_proximity_reach(
+        &lower_probe,
+        &[
+            (&smoke, RelationReason::DirectOwnerCall),
+            (&lower, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_eq!(
+        lower_beside.state,
+        StageState::Yes,
+        "{}",
+        lower_beside.summary
+    );
+    // An opaque macro in the proximity test's body may expand to an owner call.
+    let constant_assertion = "assert_eq!(units.len() as u64 * MIB, 2_097_152);";
+    let opaque = test_with_body_assertions(
+        "opaque_constant",
+        "run_cases!(units);",
+        strong(constant_assertion),
+    );
+    let (_, opaque_beside, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[
+            (&smoke, RelationReason::DirectOwnerCall),
+            (&opaque, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_eq!(
+        opaque_beside.state,
+        StageState::Yes,
+        "{}",
+        opaque_beside.summary
+    );
+    // So may an opaque macro in the owner-reaching test.
+    let macro_reaching =
+        test_with_body_assertions("macro_reaching", "check_owner!(4);", Vec::new());
+    let constant = test_with_assertions("mib_constant", strong(constant_assertion));
+    let (_, macro_beside, _) = reveal_evidence_proximity_reach(
+        &probe,
+        &[
+            (&macro_reaching, RelationReason::DirectOwnerCall),
+            (&constant, RelationReason::SameTestFile),
+        ],
+        &|_| true,
+    );
+    assert_eq!(
+        macro_beside.state,
+        StageState::Yes,
+        "{}",
+        macro_beside.summary
+    );
+}
+
+fn probe_named_lower() -> Probe {
+    probe(ProbeFamily::ReturnValue, "self.0 >= limit")
 }
 
 /// #9167: beside a test that calls the owner, a same-file test that cannot
@@ -7258,7 +7584,9 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
@@ -7815,7 +8143,9 @@ fn tax_reveal_with_operand(
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
+            assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,

@@ -370,3 +370,22 @@ fn unreadable_ripr_toml_lookup_is_not_built_in_defaults() -> Result<(), String> 
         )),
     }
 }
+
+#[test]
+fn agent_root_identity_never_empty_for_current_dir_spellings() {
+    // #18301: `--root ./` used to strip to an empty provenance repo_root.
+    assert_eq!(agent_root_identity_for_host("./", false), ".");
+    assert_eq!(agent_root_identity_for_host(".", false), ".");
+    assert_eq!(agent_root_identity_for_host("", false), ".");
+    assert_eq!(agent_root_identity_for_host(".\\", true), ".");
+    assert_eq!(agent_root_identity_for_host("./", true), ".");
+    // Non-empty roots keep the existing single leading `./` omission, and
+    // Unix filename backslashes are not rewritten.
+    assert_eq!(agent_root_identity_for_host("./sub", false), "sub");
+    assert_eq!(
+        agent_root_identity_for_host("/abs/root", false),
+        "/abs/root"
+    );
+    assert_eq!(agent_root_identity_for_host("a\\b", false), "a\\b");
+    assert_eq!(agent_root_identity_path(Path::new("./")), ".");
+}

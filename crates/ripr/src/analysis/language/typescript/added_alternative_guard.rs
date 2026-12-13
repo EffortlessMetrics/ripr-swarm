@@ -103,18 +103,11 @@ const SEARCH_METHODS: [&str; 8] = [
     "lastIndexOf",
 ];
 
-/// Search methods whose result is a position, which an element inserted
-/// before others can shift.
+/// The [`SEARCH_METHODS`] that return a position, not a value or a boolean.
 const INDEX_METHODS: [&str; 4] = ["findIndex", "findLastIndex", "indexOf", "lastIndexOf"];
 
-/// Search methods that compare their argument with each element by strict
-/// equality; the rest take a predicate.
+/// The [`SEARCH_METHODS`] that compare each element with one argument value.
 const VALUE_METHODS: [&str; 3] = ["includes", "indexOf", "lastIndexOf"];
-
-/// Text-preserving calls that may sit between a replace chain's base and
-/// the appended replace: they only remove characters at the ends, so every
-/// substring of their result is a substring of their input.
-const PRESERVING_CHAIN_METHODS: [&str; 3] = ["trim", "trimStart", "trimEnd"];
 
 /// The alternative `new_line` adds to `old_line`, when `new_line` is
 /// `old_line` with one inserted span that is a string element of a searched
@@ -187,6 +180,7 @@ fn added_array_element(
     let after: String = new[end..].iter().collect();
     let trimmed = inserted.trim();
     let (before_end, after_start) = (before.trim_end(), after.trim_start());
+    let appended_last = trimmed.starts_with(',') && after_start.starts_with(']');
     let element = if let Some(rest) = trimmed.strip_prefix(',') {
         // `, "c"` after an element, before `]` or the next `,`.
         if before_end.ends_with(['[', ',']) || !after_start.starts_with([']', ',']) {
@@ -210,32 +204,40 @@ fn added_array_element(
         return None;
     }
     let close = matching_close_bracket(masked, open)?;
-    let (method, arguments) = searched_by(new, masked, close + 1)?;
-    // An index-returning search reports the position of the first (or last)
-    // match, so an element inserted before others shifts the result for an
-    // input that matches a later element without holding the added text
-    // (#17589). Only an element appended at the end keeps every earlier
-    // index.
-    if INDEX_METHODS.contains(&method)
-        && !(trimmed.starts_with(',') && after_start.starts_with(']'))
-    {
+    let tail: String = masked[close + 1..].iter().collect();
+    let tail = tail.trim_start().strip_prefix('.')?.trim_start();
+    let method = SEARCH_METHODS.iter().find(|method| {
+        tail.strip_prefix(**method)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    })?;
+    // An index-returning search shifts every later match when an element
+    // goes in before the end: `["a"].indexOf(s)` is 0 for `"a"` and
+    // `["z", "a"].indexOf(s)` is 1, so a test of an existing input already
+    // tells the versions apart (#17417 review).
+    if INDEX_METHODS.contains(method) && !appended_last {
         return None;
     }
-    // The activating input holds the added text only when the search
-    // compares the element with the input as a whole or as a substring of
-    // it. A predicate such as `p => p.startsWith(s)` is activated by an
-    // input the element starts with, and a transformed argument such as
-    // `s.toLowerCase()` by an input that differs from the element (#17589).
-    let [argument] = arguments.as_slice() else {
-        return None;
-    };
-    let readable = if VALUE_METHODS.contains(&method) {
-        identifier_path(argument.trim())
+    // A callback search activates the added element for an input holding
+    // it only when the callback tests the input against the element. A
+    // reversed test (`(p) => p.startsWith(s)`) can pick the added element
+    // for an input that does not hold it, so an existing assertion may
+    // already tell the versions apart (#17417 review).
+    if !VALUE_METHODS.contains(method) {
+        let arguments = tail[method.len()..].trim_start().strip_prefix('(')?;
+        let close = balanced_close_offset(arguments)?;
+        if !callback_tests_input_holding_element(&arguments[..close]) {
+            return None;
+        }
     } else {
-        input_holds_element_predicate(argument.trim())
-    };
-    if !readable {
-        return None;
+        // A value search compares the element with its argument, so the
+        // argument must be the input itself: `["a"].includes(s.toLowerCase())`
+        // is activated by `A`, and a second argument (`fromIndex`) can skip
+        // the element entirely (#17589).
+        let arguments = tail[method.len()..].trim_start().strip_prefix('(')?;
+        let close = balanced_close_offset(arguments)?;
+        if !identifier_path(arguments[..close].trim()) {
+            return None;
+        }
     }
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ArrayElement {
@@ -245,6 +247,65 @@ fn added_array_element(
         needles: Some(vec![content]),
         case_insensitive: false,
     })
+}
+
+/// A one-parameter arrow callback whose body is `X.startsWith(p)`,
+/// `X.endsWith(p)`, `X.includes(p)`, `X === p` or `p === X`, where `p` is the
+/// parameter and `X` is a name or member path that does not mention it: the
+/// callback is true for an element only when the input holds that element.
+fn callback_tests_input_holding_element(callback: &str) -> bool {
+    let Some((param, body)) = callback.split_once("=>") else {
+        return false;
+    };
+    let param = param.trim();
+    let param = param
+        .strip_prefix('(')
+        .and_then(|inner| inner.strip_suffix(')'))
+        .unwrap_or(param);
+    let param = param.split(':').next().unwrap_or("").trim();
+    if !is_identifier(param) {
+        return false;
+    }
+    let body = body.trim();
+    let body = match body.strip_prefix('{') {
+        Some(block) => {
+            let Some(block) = block.trim_end().strip_suffix('}') else {
+                return false;
+            };
+            let Some(returned) = block.trim().strip_prefix("return ") else {
+                return false;
+            };
+            returned.trim().trim_end_matches(';').trim()
+        }
+        None => body,
+    };
+    let other = ["startsWith", "endsWith", "includes"]
+        .iter()
+        .find_map(|method| {
+            body.strip_suffix(&format!(".{method}({param})"))
+                .or_else(|| body.strip_suffix(&format!(".{method}( {param} )")))
+        })
+        .or_else(|| body.strip_suffix(&format!(" === {param}")))
+        .or_else(|| body.strip_prefix(&format!("{param} === ")));
+    other.is_some_and(|other| {
+        // A plain name or member path: a call such as `s.toLowerCase()`
+        // changes which inputs hold the element.
+        let other = other.trim();
+        other.split('.').all(is_identifier) && !mentions_identifier(other, param)
+    })
+}
+
+fn is_identifier(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
+        && chars.all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+}
+
+fn mentions_identifier(text: &str, name: &str) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+        .any(|token| token == name)
 }
 
 /// `s.replace(/&/g, "&amp;")` -> `s.replace(/&/g, "&amp;").replace(/~/g,
@@ -550,108 +611,14 @@ fn test_file_code(test: &TypeScriptTest, workspace_root: Option<&Path>) -> Optio
     )
 }
 
-/// The method name and argument texts of the `.method(...)` call that
-/// starts at `from` (after optional whitespace), when `method` is one of
-/// [`SEARCH_METHODS`] and the call closes on this line.
-fn searched_by(new: &[char], masked: &[char], from: usize) -> Option<(&'static str, Vec<String>)> {
-    let mut index = skip_spaces(masked, from);
-    if masked.get(index) != Some(&'.') {
-        return None;
-    }
-    index = skip_spaces(masked, index + 1);
-    let name_end = index
-        + masked[index..]
-            .iter()
-            .take_while(|ch| ch.is_alphanumeric() || **ch == '_' || **ch == '$')
-            .count();
-    let name: String = masked[index..name_end].iter().collect();
-    let method = SEARCH_METHODS.into_iter().find(|method| *method == name)?;
-    let open = skip_spaces(masked, name_end);
-    if masked.get(open) != Some(&'(') {
-        return None;
-    }
-    let close = matching_close(masked, open)?;
-    let inner: String = new[open + 1..=close].iter().collect();
-    Some((method, balanced_call_arguments(&inner)?))
-}
-
-fn skip_spaces(chars: &[char], mut index: usize) -> usize {
-    while chars.get(index).is_some_and(|ch| ch.is_whitespace()) {
-        index += 1;
-    }
-    index
-}
-
-/// The bracket that closes the `(`, `[` or `{` at `open` in masked text.
-fn matching_close(masked: &[char], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (index, ch) in masked.iter().enumerate().skip(open) {
-        match ch {
-            '[' | '(' | '{' => depth += 1,
-            ']' | ')' | '}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
+/// Text-preserving calls that may sit between a replace chain's base and
+/// the appended replace: they only remove characters at the ends, so every
+/// substring of their result is a substring of their input.
+const PRESERVING_CHAIN_METHODS: [&str; 3] = ["trim", "trimStart", "trimEnd"];
 
 /// An identifier or a dotted member path (`s`, `opts.mode`, `this.name`).
 fn identifier_path(text: &str) -> bool {
-    !text.is_empty()
-        && text.split('.').all(|part| {
-            part.chars()
-                .next()
-                .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '$')
-                && part
-                    .chars()
-                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
-        })
-}
-
-/// An arrow predicate `(p) => s.startsWith(p)` (or `endsWith`, `includes`)
-/// or `p => p === s`: every input it accepts for an element holds the
-/// element's text. `s` is an identifier path other than the parameter.
-fn input_holds_element_predicate(argument: &str) -> bool {
-    let Some((parameters, body)) = argument.split_once("=>") else {
-        return false;
-    };
-    let parameters = parameters.trim();
-    let parameter = parameters
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-        .map_or(parameters, |inner| {
-            inner.split_once(':').map_or(inner, |(name, _)| name)
-        })
-        .trim();
-    if !identifier_path(parameter) || parameter.contains('.') {
-        return false;
-    }
-    let mut body = body.trim();
-    while let Some(inner) = body
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        body = inner.trim();
-    }
-    let other = |text: &str| {
-        let text = text.trim();
-        identifier_path(text) && text != parameter && text.split('.').next() != Some(parameter)
-    };
-    // Strict equality only: loose `==` coerces, so `p == s` with `s = true`
-    // matches an added `"01"` that the input does not hold (#18570 review).
-    if let Some((left, right)) = body.split_once("===") {
-        let (left, right) = (left.trim(), right.trim());
-        return (left == parameter && other(right)) || (right == parameter && other(left));
-    }
-    ["startsWith", "endsWith", "includes"].iter().any(|method| {
-        body.strip_suffix(&format!(".{method}({parameter})"))
-            .is_some_and(other)
-    })
+    !text.is_empty() && text.split('.').all(is_identifier)
 }
 
 /// Whether the value the appended replace at `at` reads can hold a needle

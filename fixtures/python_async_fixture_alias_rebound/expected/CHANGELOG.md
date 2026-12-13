@@ -79,3 +79,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_async_fixture_alias_rebound (8)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_async_fixture_alias_rebound --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

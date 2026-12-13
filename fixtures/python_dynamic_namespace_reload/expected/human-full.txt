@@ -84,14 +84,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `checkout`
-  - infection unknown: Static limit `mocked_module` prevents a safe Python infection claim
-  - propagation unknown: Static limit `mocked_module` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator unknown: Static limit `mocked_module` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a test mocks or replaces the module) prevents a safe Python discriminator claim
   - related test tests/test_route.py:7 test_checkout uses strong exact value oracle: assert response.status_code == 422
 
 Weakness
-  - Static limit `mocked_module`: a related Python test reloads the module or replaces its names (`response`) by assignment, `setattr`, `__setattr__` or `delattr`; the preview adapter does not resolve which object an imported name reads afterwards
+  - Analysis limit (a test mocks or replaces the module): a related Python test reloads the module or replaces its names (`response`) by assignment, `setattr`, `__setattr__` or `delattr`; the preview adapter does not resolve which object an imported name reads afterwards
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

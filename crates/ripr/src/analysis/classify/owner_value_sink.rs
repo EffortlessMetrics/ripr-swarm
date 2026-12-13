@@ -788,6 +788,17 @@ impl Reader<'_> {
                 || (clear(&self.test.file) && context.edges.iter().all(|edge| clear(&edge.parent))))
     }
 
+    /// #17276: whether the test body may bind `name` to a local where the
+    /// helper call is read, or does not parse. #17711: a binding scoped to a
+    /// closure, `match` arm, `if let` / `while let` or `for` binds `name` only
+    /// inside that scope, so it counts only when the scope calls `name`
+    /// (the assertion may sit there). A `let`, deferred or not, and any other
+    /// binding count everywhere. Inside a macro's tokens, where no pattern is
+    /// parsed, any spelling of `name` that is not a call counts.
+    fn body_may_bind(&self, name: &str) -> bool {
+        body_may_bind(&self.test.body, name)
+    }
+
     fn replace_path_is_unshadowed(&self, absolute: bool) -> bool {
         self.repo_sources_clear(absolute, |source| std_path_is_unshadowed(source, absolute))
     }
@@ -1144,7 +1155,10 @@ impl Reader<'_> {
         // #17066: a helper with only the owner's value to answer from can
         // still ignore it (`fn ignore(v: bool) -> bool { let _ = v; true }`).
         // Only a bare call the test cannot have rebound to a local reads
-        // the file's helper; the owner value it receives is masked.
+        // the file's helper; the owner value it receives is masked. #17276:
+        // `r#ignore` names `ignore`, and any binding in the body (a deferred
+        // `let ignore;`, a closure or `match` parameter) is such a local.
+        let bare = name.trim_start_matches("r#");
         if let [part] = parts.as_slice()
             && *part != Sink::Absent
             && callee.qualifier().is_none()
@@ -1152,8 +1166,9 @@ impl Reader<'_> {
                 .test
                 .let_bindings
                 .iter()
-                .any(|binding| binding.name.trim_start_matches("r#") == name)
-            && (self.helper_ignores_argument)(&name)
+                .any(|binding| binding.name.trim_start_matches("r#") == bare)
+            && !self.body_may_bind(bare)
+            && (self.helper_ignores_argument)(bare)
         {
             return Sink::Masked;
         }
@@ -1561,7 +1576,8 @@ impl Reader<'_> {
 ///
 /// Fail-closed toward today's forwarding reading: a file that does not
 /// parse cleanly, a second item of that name anywhere in the file (another
-/// module's helper, a nested `fn`), a `use` that binds the name, a method, a
+/// module's helper, a nested `fn`), a `use` that binds the name, a glob
+/// `use` other than `use super::*;` in an inline module, a method, a
 /// destructuring or `ref`
 /// parameter, or any other mention of the name (a macro token, a field or
 /// path segment spelled the same) answers `false`. A helper that reads its
@@ -1605,6 +1621,19 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
     {
         return false;
     }
+    // #17276: a glob import may bring a forwarding `name` from another file
+    // while the declared helper sits unused in some other module. Only
+    // `use super::*` inside an inline module is admitted: it reads an
+    // enclosing module of this same file, whose own imports are checked
+    // here too.
+    if tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|leaf| leaf.star_token().is_some() && !same_file_super_glob(&leaf))
+    {
+        return false;
+    }
     if helper
         .syntax()
         .parent()
@@ -1636,6 +1665,163 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
         }
         _ => false,
     }
+}
+
+/// [`Reader::body_may_bind`] over the test body text.
+fn body_may_bind(body: &str, name: &str) -> bool {
+    let Some(parse) = parse_body(body) else {
+        return true;
+    };
+    let root = parse.tree();
+    let pattern_binds = root
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|pattern| {
+            pattern
+                .name()
+                .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
+        })
+        .any(|pattern| {
+            binding_scope(&pattern).is_none_or(|scope| calls_name(&scope.text().to_string(), name))
+        });
+    pattern_binds || macro_tokens_may_bind(root.syntax(), name)
+}
+
+/// #17711: the node a scoped binding `pattern` is visible in: a closure or
+/// nested `fn` body for a parameter, the arm for a `match` pattern, the whole
+/// `if` / `while` for a `let` condition, the whole `for` for its pattern.
+/// `None` for a `let` statement or any other binding, read as visible
+/// everywhere in the body.
+fn binding_scope(pattern: &ast::IdentPat) -> Option<ra_ap_syntax::SyntaxNode> {
+    for ancestor in pattern.syntax().ancestors().skip(1) {
+        if ast::LetStmt::can_cast(ancestor.kind()) {
+            return None;
+        }
+        if let Some(param) = ast::Param::cast(ancestor.clone()) {
+            let owner = param.syntax().parent()?.parent()?;
+            if let Some(closure) = ast::ClosureExpr::cast(owner.clone()) {
+                return closure.body().map(|body| body.syntax().clone());
+            }
+            return ast::Fn::cast(owner)
+                .and_then(|item| item.body())
+                .map(|body| body.syntax().clone());
+        }
+        if ast::MatchArm::can_cast(ancestor.kind()) {
+            return Some(ancestor);
+        }
+        if ast::LetExpr::can_cast(ancestor.kind()) {
+            return ancestor.ancestors().find(|node| {
+                ast::IfExpr::can_cast(node.kind()) || ast::WhileExpr::can_cast(node.kind())
+            });
+        }
+        if let Some(each) = ast::ForExpr::cast(ancestor.clone())
+            && each.pat().is_some_and(|bound| {
+                bound
+                    .syntax()
+                    .text_range()
+                    .contains_range(pattern.syntax().text_range())
+            })
+        {
+            return Some(ancestor);
+        }
+        if ast::Stmt::can_cast(ancestor.kind()) || ast::Fn::can_cast(ancestor.kind()) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether `text` calls `name`: the whole word `name` (or `r#name`) followed
+/// by `(` or a `::` turbofish. A mention in a string counts too, which only
+/// keeps the binding (fail closed).
+fn calls_name(text: &str, name: &str) -> bool {
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    text.match_indices(name).any(|(start, _)| {
+        let before = text[..start].strip_suffix("r#").unwrap_or(&text[..start]);
+        let after = text[start + name.len()..].trim_start();
+        !before.ends_with(is_ident)
+            && !text[start + name.len()..].starts_with(is_ident)
+            && (after.starts_with('(') || after.starts_with("::"))
+    })
+}
+
+/// #17711: whether a macro's tokens inside `root` spell `name` other than as
+/// a call or a field or path segment (`|ignore| ..`, `Some(ignore) =>`): the
+/// tokens are not parsed, so such a spelling may bind it.
+fn macro_tokens_may_bind(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    use ra_ap_syntax::{SyntaxKind, SyntaxToken};
+    // The next (or previous) two non-trivia token kinds.
+    let neighbours = |token: &SyntaxToken, forward: bool| {
+        let step = |token: &SyntaxToken| {
+            let mut next = if forward {
+                token.next_token()
+            } else {
+                token.prev_token()
+            };
+            while let Some(found) = next.as_ref().filter(|found| found.kind().is_trivia()) {
+                next = if forward {
+                    found.next_token()
+                } else {
+                    found.prev_token()
+                };
+            }
+            next
+        };
+        let first = step(token);
+        let second = first.as_ref().and_then(step);
+        (
+            first.map(|token| token.kind()),
+            second.map(|token| token.kind()),
+        )
+    };
+    let path_separator = |pair: (Option<SyntaxKind>, Option<SyntaxKind>)| {
+        matches!(
+            pair,
+            (Some(SyntaxKind::COLON2), _) | (Some(SyntaxKind::COLON), Some(SyntaxKind::COLON))
+        )
+    };
+    root.descendants()
+        .filter_map(ast::TokenTree::cast)
+        .flat_map(|tree| {
+            tree.syntax()
+                .children_with_tokens()
+                .filter_map(|element| element.into_token())
+                .collect::<Vec<_>>()
+        })
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT && token.text().trim_start_matches("r#") == name
+        })
+        .any(|token| {
+            let after = neighbours(&token, true);
+            let before = neighbours(&token, false);
+            let called = after.0 == Some(SyntaxKind::L_PAREN) || path_separator(after);
+            let segment = before.0 == Some(SyntaxKind::DOT) || path_separator(before);
+            !called && !segment
+        })
+}
+
+/// Whether `glob` is exactly `use super::*;` written inside an inline
+/// `mod name { .. }` of the parsed file, so `super` is a module of that file.
+pub(in crate::analysis) fn same_file_super_glob(glob: &ast::UseTree) -> bool {
+    let plain_super = glob.path().is_some_and(|path| {
+        path.qualifier().is_none()
+            && path
+                .segment()
+                .is_some_and(|segment| segment.super_token().is_some())
+    });
+    let whole_use = glob
+        .syntax()
+        .parent()
+        .is_some_and(|parent| ast::Use::can_cast(parent.kind()));
+    plain_super
+        && whole_use
+        && glob
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Module::cast)
+            .next()
+            .is_some_and(|module| module.item_list().is_some())
 }
 
 /// Whether `body` mentions `name` anywhere but a discarding statement. A

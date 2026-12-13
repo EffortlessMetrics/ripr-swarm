@@ -1,0 +1,44 @@
+{
+  "case_id": "py-almost-unbound-class",
+  "subject_id": "authored-py-unittest-almost",
+  "diff": "cases/py-almost-unbound-class.diff",
+  "anchor": {
+    "file": "shop/receiver_fees.py",
+    "line": 10
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "arithmetic_constant",
+  "test_shape": "unittest_almost_unbound_classmethod",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -B -m unittest discover -s tests -v",
+    "toolchain": "Python 3.12.14, stdlib unittest, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return x * 3 + 1",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The return changes from 30 to 31 for the input 10."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The classmethod receives the class. The unbound TestCase assertion raises TypeError on both versions, and the test catches it.",
+  "labeling_observation": {
+    "ripr_commit": "09dc48c1de",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

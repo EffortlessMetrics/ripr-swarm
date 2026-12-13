@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `__bool__`; relation is uncertain
-  - infection unknown: Static limit `decorator_indirection` prevents a safe Python infection claim
-  - propagation unknown: Static limit `decorator_indirection` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Static limit `decorator_indirection` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python discriminator claim
   - related test tests/test_money.py:4 test_truthiness uses no oracle
 
 Weakness
-  - Static limit `decorator_indirection`: related test `test_truthiness` uses `pytest.collection(python_functions)`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition
+  - Analysis limit (a decorator or framework wrapper in between): related test `test_truthiness` uses `pytest.collection(python_functions)`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

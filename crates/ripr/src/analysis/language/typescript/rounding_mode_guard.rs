@@ -15,7 +15,13 @@ use super::*;
 
 const ROUNDING_FUNCTIONS: [&str; 4] = ["round", "floor", "ceil", "trunc"];
 
-/// One rounding-function swap on a changed line.
+/// The side of a [`RoundingSwap`] that has no rounding call: the operand's
+/// own value.
+pub(crate) const ROUNDING_IDENTITY: &str = "identity";
+
+/// One rounding-function swap on a changed line. `old_function` or
+/// `new_function` is [`ROUNDING_IDENTITY`] when the edit adds or removes the
+/// rounding call around an unchanged operand (#17778).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoundingSwap {
     pub(crate) old_function: &'static str,
@@ -99,6 +105,57 @@ pub(crate) fn ts_rounding_swap(old_line: &str, new_line: &str) -> Option<Roundin
     })
 }
 
+/// `Some` when the two lines differ only in one `Math.<fn>(operand)` call,
+/// with `fn` a rounding function, written around an otherwise unchanged
+/// `operand` on one side (#17778): `return value;` to
+/// `return Math.trunc(value);`, or the reverse. The side without the call is
+/// [`ROUNDING_IDENTITY`].
+pub(crate) fn ts_rounding_wrap(old_line: &str, new_line: &str) -> Option<RoundingSwap> {
+    let (old_line, new_line) = (old_line.trim(), new_line.trim());
+    if let Some((function, operand)) = unwrapped_rounding_call(new_line, old_line) {
+        return Some(RoundingSwap {
+            old_function: ROUNDING_IDENTITY,
+            new_function: function,
+            operand,
+        });
+    }
+    let (function, operand) = unwrapped_rounding_call(old_line, new_line)?;
+    Some(RoundingSwap {
+        old_function: function,
+        new_function: ROUNDING_IDENTITY,
+        operand,
+    })
+}
+
+/// The one rounding call of `wrapped` whose removal (keeping its single
+/// argument) gives exactly `plain`, with that argument.
+fn unwrapped_rounding_call(wrapped: &str, plain: &str) -> Option<(&'static str, String)> {
+    let wrapped_calls = rounding_calls(wrapped);
+    if wrapped_calls.len() != rounding_calls(plain).len() + 1 {
+        return None;
+    }
+    wrapped_calls.into_iter().find_map(|(offset, function)| {
+        let call_start = offset - "Math.".len();
+        let after_name = &wrapped[offset + function.len()..];
+        let open = after_name.len() - after_name.trim_start().len();
+        let inner = after_name[open..].strip_prefix('(')?;
+        let mut operands = balanced_call_arguments(inner)?;
+        if operands.len() != 1 {
+            return None;
+        }
+        let operand = operands.remove(0);
+        // The argument text sits right after `(`; the call closes right after
+        // it, so the call spans `Math.fn(` + argument + `)`.
+        let argument_start = offset + function.len() + open + 1;
+        let argument_text = wrapped.get(argument_start..)?;
+        let close = argument_start + argument_text.find(operand.as_str())? + operand.len();
+        let tail = wrapped.get(close..)?.strip_prefix(')')?;
+        let unwrapped = format!("{}{}{}", &wrapped[..call_start], operand.trim(), tail);
+        (unwrapped == plain && !operand.trim().is_empty())
+            .then(|| (function, operand.trim().to_string()))
+    })
+}
+
 /// JavaScript `Math.round`: halves round toward positive infinity.
 fn js_round(value: f64) -> f64 {
     let floor = value.floor();
@@ -115,6 +172,7 @@ fn apply_rounding(function: &str, value: f64) -> Option<f64> {
         "floor" => value.floor(),
         "ceil" => value.ceil(),
         "trunc" => value.trunc(),
+        ROUNDING_IDENTITY => value,
         _ => return None,
     })
 }
@@ -170,7 +228,9 @@ fn witness_or_keep(
         }
         let old = apply_rounding(swap.old_function, value)?;
         let new = apply_rounding(swap.new_function, value)?;
-        if (old - new).abs() >= 0.5 {
+        // Both sides are whole numbers for a swap; one side keeps the
+        // operand's own value when the call is added or removed.
+        if (old - new).abs() > f64::EPSILON * old.abs().max(new.abs()).max(1.0) {
             return Some(RoundingWitness::Discriminates);
         }
         all_whole &= value.fract() == 0.0;
@@ -182,10 +242,41 @@ fn witness_or_keep(
     })
 }
 
+/// `true` when the owner can run again inside one tested call: its body names
+/// itself (a self call, or itself handed on as a callback), or other code in
+/// its own file calls it (a helper the owner may call back through). A body
+/// or file that cannot be read counts as re-entrant.
+fn owner_may_reenter(owner: &TypeScriptOwner, source: &str, root: &Path) -> bool {
+    let Some(body) = super::mock_payload_guard::masked_owner_body(source) else {
+        return true;
+    };
+    if !super::mock_payload_guard::identifier_offsets(&body, &owner.name).is_empty() {
+        return true;
+    }
+    let Ok(file) = std::fs::read_to_string(root.join(&owner.file)) else {
+        return true;
+    };
+    let calls = |text: &str| {
+        let masked = ts_mask_literals_and_comments(text);
+        super::mock_payload_guard::identifier_offsets(&masked, &owner.name)
+            .into_iter()
+            .filter(|at| {
+                masked[at + owner.name.len()..]
+                    .trim_start()
+                    .starts_with(['(', '<', '?', '!', '.'])
+            })
+            .count()
+    };
+    // The owner's own text holds its declaration; any further call-like
+    // mention in the file is another caller.
+    calls(&file) > calls(source)
+}
+
 /// The numeric-literal arguments of every owner call in every related test,
 /// one binding list per call (a parameter whose argument is not a plain
 /// signed numeric literal has no binding). `None` when any piece cannot be
-/// read: an unmapped relation, an unstable parameter, a test file that feeds
+/// read: an unmapped relation, an unstable parameter, an owner that calls
+/// itself or is called from its own file, a test file that feeds
 /// the owner an input this reader never sees, or no call at all. Callers keep
 /// the ladder verdict on `None`.
 pub(crate) fn observed_numeric_calls(
@@ -195,6 +286,39 @@ pub(crate) fn observed_numeric_calls(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<Vec<Vec<(String, f64)>>> {
+    let calls = observed_call_arguments(owner, candidates, all_tests, alias_map, workspace_root)?;
+    Some(
+        calls
+            .into_iter()
+            .map(|arguments| {
+                owner
+                    .params
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, param)| {
+                        arguments
+                            .get(index)
+                            .and_then(|a| signed_literal_argument(a))
+                            .map(|value| (param.clone(), value))
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// The written arguments of every owner call in every related test, one list
+/// per call (after test-scope constant substitution and loop-row expansion).
+/// `None` under the same refusals as [`observed_numeric_calls`]: an unmapped
+/// relation, an unstable parameter, a test file that feeds the owner an input
+/// this reader never sees, or no call at all.
+pub(crate) fn observed_call_arguments(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<Vec<Vec<String>>> {
     let root = workspace_root?;
     let source = owner.source_text.as_deref()?;
     if candidates.is_empty()
@@ -211,6 +335,11 @@ pub(crate) fn observed_numeric_calls(
             .iter()
             .any(|name| !ts_parameter_is_stable(source, name))
     {
+        return None;
+    }
+    // A recursive owner also runs on values no test passes (`f(4)` reaches
+    // `f(2)` and `f(0)`), so the tested arguments are not every input.
+    if owner_may_reenter(owner, source, root) {
         return None;
     }
     let mut observed = Vec::new();
@@ -250,6 +379,7 @@ pub(crate) fn observed_numeric_calls(
         // owner an input this reader never sees.
         let loop_rows = std::fs::read_to_string(root.join(&test.file))
             .ok()
+            .map(super::bounded_read::normalize_crlf)
             .and_then(|file| ts_enclosing_loop_rows(&file, &test.body_text));
         let inert_text = loop_rows.as_ref().map_or(&[][..], LoopRows::inert_text);
         if !test_file_names_owner_only_outside_inert_text(
@@ -279,18 +409,7 @@ pub(crate) fn observed_numeric_calls(
                     Some(rows) => rows.expand(&arguments),
                     None => vec![arguments],
                 };
-                for arguments in argument_sets {
-                    let mut bindings = Vec::new();
-                    for (index, param) in owner.params.iter().enumerate() {
-                        if let Some(value) = arguments
-                            .get(index)
-                            .and_then(|a| signed_literal_argument(a))
-                        {
-                            bindings.push((param.clone(), value));
-                        }
-                    }
-                    observed.push(bindings);
-                }
+                observed.extend(argument_sets);
             }
         }
     }

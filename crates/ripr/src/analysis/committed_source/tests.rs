@@ -29,6 +29,33 @@ fn vendored_dependency_paths_are_not_user_sources() {
     }
 }
 
+/// #17575: build-tool caches are regenerated bundles, not user sources.
+#[test]
+fn build_tool_cache_paths_are_not_user_sources() {
+    for cache in [
+        "playwright/.cache/assets/Counter-3f2a.js",
+        "web/playwright/.cache/index.html.js",
+        ".next/server/app/page.js",
+        "apps/site/.nuxt/dist/server.mjs",
+        ".svelte-kit/output/client/app.js",
+        ".turbo/cache/x.js",
+        ".parcel-cache/data.js",
+        "node_modules/.vite/deps/react.js",
+        ".angular/cache/main.js",
+    ] {
+        assert!(is_vendored_dependency_path(cache), "{cache}");
+    }
+    for owned in [
+        "playwright/index.ts",
+        "src/cache/store.ts",
+        "src/cache.ts",
+        "src/next/page.ts",
+        "src/.cachedir.ts",
+    ] {
+        assert!(!is_vendored_dependency_path(owned), "{owned}");
+    }
+}
+
 struct RepoGuard(PathBuf);
 
 impl Drop for RepoGuard {
@@ -1044,7 +1071,12 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
 
     let bare = RepoGuard(repo.0.with_extension("bare.git"));
     let bare_arg = bare.0.to_string_lossy().to_string();
-    git(&repo.0, &["clone", "-q", "--bare", ".", &bare_arg])?;
+    // Fixture setup: the trusted fixture runner allows the local `file`
+    // transport that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
+        &repo.0,
+        &["clone", "-q", "--bare", ".", &bare_arg],
+    )?;
     // Fixture check: bare, and the committed base resolves there.
     assert_eq!(
         git(&bare.0, &["rev-parse", "--is-bare-repository"])?,

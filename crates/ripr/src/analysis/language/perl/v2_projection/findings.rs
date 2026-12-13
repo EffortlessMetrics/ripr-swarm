@@ -158,67 +158,121 @@ fn diff_line_covered_by_packet_range(
     }
 }
 
+/// Digest-verified source lines for one Perl analysis, read once per file
+/// (#6849).
+///
+/// Currentness compares diff text with the source on disk. Ingestion verified
+/// each on-disk file's digest, but a later unbounded per-change re-read could
+/// see different bytes (the file changed in between) and could re-read one
+/// file once per change or per added line. This reads each file once through
+/// the bounded reader and keeps its lines only when the bytes read hash to the
+/// packet's declared digest, so the text compared is the text ingestion
+/// verified.
+pub(in super::super) struct ObservedSources<'a> {
+    root: &'a std::path::Path,
+    files: std::cell::RefCell<BTreeMap<SourceKey, Option<Vec<String>>>>,
+}
+
+/// A source file as the packet names it: `(path, declared digest)`.
+type SourceKey = (String, String);
+
+impl<'a> ObservedSources<'a> {
+    pub(in super::super) fn new(root: &'a std::path::Path) -> Self {
+        Self {
+            root,
+            files: std::cell::RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    /// Run `observe` over the verified lines of `file`, or return `None` when
+    /// the file is not an observed source under the root.
+    fn with_lines<R>(&self, file: &FileFact, observe: impl FnOnce(&[String]) -> R) -> Option<R> {
+        let mut files = self.files.borrow_mut();
+        let lines = files
+            .entry((file.path.clone(), file.digest.clone()))
+            .or_insert_with(|| read_observed_source(self.root, file));
+        lines.as_deref().map(observe)
+    }
+}
+
+/// The lines of `file` as ripr observed it under `root`, or `None` when the
+/// source is outside the root, unreadable, over the input bound, not UTF-8,
+/// or no longer the content whose digest the packet declares.
+fn read_observed_source(root: &std::path::Path, file: &FileFact) -> Option<Vec<String>> {
+    // Resolve symlinks before trusting the on-disk source: a packet path whose
+    // directory is a symlink out of the root is not a source ripr observed
+    // under the analysis root.
+    let canonical_root = root.canonicalize().ok()?;
+    let source = root.join(&file.path).canonicalize().ok()?;
+    if !source.starts_with(&canonical_root) || !source.is_file() {
+        return None;
+    }
+    let bytes = crate::bounded_input::read(&source).ok()?;
+    if format!("sha256:{}", hex_sha256(&bytes)) != file.digest {
+        return None;
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    Some(
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 0 {
+                    line.trim_start_matches('\u{feff}').to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect(),
+    )
+}
+
 /// #6586: a Perl change is candidate-current only when the consumer observed
-/// it: the file is on disk under the analysis root after resolving symlinks
-/// (so ingestion verified its digest against the packet) and the diff adds a
-/// line inside the change's range whose text matches the source at that line.
-/// Anything else, including fixture-only packets, stale diffs and changes the
-/// diff does not touch, stays the explicit unknown.
+/// it: the file is on disk under the analysis root after resolving symlinks,
+/// its bytes still hash to the digest ingestion verified, and the diff adds at
+/// least one line inside the change's range with every such line's text
+/// matching the source at that line. Anything else, including fixture-only
+/// packets, diffs whose in-range added text differs from the source and
+/// changes the diff does not touch, stays the explicit unknown.
 pub(in super::super) fn perl_change_currentness(
-    root: &std::path::Path,
+    sources: &ObservedSources<'_>,
     changed_files: &[ChangedFile],
     file: &FileFact,
     change: &ChangeFact,
     coordinate_line_basis: CoordinateLineBasis,
 ) -> crate::domain::SourceCurrentness {
     let lines = one_based_range_inclusive(coordinate_line_basis, &change.range);
-    perl_lines_currentness(root, changed_files, file, lines)
+    perl_lines_currentness(sources, changed_files, file, lines)
 }
 
-/// Whether the diff's added line within `lines` of `file` is the line on disk
-/// under `root` (see [`perl_change_currentness`]).
+/// Whether the diff's added lines within `lines` of `file` are the lines on
+/// disk (see [`perl_change_currentness`]).
 fn perl_lines_currentness(
-    root: &std::path::Path,
+    sources: &ObservedSources<'_>,
     changed_files: &[ChangedFile],
     file: &FileFact,
     lines: std::ops::RangeInclusive<usize>,
 ) -> crate::domain::SourceCurrentness {
     use crate::domain::SourceCurrentness;
-    // Resolve symlinks before trusting the on-disk source: a packet path whose
-    // directory is a symlink out of the root is not a source ripr observed
-    // under the analysis root.
-    let (Ok(canonical_root), Ok(source)) =
-        (root.canonicalize(), root.join(&file.path).canonicalize())
-    else {
-        return SourceCurrentness::UnresolvedSubject;
-    };
-    if !source.starts_with(&canonical_root) || !source.is_file() {
-        return SourceCurrentness::UnresolvedSubject;
-    }
-    // The diff's added line must also exist in the digest-verified source at
-    // that coordinate with the same text, so a stale or foreign diff cannot
-    // promote a finding to a candidate edit target.
-    let Ok(text) = std::fs::read_to_string(&source) else {
-        return SourceCurrentness::UnresolvedSubject;
-    };
-    let source_lines = text.lines().collect::<Vec<_>>();
-    let source_line = |line: usize| {
-        let text = source_lines.get(line.checked_sub(1)?)?;
-        Some(if line == 1 {
-            text.trim_start_matches('\u{feff}')
-        } else {
-            text
-        })
-    };
-    let added_in_range = changed_files
-        .iter()
-        .filter(|changed| changed.path == std::path::Path::new(&file.path))
-        .flat_map(|changed| &changed.added_lines)
-        .any(|added| {
-            lines.contains(&added.line)
-                && source_line(added.line) == Some(added.text.trim_end_matches('\r'))
-        });
-    if added_in_range {
+    // #6849: every in-range added line must be the source line at that
+    // coordinate. One matching trivial line (`}`, `1;`, a blank) beside a
+    // mismatching one is a stale or foreign diff, and must not promote.
+    let observed = sources.with_lines(file, |source_lines| {
+        let mut in_range = changed_files
+            .iter()
+            .filter(|changed| changed.path == std::path::Path::new(&file.path))
+            .flat_map(|changed| &changed.added_lines)
+            .filter(|added| lines.contains(&added.line))
+            .peekable();
+        in_range.peek().is_some()
+            && in_range.all(|added| {
+                added
+                    .line
+                    .checked_sub(1)
+                    .and_then(|index| source_lines.get(index))
+                    .is_some_and(|source| source == added.text.trim_end_matches('\r'))
+            })
+    });
+    if observed == Some(true) {
         SourceCurrentness::CandidateCurrent
     } else {
         SourceCurrentness::UnresolvedSubject
@@ -234,7 +288,7 @@ fn perl_lines_currentness(
 pub(in super::super) fn unowned_change_findings(
     packet: &PerlFactPacket,
     changed_files: &[ChangedFile],
-    root: &std::path::Path,
+    sources: &ObservedSources<'_>,
 ) -> Vec<crate::domain::Finding> {
     use crate::domain::{
         ActivationEvidence, Confidence as RiprConfidence, DeltaKind, ExposureClass,
@@ -338,7 +392,7 @@ pub(in super::super) fn unowned_change_findings(
                 oracle_alignment: None,
                 alignment_reason: None,
                 superseded_alignment_reason: None,
-                source_currentness: perl_lines_currentness(root, changed_files, file, line..=line),
+                source_currentness: perl_lines_currentness(sources, changed_files, file, line..=line),
                 base_line: None,
             });
         }

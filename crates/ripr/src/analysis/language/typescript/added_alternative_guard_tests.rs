@@ -43,6 +43,91 @@ fn leading_and_middle_elements_are_added_alternatives() {
 }
 
 #[test]
+fn index_searches_read_only_an_appended_element() {
+    // Prepending or inserting shifts the position of every later element,
+    // so an exact index assertion on an existing input sees the change.
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["a"].indexOf(input);"#,
+            r#"return ["z", "a"].indexOf(input);"#
+        ),
+        None
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["a", "c"].findIndex((p) => s.startsWith(p));"#,
+            r#"return ["a", "b", "c"].findIndex((p) => s.startsWith(p));"#
+        ),
+        None
+    );
+    // Appending leaves every existing position as it was.
+    assert_eq!(
+        needles(
+            r#"return ["a"].indexOf(input);"#,
+            r#"return ["a", "z"].indexOf(input);"#
+        ),
+        Some(vec!["z".to_string()])
+    );
+    // A value search is not shifted by a leading element.
+    assert_eq!(
+        needles(
+            r#"return ["a"].includes(input);"#,
+            r#"return ["z", "a"].includes(input);"#
+        ),
+        Some(vec!["z".to_string()])
+    );
+}
+
+#[test]
+fn callback_searches_read_only_an_input_holding_test() {
+    // Each row's existing test already tells the versions apart: the
+    // callback tests the element against the input, so the added element
+    // can win for an input that does not hold it.
+    for (old, new) in [
+        (
+            r#"return ["abc", "x"].findLastIndex((p) => p.startsWith(s));"#,
+            r#"return ["abc", "x", "abd"].findLastIndex((p) => p.startsWith(s));"#,
+        ),
+        (
+            r#"return ["abc", "x"].findLast((p) => p.startsWith(s));"#,
+            r#"return ["abc", "x", "abd"].findLast((p) => p.startsWith(s));"#,
+        ),
+        (
+            r#"return ["abc", "x"].find((p) => p.startsWith(s));"#,
+            r#"return ["abd", "abc", "x"].find((p) => p.startsWith(s));"#,
+        ),
+        (
+            r#"return ["x"].some((p) => p.startsWith(s));"#,
+            r#"return ["x", "abd"].some((p) => p.startsWith(s));"#,
+        ),
+        // A call on the input changes which inputs hold the element.
+        (
+            r#"return ["a"].some((p) => s.toLowerCase().includes(p));"#,
+            r#"return ["a", "b"].some((p) => s.toLowerCase().includes(p));"#,
+        ),
+    ] {
+        assert_eq!(ts_added_alternative(old, new), None, "{new}");
+    }
+    // Forms that test the input against the element stay readable.
+    for (old, new) in [
+        (
+            r#"return ["a"].some(p => s.endsWith(p));"#,
+            r#"return ["a", "b"].some(p => s.endsWith(p));"#,
+        ),
+        (
+            r#"return ["a"].find((p: string) => { return opts.name === p; });"#,
+            r#"return ["a", "b"].find((p: string) => { return opts.name === p; });"#,
+        ),
+        (
+            r#"return ["a"].findLast((p) => p === s);"#,
+            r#"return ["a", "b"].findLast((p) => p === s);"#,
+        ),
+    ] {
+        assert_eq!(needles(old, new), Some(vec!["b".to_string()]), "{new}");
+    }
+}
+
+#[test]
 fn unsearched_or_non_literal_arrays_are_not_alternatives() {
     // A returned array changes every result: any exact assertion sees it.
     assert_eq!(
@@ -170,103 +255,45 @@ fn limitation_names_the_added_element_and_activating_input() -> Result<(), Strin
 }
 
 #[test]
-fn index_search_reads_only_an_element_appended_last() {
-    // #17589: `["c", "a", "b"].indexOf("b")` is 2, not 1, for an input that
-    // does not hold `c`, so an inserted-before element stays on the ladder.
-    for method in ["indexOf", "lastIndexOf"] {
+fn value_searches_read_only_the_input_itself() {
+    // #17589: `["a"].includes(s.toLowerCase())` is activated by `A`, which
+    // does not hold `a`, and a `fromIndex` argument can skip the element.
+    for argument in ["s.toLowerCase()", "s, 1", "String(s)", "\"x\""] {
         assert_eq!(
             ts_added_alternative(
-                &format!(r#"return ["a", "b"].{method}(x);"#),
-                &format!(r#"return ["c", "a", "b"].{method}(x);"#)
+                &format!(r#"return ["b"].includes({argument});"#),
+                &format!(r#"return ["b", "a"].includes({argument});"#)
             ),
             None,
-            "{method} leading"
-        );
-        assert_eq!(
-            ts_added_alternative(
-                &format!(r#"return ["a", "b"].{method}(x);"#),
-                &format!(r#"return ["a", "c", "b"].{method}(x);"#)
-            ),
-            None,
-            "{method} middle"
-        );
-        assert_eq!(
-            needles(
-                &format!(r#"return ["a", "b"].{method}(x);"#),
-                &format!(r#"return ["a", "b", "c"].{method}(x);"#)
-            ),
-            Some(vec!["c".to_string()]),
-            "{method} appended"
+            "{argument}"
         );
     }
-    for method in ["findIndex", "findLastIndex"] {
-        assert_eq!(
-            ts_added_alternative(
-                &format!(r#"return ["a", "b"].{method}((p) => s.startsWith(p));"#),
-                &format!(r#"return ["c", "a", "b"].{method}((p) => s.startsWith(p));"#)
-            ),
-            None,
-            "{method} leading"
-        );
+    for argument in ["s", "opts.name", "this.key"] {
         assert_eq!(
             needles(
-                &format!(r#"return ["a", "b"].{method}((p) => s.startsWith(p));"#),
-                &format!(r#"return ["a", "b", "c"].{method}((p) => s.startsWith(p));"#)
+                &format!(r#"return ["b"].includes({argument});"#),
+                &format!(r#"return ["b", "a"].includes({argument});"#)
             ),
-            Some(vec!["c".to_string()]),
-            "{method} appended"
+            Some(vec!["a".to_string()]),
+            "{argument}"
         );
     }
 }
 
 #[test]
-fn only_predicates_an_activating_input_must_hold_are_read() {
-    let read = |predicate: &str| {
-        needles(
-            &format!(r#"return ["./", "../"].some({predicate});"#),
-            &format!(r#"return ["./", "../", ".../"].some({predicate});"#),
-        )
-    };
-    let holding = Some(vec![".../".to_string()]);
-    for predicate in [
-        "(p) => s.startsWith(p)",
-        "p => s.endsWith(p)",
-        "(p: string) => opts.path.includes(p)",
-        "(p) => p === s",
-        "(p) => (s === p)",
-    ] {
-        assert_eq!(read(predicate), holding, "{predicate}");
+fn loose_equality_callbacks_are_not_read() {
+    // `==` coerces: `["no", "01"].some((p) => p == s)` is true for `s = true`,
+    // which does not hold `01` (#18570 review).
+    for predicate in ["(p) => p == s", "(p) => s == p"] {
+        assert_eq!(
+            ts_added_alternative(
+                &format!(r#"return ["no"].some({predicate});"#),
+                &format!(r#"return ["no", "01"].some({predicate});"#)
+            ),
+            None,
+            "{predicate}"
+        );
     }
-    // #17589: input `...` activates `.../` here without holding it.
-    for predicate in [
-        "(p) => p.startsWith(s)",
-        "(p) => s.toLowerCase().startsWith(p)",
-        "(p) => s.startsWith(p) || other",
-        "(p) => p !== s",
-        // Loose equality coerces: `s = true` matches an added `"01"`.
-        "(p) => p == s",
-        "(p) => (s == p)",
-        "isPrefix",
-        "(p) => { return s.startsWith(p); }",
-    ] {
-        assert_eq!(read(predicate), None, "{predicate}");
-    }
-    // A value search reads only a plain argument: `["a"].includes(s.toLowerCase())`
-    // is activated by `A`.
-    assert_eq!(
-        ts_added_alternative(
-            r#"return ["b"].includes(s.toLowerCase());"#,
-            r#"return ["b", "a"].includes(s.toLowerCase());"#
-        ),
-        None
-    );
-    assert_eq!(
-        ts_added_alternative(
-            r#"return ["b"].includes(s, 1);"#,
-            r#"return ["b", "a"].includes(s, 1);"#
-        ),
-        None
-    );
 }
 
 #[test]

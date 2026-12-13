@@ -50,11 +50,11 @@ Hidden:
     - ./src/lib.rs:12 (exposed, lower-priority candidate); kind: return_value; reason: same as above
     - ./src/lib.rs:16 (exposed, lower-priority candidate); kind: return_value; reason: same as above
     - ./src/lib.rs:20 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
-    - ./src/lib.rs:24 (unknown: infection unclear, base-side); kind: predicate; reason: No detected boundary input for the changed predicate
-    - ./src/lib.rs:24 (unknown: propagation unclear, base-side); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
+    - ./src/lib.rs (old line 24) (unknown: infection unclear, base-side); kind: predicate; reason: No detected boundary input for the changed predicate
+    - ./src/lib.rs (old line 24) (unknown: propagation unclear, base-side); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
     - ./src/lib.rs:25 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: same as above
-    - ./src/lib.rs:29 (unknown: propagation unclear, base-side); kind: predicate; reason: same as above
-    - ./src/lib.rs:29 (weak, base-side); kind: return_value; reason: No assertion was tied to the changed value
+    - ./src/lib.rs (old line 29) (unknown: propagation unclear, base-side); kind: predicate; reason: same as above
+    - ./src/lib.rs (old line 29) (weak, base-side); kind: return_value; reason: No assertion was tied to the changed value
     - ./src/lib.rs:30 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
     - ./src/lib.rs:38 (unknown: infection unclear, lower-priority candidate); kind: return_value; reason: The returned `delta` and `-delta` agree at `delta = 0`; ripr could not show that any related test asserts an exact value at a literal input where they differ, so infection is not…
     - ./src/lib.rs:42 (unknown: propagation unclear, lower-priority candidate); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink

@@ -368,3 +368,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_transitive_reach_positive (31)
+
+Reason:
+RIPR-SPEC-0201: formatting-only re-bless; human text names a static limitation in plain words instead of its wire token
+
+Command:
+`cargo xtask goldens bless python_transitive_reach_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

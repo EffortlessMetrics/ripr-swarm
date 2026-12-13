@@ -48,7 +48,7 @@ Write a test for it:
 
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/lib.rs:9 (weak); kind: field_construction; reason: Missing check value: retries: 1,
+    - ./src/lib.rs (old line 9) (weak); kind: field_construction; reason: Missing check value: retries: 1,
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full
