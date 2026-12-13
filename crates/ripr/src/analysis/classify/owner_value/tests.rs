@@ -282,6 +282,32 @@ fn a_pinned_variant_the_owner_returns_is_not_a_mismatch() {
     assert!(!differs(half, "half", "half(4)", "3"));
 }
 
+/// #19590: an owner that returned `Some(..)` or `Ok(..)` cannot satisfy a pin
+/// naming the other variant of that enum, on either version.
+#[test]
+fn a_pin_on_the_other_variant_than_the_owner_returned_is_a_mismatch() {
+    let half = "fn half(n: u32) -> Option<u32> {\n    if n % 2 == 1 {\n        return None;\n    }\n    Some(n / 2)\n}\n";
+    assert!(differs(half, "half", "half(4)", "None"));
+    assert!(!differs(half, "half", "half(5)", "None"));
+    assert!(differs(DIV, "checked_div", "checked_div(17, 5)", "Err(())"));
+    assert!(!differs(
+        DIV,
+        "checked_div",
+        "checked_div(17, 0)",
+        "Err(())"
+    ));
+    // A pin on the other enum does not compile, so it is no evidence.
+    assert!(!differs(half, "half", "half(4)", "Err(())"));
+    assert!(!differs(DIV, "checked_div", "checked_div(17, 5)", "None"));
+
+    let change = ClosedChange::read(DIV, "checked_div", 4, "    Ok(a / b + 1)");
+    assert!(change.is_some_and(|change| {
+        change.provably_unpinned("checked_div", "checked_div(17, 5)", "Err(())")
+            && !change.provably_unpinned("checked_div", "checked_div(17, 0)", "Err(())")
+            && !change.provably_unpinned("checked_div", "checked_div(17, 5)", "Ok(3)")
+    }));
+}
+
 #[test]
 fn signed_arithmetic_truncates_toward_zero() {
     let neg = "fn q(a: i32, b: i32) -> i32 {\n    a / b\n}\n";

@@ -537,10 +537,15 @@ impl ClosedOwner {
             | (Outcome::Some(_), Outcome::Ok(_))
             | (Outcome::Plain(_), _)
             | (_, Outcome::Plain(_)) => false,
+            // #19590: the owner returned the value-carrying variant and the
+            // pin names the other one of the same enum.
+            (Outcome::Ok(_), Outcome::Err) | (Outcome::Some(_), Outcome::None) => true,
             // The payload of an `Err(..)` is not evaluated, and a variant the
-            // owner returns matches a pin on that variant.
+            // owner returns matches a pin on that variant. A pin on the other
+            // enum (`None` against `Ok(..)`) does not compile.
             (Outcome::Err | Outcome::None, Outcome::Err | Outcome::None)
-            | (Outcome::Ok(_) | Outcome::Some(_), Outcome::Err | Outcome::None) => false,
+            | (Outcome::Ok(_), Outcome::None)
+            | (Outcome::Some(_), Outcome::Err) => false,
         }
     }
 }
