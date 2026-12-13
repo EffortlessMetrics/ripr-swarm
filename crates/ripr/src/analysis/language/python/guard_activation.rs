@@ -468,12 +468,12 @@ fn entered_if_conditions(
     if changed.trim().is_empty() || leading_whitespace(changed) == 0 {
         return None;
     }
-    let ends = super::guard_credit::safe_prefix_line_ends(owner, owner_source, changed_index)?;
+    let prefix = super::guard_credit::safe_prefix(owner, owner_source, changed_index)?;
     // Python expands tabs and resets indentation on form-feed. Only code
     // indentation matters; comments and string interiors cannot add ancestors.
-    let body_start = owner_body_start(owner_source, owner);
+    let body_start = prefix.body_start;
     if (body_start..=changed_index).any(|index| {
-        (index == changed_index || ends[index].is_some())
+        (index == changed_index || prefix.ends[index].is_some())
             && lines[index]
                 .chars()
                 .take_while(|ch| ch.is_whitespace())
@@ -481,18 +481,13 @@ fn entered_if_conditions(
     }) {
         return None;
     }
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(
-            owner_source
-                .match_indices('\n')
-                .map(|(offset, _)| offset + 1),
-        )
-        .collect();
     let mut threshold = leading_whitespace(changed);
     let mut conditions = Vec::new();
     for index in (body_start..changed_index).rev() {
-        let Some(end) = ends[index] else { continue };
-        let raw = owner_source.get(starts[index]..end)?;
+        let Some(end) = prefix.ends[index] else {
+            continue;
+        };
+        let raw = owner_source.get(prefix.starts[index]..end)?;
         let trimmed = raw.trim();
         if leading_whitespace(raw) >= threshold {
             continue;
