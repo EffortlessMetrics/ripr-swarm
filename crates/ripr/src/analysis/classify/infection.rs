@@ -1382,6 +1382,22 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                     }
                 }
+            } else if let Some(call) = owner
+                .filter(|_| {
+                    matches!(probe.family, ProbeFamily::ReturnValue) && !owner_has_other_callers
+                })
+                .and_then(|owner| super::every_owner_call_casts_an_argument(owner, related_tests))
+            {
+                // #19523: a cast argument's value is not resolved, so no
+                // related call is shown to reach the change; a cast row that
+                // never reaches the boundary must not read as activation.
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Every call the related tests make to the owner passes a cast argument ripr does not resolve (for example `{call}`), so activation/infection is unknown"
+                    ),
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))

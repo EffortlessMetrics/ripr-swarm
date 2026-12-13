@@ -5253,9 +5253,8 @@ pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
 /// loop (#8983); a labeled `break` leaves it when the label is its own or an
 /// enclosing one.
 fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Option<TextSize> {
-    function
-        .body()?
-        .stmt_list()?
+    let statements = function.body()?.stmt_list()?;
+    let diverging = statements
         .statements()
         .filter_map(|statement| match statement {
             ast::Stmt::ExprStmt(statement) => statement.expr(),
@@ -5277,9 +5276,74 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                     .collect();
                 process.diverges(path.strip_prefix("::").unwrap_or(&path))
             }),
+            // #19523: a root `panic!`-family macro or an `Err(..)?` always
+            // leaves the test, so no later invocation runs on a passing test.
+            ast::Expr::MacroExpr(call) => call.macro_call().is_some_and(|call| {
+                call.path()
+                    .and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|name| {
+                        DIVERGING_MACROS
+                            .iter()
+                            .any(|macro_name| *macro_name == name.text())
+                    })
+            }),
+            ast::Expr::TryExpr(attempt) => {
+                attempt.expr().is_some_and(|operand| always_fails(&operand))
+            }
             _ => false,
         })
-        .map(|expression| expression.syntax().text_range().start())
+        .map(|expression| expression.syntax().text_range().start());
+    // #19523: a root statement that names a same-file function whose body
+    // reaches `process::exit` / `abort` may end the test with a success
+    // status before any later invocation runs. Any token counts (a call, an
+    // expression callee `(finish)(..)`, a macro operand), so a spelling the
+    // parser does not read as a call still withholds.
+    let exiting = exiting_helpers_of(process.exiting_functions(), function.syntax());
+    let exiting_statement = (!exiting.is_empty())
+        .then(|| {
+            statements
+                .syntax()
+                .children()
+                .filter(|statement| {
+                    statement
+                        .descendants_with_tokens()
+                        .filter_map(|element| element.into_token())
+                        .any(|token| {
+                            token.kind() == SyntaxKind::IDENT
+                                && exiting.contains(token.text().trim_start_matches("r#"))
+                        })
+                })
+                .map(|statement| statement.text_range().start())
+                .min()
+        })
+        .flatten();
+    [diverging, exiting_statement].into_iter().flatten().min()
+}
+
+/// Macros that never return normally: a root statement invoking one ends
+/// the test before any later statement runs (#19523).
+const DIVERGING_MACROS: &[&str] = &["panic", "unreachable", "todo", "unimplemented"];
+
+/// Whether `operand` is an `Err(..)` / `None` literal, so a `?` applied to
+/// it always returns early.
+fn always_fails(operand: &ast::Expr) -> bool {
+    match operand {
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| always_fails(&inner)),
+        ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+            matches!(&callee, ast::Expr::PathExpr(path) if path
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| name.text() == "Err"))
+        }),
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "None"),
+        _ => false,
+    }
 }
 
 /// `true`, however many parentheses wrap it (`while (true) {}`).
@@ -5351,6 +5415,35 @@ fn loop_is_left_by_break(loop_node: &SyntaxNode) -> bool {
 struct StdProcessNames {
     modules: Vec<String>,
     leaves: Vec<String>,
+    /// #19523: names of same-file functions whose body can reach a process
+    /// exit, directly or through another function of the same scope.
+    exiting: ExitingFunctions,
+}
+
+/// The functions that can reach a process exit, by the item scope (file or
+/// module item list, block) that declares them. A production function the
+/// test merely exercises (the owner, whose own error path may exit) is not a
+/// helper the test calls to stop, so only the scope of the test function
+/// itself, and the scopes inside it, are read from it (#19523).
+type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeSet<String>>>;
+
+/// The names `test` can call that reach a process exit: the helpers declared
+/// beside it in its own module or file, and those declared inside its body.
+fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet<String> {
+    let beside = test.parent();
+    exiting
+        .iter()
+        .filter(|(scope, _)| {
+            Some(*scope) == beside.as_ref() || scope.ancestors().any(|node| node == *test)
+        })
+        .flat_map(|(_, names)| names.iter().cloned())
+        .collect()
+}
+
+thread_local! {
+    /// The exiting functions of the last parse tree scanned on this thread.
+    static EXITING_MEMO: std::cell::RefCell<Option<(SyntaxNode, ExitingFunctions)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -5366,9 +5459,29 @@ impl StdProcessNames {
     fn of_file(root: &SyntaxNode) -> Self {
         #[cfg(test)]
         STD_PROCESS_NAME_SCANS.with(|count| count.set(count.get() + 1));
+        Self::scan(root)
+    }
+
+    /// The same-file functions that can reach a process exit, read once per
+    /// parse tree: the macro-operand scan asks for every assertion call
+    /// (#19523).
+    fn exiting_in(root: &SyntaxNode) -> ExitingFunctions {
+        if let Some(found) = EXITING_MEMO.with(|memo| {
+            memo.borrow()
+                .as_ref()
+                .filter(|(cached, _)| cached == root)
+                .map(|(_, names)| names.clone())
+        }) {
+            return found;
+        }
+        Self::scan(root).exiting
+    }
+
+    fn scan(root: &SyntaxNode) -> Self {
         let mut names = Self {
             modules: Vec::new(),
             leaves: Vec::new(),
+            exiting: std::rc::Rc::default(),
         };
         let mut leaves = Vec::new();
         for import in root.descendants().filter_map(ast::Use::cast) {
@@ -5401,7 +5514,104 @@ impl StdProcessNames {
                 _ => {}
             }
         }
+        names.exiting = names.exiting_functions_of(root);
+        EXITING_MEMO.with(|memo| *memo.borrow_mut() = Some((root.clone(), names.exiting.clone())));
         names
+    }
+
+    fn exiting_functions(&self) -> &ExitingFunctions {
+        &self.exiting
+    }
+
+    /// The same-file functions that can reach a process exit (#19523): a body
+    /// that spells `std::process::exit` / `abort` (through any import this
+    /// file gives them) or names another such function. Over-matching only
+    /// withholds credit; a function the file does not define is not read.
+    fn exiting_functions_of(&self, root: &SyntaxNode) -> ExitingFunctions {
+        let compact = |node: &SyntaxNode| -> String {
+            node.descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .map(|token| token.text().to_string())
+                .collect()
+        };
+        let mut functions: Vec<(SyntaxNode, String, String)> = Vec::new();
+        for function in root.descendants().filter_map(ast::Fn::cast) {
+            let (Some(name), Some(body), Some(scope)) =
+                (function.name(), function.body(), function.syntax().parent())
+            else {
+                continue;
+            };
+            functions.push((scope, name.text().to_string(), compact(body.syntax())));
+        }
+        let spells_exit = |text: &str| {
+            let leaf_called = |leaf: &str| {
+                text.match_indices(&format!("{leaf}(")).any(|(at, _)| {
+                    !text[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|before| before.is_alphanumeric() || before == '_')
+                })
+            };
+            [
+                "std::process::exit(",
+                "std::process::abort(",
+                "core::process::exit(",
+                "core::process::abort(",
+            ]
+            .iter()
+            .any(|spelling| text.contains(spelling))
+                || self.leaves.iter().any(|leaf| leaf_called(leaf))
+                || self.modules.iter().any(|module| {
+                    text.contains(&format!("{module}::exit("))
+                        || text.contains(&format!("{module}::abort("))
+                })
+        };
+        let mut exiting: std::collections::HashMap<SyntaxNode, BTreeSet<String>> =
+            std::collections::HashMap::new();
+        for (scope, name, body) in &functions {
+            if spells_exit(body) {
+                exiting
+                    .entry(scope.clone())
+                    .or_default()
+                    .insert(name.clone());
+            }
+        }
+        // A function that names an exiting function of its own scope can
+        // reach the exit through it.
+        loop {
+            let mut grew = false;
+            for (scope, name, body) in &functions {
+                let Some(known) = exiting.get(scope) else {
+                    continue;
+                };
+                if known.contains(name) {
+                    continue;
+                }
+                let calls_exit = known.iter().any(|callee| {
+                    body.match_indices(callee.as_str()).any(|(at, _)| {
+                        let boundary = |character: Option<char>| {
+                            !character.is_some_and(|character| {
+                                character.is_alphanumeric() || character == '_'
+                            })
+                        };
+                        boundary(body[..at].chars().next_back())
+                            && boundary(body[at + callee.len()..].chars().next())
+                    })
+                });
+                if calls_exit {
+                    exiting
+                        .entry(scope.clone())
+                        .or_default()
+                        .insert(name.clone());
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        std::rc::Rc::new(exiting)
     }
 
     fn diverges(&self, path: &str) -> bool {
@@ -7793,9 +8003,21 @@ fn opaque_macro_operand_with_json(
         && !tokens
             .iter()
             .any(|token| matches!(token.text(), "|" | "||" | "async"));
+    // #19523: a same-file function that reaches `process::exit` may end the
+    // test with a success status from the operands (a message argument runs
+    // only on failure, turning it into a pass).
+    let exiting = tree
+        .syntax()
+        .ancestors()
+        .find(|node| ast::Fn::can_cast(node.kind()))
+        .zip(tree.syntax().ancestors().last())
+        .map(|(test, root)| exiting_helpers_of(&StdProcessNames::exiting_in(&root), &test))
+        .unwrap_or_default();
     tokens.iter().any(|token| {
         matches!(token.text(), "return" | "break" | "continue" | "yield")
             || token.text() == "?" && !try_fails_test
+            || token.kind() == SyntaxKind::IDENT
+                && exiting.contains(token.text().trim_start_matches("r#"))
     }) || nested_invocation_sites(&tokens).any(|(at, name, plain)| {
         !(plain
             && (NESTED_EXPANSIONS.contains(&name)
@@ -8216,6 +8438,19 @@ fn eager_path(
                 || block.label().is_some()
             {
                 return Err("a labeled, `const`, `gen` or `try` block");
+            }
+            // #19523: an item in a nested block (`use other::over;`, a `fn`,
+            // `const`, `mod`, ..) scopes the whole block and may rebind the
+            // owner's name there, so a call it encloses may reach another
+            // function. The test body's own items are read by the identity
+            // gate; a `for` row body, `if` arm or inner block is not.
+            if block.syntax().parent().as_ref() != Some(function.syntax())
+                && block.stmt_list().is_some_and(|list| {
+                    list.statements()
+                        .any(|statement| matches!(statement, ast::Stmt::Item(_)))
+                })
+            {
+                return Err("a nested block that declares items, which may rebind the owner");
             }
         } else if let Some(body) = ast::LoopExpr::cast(parent.clone()) {
             // `loop` runs its body at least once, so the first iteration

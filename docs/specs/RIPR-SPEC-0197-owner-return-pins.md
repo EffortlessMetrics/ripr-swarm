@@ -511,7 +511,30 @@ wrong credits.
    iterable may be empty or hide their length and stay
    refused. A `break` or `continue` anywhere in the loop before the
    assertion refuses it, as for `loop`. This admits the assertion's
-   execution only; every other rule still applies to it. A row value counts
+   execution only; every other rule still applies to it.
+   Literal-row honesty (#19523): a nested block (a `for` row body, an `if`
+   arm, an inner block) that declares any item (`use`, `fn`, `mod`, `const`,
+   `static`, `struct`, ..) refuses every invocation it encloses, because the
+   item may rebind the owner's name there (`use other::over;`). A root
+   statement of the test that always leaves it (`panic!`, `unreachable!`,
+   `todo!`, `unimplemented!`, `Err(..)?`, a standard process exit) or that
+   names a same-file function whose body reaches `process::exit`/`abort`
+   (directly or through another such function) keeps every later invocation
+   from running on a passing test, so it refuses them as an earlier
+   `return` does; a macro operand that names such a function (a message
+   argument runs only on failure, turning it into a pass) refuses its own
+   assertion. A function the file does not define is not read, so an
+   imported callee withholds nothing. An asserted operand that discards the
+   owner's value (a literal `* 0` or `& 0`, `% 1`, `&& false`, `|| true`
+   applied to the call, `assert_eq!(over(q) as u32 * 0, e)`) is no boundary
+   observation. The return-value credit of a table cell reads the cell like
+   a plain literal: a cell at which both versions return the same value
+   (`[(0, 0)]` for `qty * 2` changed to `qty * 3`) credits nothing, and a
+   test whose every owner call passes a cast argument (`over(-1i64 as
+   u32)`) has no resolved activating input. A two-operand `&&`/`||` owner
+   whose other operand is an unchanged comparison reads like one guarded by a
+   Boolean parameter: the changed operand counts only on a pinned call where
+   the other operand lets it decide. A row value counts
    as an expected value only when every row is constant: every row leaf is a
    literal, a negated literal, `None`, `Some`, `Ok` or `Err` (bare or
    called), a qualified path whose segments are all CamelCase other than
@@ -3929,8 +3952,27 @@ assertions. This repair shares the existing callback without that larger migrati
     computed by a call, or holding a nested closure, `return`, `?`, `break`
     or `continue` (also inside an assertion macro) stays below `exposed`. A closure bound with `let` and called with literal rows is not
     read yet and stays below `exposed`.
+11. Given `fn over(qty: u32) -> bool { qty >= 10 }` changed from
+    `qty > 10`, none of these reads `exposed` (#19523): the rows
+    `[(10, false), (11, true)]` run inside `{ use other::over; .. }` for an
+    `other::over` of the old behavior, `assert_eq!(over(q) as u32 * 0, e)`
+    over `[(10, 0), (9, 0)]`, `finish(0);` before the pins for a
+    `fn finish(_: u32) -> bool { std::process::exit(0) }`, a `panic!` between
+    the pins, and `assert_eq!(over(-1i64 as u32), true)`. The plain table
+    `[(10, true), (9, false)]`, plain pins on both sides of the boundary
+    and a helper that does not exit before them stay `exposed`. Given
+    `fn dbl(qty: u32) -> u32 { qty * 3 }` changed from `qty * 2`, the table
+    `[(0, 0)]` stays below `exposed` and `[(2, 6)]` reads `exposed`; given
+    `fn over2(a: u32, b: u32) -> bool { a >= 10 && b > 10 }` changed from
+    `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
+    because `b > 10` is false.
 
 ## Test Mapping
+
+- Literal-row honesty (#19523): `crates/ripr/tests/literal_row_honesty.rs`
+  (one refusal case per shape above and the controls that stay `exposed`,
+  each checked against a compiled run of the changed and the original owner)
+  and the evidence-promotion honesty corpus cases `rust_literal_row_*`.
 
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`

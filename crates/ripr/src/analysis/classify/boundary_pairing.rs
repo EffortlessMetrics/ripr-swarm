@@ -29,6 +29,7 @@ use ra_ap_syntax::ast::{HasArgList, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
 mod bound_result;
+mod folded_operand;
 
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
@@ -351,6 +352,14 @@ fn test_pairs_boundary_input_with_oracle(
         }
         let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
             .unwrap_or_else(|| assertion.text.clone());
+        // #19523: an asserted operand that folds the call's value to a
+        // constant (`over(q) as u32 * 0`) observes no boundary.
+        if asserted_result_operands(test, &assertion.text, owner)
+            .iter()
+            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name))
+        {
+            return false;
+        }
         (calls_resolve(&operands, assertion.line)
             && assertion_observes_boundary_owner_call(
                 probe, owner, test, assertion, &operands, activation, index,
@@ -1648,6 +1657,35 @@ fn argument_list_activates_boundary(
         );
     }
     false
+}
+
+/// #19523: the first argument of an owner call that passes a cast, when every
+/// related test calls the owner directly and every such call passes a cast
+/// argument (`over(-1i64 as u32)`). ripr does not resolve what the cast
+/// yields, so none of those calls is shown to reach the changed boundary. A
+/// test that reaches the owner some other way (a helper) leaves the reading
+/// alone.
+pub(in crate::analysis) fn every_owner_call_casts_an_argument(
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+) -> Option<String> {
+    if owner.impl_context != crate::analysis::facts::FunctionImplContext::Free {
+        return None;
+    }
+    let mut example = None;
+    for test in tests {
+        let sites = owner_call_sites(test.body.as_str(), owner);
+        if sites.is_empty() {
+            return None;
+        }
+        for arguments in sites {
+            let cast = arguments
+                .iter()
+                .find(|argument| super::reveal::contains_as_whole_word(argument, "as"))?;
+            example.get_or_insert_with(|| format!("{}({cast})", owner.name));
+        }
+    }
+    example
 }
 
 fn assertion_subject(text: &str) -> String {
