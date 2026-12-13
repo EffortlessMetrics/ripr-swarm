@@ -1565,7 +1565,7 @@ fn abstaining_headline_does_not_deny_an_observer_for_an_exposed_finding() {
     finding.class = crate::domain::ExposureClass::WeaklyExposed;
     let weak = finding.missing_related_test_headline();
     assert!(
-        weak.starts_with("No discriminating test identified:"),
+        weak.starts_with("ripr found no test that checks this change:"),
         "{weak}"
     );
 }

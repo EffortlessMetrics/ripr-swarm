@@ -926,5 +926,5 @@ test was identified, because the exposed class comes from related-test
 evidence. It states that the exposed verdict rests on related-test evidence
 but that the retained rows do not say which test observes the change, or that
 the retained rows are only name or file matches. Findings of any other class keep the
-`No discriminating test identified` wording. Class and JSON fields are
-unchanged.
+no-related-test headline, which reads `ripr found no test that checks this
+change` (#12907). Class and JSON fields are unchanged.
