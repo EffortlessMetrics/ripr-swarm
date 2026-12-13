@@ -2114,18 +2114,44 @@ fn a_blanket_hop_beyond_the_related_row_cap_still_withholds() -> Result<(), Stri
 
 #[test]
 fn a_blanket_call_inside_an_uninvoked_closure_is_not_reach() -> Result<(), String> {
-    // The entry call is the body of a closure the test never runs, so it does
-    // not reach the owner (#13041 review).
+    // The entry call is in the body of a closure the test never runs, so it
+    // does not reach the owner (#13041 review). A brace body, and a block
+    // nested inside it, are the same closure body.
+    for (label, closure) in [
+        ("expression body", "|| (-0.0f64).to_text()"),
+        ("brace body", "|| { (-0.0f64).to_text() }"),
+        (
+            "nested block",
+            "move || { if true { (-0.0f64).to_text() } else { String::new() } }",
+        ),
+    ] {
+        let lib = blanket(&format!(
+            "    #[test]
+    fn negative_zero_keeps_its_sign() {{
+        let unused = {closure};
+        assert_eq!(1, 1);
+        let _ = unused;
+    }}
+"
+        ));
+        not_withheld(&lib, &format!("uninvoked closure, {label}"))?;
+    }
+    Ok(())
+}
+
+/// A plain block initializer runs, so the entry call inside it is reach and
+/// the brace walk must not read it as a closure body.
+#[test]
+fn a_blanket_call_inside_a_block_initializer_is_reach() -> Result<(), String> {
     let lib = blanket(
         "    #[test]
     fn negative_zero_keeps_its_sign() {
-        let unused = || (-0.0f64).to_text();
-        assert_eq!(1, 1);
-        let _ = unused;
+        let text = { (-0.0f64).to_text() };
+        assert_eq!(text, \"-0.0\");
     }
 ",
     );
-    not_withheld(&lib, "uninvoked closure")
+    withheld(&lib, BLANKET_BEFORE, BLANKET_AFTER, "block initializer")
 }
 
 /// The blanket entry's own `self.render()` sits in code a `cfg` removes, and

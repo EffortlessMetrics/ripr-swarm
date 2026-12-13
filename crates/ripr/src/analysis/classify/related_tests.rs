@@ -6553,14 +6553,43 @@ pub(in crate::analysis) fn method_call_sites<'t>(
     })
 }
 
-/// Whether the call of `method` at byte `at` of `masked` is the body of a
-/// closure bound by a `let` (`let f = || recv.method();`), which the test does
-/// not run unless the binding is later called. A call in an assertion operand
-/// or a plain initializer is executable (#13041 review). Fail-closed: a
-/// closure body we cannot bound counts as uninvoked.
+/// Whether the call of `method` at byte `at` of `masked` is in the body of a
+/// closure bound by a `let` (`let f = || recv.method();`, or a brace body
+/// `let f = || { recv.method() };` at any block depth inside it), which the
+/// test does not run unless the binding is later called. A call in an
+/// assertion operand or a plain initializer is executable (#13041 review).
+/// Fail-closed: a closure body we cannot bound counts as uninvoked.
 pub(in crate::analysis) fn call_site_in_let_closure(masked: &str, at: usize) -> bool {
-    let start = masked[..at].rfind([';', '{', '}']).map_or(0, |i| i + 1);
-    let statement = &masked[start..at];
+    // Read the statement the call sits in, then the head of each block that
+    // encloses it: a brace body starts a new statement after its `{`, so the
+    // `let .. = ||` that owns it is the text before that brace.
+    let mut end = at.min(masked.len());
+    loop {
+        let start = masked[..end].rfind([';', '{', '}']).map_or(0, |i| i + 1);
+        if statement_binds_a_closure(&masked[start..end]) {
+            return true;
+        }
+        let mut depth = 0usize;
+        let enclosing = masked[..end].rmatch_indices(['{', '}']).find(|(_, brace)| {
+            if *brace == "}" {
+                depth += 1;
+                false
+            } else if depth == 0 {
+                true
+            } else {
+                depth -= 1;
+                false
+            }
+        });
+        match enclosing {
+            Some((open, _)) => end = open,
+            None => return false,
+        }
+    }
+}
+
+/// Whether `statement` is `let .. = [move] |..|` up to its end.
+fn statement_binds_a_closure(statement: &str) -> bool {
     let Some(let_at) = statement.rfind("let ") else {
         return false;
     };
