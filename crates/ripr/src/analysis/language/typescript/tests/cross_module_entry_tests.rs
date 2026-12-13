@@ -13,6 +13,12 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+#[path = "namespace_function_entries.rs"]
+mod namespace_function_entries;
+
+#[path = "static_class_imported_helpers.rs"]
+mod static_class_imported_helpers;
+
 const A: &str = "export function decodeThing(text: string): string {\n  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));\n}\n";
 const A_LINE: &str = "  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));";
 const B: &str = "import { decodeThing } from \"./a\";\nexport function normalize(p: string): string {\n  return \"/\" + decodeThing(p);\n}\n";
@@ -1116,9 +1122,3 @@ fn cross_module_reach_wording_names_the_other_module() -> Result<(), String> {
     );
     Ok(())
 }
-
-#[path = "namespace_function_entries.rs"]
-mod namespace_function_entries;
-
-#[path = "static_class_imported_helpers.rs"]
-mod static_class_imported_helpers;
