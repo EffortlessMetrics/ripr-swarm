@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::an_owner_receiver_with_the_same_input_still_credits",
   "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::an_imported_other_class_is_no_static_method_receiver",
   "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::an_alias_or_qualified_owner_class_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::a_dropped_foreign_row_never_leaves_a_default_only_owner_call_credited",
+  "crates/ripr/src/analysis/language/python/foreign_receiver_boundary_tests.rs::a_receiver_the_reader_cannot_pin_to_another_class_keeps_its_input",
 ]
 fixtures = [
   "fixtures/python_foreign_receiver_boundary_witness",
