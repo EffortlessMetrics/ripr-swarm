@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — return_value_proximity_constant_token (3)
+
+Reason:
+RIPR-SPEC-0122: formatting-only re-bless; the no-related-test headline says it in plain words (#12907)
+
+Command:
+`cargo xtask goldens bless return_value_proximity_constant_token --reason "..."`
+
+Updated:
+- `expected/human.txt`
