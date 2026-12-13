@@ -2020,9 +2020,12 @@ change.
    of the old value `Ok(10)` that does notice the change. The old owner is
    rebuilt by putting every added line of the owner back to the removed line
    it positionally replaces. When the diff does not show the whole old owner
-   (an added or removed line with no replacement, a paired old line outside
+   (an added or removed line with no replacement, including an added or
+   removed comment or blank line inside the owner, a paired old line outside
    the owner, a removed owner line left unpaired, or an old owner the subset
-   does not read) the neither-version check, the gate's only refusal, cannot
+   does not read; a removed line the diff places at the owner's first line
+   with nothing paired, such as a doc comment deleted above an unchanged
+   signature, is not an owner line and is not counted) the neither-version check, the gate's only refusal, cannot
    be formed, and dropping it would turn a refusal into a credit, so the
    pin is refused for every pinned value, even an honest one. This
    over-refuses by design; a missed credit is the safe direction. The

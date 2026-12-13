@@ -1326,7 +1326,9 @@ fn owner_old_whole_body(
         .iter()
         .filter(|removed| inside(removed.new_side_line))
         .count();
-    if added != removed {
+    // An unpaired removed line at the owner's first line (below) can make
+    // the removed count larger; fewer removed than added never pairs.
+    if added > removed {
         return None;
     }
     // One map for the whole owner: a lookup per added line would rebuild the
@@ -1351,12 +1353,18 @@ fn owner_old_whole_body(
         paired.push(old);
         *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
     }
-    // Exactly the removed lines attributed to the owner were paired.
+    // Exactly the removed lines attributed to the owner were paired. A
+    // removed line the diff places at the owner's first line and nothing
+    // pairs was deleted above that line (a doc comment over an unchanged
+    // signature), so it was never part of the owner and is not counted.
     if !changed
         .removed_lines
         .iter()
         .filter(|removed| inside(removed.new_side_line))
-        .all(|removed| paired.iter().any(|seen| std::ptr::eq(*seen, removed)))
+        .all(|removed| {
+            paired.iter().any(|seen| std::ptr::eq(*seen, removed))
+                || removed.new_side_line == owner.start_line
+        })
     {
         return None;
     }

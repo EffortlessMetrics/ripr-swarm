@@ -13,6 +13,9 @@ struct Shape {
     prelude: &'static str,
     signature: &'static str,
     old_signature: Option<&'static str>,
+    /// A line the diff removes directly above the unchanged signature (a doc
+    /// comment); the diff places it at the owner's first line.
+    removed_above: Option<&'static str>,
     rows: Vec<Row>,
     assertion: &'static str,
 }
@@ -43,6 +46,9 @@ impl Shape {
             Some(old) => vec![('-', old), ('+', self.signature)],
             None => vec![(' ', self.signature)],
         };
+        if let Some(above) = self.removed_above {
+            entries.insert(0, ('-', above));
+        }
         entries.extend(self.rows.iter().copied());
         entries.push((' ', "}"));
         let old = entries.iter().filter(|(kind, _)| *kind != '+').count();
@@ -57,12 +63,15 @@ impl Shape {
         for (kind, line) in entries {
             // Owner body lines are indented; the signature and closing brace
             // are not.
-            let indent =
-                if line == self.signature || Some(line) == self.old_signature || line == "}" {
-                    ""
-                } else {
-                    "    "
-                };
+            let indent = if line == self.signature
+                || Some(line) == self.old_signature
+                || Some(line) == self.removed_above
+                || line == "}"
+            {
+                ""
+            } else {
+                "    "
+            };
             match kind {
                 '-' => removed.push_str(&format!("-{indent}{line}\n")),
                 '+' => added.push_str(&format!("+{indent}{line}\n")),
@@ -177,6 +186,7 @@ fn result_owner(rows: Vec<Row>, pinned: &'static str) -> Shape {
         prelude: "",
         signature: RESULT_SIGNATURE,
         old_signature: None,
+        removed_above: None,
         rows,
         assertion: pinned,
     }
@@ -309,6 +319,7 @@ fn a_scalar_guard_return_pin_is_not_exposed_when_the_guard_also_changed() -> Res
         prelude: "",
         signature: "pub fn owner(a: u32) -> u32 {",
         old_signature: None,
+        removed_above: None,
         rows: vec![
             ('-', "if a > 5 { return 7; }"),
             ('+', "if a > 20 { return 7; }"),
@@ -321,6 +332,33 @@ fn a_scalar_guard_return_pin_is_not_exposed_when_the_guard_also_changed() -> Res
     // the new guard is 10.
     assert_eq!(
         class(&scalar("assert_eq!(owner(9), 10);"), "a - 2")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+/// A doc comment deleted above the unchanged signature is placed at the
+/// owner's first line but was never an owner line: the old owner is still
+/// shown whole, so the old-value pin keeps its credit and a value neither
+/// version returns is still refused.
+#[test]
+fn a_doc_line_removed_above_the_owner_keeps_the_old_owner_shown() -> Result<(), String> {
+    let with_doc = |mut shape: Shape| {
+        shape.removed_above = Some("/// Doc.");
+        shape
+    };
+    assert_eq!(
+        class(
+            &with_doc(tail_and_guard("assert_eq!(owner(9), Ok(10));")),
+            NEW_TAIL
+        )?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        class(
+            &with_doc(guard_and_tail("assert_eq!(owner(9), Ok(10));")),
+            NEW_TAIL
+        )?,
         ExposureClass::WeaklyExposed
     );
     Ok(())
