@@ -286,8 +286,9 @@ mutants.
 
 The report states false-verdict, false-actionable (over discriminated
 cases), false-exposed and false-silent (over the rest), ideal, abstention,
-and contradiction rates as exact fractions, the verdict rates again per
-subject origin, and one row per case with its origin and a
+avoidable-abstention, missed-credit (discriminated rows that abstain, over
+discriminated rows), and contradiction rates as exact fractions, the verdict
+rates again per subject origin, and one row per case with its origin and a
 `changed_since_labeling` flag.
 
 Every consumer deriving a report from committed rows first checks each row's
@@ -295,7 +296,14 @@ subject, truth, origin, anchor, ideal verdict, packet provenance and scored
 outcome against its case and subject definitions. Missing or extra rows and
 missing subjects fail; inconsistent rows are rejected, never silently corrected
 or excluded from denominators. Public-proof receipts and scoreboard populations
-use this same corpus-owned check. It establishes record consistency, not fresh
+use this same corpus-owned check.
+
+Scoreboard case populations carry the case's origin, truth, outcome,
+abstention-expectation, and classification cluster as additive slice metadata.
+Baseline comparison reports origin and classification-cluster rates separately
+for unchanged fixed-cohort cases and for added or removed cases. Added cases
+must never replace or dilute the fixed cohort; when either side lacks complete
+slice metadata, the comparison says so rather than fabricating a slice. It establishes record consistency, not fresh
 analyzer execution, retained-byte validation or independent re-adjudication of
 jointly changed definitions and observations. The scoreboard retains its
 additional source-byte, oracle and comparison-identity validation.

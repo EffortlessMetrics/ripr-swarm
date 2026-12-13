@@ -2,7 +2,7 @@
 //! not fresh analyzer or runtime mutation measurements.
 
 use super::super::verdict_corpus::oracle;
-use super::super::verdict_corpus::{self, CaseRow, PacketProvenance};
+use super::super::verdict_corpus::{self, CaseRow, PacketProvenance, SubjectOrigin};
 use super::{MetricDef, allowed_worsening, round};
 use num_bigint::BigUint;
 use serde::{Deserialize, Serialize};
@@ -12,36 +12,66 @@ use std::{fs, path::Path};
 
 pub(super) const SCHEMA: &str = "ripr-verdict-case-population-v1";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PopulationSlice {
+    All,
+    Packet(PacketProvenance),
+    Origin(SubjectOrigin),
+}
+
+impl PopulationSlice {
+    fn includes(self, row: &CaseRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Packet(provenance) => row.packet_provenance == Some(provenance),
+            Self::Origin(origin) => row.origin == origin,
+        }
+    }
+
+    fn is_all(self) -> bool {
+        self == Self::All
+    }
+}
+
 /// Accept only projections whose denominator semantics the corpus owner
 /// exposes. Unknown paths must not become excluded (zero) contributions.
-fn projection(rate: &str) -> Result<(Option<PacketProvenance>, &str), String> {
+fn projection(rate: &str) -> Result<(PopulationSlice, &str), String> {
     let unsupported = || format!("unsupported case rate `{rate}`");
     if let Some(leaf) = rate.strip_prefix("oracle_accuracy.") {
         return match leaf {
-            "oracle_accuracy" | "oracle_overclaim_rate" => Ok((None, leaf)),
+            "oracle_accuracy" | "oracle_overclaim_rate" => Ok((PopulationSlice::All, leaf)),
             _ => Err(unsupported()),
         };
     }
-    let (provenance, leaf) = if let Some(path) = rate.strip_prefix("by_packet_provenance.") {
+    let (slice, leaf) = if let Some(path) = rate.strip_prefix("by_packet_provenance.") {
         let (cohort, leaf) = path.split_once('.').ok_or_else(unsupported)?;
         let provenance = match cohort {
             "producer" => PacketProvenance::Producer,
             "edited_producer" => PacketProvenance::EditedProducer,
             _ => return Err(unsupported()),
         };
-        (Some(provenance), leaf)
+        (PopulationSlice::Packet(provenance), leaf)
+    } else if let Some(path) = rate.strip_prefix("by_origin.") {
+        let (cohort, leaf) = path.split_once('.').ok_or_else(unsupported)?;
+        let origin = match cohort {
+            "upstream" => SubjectOrigin::Upstream,
+            "authored" => SubjectOrigin::Authored,
+            _ => return Err(unsupported()),
+        };
+        (PopulationSlice::Origin(origin), leaf)
     } else {
-        (None, rate)
+        (PopulationSlice::All, rate)
     };
     match leaf {
         "abstention_rate"
         | "avoidable_abstention_rate"
+        | "missed_credit_rate"
         | "ideal_rate"
         | "false_verdict_rate"
         | "false_actionable_rate"
         | "false_exposed_rate"
-        | "false_silent_rate" => Ok((provenance, leaf)),
-        "contradiction_rate" if provenance.is_none() => Ok((provenance, leaf)),
+        | "false_silent_rate" => Ok((slice, leaf)),
+        "contradiction_rate" if slice.is_all() => Ok((slice, leaf)),
         _ => Err(unsupported()),
     }
 }
@@ -61,6 +91,31 @@ pub(super) struct Contribution {
     pub(super) definition_sha256: String,
     pub(super) numerator: u64,
     pub(super) denominator: u64,
+    /// Case dimensions used only to report fixed-cohort and added-case slices.
+    /// They are additive evidence: older baselines predate them, and comparison
+    /// never fabricates a slice when they are absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) observed_classifications: Vec<String>,
+}
+
+impl Contribution {
+    fn has_dimensions(&self) -> bool {
+        self.origin.is_some()
+    }
+
+    fn has_any_dimension(&self) -> bool {
+        self.origin.is_some() || !self.observed_classifications.is_empty()
+    }
+
+    fn stop_reason_cluster(&self) -> String {
+        if self.observed_classifications.is_empty() {
+            "none".to_string()
+        } else {
+            self.observed_classifications.join("+")
+        }
+    }
 }
 
 impl Population {
@@ -68,7 +123,7 @@ impl Population {
         if self.schema_version != SCHEMA || self.cases.is_empty() {
             return Err("missing or unsupported case population evidence".to_string());
         }
-        let (provenance, leaf) = projection(&self.rate)?;
+        let (slice, leaf) = projection(&self.rate)?;
         let mut ids = BTreeSet::new();
         let (mut numerator, mut denominator) = (0_u64, 0_u64);
         for case in &self.cases {
@@ -77,9 +132,10 @@ impl Population {
                 | "avoidable_abstention_rate"
                 | "ideal_rate"
                 | "false_verdict_rate" => {
-                    case.denominator == 1 || (provenance.is_some() && case.denominator == 0)
+                    case.denominator == 1 || (!slice.is_all() && case.denominator == 0)
                 }
-                "false_actionable_rate"
+                "missed_credit_rate"
+                | "false_actionable_rate"
                 | "false_exposed_rate"
                 | "false_silent_rate"
                 | "oracle_accuracy"
@@ -102,6 +158,15 @@ impl Population {
                     "invalid definition or contribution for `{}`",
                     case.case_id
                 ));
+            }
+            if case.has_any_dimension() && !case.has_dimensions() {
+                return Err(format!(
+                    "incomplete slice dimensions for `{}`",
+                    case.case_id
+                ));
+            }
+            if case.has_dimensions() && case.origin.as_deref().unwrap_or_default().is_empty() {
+                return Err(format!("empty slice dimension for `{}`", case.case_id));
             }
             numerator = numerator
                 .checked_add(case.numerator)
@@ -274,7 +339,7 @@ impl Records {
     }
 
     pub(super) fn population(&self, rate: &str) -> Result<Population, String> {
-        let (provenance, leaf) = projection(rate)?;
+        let (slice, leaf) = projection(rate)?;
         let oracle_rate = rate.starts_with("oracle_accuracy.");
         let ratio = rate
             .split('.')
@@ -289,7 +354,7 @@ impl Records {
         for (row, hash, oracle_hash) in &self.rows {
             // The corpus owner supplies denominators, including zero-eligible
             // contributions and per-finding contradiction counts.
-            let selected = provenance.is_none_or(|p| row.packet_provenance == Some(p));
+            let selected = slice.includes(row);
             let single = verdict_corpus::summarize(
                 String::new(),
                 Vec::new(),
@@ -335,6 +400,8 @@ impl Records {
                 definition_sha256: definition_hash.clone(),
                 numerator: n,
                 denominator: d,
+                origin: Some(row.origin.as_str().to_string()),
+                observed_classifications: row.observed_classifications.clone(),
             });
         }
         let population = Population {
@@ -393,6 +460,103 @@ pub(super) fn failure(reason: impl Into<String>) -> Value {
     json!({"comparable": false, "comparison_failed": true, "reason": reason.into()})
 }
 
+fn contribution_totals(cases: &[&Contribution]) -> Value {
+    let n: u64 = cases.iter().map(|case| case.numerator).sum();
+    let d: u64 = cases.iter().map(|case| case.denominator).sum();
+    json!({"numerator": n, "denominator": d, "value": (d > 0).then(|| round(n as f64 / d as f64))})
+}
+
+fn slice_totals(cases: &[&Contribution]) -> Value {
+    let mut totals = contribution_totals(cases);
+    totals["cases_total"] = json!(cases.len());
+    totals
+}
+
+fn dimension_key(case: &Contribution, dimension: &str) -> Option<String> {
+    if !case.has_dimensions() {
+        return None;
+    }
+    let origin = case.origin.as_deref()?;
+    let cluster = case.stop_reason_cluster();
+    match dimension {
+        "origin" => Some(origin.to_string()),
+        "stop_reason_cluster" => Some(cluster),
+        "origin_stop_reason_cluster" => Some(format!("{origin}:{cluster}")),
+        _ => None,
+    }
+}
+
+/// Fixed-cohort slice rates. Baseline cluster membership comes from baseline
+/// evidence and current membership from current evidence, so a case that moves
+/// clusters is visible in both distributions; added and removed cases never
+/// enter the fixed-cohort comparison.
+fn slice_segments(
+    common_before: &[&Contribution],
+    common_now: &[&Contribution],
+    additions: &[&Contribution],
+    removals: &[&Contribution],
+) -> Value {
+    let mut dimensions = json!({});
+    for dimension in [
+        "origin",
+        "stop_reason_cluster",
+        "origin_stop_reason_cluster",
+    ] {
+        let mut baseline_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
+        let mut current_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
+        let mut added_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
+        let mut removed_groups: BTreeMap<String, Vec<&Contribution>> = BTreeMap::new();
+        for (cases, groups) in [
+            (common_before, &mut baseline_groups),
+            (common_now, &mut current_groups),
+            (additions, &mut added_groups),
+            (removals, &mut removed_groups),
+        ] {
+            for case in cases.iter().copied() {
+                if let Some(key) = dimension_key(case, dimension) {
+                    groups.entry(key).or_default().push(case);
+                }
+            }
+        }
+        let keys: BTreeSet<String> = baseline_groups
+            .keys()
+            .chain(current_groups.keys())
+            .chain(added_groups.keys())
+            .chain(removed_groups.keys())
+            .cloned()
+            .collect();
+        let mut segments = json!({});
+        for key in keys {
+            let empty = Vec::new();
+            let baseline = baseline_groups.get(&key).unwrap_or(&empty);
+            let current = current_groups.get(&key).unwrap_or(&empty);
+            let added = added_groups.get(&key).unwrap_or(&empty);
+            let removed = removed_groups.get(&key).unwrap_or(&empty);
+            let empty_slice = |cases: &Vec<&Contribution>| {
+                cases
+                    .iter()
+                    .all(|case| case.numerator == 0 && case.denominator == 0)
+            };
+            if [baseline, current, added, removed]
+                .into_iter()
+                .all(empty_slice)
+            {
+                continue;
+            }
+            segments[key] = json!({
+                "common": {
+                    "baseline": slice_totals(baseline),
+                    "current": slice_totals(current),
+                },
+                "added": slice_totals(added),
+                "removed": slice_totals(removed),
+            });
+        }
+        dimensions[dimension] = segments;
+    }
+    dimensions
+}
+
 pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
     let rate = def
         .source
@@ -448,20 +612,28 @@ pub(super) fn compare(def: &MetricDef, row: &Value, base_row: &Value) -> Value {
         .filter(|case| !now.contains_key(case.case_id.as_str()))
         .copied()
         .collect();
-    let totals = |cases: &[&Contribution]| {
-        let n: u64 = cases.iter().map(|case| case.numerator).sum();
-        let d: u64 = cases.iter().map(|case| case.denominator).sum();
-        json!({"numerator": n, "denominator": d, "value": (d > 0).then(|| round(n as f64 / d as f64))})
-    };
-    let old = totals(&common_before);
-    let new = totals(&common_now);
+    let old = contribution_totals(&common_before);
+    let new = contribution_totals(&common_now);
     let mut result = json!({
         "common": {"cases_total": common_now.len(), "baseline": old, "current": new},
         "new_cases": additions.iter().map(|case| &case.case_id).collect::<Vec<_>>(),
         "removed_cases": removals.iter().map(|case| &case.case_id).collect::<Vec<_>>(),
         "changed_definitions": changed,
-        "added": totals(&additions), "removed": totals(&removals),
+        "added": contribution_totals(&additions), "removed": contribution_totals(&removals),
     });
+    let dimensioned = common_before
+        .iter()
+        .chain(common_now.iter())
+        .chain(additions.iter())
+        .chain(removals.iter())
+        .all(|case| case.has_dimensions());
+    if dimensioned {
+        result["segments"] = slice_segments(&common_before, &common_now, &additions, &removals);
+    } else {
+        result["segments_unavailable"] = json!(
+            "case slice dimensions are absent from at least one population; no origin or stop-reason comparison is fabricated"
+        );
+    }
     let (Some(base), Some(current)) = (old["value"].as_f64(), new["value"].as_f64()) else {
         result["comparable"] = json!(false);
         result["comparison_failed"] = json!(true);

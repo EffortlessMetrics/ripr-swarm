@@ -3850,9 +3850,40 @@ fn repo_note(baseline: &Value, key: &str, label: &str) -> String {
     }
 }
 
+fn ratio_text(value: &Value) -> String {
+    format!(
+        "{}/{}",
+        value["numerator"].as_u64().unwrap_or_default(),
+        value["denominator"].as_u64().unwrap_or_default()
+    )
+}
+
+fn segment_lines(baseline: &Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    for dimension in [
+        "origin",
+        "stop_reason_cluster",
+        "origin_stop_reason_cluster",
+    ] {
+        let Some(segments) = baseline["segments"][dimension].as_object() else {
+            continue;
+        };
+        for (name, segment) in segments {
+            lines.push(format!(
+                "{dimension} {name}: common {} → {}; added {}; removed {}",
+                ratio_text(&segment["common"]["baseline"]),
+                ratio_text(&segment["common"]["current"]),
+                ratio_text(&segment["added"]),
+                ratio_text(&segment["removed"]),
+            ));
+        }
+    }
+    lines
+}
+
 fn baseline_cell(baseline: &Value) -> String {
     if !baseline["common"].is_null() {
-        return format!(
+        let mut cell = format!(
             "common {} cases: {}/{} → {}/{} {}; added {} ({}/{}), removed {}, changed definitions {}",
             baseline["common"]["cases_total"],
             baseline["common"]["baseline"]["numerator"],
@@ -3880,6 +3911,11 @@ fn baseline_cell(baseline: &Value) -> String {
                 .as_array()
                 .map_or(0, Vec::len)
         );
+        for line in segment_lines(baseline) {
+            cell.push_str("<br>");
+            cell.push_str(&line);
+        }
+        return cell;
     }
     if baseline["comparable"].as_bool() == Some(true) {
         let verdict = if baseline["regressed"].as_bool() == Some(true) {
@@ -4171,6 +4207,8 @@ mod eval_guard_tests {
                         definition_sha256: "a".repeat(64),
                         numerator: 1,
                         denominator: 1,
+                        origin: None,
+                        observed_classifications: Vec::new(),
                     }],
                 }),
                 detail: "ok".to_string(),
@@ -4197,6 +4235,8 @@ mod eval_guard_tests {
                         definition_sha256: "b".repeat(64),
                         numerator: 1,
                         denominator: 1,
+                        origin: None,
+                        observed_classifications: Vec::new(),
                     }],
                 }),
                 detail: "ok".to_string(),

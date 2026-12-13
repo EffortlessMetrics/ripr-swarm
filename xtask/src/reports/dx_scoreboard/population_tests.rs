@@ -31,6 +31,8 @@ fn cases(count: usize, abstentions: usize) -> Population {
                 definition_sha256: "a".repeat(64),
                 numerator: u64::from(i < abstentions),
                 denominator: 1,
+                origin: None,
+                observed_classifications: Vec::new(),
             })
             .collect(),
     }
@@ -277,6 +279,93 @@ fn additions_removals_and_changed_definitions_are_separate() -> Result<(), Strin
     Ok(())
 }
 
+fn with_dimensions(mut population: Population) -> Population {
+    for (i, case) in population.cases.iter_mut().enumerate() {
+        case.origin = Some(if i % 2 == 0 { "upstream" } else { "authored" }.to_string());
+        case.observed_classifications = if case.numerator == 1 {
+            vec!["no_static_path".to_string()]
+        } else {
+            Vec::new()
+        };
+    }
+    population
+}
+
+#[test]
+fn slice_segments_keep_fixed_cohorts_separate_from_added_cases() -> Result<(), String> {
+    let baseline = with_dimensions(cases(4, 2));
+    let mut current = with_dimensions(cases(4, 2));
+    current.cases.push(Contribution {
+        case_id: "case-added".to_string(),
+        definition_sha256: "a".repeat(64),
+        numerator: 1,
+        denominator: 1,
+        origin: Some("authored".to_string()),
+        observed_classifications: vec!["no_static_path".to_string()],
+    });
+    let report = report(baseline, current)?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["common"]["baseline"]["numerator"], 2);
+    assert_eq!(comparison["common"]["current"]["numerator"], 2);
+    assert_eq!(comparison["added"]["numerator"], 1);
+    let segments = &comparison["segments"];
+    assert_eq!(
+        segments["origin"]["authored"]["common"]["baseline"]["numerator"],
+        1
+    );
+    assert_eq!(
+        segments["origin"]["authored"]["common"]["current"]["numerator"],
+        1
+    );
+    assert_eq!(segments["origin"]["authored"]["added"]["numerator"], 1);
+    assert_eq!(segments["origin"]["authored"]["added"]["denominator"], 1);
+    assert_eq!(
+        segments["stop_reason_cluster"]["no_static_path"]["common"]["baseline"]["numerator"],
+        2
+    );
+    assert_eq!(
+        segments["stop_reason_cluster"]["none"]["common"]["baseline"]["numerator"],
+        0
+    );
+    assert_eq!(
+        segments["origin_stop_reason_cluster"]["upstream:no_static_path"]["common"]["baseline"]["numerator"],
+        1
+    );
+    let markdown = render_markdown(&report);
+    assert!(markdown.contains("origin authored: common 1/2 → 1/2; added 1/1; removed 0/0"));
+    assert!(
+        markdown.contains(
+            "stop_reason_cluster no_static_path: common 2/2 → 2/2; added 1/1; removed 0/0"
+        )
+    );
+    Ok(())
+}
+
+#[test]
+fn legacy_undimensioned_populations_compare_without_fabricated_slices() -> Result<(), String> {
+    let report = report(cases(4, 1), cases(4, 2))?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["comparable"], true);
+    assert!(comparison.get("segments").is_none());
+    assert!(
+        comparison["segments_unavailable"]
+            .as_str()
+            .ok_or("missing slice unavailability reason")?
+            .contains("no origin or stop-reason comparison is fabricated")
+    );
+    Ok(())
+}
+
+#[test]
+fn incomplete_slice_dimensions_are_rejected() {
+    let mut population = cases(1, 0);
+    population.cases[0].observed_classifications = vec!["no_static_path".to_string()];
+    let err = population
+        .totals()
+        .expect_err("partial dimensions must fail");
+    assert!(err.contains("incomplete slice dimensions"), "{err}");
+}
+
 #[test]
 fn missing_duplicate_and_incomparable_evidence_block_the_gate() -> Result<(), String> {
     let mut duplicate = cases(4, 1);
@@ -372,6 +461,7 @@ struct PerlRowCounts {
     false_exposed: u64,
     false_silent: u64,
     producer_abstained: u64,
+    producer_missed_credit: u64,
     abstained_all: u64,
 }
 
@@ -400,6 +490,11 @@ impl PerlRowCounts {
             false_exposed: producer_outcome("false_exposed"),
             false_silent: producer_outcome("false_silent"),
             producer_abstained: producer_outcome("abstained"),
+            producer_missed_credit: count(&|row| {
+                is_producer(row)
+                    && field(row, "truth") == "discriminated"
+                    && field(row, "outcome") == "abstained"
+            }),
             abstained_all: count(&|row| field(row, "outcome") == "abstained"),
         })
     }
@@ -438,6 +533,11 @@ fn perl_projection_keeps_producer_and_edited_contributions_separate() -> Result<
             "abstention_rate",
             (counts.producer_abstained, counts.producer),
             counts.producer,
+        ),
+        (
+            "missed_credit_rate",
+            (counts.producer_missed_credit, counts.discriminated),
+            counts.discriminated,
         ),
     ] {
         let selected = records.population(&format!("by_packet_provenance.producer.{rate}"))?;
@@ -652,7 +752,7 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
     config
         .metric
         .retain(|metric| metric.id.starts_with("trust.perl_verdict_corpus_"));
-    assert_eq!(config.metric.len(), 5);
+    assert_eq!(config.metric.len(), 6);
     for metric in &mut config.metric {
         metric.source = metric.source.replacen(
             "verdict-corpus:fixtures/",
@@ -687,6 +787,11 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
         ("false_exposed", counts.false_exposed, counts.not_fully),
         ("false_silent", counts.false_silent, counts.not_fully),
         ("abstention", counts.producer_abstained, counts.producer),
+        (
+            "missed_credit",
+            counts.producer_missed_credit,
+            counts.discriminated,
+        ),
     ] {
         let id = format!("trust.perl_verdict_corpus_{metric}");
         let row = current["metrics"]
@@ -733,7 +838,7 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
         compared["gate"]["failed_comparisons"]
             .as_array()
             .map(Vec::len),
-        Some(5)
+        Some(6)
     );
     let failure = gate_failure_message(&compared);
     assert!(failure.contains("trust.perl_verdict_corpus_abstention"));

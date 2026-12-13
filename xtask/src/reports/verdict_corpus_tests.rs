@@ -3465,6 +3465,59 @@ fn avoidable_abstention_rate_leaves_out_only_abstained_rows_a_spec_asks_for() ->
 }
 
 #[test]
+fn missed_credit_counts_only_discriminated_abstentions() -> Result<(), String> {
+    let dir = repo_corpus_dir();
+    let read = |id: &str| -> Result<CaseRow, String> {
+        let path = dir.join(format!("expected/rows/{id}.json"));
+        let text = fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+        serde_json::from_str(&text).map_err(|err| err.to_string())
+    };
+    let discriminated_abstained = read("spec-b-0163-computed-argument")?;
+    let discriminated_ideal = read("accounts-balance-add")?;
+    assert_eq!(discriminated_abstained.truth, TruthState::Discriminated);
+    assert_eq!(discriminated_abstained.outcome, Outcome::Abstained);
+    assert_eq!(discriminated_ideal.truth, TruthState::Discriminated);
+    let mut not_discriminated_abstained = discriminated_abstained.clone();
+    not_discriminated_abstained.case_id = "not-discriminated-abstained".to_string();
+    not_discriminated_abstained.truth = TruthState::NotDiscriminated;
+    let report = summarize(
+        String::new(),
+        Vec::new(),
+        vec![
+            discriminated_abstained,
+            discriminated_ideal,
+            not_discriminated_abstained,
+        ],
+    );
+    assert_eq!(
+        (
+            report.missed_credit_rate.numerator,
+            report.missed_credit_rate.denominator
+        ),
+        (1, 2),
+        "only the discriminated abstention counts, over discriminated rows alone"
+    );
+    assert_eq!(
+        (
+            report.abstention_rate.numerator,
+            report.abstention_rate.denominator
+        ),
+        (2, 3),
+        "the separate all-case abstention denominator is unchanged"
+    );
+    assert_eq!(
+        report
+            .by_origin
+            .get("authored")
+            .ok_or("authored origin rates missing")?
+            .missed_credit_rate
+            .numerator,
+        1
+    );
+    Ok(())
+}
+
+#[test]
 fn corpus_child_failure_is_not_promoted_to_a_report() {
     let _guard = crate::acquire_test_cwd_read_guard();
     #[cfg(windows)]
