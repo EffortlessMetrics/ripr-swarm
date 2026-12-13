@@ -1277,6 +1277,7 @@ pub(super) fn parameter_rebound_before(
         if for_target_rebinds(trimmed, name)
             || header_target_rebinds(trimmed, name)
             || import_binds(trimmed, name)
+            || inline_suite(trimmed).is_some_and(|suite| import_binds(suite, name))
         {
             return true;
         }
@@ -1302,7 +1303,12 @@ fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
     {
         return true;
     }
-    let case_line = trimmed.starts_with("case ") || trimmed.starts_with("case(");
+    // `case` as a whole word: `case [x]:`, `case[x]:`, `case{"k": x}:`.
+    let case_line = trimmed.strip_prefix("case").is_some_and(|rest| {
+        rest.bytes()
+            .next()
+            .is_some_and(|byte| !is_identifier_byte(byte))
+    });
     let bytes = trimmed.as_bytes();
     let mut search = 0;
     while let Some(offset) = trimmed[search..].find(name) {
@@ -1318,17 +1324,53 @@ fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
         if case_line {
             return true;
         }
-        // `as name`, and a bracketed target list (`as (name, other)`,
-        // `as [name]`): past the brackets, stars and earlier targets, the
-        // text before the name ends in the word `as`.
+        // `as name`, and a name inside a bracketed target list
+        // (`as (name, other)`, `as[name]`, `as ((a, b), name)`).
         let before = trimmed[..start].trim_end();
         let direct = before.len() != trimmed[..start].len() && ends_with_word_as(before);
-        let bracketed = [" as (", " as [", " as("].iter().any(|opener| {
-            before
-                .rfind(opener)
-                .is_some_and(|at| !before[at + opener.len()..].contains([')', ']', ':']))
-        });
-        if direct || bracketed {
+        if direct || inside_as_target_list(&trimmed[..start]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the end of `before` lies inside a bracket opened right after a
+/// keyword `as` (optional whitespace between) and not closed since: the
+/// next name is then one of that `as` clause's targets. Brackets are
+/// balanced, so a nested target list (`as ((a, b), name)`) still counts and
+/// a later item (`as (a, b), other(name)`) does not.
+fn inside_as_target_list(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = before[at..].find("as") {
+        let keyword = at + offset;
+        at = keyword + 2;
+        if keyword > 0 && is_identifier_byte(bytes[keyword - 1]) {
+            continue;
+        }
+        let opener = before[at..]
+            .find(|ch: char| !ch.is_whitespace())
+            .map(|skip| at + skip);
+        let Some(opener) = opener.filter(|&opener| matches!(bytes[opener], b'(' | b'[')) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut open = true;
+        for &byte in &bytes[opener..] {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        open = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if open {
             return true;
         }
     }

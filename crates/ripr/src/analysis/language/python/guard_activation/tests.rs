@@ -310,6 +310,13 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    from os import sep as x\n",
         "    from text import x\n",
         "    import x\n",
+        // Review on #19574: unspaced and nested spellings, one-line suites.
+        "    match [5]:\n        case[x]:\n            pass\n",
+        "    match {\"k\": 5}:\n        case{\"k\": x}:\n            pass\n",
+        "    with one() as[x]:\n        pass\n",
+        "    with pair() as  (x, other):\n        pass\n",
+        "    with pair() as ((first, second), x):\n        pass\n",
+        "    if True: from text import x\n",
     ] {
         let source = format!("def kind(x):\n{header}{guard}");
         let guard_line = source
@@ -338,6 +345,9 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    with pair() as (y, other), second(x):\n        pass\n",
         "    from text import y\n",
         "    import y.x\n",
+        "    with pair() as ((first, second), y), other(x):\n        pass\n",
+        "    if True: from text import y\n",
+        "    casex = x\n",
     ] {
         let source = format!("def kind(x):\n{header}{guard}");
         let guard_line = source
