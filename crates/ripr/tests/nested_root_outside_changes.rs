@@ -164,8 +164,8 @@ fn outside_commit_is_named_under_diff_relative_config() -> Result<(), String> {
 
 #[test]
 fn explicit_source_or_base_gets_no_bare_root_advice() -> Result<(), String> {
-    // The advice names a bare `ripr check --root <top>`, which keeps the
-    // default source and base. After --committed --base X (or --path) that
+    // The advice names `ripr check --root <top> --base <base>`, which keeps
+    // the default source. After --committed --base X (or --path) that
     // command would analyze a different file set, so no hint is given.
     let fixture = Fixture::create()?;
     fixture.git(&["branch", "review-base"])?;
