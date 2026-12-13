@@ -1092,7 +1092,10 @@ Candidates come from the first non-empty tier:
    - static method: `ClassMethodCall` through the class name or an import;
    - function, arrow or component, in order: an owner-module mock or a
      spy fabrication blocks every relation; then `DirectOwnerCall` (a
-     call boundary, not shadowed, with a declaration anchor);
+     call boundary, not shadowed, with a declaration anchor; a body-local
+     `const { owner } = await import("<owner module>")` anchors like a
+     `require` of it when the owner is a plain named top-level export, since
+     #6940, and any other dynamic-import shape stays unknown);
      `ImportAliasOwnerCall` (`import { owner as local }` and `local(`);
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::{
     FindingSelection, ScopeCompleteness, location_miss_hint, location_selector_needs_syntax_hint,
     locator_paths_match, normalize_locator_path, select_finding, selector_matches_file_line,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "atomic_file"))]
 use super::*;
 use std::cell::{Cell, RefCell};
 

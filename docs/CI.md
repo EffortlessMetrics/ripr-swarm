@@ -1853,7 +1853,11 @@ check listing can omit older suites, and an older attempt in the same suite
 can retain its Result. An unreadable or ambiguous read defers the head. When
 preparing a re-apply notice, the watchdog finishes its comment census and final
 eligibility read before publishing the verdict or writing on that head
-(#15577). Mergeability is read once per head and never retried
+(#15577). The sweep stops starting heads after a time budget
+(`WATCHDOG_BUDGET_SECONDS`, default 420 s, under the 10-minute job cap). It
+reports the unreached heads in its totals and a `Partial sweep` warning, and
+it rotates its start by run number so successive sweeps cover different heads
+(#18642). Mergeability is read once per head and never retried
 in-sweep (#14636): `mergeable_state` is not resolved for heads in the merge
 queue, which read `unknown` on repeated polls, and the former in-sweep retry
 spent 10 s of sleep per queued head, which alone exceeded the job cap once most
@@ -2708,8 +2712,12 @@ configure the workflow, so changing a mode never means editing the file:
   not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
   left out of the uploaded file, which records how many in its run property
   `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
-  and the `ripr-reports` artifact (#17422). `ripr check --format sarif` run
-  directly, for example through the `ripr-check` action, still lists them.
+  and the `ripr-reports` artifact (#17422). Findings that tests appear to
+  notice (`exposed`) are left out the same way, counted in
+  `ripr_omitted_exposed_findings`, so a code-scanning comment always names a
+  gap and a well-tested changed line gets none (#18963). `ripr check --format
+  sarif` run directly, for example through the `ripr-check` action, still
+  lists both kinds.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a

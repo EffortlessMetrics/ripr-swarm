@@ -23,6 +23,7 @@ mod parent_module_cfg_gate;
 mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
+pub(crate) mod renamed_import;
 mod top_level_loads;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;

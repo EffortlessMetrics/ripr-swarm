@@ -285,6 +285,129 @@ fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec
         .collect()
 }
 
+/// #17961: the parts of `argument` that carry `parameter`'s input values:
+/// the read fields' initializers when it is a record literal the owner
+/// reads only through named fields, else the whole argument.
+fn record_field_parts(
+    owner: Option<&FunctionSummary>,
+    parameter: &str,
+    argument: &str,
+) -> Vec<String> {
+    owner
+        .and_then(|owner| parameter_fields_read(owner, parameter))
+        .and_then(|fields| record_argument_fields(argument, &fields))
+        .unwrap_or_else(|| vec![argument.to_string()])
+}
+
+/// #17961: the fields of `parameter` that `owner`'s body reads, when it
+/// reads the parameter only as `parameter.field`. Any other use (passed on,
+/// matched, borrowed whole, a shorthand `W { p }` field, named inside a
+/// macro's tokens) or no field read at all gives `None`, and the argument keeps all
+/// its values.
+fn parameter_fields_read(
+    owner: &FunctionSummary,
+    parameter: &str,
+) -> Option<std::collections::BTreeSet<String>> {
+    use ra_ap_syntax::{AstNode, ast};
+    let parse = crate::analysis::syntax::parse_clean_source_file(&owner.body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body = function.body()?;
+    let mut fields = std::collections::BTreeSet::new();
+    for node in body.syntax().descendants() {
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            let tokens = call
+                .token_tree()
+                .map(|tree| tree.syntax().text().to_string())
+                .unwrap_or_default();
+            if super::reveal::contains_as_whole_word(&tokens, parameter) {
+                return None;
+            }
+            continue;
+        }
+        let Some(path) = ast::PathExpr::cast(node) else {
+            continue;
+        };
+        let Some(path_inner) = path.path() else {
+            continue;
+        };
+        if path_inner.qualifier().is_some()
+            || path_inner
+                .segment()
+                .and_then(|segment| segment.name_ref())
+                .is_none_or(|name| name.text().trim_start_matches("r#") != parameter)
+        {
+            continue;
+        }
+        let field = path
+            .syntax()
+            .parent()
+            .and_then(ast::FieldExpr::cast)
+            .filter(|field| {
+                field
+                    .expr()
+                    .is_some_and(|expr| expr.syntax() == path.syntax())
+            })
+            .and_then(|field| field.name_ref())?;
+        fields.insert(field.text().trim_start_matches("r#").to_string());
+    }
+    // No field read seen (a destructured or unused parameter) says nothing
+    // about which values reach the owner: keep the whole argument.
+    if fields.is_empty() {
+        return None;
+    }
+    Some(fields)
+}
+
+/// #17961: the initializer texts of the fields in `read` when `argument` is a
+/// record literal (`&P { age: 40, score: 18 }` -> `40` for `{age}`), a
+/// shorthand field giving its name. `None` when it is not one, when it has
+/// a `..base` spread (a read field's value may come from the base, which
+/// this text does not show), or when a read field has no written
+/// initializer.
+fn record_argument_fields(
+    argument: &str,
+    read: &std::collections::BTreeSet<String>,
+) -> Option<Vec<String>> {
+    use ra_ap_syntax::{AstNode, ast};
+    let mut expr = super::owner_value_sink::parse_expression(argument.trim())?;
+    while let ast::Expr::RefExpr(reference) = &expr {
+        expr = reference.expr()?;
+    }
+    let ast::Expr::RecordExpr(record) = expr else {
+        return None;
+    };
+    let list = record.record_expr_field_list()?;
+    if list.spread().is_some() || list.dotdot_token().is_some() {
+        return None;
+    }
+    let mut written = std::collections::BTreeSet::new();
+    let mut values = Vec::new();
+    for field in list.fields() {
+        let Some(name) = field.field_name() else {
+            continue;
+        };
+        let name = name.text().trim_start_matches("r#").to_string();
+        if !read.contains(&name) {
+            continue;
+        }
+        values.push(match field.expr() {
+            Some(value) => value.syntax().text().to_string(),
+            None => name.clone(),
+        });
+        written.insert(name);
+    }
+    // Every read field must carry its own written value; otherwise keep the
+    // whole argument rather than drop an input that does reach the owner.
+    if !read.is_subset(&written) {
+        return None;
+    }
+    Some(values)
+}
+
 /// The value context of a qualified path token found in a test (#5357):
 /// `Constant` when the path's spelling establishes a constant, otherwise the
 /// historical `EnumVariant`.
@@ -324,7 +447,17 @@ fn value_facts_for_test(
         }
         for arguments in argument_rows {
             for (idx, argument) in arguments.iter().enumerate() {
-                for value in owner_row_argument_values(test, argument, false, scope) {
+                // #17961: a record literal passed to a parameter the owner
+                // reads only through named fields carries just those
+                // fields' values (`score: 18` is no input of `p.age > 18`).
+                let parts = match parameters.get(idx) {
+                    Some(parameter) => record_field_parts(owner_fn, parameter, argument),
+                    None => vec![argument.to_string()],
+                };
+                for value in parts
+                    .iter()
+                    .flat_map(|part| owner_row_argument_values(test, part, false, scope))
+                {
                     let value = parameters
                         .get(idx)
                         .map(|parameter| format!("{parameter} = {value}"))
@@ -8931,6 +9064,9 @@ struct ReceiverParameters<'a> {
     /// nullary helper argument (RIPR-SPEC-0158); without it only the test's
     /// own bindings fold.
     index: Option<&'a crate::analysis::rust_index::RustIndex>,
+    /// #17961: the owner whose body says which fields of a record
+    /// argument it reads; without it a record literal keeps all its values.
+    field_owner: Option<&'a FunctionSummary>,
 }
 
 type ReceiverReader<'a> = dyn Fn(&TestSummary, &str) -> Option<String> + 'a;
@@ -8942,6 +9078,14 @@ impl<'a> ReceiverParameters<'a> {
             value: None,
             text_cells: false,
             index: None,
+            field_owner: None,
+        }
+    }
+
+    fn reading_fields_of(self, owner: &'a FunctionSummary) -> Self {
+        Self {
+            field_owner: Some(owner),
+            ..self
         }
     }
 
@@ -9096,12 +9240,17 @@ fn owner_call_parameter_values_reporting(
                     if let Some(values) = receivers.cell(test, parameter, argument) {
                         return Some((parameter, values, argument.trim(), false));
                     }
-                    let values = owner_row_argument_values(
-                        test,
-                        argument,
-                        receivers.text_cells,
-                        receivers.fold_scope(test),
-                    );
+                    let values = record_field_parts(receivers.field_owner, parameter, argument)
+                        .iter()
+                        .flat_map(|part| {
+                            owner_row_argument_values(
+                                test,
+                                part,
+                                receivers.text_cells,
+                                receivers.fold_scope(test),
+                            )
+                        })
+                        .collect::<Vec<_>>();
                     let table_column = !values.is_empty()
                         && crate::analysis::syntax::constant_table_column(
                             &test.body,
@@ -9362,7 +9511,9 @@ fn call_values_for_owner(
                 index, owner, test, &call.text, call.line,
             )
         },
-        &ReceiverParameters::reading_text_cells(text_cells).reading_files_of(index),
+        &ReceiverParameters::reading_text_cells(text_cells)
+            .reading_files_of(index)
+            .reading_fields_of(owner),
     );
     // #11401: a chain through another workspace crate is a separate test's
     // input, not a stand-in for a direct call, so a direct call beside it must
@@ -9848,6 +9999,7 @@ fn chain_entry_rows(
         value: Some(&receiver_reader),
         text_cells: false,
         index: Some(index),
+        field_owner: None,
     };
     owner_call_parameter_values_where(
         related_tests,
