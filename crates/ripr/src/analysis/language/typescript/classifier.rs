@@ -2584,9 +2584,9 @@ pub(crate) fn owner_source_lines(
     if let Some(text) = owner.source_text.as_deref() {
         return Some(text.lines().map(str::to_string).collect());
     }
-    let source = super::bounded_read::normalize_crlf(
-        std::fs::read_to_string(workspace_root?.join(&owner.file)).ok()?,
-    );
+    let source = super::bounded_read::normalize_crlf(super::read_source_text(
+        &workspace_root?.join(&owner.file),
+    )?);
     Some(
         source
             .lines()
@@ -2717,12 +2717,9 @@ fn test_file_names_owner_outside_test_bodies(
 ) -> Option<bool> {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let mut source = super::bounded_read::normalize_crlf(
-        String::from_utf8(
-            crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
-        )
-        .ok()?,
-    );
+    let mut source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
+        crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
+    )?);
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -2922,7 +2919,7 @@ pub(crate) fn ts_returned_expression_unexercised(
     };
     if (mentions_conversion(&old_expression) || mentions_conversion(&new_expression))
         && !workspace_root
-            .and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok())
+            .and_then(|root| super::read_source_text(&root.join(&owner.file)))
             .map(super::bounded_read::normalize_crlf)
             .is_some_and(|source| literal_eval::conversion_globals_unshadowed(&source))
     {
@@ -5750,7 +5747,7 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
         .ok()
         .flatten()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(super::decode_source_bytes)
         .map(super::bounded_read::normalize_crlf)
     else {
         return false;
@@ -5833,7 +5830,7 @@ fn test_file_names_owner_only_outside(
     let Some(mut source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
         .ok()
         .flatten()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(super::decode_source_bytes)
         .map(super::bounded_read::normalize_crlf)
     else {
         return false;
@@ -6547,12 +6544,9 @@ fn ts_owner_module_folded_constant_value(
         return None;
     }
     let root = workspace_root?;
-    let source = super::bounded_read::normalize_crlf(
-        String::from_utf8(
-            crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
-        )
-        .ok()?,
-    );
+    let source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
+        crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
+    )?);
     super::boundary_input::ts_module_folded_integer_constant(&owner.file, &source, name)
         .map(|value| value.to_string())
 }
@@ -6629,12 +6623,9 @@ pub(crate) fn ts_owner_module_constant_value(
     }
     let root = workspace_root?;
     // Committed-history diffs read the owner module's HEAD content.
-    let source = super::bounded_read::normalize_crlf(
-        String::from_utf8(
-            crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
-        )
-        .ok()?,
-    );
+    let source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
+        crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??,
+    )?);
     match scan_owner_module_constant(&source, name) {
         OwnerModuleConstant::Resolved(value) => Some(value),
         _ => None,
@@ -11119,7 +11110,7 @@ fn classify_resolved_owner_once(
         let module_source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
             .ok()
             .flatten()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(super::decode_source_bytes)
             .map(super::bounded_read::normalize_crlf);
         mock_facts.read_module_object_calls(
             line_text,
@@ -11140,7 +11131,7 @@ fn classify_resolved_owner_once(
                 crate::analysis::committed_source::read_source_bytes(root, test_file)
                     .ok()
                     .flatten()
-                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .and_then(super::decode_source_bytes)
                     .map(super::bounded_read::normalize_crlf)
             },
             |import, test_file| {
@@ -11927,17 +11918,21 @@ fn classify_resolved_owner_once(
         if let Some(guard) = untaken {
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
-            verdict.missing = vec![format!(
-                "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-                owner.name, guard.condition, guard.observed
-            )];
+            verdict.missing = vec![guard.missing(&owner.name)];
             infection = Some(TsInfectionVerdict {
                 state: StageState::No,
                 shape: "branch_not_entered",
-                summary: format!(
-                    "No related test call enters `{}`: {}.",
-                    guard.condition, guard.observed
-                ),
+                summary: if guard.past_early_exit {
+                    format!(
+                        "No related test call gets past the early exit to the changed line, which needs `{}`: {}.",
+                        guard.condition, guard.observed
+                    )
+                } else {
+                    format!(
+                        "No related test call enters `{}`: {}.",
+                        guard.condition, guard.observed
+                    )
+                },
             });
         } else if let Some(unused) = unused_default {
             verdict.class = ExposureClass::ReachableUnrevealed;
@@ -12893,10 +12888,7 @@ fn ts_apply_post_ladder_rules(
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The change to `{}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
-            context.owner.name, guard.condition, guard.observed
-        )];
+        verdict.missing = vec![guard.missing(&context.owner.name)];
         return;
     }
     // #15393: a changed default parameter value no related call lets apply.
@@ -13220,11 +13212,9 @@ fn ts_catch_arm_unreached(context: &TsPostLadderContext<'_>) -> bool {
                     || import.imported.as_deref() == Some(owner.name.as_str())
                     || import.local == owner.name
             })
-            && std::fs::read_to_string(root.join(&test.file)).is_ok_and(|text| {
-                !super::catch_arm_guard::may_throw_or_reject(&super::bounded_read::normalize_crlf(
-                    text,
-                ))
-            })
+            && super::read_source_text(&root.join(&test.file))
+                .map(super::bounded_read::normalize_crlf)
+                .is_some_and(|text| !super::catch_arm_guard::may_throw_or_reject(&text))
     })
 }
 
@@ -13273,6 +13263,25 @@ fn ts_catch_arm_json_parse_unreached(context: &TsPostLadderContext<'_>) -> Optio
 struct TsUnenteredGuard {
     condition: String,
     observed: String,
+    /// Some needed condition is an early exit before the line (#17978).
+    past_early_exit: bool,
+}
+
+impl TsUnenteredGuard {
+    /// The finding line: what keeps the changed line from running.
+    fn missing(&self, owner_name: &str) -> String {
+        if self.past_early_exit {
+            format!(
+                "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.",
+                self.condition, self.observed
+            )
+        } else {
+            format!(
+                "The change to `{owner_name}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+                self.condition, self.observed
+            )
+        }
+    }
 }
 
 /// #8569: `Some` when the changed line sits under `if` / `else` arms and
@@ -13290,7 +13299,14 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     if context.candidates.is_empty() {
         return None;
     }
-    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text);
+    // An early exit is read only when the diff is this one line: in a wider
+    // hunk the exit's own condition may be what changed, and a call that
+    // returns early on the new side could have reached this line on the old.
+    let enclosing = enclosing_conditions(source, owner.start_line, context.line, context.line_text)
+        .filter(|conditions| {
+            context.single_line_replacement
+                || !conditions.iter().any(|condition| condition.early_exit)
+        });
     let after_nonzero_return = enclosing.is_none();
     let conditions = enclosing.or_else(|| {
         let error = context.ladder.error_facts;
@@ -13459,6 +13475,7 @@ fn ts_unentered_guard(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGu
     observed.sort();
     observed.dedup();
     Some(TsUnenteredGuard {
+        past_early_exit: conditions.iter().any(|condition| condition.early_exit),
         condition: conditions
             .iter()
             .map(|condition| condition.display())
@@ -14124,9 +14141,9 @@ fn ts_related_default_calls<'a>(
                 continue;
             }
             let aliases = owner_aliases.get_or_insert_with(|| {
-                let text = super::bounded_read::normalize_crlf(
-                    std::fs::read_to_string(context.workspace_root?.join(&owner.file)).ok()?,
-                );
+                let text = super::bounded_read::normalize_crlf(super::read_source_text(
+                    &context.workspace_root?.join(&owner.file),
+                )?);
                 ts_owner_module_aliases(&text, &owner.name)
             });
             // An unreadable owner module or one this scan cannot read
@@ -14269,9 +14286,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         let relative = path.strip_prefix(root).unwrap_or(path);
         // Scanned paths are root-relative: read them under the root, not the
         // process's working directory.
-        let Ok(text) = std::fs::read_to_string(root.join(relative)) else {
-            return None;
-        };
+        let text = super::read_source_text(&root.join(relative))?;
         texts.push((relative, super::bounded_read::normalize_crlf(text)));
     }
     // The owner-module checks below (declaration, default export, computed

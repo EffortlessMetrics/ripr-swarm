@@ -35,6 +35,7 @@ mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
 pub mod convergence;
+mod corpus_identity;
 mod covered_by_reach;
 mod dispatch;
 mod dogfood;

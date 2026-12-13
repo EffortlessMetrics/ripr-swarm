@@ -914,6 +914,16 @@ admits.
    workspace module that defines `name`, under the RIPR-SPEC-0028 module
    identity rules. That import is a local binding for the reference check
    of R6. A bare call with no import of the name keeps R1.
+   A bare call of a builtin name is the builtin (#17858): a bare `name(`
+   does not relate a free-function owner in another file, by R1 or by the
+   reference and proximity rules after it, when `name` is a Python builtin
+   (`sum`, `all`, `len`, ...) and the test module binds it nowhere: no
+   import under that name or alias, no star import, no module, global or
+   test-body rebinding, and no module the scan could not read. A dotted
+   call through an imported module (`pkg.sum(`) and a bound name keep
+   their relation. Pinned by
+   `python_builtin_call_not_module_function` and its control
+   `python_builtin_named_function_imported_control`.
 
 ### Static limits
 
@@ -1836,6 +1846,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+
+    A decorator can use a runner alias imported earlier in the chosen arm of
+    a literal boolean `if`, or in a `try` whose handlers consist solely of a
+    bare `raise`. To establish the alias, the suite must contain only imports.
+    An import in a mixed suite still shadows an earlier binding of the
+    same name. A two-import `try` can also bind `pytest` or `pytest.mark`
+    before an optional import of a different name. A pass-only handler
+    leaves that earlier binding in place when the second import fails.
+    A handler that supplies a fallback, an unreadable condition, or an assignment
+    in the suite cannot establish the alias through this rule (#6344).
+    Later writes can shadow the alias before decorator evaluation. A direct
+    assignment back to an imported runner name or attribute restores its identity.
+    A top-level test whose first executable statement calls an imported
+    `pytest.importorskip` is activation-controlled when module availability
+    is unknown. An import of pytest itself or an always-present standard
+    library module with a literal diagnostic reason leaves the test active.
+    A minimum version can still skip an installed module. An optional
+    import after an assertion or inside a conditional does not establish
+    that all assertions in the test are gated.
+
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in

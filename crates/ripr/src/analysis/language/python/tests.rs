@@ -6547,6 +6547,57 @@ fn classify_change_uses_same_stem_test_as_weak_proximity() -> Result<(), String>
 }
 
 #[test]
+fn patched_heuristic_relation_stays_a_direct_call_gap() -> Result<(), String> {
+    let file = Path::new("shop.py");
+    let owner = "def fee(n):\n    return n * 2\n\ndef other():\n    return 30\n";
+    let owners = extract_owners(file, owner);
+    for (assertion, class, relation) in [
+        (
+            "reference = fee\n    assert target() == 30",
+            ExposureClass::WeaklyExposed,
+            "same_stem",
+        ),
+        (
+            "assert fee(10) == 30",
+            ExposureClass::StaticUnknown,
+            "syntactic_call",
+        ),
+    ] {
+        let tests = extract_tests(
+            Path::new("tests/test_shop.py"),
+            &format!(
+                "from unittest.mock import patch\nfrom shop import fee\n\n@patch('shop.other', return_value=30)\ndef test_fee(target):\n    {assertion}\n"
+            ),
+        );
+        let finding = super::classify::classify_change_with_source(
+            file,
+            2,
+            "    return n * 2",
+            Some("    return n * 3"),
+            &owners,
+            &tests,
+            Some(owner),
+        )
+        .ok_or("expected a finding for fee")?;
+        assert_eq!(finding.class, class, "{finding:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s == &format!("related_test_relation: {relation} (test_fee)"))
+        );
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s.starts_with("static_limit mocked_module")),
+            relation == "syntactic_call"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn same_stem_relation_accepts_suffix_and_orders_after_direct_calls() {
     let owners = extract_owners(
         Path::new("src/pricing.py"),
@@ -11062,6 +11113,58 @@ fn a_len_local_call_on_the_boundary_is_observed() -> Result<(), String> {
     Ok(())
 }
 
+/// #19113: the lambda has its own colon before the one-line suite. A store
+/// there can replace either the measured value or the length itself.
+#[test]
+fn a_len_local_checks_inline_suite_bindings_behind_a_lambda() -> Result<(), String> {
+    for (body, expected_result, expected_class) in [
+        (
+            "    n = len(value)\n    if (lambda q: q)(gnu): n = 5",
+            "5B",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "    if (lambda q: q)(gnu): value = 'abcde'\n    n = len(value)",
+            "5B",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "    n = len(value)\n    if (lambda q: q)(gnu): other = 5",
+            "1B",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let changed = "    if n == 1 and not gnu:";
+        let source = format!(
+            "def size(value, gnu=False):\n{body}\n{changed}\n        return '1 Byte'\n    return f'{{int(n)}}B'\n"
+        );
+        let path = Path::new("src/size.py");
+        let owners = extract_owners(path, &source);
+        let tests = extract_tests(
+            Path::new("tests/test_size.py"),
+            &format!(
+                "from src.size import size\n\ndef test_x():\n    assert size('a', gnu=True) == '{expected_result}'\n"
+            ),
+        );
+        let finding = classify_change_with_source(
+            path,
+            4,
+            changed,
+            Some("    if n == 1:"),
+            &owners,
+            &tests,
+            Some(&source),
+        )
+        .ok_or("size boundary change should classify")?;
+        assert_eq!(finding.class, expected_class, "{body}");
+        assert!(
+            missing_boundary_discriminators(&finding).is_empty(),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
 /// Fail-closed negatives: any shape the derivation cannot prove stays
 /// unresolved, hands out no equality target, and never reads as observed.
 #[test]
@@ -12707,6 +12810,50 @@ fn name_prefilter_skips_a_test_that_never_spells_the_owner() {
     assert_eq!(owners[0].name, "make_order");
     assert_eq!(tests.len(), 1);
     assert_eq!(related_test_relation(&tests[0], &owners[0]), None);
+}
+
+const BUILTIN_NAMED_SOURCE: &str = "def sum(iterable, start=0):\n    total = start\n    for item in iterable:\n        total += item\n    return total\n";
+
+fn builtin_named_relation(test_source: &str) -> Option<PythonRelationKind> {
+    let owners = extract_owners(Path::new("src/aiolib/__init__.py"), BUILTIN_NAMED_SOURCE);
+    let tests = extract_tests(Path::new("tests/test_aiolib.py"), test_source);
+    assert_eq!(owners[0].name, "sum");
+    assert_eq!(tests.len(), 1, "{test_source}");
+    related_test_relation(&tests[0], &owners[0])
+}
+
+#[test]
+fn bare_builtin_call_does_not_relate_a_same_named_module_function() {
+    // #17858: the test module binds `sum` nowhere, so the bare call is the
+    // Python builtin; importing the module under an alias or importing a
+    // different name from it does not make it the module function.
+    for test_source in [
+        "import aiolib as a\n\n\ndef test_total():\n    values = a.collect([1, 2])\n    assert sum(values) == 3\n",
+        "from aiolib import collect\n\n\ndef test_total():\n    assert sum(collect([1, 2])) == 3\n",
+        "import aiolib\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+    ] {
+        assert_eq!(builtin_named_relation(test_source), None, "{test_source}");
+    }
+}
+
+#[test]
+fn builtin_named_module_function_stays_related_when_the_test_binds_it() {
+    // Controls: an imported name, a module-qualified call, a star import, an
+    // aliased import and a module or test-body
+    // rebinding can all reach the module function, not the builtin.
+    for test_source in [
+        "from aiolib import sum\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+        "import aiolib as a\n\n\ndef test_total():\n    assert a.sum([1, 2]) == 3\n",
+        "from aiolib import *\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+        "from aiolib import sum as s\n\n\ndef test_total():\n    assert s([1, 2]) == 3\n",
+        "import aiolib as a\n\nsum = a.sum\n\n\ndef test_total():\n    assert sum([1, 2]) == 3\n",
+        "import aiolib as a\n\n\ndef test_total():\n    sum = a.sum\n    assert sum([1, 2]) == 3\n",
+    ] {
+        assert!(
+            builtin_named_relation(test_source).is_some(),
+            "{test_source}"
+        );
+    }
 }
 
 #[test]
