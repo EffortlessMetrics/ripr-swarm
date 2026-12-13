@@ -973,6 +973,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "worktree doctor",
         "specs next",
         "specs fixture-links RIPR-SPEC-NNNN",
+        "specs source-links RIPR-SPEC-NNNN",
         "generations next [--base <ref>]",
         "specs maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
         "specs digest --as-of YYYY-MM-DD [--json] [--receipts <dir>]",
@@ -1096,7 +1097,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "source files and target/ripr/reports",
             false,
             false,
-            "Runs safe PR shaping and refreshes the reviewer packet.",
+            "Run from the RIPR workspace root. Formats source files, sorts allowlists and refreshes the reviewer packet.",
         ),
         command_entry(
             "install-hooks",
@@ -1432,7 +1433,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Review-ready gate; must not mutate tracked files.",
+            "Run from the RIPR workspace root. Checks review readiness without changing tracked files.",
         ),
         command_entry(
             "fixtures [name]",
@@ -2627,6 +2628,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Prints a reviewable traceability extension for fixture declarations missing from the named behavior.",
         ),
         command_entry(
+            "specs source-links RIPR-SPEC-NNNN",
+            "report_only",
+            "stdout",
+            false,
+            false,
+            "Prints missing Rust test and code links from the named spec's explicit mappings.",
+        ),
+        command_entry(
             "generations next [--base <ref>]",
             "report_only",
             "stdout",
@@ -2672,7 +2681,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Runs the full CI lane and writes local receipts.",
+            "Run from the RIPR workspace root. Runs the full CI lane and writes local receipts.",
         ),
         command_entry(
             "check-policy-all",

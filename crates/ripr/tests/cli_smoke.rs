@@ -118,6 +118,8 @@ mod human_full_shared;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/implicit_git_root.rs"]
 mod implicit_git_root;
+#[path = "cli_smoke/implicit_inputs.rs"]
+mod implicit_inputs;
 #[path = "cli_smoke/init_ci_guidance.rs"]
 mod init_ci_guidance;
 #[cfg(feature = "lang-rust")]
@@ -186,6 +188,9 @@ mod pilot_wall_budget;
 #[cfg(all(feature = "lang-rust", feature = "lang-python"))]
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
+#[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_related_miss.rs"]
+mod python_related_miss;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_source_admission.rs"]
 mod python_source_admission;
@@ -18949,6 +18954,9 @@ fn init_agents_without_mcp_offers_copyable_client_setup() -> Result<(), String> 
     assert!(!workspace.join(".mcp.json").exists());
     assert!(!workspace.join(".cursor/mcp.json").exists());
     assert!(!workspace.join("docs/AGENT_QUICKSTART.md").exists());
+    // #17342: agent wiring alone does not create repo policy that would pin
+    // every built-in default.
+    assert!(!workspace.join("ripr.toml").exists());
     for file in ["CLAUDE.md", "AGENTS.md", ".cursor/rules/ripr.mdc"] {
         let instructions =
             std::fs::read_to_string(workspace.join(file)).map_err(|e| e.to_string())?;

@@ -5,10 +5,10 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::corpus_identity::sha256_bytes;
 use ra_ap_syntax::{AstNode, Edition, SourceFile, TextSize, ast, ast::HasName};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::host_run::{self, ValidatedHostCase, ValidatedHostRun};
 use super::subject::{self, PacketSubject, ReplaySubjectFile};
@@ -1820,8 +1820,7 @@ fn pretty_json<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 }
 
 fn sha256_serialized<T: Serialize>(value: &T) -> Result<String, String> {
-    serde_json::to_vec(value)
-        .map(|bytes| sha256_bytes(&bytes))
+    crate::corpus_identity::semantic_sha256(value)
         .map_err(|error| format!("serialize portable identity: {error}"))
 }
 
@@ -1829,10 +1828,6 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     fs::read(path)
         .map(|bytes| sha256_bytes(&bytes))
         .map_err(|error| format!("hash `{}`: {error}", path.display()))
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 #[cfg(test)]
