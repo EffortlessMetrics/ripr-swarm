@@ -12171,7 +12171,7 @@ fn classify_resolved_owner_once(
             StageEvidence::new(
                 StageState::Yes,
                 Confidence::Low,
-                &format!(
+                format!(
                     "On the literal input in `{}`, the comparison returns {} before the edit and {} after it.",
                     witness.call, witness.old, witness.new
                 ),
@@ -12179,7 +12179,7 @@ fn classify_resolved_owner_once(
             StageEvidence::new(
                 StageState::Yes,
                 Confidence::Low,
-                &format!(
+                format!(
                     "The assertion at {} compares the whole return value of `{}` with {}.",
                     witness.assertion, witness.call, witness.expected
                 ),
