@@ -11,6 +11,7 @@ fn quote_owner(source: &str) -> Result<PythonOwner, String> {
 fn test_row(bindings: &[(&str, &str)]) -> CallRow {
     use super::super::boundary::Binding;
     CallRow {
+        expansion: None,
         file: std::path::PathBuf::from("tests/test_subject.py"),
         line: 1,
         text: "quote(..)".to_string(),
