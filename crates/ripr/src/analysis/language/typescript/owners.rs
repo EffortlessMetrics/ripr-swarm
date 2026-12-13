@@ -2313,6 +2313,31 @@ fn extract_imports_from_statements_inner(
         if let Statement::VariableDeclaration(var_decl) = stmt {
             for declarator in &var_decl.declarations {
                 let Some(init) = &declarator.init else {
+                    // #17781: a test file's `let P;` that every write sets to
+                    // one literal `require()`, as a `beforeEach` that resets
+                    // modules does, holds that module like a `const`.
+                    if let Some(name) = binding_identifier_name(&declarator.id)
+                        && require_is_ambient
+                        && !include_reexports
+                        && whole_file
+                        && top_level_names
+                            .iter()
+                            .filter(|other| *other == name)
+                            .count()
+                            == 1
+                        && let Some(source) =
+                            super::hook_require::hook_assigned_require_source(statements, name)
+                    {
+                        push_unique_import(
+                            &mut out,
+                            TypeScriptImport {
+                                source,
+                                imported: Some("default".to_string()),
+                                local: name.to_string(),
+                                namespace: true,
+                            },
+                        );
+                    }
                     continue;
                 };
                 if !require_is_ambient {
@@ -3279,7 +3304,16 @@ fn collect_probe_shapes(
             // field a test observes, so its lines read as the function's own
             // declaration lines would (#17788). The field shape still covers
             // the lines after the body opens, as before.
-            let body_start = match it.right.get_inner_expression() {
+            // Each plain `=` in `module.exports = exports = function ...`
+            // stores the same value. Stop at a compound assignment, whose
+            // result need not be its right operand (#18139).
+            let mut value = it.right.get_inner_expression();
+            while let Expression::AssignmentExpression(next) = value
+                && next.operator == AssignmentOperator::Assign
+            {
+                value = next.right.get_inner_expression();
+            }
+            let body_start = match value {
                 Expression::FunctionExpression(function) => {
                     function.body.as_ref().map(|body| body.span.start)
                 }

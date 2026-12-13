@@ -72,10 +72,26 @@ held the failed entry behind a still-running front. From 2026-12-07 22:00Z to
 finding ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
 The H request therefore runs the same `cargo run -p xtask -- ci-policy` on the
 admitted preview (`github.sha`, whose second parent must be the admitted head)
-in the separate `Repository policy preflight for the admitted head` job. It
-costs one hosted job of about 11 minutes per request. The Result requires it to
-succeed on H and to be skipped on every qualification. G still runs the full
-gates, so this job proves nothing about G and authorizes nothing.
+in the separate `Repository policy preflight for the admitted head` job, with
+`RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`. Every path, declaration and
+architecture check runs; only `check-file-policy`'s test-valued `covered_by`
+build and listing is deferred to G, and the report discloses it as not
+enumerated. G keeps the existing rule (#13705): the Rust route's `ci-policy`
+enumerates in full, and the docs-only route's precommit skips the listing only
+when the change set touches no Rust source, manifest, workspace-wide Rust
+control file or `policy/` path and deletes or renames no path. Rust reads
+tracked documents at compile time (`include_str!`), so removing one can break a
+test binary without any Rust path changing; any deletion or rename therefore
+enumerates (#17698 review). `include_str!` also needs valid UTF-8, so a changed
+file that is not valid UTF-8 enumerates too. A change that only edits or adds
+valid UTF-8 text cannot alter any listing, so its listings are the already-landed base's, which an
+earlier G enumerated. This is a
+deliberate scope: a selector that is already broken on main is not re-detected
+by a docs-only entry. A cold H run without the deferral took
+about 20 minutes, about 12 of them those nested builds; the deferral removes
+them, and the remaining whole-job time is measured on #17438. The Result requires it to succeed on H and to be
+skipped on every qualification. G still runs the full gates, so this job proves
+nothing about G and authorizes nothing.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
