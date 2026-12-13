@@ -97,10 +97,12 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
     })
 }
 
-/// Whether `text` holds `&&` or `||` in code: outside string, template and
-/// comment text.
-fn has_logical_operator(text: &str) -> bool {
+/// `text` with every byte of a string, template, comment or regex literal
+/// (delimiters included) replaced by a space. Byte offsets are unchanged, so
+/// a position found in the result indexes `text`.
+fn code_only(text: &str) -> String {
     let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
     let mut quote: Option<u8> = None;
     let mut escaped = false;
     // The last code byte that is not a space: a `/` after an operator or an
@@ -114,36 +116,77 @@ fn has_logical_operator(text: &str) -> bool {
                 escaped = false;
             } else if byte == b'\\' {
                 escaped = true;
-            } else if byte == open {
+            } else if byte == open || (open == b'/' && byte == b'\n') {
                 quote = None;
             }
+            out.push(if byte == b'\n' { byte } else { b' ' });
             at += 1;
             continue;
         }
-        if matches!(byte, b'"' | b'\'' | b'`') {
-            quote = Some(byte);
-        } else if byte == b'/' && next == Some(b'*') {
-            let Some(close) = text.get(at + 2..).and_then(|rest| rest.find("*/")) else {
-                return false;
-            };
-            at += close + 4;
+        if byte == b'/' && next == Some(b'*') {
+            let end = text
+                .get(at + 2..)
+                .and_then(|rest| rest.find("*/"))
+                .map_or(bytes.len(), |close| at + close + 4);
+            out.resize(end.min(bytes.len()), b' ');
+            at = end;
             continue;
-        } else if byte == b'/' && next == Some(b'/') {
-            return false;
-        } else if byte == b'/'
-            && previous.is_none_or(|before| b"(,=:[!&|?{};<>+-*%~^".contains(&before))
-        {
-            // A regex literal: its text ends at the next unescaped `/`.
-            quote = Some(b'/');
-        } else if matches!(byte, b'&' | b'|') && next == Some(byte) {
-            return true;
         }
-        if !byte.is_ascii_whitespace() {
-            previous = Some(byte);
+        if byte == b'/' && next == Some(b'/') {
+            let end = text
+                .get(at..)
+                .and_then(|rest| rest.find('\n'))
+                .map_or(bytes.len(), |line_end| at + line_end);
+            out.resize(end, b' ');
+            at = end;
+            continue;
+        }
+        let opens_regex = byte == b'/'
+            && (previous.is_none_or(|before| b"(,=:[!&|?{};<>+-*%~^".contains(&before))
+                || ends_in_operator_word(&out));
+        if matches!(byte, b'"' | b'\'' | b'`') || opens_regex {
+            quote = Some(byte);
+            out.push(b' ');
+        } else {
+            out.push(byte);
+            if !byte.is_ascii_whitespace() {
+                previous = Some(byte);
+            }
         }
         at += 1;
     }
-    false
+    String::from_utf8(out).unwrap_or_else(|_| " ".repeat(bytes.len()))
+}
+
+/// Whether the code so far ends in a keyword an expression follows
+/// (`return /re/`), so a `/` after it starts a regex literal.
+fn ends_in_operator_word(code: &[u8]) -> bool {
+    let end = code
+        .iter()
+        .rposition(|byte| !byte.is_ascii_whitespace())
+        .map_or(0, |last| last + 1);
+    let start = code
+        .get(..end)
+        .and_then(|head| {
+            head.iter()
+                .rposition(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')))
+        })
+        .map_or(0, |before| before + 1);
+    code.get(start..end).is_some_and(|word| {
+        [
+            "return", "typeof", "case", "in", "of", "void", "delete", "do", "else", "yield",
+            "await", "throw", "new",
+        ]
+        .iter()
+        .any(|keyword| keyword.as_bytes() == word)
+    })
+}
+
+/// Whether `text` holds `&&` or `||` in code: outside string, template,
+/// comment and regex literal text.
+fn has_logical_operator(text: &str) -> bool {
+    let code = code_only(text);
+    code.contains("&&") || code.contains("||")
 }
 
 /// The condition text of a changed line: the parenthesized test of an
@@ -163,7 +206,8 @@ fn extract_condition(line: &str) -> Option<&str> {
 /// The test of a depth-0 conditional expression (`test ? a : b`), or all of
 /// `value` when it has none. The branches are not part of the condition.
 fn ternary_test(value: &str) -> &str {
-    let bytes = value.as_bytes();
+    let code = code_only(value);
+    let bytes = code.as_bytes();
     let mut depth = 0usize;
     let mut quote: Option<u8> = None;
     let mut escaped = false;
@@ -234,7 +278,8 @@ fn balanced_group(text: &str) -> Option<&str> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    for (at, ch) in text.char_indices() {
+    let code = code_only(text);
+    for (at, ch) in code.char_indices() {
         if let Some(open) = quote {
             if escaped {
                 escaped = false;
@@ -268,7 +313,8 @@ fn value_until_end(text: &str) -> Option<&str> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     let mut end = text.len();
-    for (at, ch) in text.char_indices() {
+    let code = code_only(text);
+    for (at, ch) in code.char_indices() {
         if let Some(open) = quote {
             if escaped {
                 escaped = false;
@@ -485,7 +531,7 @@ impl CallFacts<'_> {
         }
         if self
             .owner_source
-            .is_none_or(|source| parameter_written(source, name))
+            .is_none_or(|source| parameter_written(&code_only(source), name))
         {
             return None;
         }
@@ -575,6 +621,10 @@ fn parameter_written(source: &str, name: &str) -> bool {
         }
         let after = source.get(end..).unwrap_or("").trim_start();
         let head = source.get(..start).unwrap_or("").trim_end();
+        // `this.name = name` writes a property, not the parameter.
+        if head.ends_with('.') && !head.ends_with("...") {
+            continue;
+        }
         if starts_with_assignment(after)
             || after.starts_with("++")
             || after.starts_with("--")

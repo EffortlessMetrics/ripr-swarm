@@ -602,8 +602,8 @@ parameter the owner text rebinds in a spelling the scan reads (an assignment
 operator after the name or after a pattern that names it, `++` / `--`, a
 declaration, loop head, `catch` or inner-function parameter of the same name),
 a clause on its own line whose neighbouring code line carries the join, and a
-condition that is not the test of an `if` / `while` or the value of a `return`
-or expression arrow. A single-clause condition is unchanged: `&&` or `||`
+joined condition that is not the test of an `if` / `while` or the value of a
+`return` or expression arrow. A single-clause condition is unchanged: `&&` or `||`
 spelled only inside a string, comment, regex literal or the branch of a
 conditional expression is not a join. The scan is textual, so a rebinding it
 cannot read (a comment between the name and `=`) and a `return a && b` value,

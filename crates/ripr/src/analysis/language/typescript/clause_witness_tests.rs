@@ -290,6 +290,19 @@ fn permits_after(before: &str, args: &[&str]) -> bool {
 #[test]
 fn every_rebinding_spelling_withholds() {
     assert!(permits_after("  const y = enabled;", &["5", "true"]));
+    assert!(permits_after("  this.enabled = enabled;", &["5", "true"]));
+    assert!(permits_after(
+        "  // enabled = flag from the caller",
+        &["5", "true"]
+    ));
+    assert!(permits_after(
+        "  log('enabled =', enabled);",
+        &["5", "true"]
+    ));
+    assert!(permits_after(
+        "  /* enabled = true by default */",
+        &["5", "true"]
+    ));
     assert!(permits_after("  const y = f(x, enabled);", &["5", "true"]));
     assert!(permits_after(
         "  rows.map((row) => row + (enabled ? 1 : 0));",
@@ -453,4 +466,44 @@ fn wrapped_conditions_with_groups_comments_and_blank_lines_withhold() {
             "{owner}"
         );
     }
+}
+
+#[test]
+fn a_question_mark_in_a_regex_or_comment_is_not_a_ternary() {
+    let params = ["u", "x"];
+    for (line, args) in [
+        (
+            "  if (/^https?:/.test(u) && x >= 5) return 1;",
+            ["'ftp:'", "5"],
+        ),
+        (
+            "  if (/^https?:/.test(u) || x >= 5) return 1;",
+            ["'http:'", "5"],
+        ),
+        (
+            "  return /^https?:/.test(u) && x >= 5 ? 1 : 2;",
+            ["'ftp:'", "5"],
+        ),
+        (
+            "  if (/^(ab)?$/.test(u) && x >= 5) return 1;",
+            ["'zz'", "5"],
+        ),
+        ("  if (/\\)/.test(u) && x >= 5) return 1;", ["'ftp'", "5"]),
+        ("  if (u /* why? */ && x >= 5) return 1;", ["'a'", "5"]),
+    ] {
+        assert!(!permits(line, X5, &params, &args), "{line}");
+    }
+    // The same literals on a single-clause line change nothing.
+    assert!(permits(
+        "  if (x >= 5) return /^a?$/.test(u);",
+        X5,
+        &params,
+        &["'a'", "5"]
+    ));
+    assert!(permits(
+        "  if (x >= 5 /* ok? */) return 1;",
+        X5,
+        &params,
+        &["'a'", "5"]
+    ));
 }
