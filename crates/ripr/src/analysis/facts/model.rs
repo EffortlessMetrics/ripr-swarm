@@ -813,6 +813,27 @@ impl SourceText {
         }
     }
 
+    /// The exact parser-owned range in this retained file allocation. Equal
+    /// text from another allocation or an owned/lexical reconstruction carries
+    /// no source-span authority.
+    pub(crate) fn range_in(&self, source: &Arc<str>) -> Option<std::ops::Range<usize>> {
+        let SourceTextInner::Shared {
+            source: home,
+            start,
+            len,
+        } = &self.inner
+        else {
+            return None;
+        };
+        if !Arc::ptr_eq(home, source) {
+            return None;
+        }
+        let start = *start as usize;
+        let end = start.checked_add(*len as usize)?;
+        source.get(start..end)?;
+        Some(start..end)
+    }
+
     /// The shared allocation, for mechanism pins that prove children reuse
     /// the file's `source` instead of copying it. `None` for `Owned` text.
     #[cfg(test)]

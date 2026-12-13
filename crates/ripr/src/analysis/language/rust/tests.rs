@@ -113,6 +113,9 @@ fn diff_analysis_indexes_changed_tests_without_probing_them() -> Result<(), Stri
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -203,6 +206,9 @@ fn diff_analysis_populates_the_canonical_gap_identity() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -361,6 +367,9 @@ fn repo_operator_cap_uses_uncapped_direct_relations() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         };
         let result = RustAdapter.analyze_repo(&options, &OraclePolicy::default())?;
         let findings: Vec<_> = result
@@ -431,6 +440,9 @@ fn repo_analysis_populates_the_canonical_gap_identity() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
     )?;
@@ -527,6 +539,8 @@ fn repo_options(root: &Path) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -632,6 +646,9 @@ fn repo_analysis_excludes_verus_region_and_keeps_sibling_fn() -> Result<(), Stri
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
     )?;
@@ -875,6 +892,8 @@ fn diff_options(root: PathBuf, mode: AnalysisMode) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -2655,6 +2674,9 @@ fn diff_analysis_skips_inline_cfg_test_helpers_but_keeps_production_controls() -
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -2808,6 +2830,9 @@ fn diff_analysis_ownerless_fields_follow_resolved_context() -> Result<(), String
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &changed_files,
@@ -2923,6 +2948,9 @@ fn binding_value_crate(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -3117,6 +3145,8 @@ fn absent_delimiter_boundary_returns_head() {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -4899,6 +4929,8 @@ fn analyze_diff_returns_limited_partial_scope_for_over_budget_diff() -> Result<(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5446,6 +5478,8 @@ fn analyze_diff_error_with_cancelled_token(root: PathBuf) -> Result<String, Stri
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let policy = OraclePolicy::default();
     let result = cancellation::with_token(&token, || {
@@ -5557,6 +5591,8 @@ fn diff_analysis_treats_cargo_benches_as_evidence_not_production() -> Result<(),
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5648,6 +5684,8 @@ fn diff_analysis_seeds_probes_for_changed_repo_automation_files() -> Result<(), 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5730,6 +5768,8 @@ fn diff_analysis_seeds_probes_for_changed_build_scripts() -> Result<(), String> 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5798,6 +5838,8 @@ fn diff_analysis_seeds_declared_lib_root_outside_src_with_its_tests() -> Result<
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5855,6 +5897,8 @@ fn module_graph_diff(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &diff::parse_unified_diff(diff),
@@ -6908,6 +6952,8 @@ fn diff_analysis_skips_build_scripts_cargo_never_compiles() -> Result<(), String
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -6994,6 +7040,8 @@ fn diff_analysis_confirms_declared_test_targets_but_not_unconfirmed_names() -> R
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7137,6 +7185,8 @@ fn diff_analysis_registered_harness_target_never_seeds_production_probes() -> Re
                 adapter: crate::config::TestHarnessAdapter::LibtestMimicV1,
                 marker: "libtest_mimic".to_string(),
             }],
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7273,6 +7323,8 @@ fn diff_analysis_misdeclared_harness_target_keeps_seeding_and_records_the_confli
                 adapter: crate::config::TestHarnessAdapter::LibtestMimicV1,
                 marker: "libtest_mimic".to_string(),
             }],
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7381,6 +7433,8 @@ fn diff_analysis_opt_in_restores_production_like_analysis() -> Result<(), String
             git_candidate: None,
             production_like_targets: production_like,
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,

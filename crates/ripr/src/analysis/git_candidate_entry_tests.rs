@@ -31,6 +31,8 @@ fn default_options_for_entry_test() -> Result<AnalysisOptions, String> {
         open_rust_index_paths: Default::default(),
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     })
 }
 

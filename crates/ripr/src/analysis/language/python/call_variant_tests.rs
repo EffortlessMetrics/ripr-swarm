@@ -1054,6 +1054,8 @@ fn a_call_shaped_line_inside_a_multiline_string_is_not_read_as_a_call() -> Resul
         test_harnesses: Vec::new(),
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let changed_line = |text: &str| crate::analysis::diff::ChangedLine {
         line: 3,
