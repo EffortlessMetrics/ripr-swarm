@@ -24,10 +24,11 @@ pub(super) fn other_clauses_permit(
     owner_source: Option<&str>,
 ) -> bool {
     let Some(condition) = extract_condition(source_line) else {
-        return !has_logical_operator(source_line);
+        return !has_logical_operator(source_line)
+            && !joined_across_lines(source_line, owner_source);
     };
     if !has_logical_operator(condition) {
-        return true;
+        return !joined_across_lines(source_line, owner_source);
     }
     let Some(mut split) = split_top_level(condition) else {
         return false;
@@ -48,6 +49,37 @@ pub(super) fn other_clauses_permit(
         .iter()
         .enumerate()
         .all(|(index, clause)| index == changed || facts.evaluate(clause) == Some(split.and_joined))
+}
+
+/// Whether a copy of `source_line` in the owner text continues a condition
+/// from the line above (which ends in `&&` / `||`) or into the line below
+/// (which starts with one): the line is then one clause of a condition this
+/// module cannot read whole, so the witness is withheld.
+fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
+    let Some(source) = owner_source else {
+        return false;
+    };
+    let wanted = source_line.trim();
+    if wanted.is_empty() {
+        return false;
+    }
+    let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let joins = |line: Option<&&str>, at_end: bool| {
+        line.is_some_and(|line| {
+            if at_end {
+                line.ends_with("&&") || line.ends_with("||")
+            } else {
+                line.starts_with("&&") || line.starts_with("||")
+            }
+        })
+    };
+    lines.iter().enumerate().any(|(index, line)| {
+        *line == wanted
+            && (joins(
+                index.checked_sub(1).and_then(|above| lines.get(above)),
+                true,
+            ) || joins(lines.get(index + 1), false))
+    })
 }
 
 fn has_logical_operator(text: &str) -> bool {

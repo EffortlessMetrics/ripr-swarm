@@ -594,8 +594,8 @@ boolean parameter or its `!` negation with a `true` or `false` argument, or a
 parameter compared with a number, string or boolean literal. A mixed `&&` / `||`
 condition, a grouped, ternary or `??` operand, a derived local, call, property
 read or non-literal argument, a spread, a missing argument, an owner with no
-parameter facts, and a parameter the owner text assigns are unknown and
-withhold the witness. A single-clause condition is unchanged.
+parameter facts, a parameter the owner text assigns, and a clause on its own
+line of a condition wrapped across lines are unknown and withhold the witness. A single-clause condition is unchanged.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
 Three one-hop input resolutions credit the idiom shapes that reach the same

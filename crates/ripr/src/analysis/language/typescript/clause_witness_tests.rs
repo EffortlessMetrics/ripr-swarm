@@ -235,3 +235,37 @@ fn typeof_and_string_length_clauses_read_literal_arguments() {
         &["'abcde'", "''"]
     ));
 }
+
+#[test]
+fn a_clause_on_its_own_line_of_a_wrapped_condition_withholds() {
+    let owner = "function pick(x, enabled) {\n  if (\n    enabled &&\n    x >= 5\n  ) return 1;\n}";
+    let args = strings(&["5", "false"]);
+    let params = strings(&["x", "enabled"]);
+    assert!(!other_clauses_permit(
+        "    x >= 5",
+        "x",
+        "5",
+        &args,
+        &params,
+        Some(owner)
+    ));
+    let leading = "function pick(x, enabled) {\n  return (\n    x >= 5\n    && enabled\n  );\n}";
+    assert!(!other_clauses_permit(
+        "    x >= 5",
+        "x",
+        "5",
+        &args,
+        &params,
+        Some(leading)
+    ));
+    // The same line with no neighbouring join is a single clause.
+    let alone = "function pick(x, enabled) {\n  if (\n    x >= 5\n  ) return 1;\n}";
+    assert!(other_clauses_permit(
+        "    x >= 5",
+        "x",
+        "5",
+        &args,
+        &params,
+        Some(alone)
+    ));
+}
