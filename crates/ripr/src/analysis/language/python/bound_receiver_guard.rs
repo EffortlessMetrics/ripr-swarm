@@ -114,7 +114,14 @@ pub(super) fn unreturned_field_store(
             stored_self_fields(statement, &mut fields);
         }
     }
-    if let Some(field) = text_field {
+    // The line text decides only when no parsed statement of the owner's own
+    // flow holds the line (a nested function body): a string or a return
+    // that merely mentions `self.f = v` is not a store.
+    let held = leaf_statements(body).iter().any(|statement| {
+        let range = statement.range();
+        (line_of(usize::from(range.start()))..=line_of(usize::from(range.end()))).contains(&line)
+    });
+    if !held && let Some(field) = text_field {
         fields.insert(field);
     }
     !fields.is_empty()
@@ -288,13 +295,22 @@ fn breaks_loop(suite: &[Stmt]) -> bool {
 /// What follows the store on its path through the owner's suites.
 #[derive(Default)]
 struct StorePath {
-    /// The last line of the first statement after the store, in any suite
-    /// holding it, that returns or raises on every path: control that ran
-    /// the store leaves the owner there, so no later read sees it.
-    exit_bound: Option<usize>,
+    /// For each suite holding the store, the last line of the first later
+    /// statement that returns or raises on every path, with the line ranges
+    /// still reachable past it: control that ran the store leaves the owner
+    /// there, except into the `finally` of an enclosing `try` and, for an
+    /// exit that raises, that `try`'s handlers.
+    exits: Vec<(usize, Vec<(usize, usize)>)>,
     /// Handler line ranges of a `try` whose body runs nothing after the
     /// store: a handler runs only when the store itself raised.
     dead_handlers: Vec<(usize, usize)>,
+}
+
+/// The `try` suites a store's exit can still reach: `(handlers, finally)`.
+#[derive(Clone, Default)]
+struct Reachable {
+    handlers: Vec<(usize, usize)>,
+    finally: Vec<(usize, usize)>,
 }
 
 /// Walk the suites holding the changed line; true when some statement runs
@@ -303,6 +319,7 @@ fn store_path(
     suite: &[Stmt],
     changed_line: usize,
     line_of: &dyn Fn(usize) -> usize,
+    reachable: &Reachable,
     path: &mut StorePath,
 ) -> bool {
     let span = |statement: &Stmt| {
@@ -320,32 +337,49 @@ fn store_path(
     };
     let followers = &suite[index + 1..];
     if let Some(exit) = followers.iter().find(|statement| always_exits(statement)) {
-        let end = span(exit).1;
-        path.exit_bound = Some(path.exit_bound.map_or(end, |bound| bound.min(end)));
+        let raises = leaf_statements(std::slice::from_ref(exit))
+            .iter()
+            .any(|leaf| matches!(leaf, Stmt::Raise(_)));
+        let mut still = reachable.finally.clone();
+        if raises {
+            still.extend(reachable.handlers.iter().copied());
+        }
+        path.exits.push((span(exit).1, still));
     }
     let statement = &suite[index];
     let try_parts = match statement {
-        Stmt::Try(stmt) => Some((&stmt.body, &stmt.handlers)),
-        Stmt::TryStar(stmt) => Some((&stmt.body, &stmt.handlers)),
+        Stmt::Try(stmt) => Some((&stmt.body, &stmt.handlers, &stmt.finalbody)),
+        Stmt::TryStar(stmt) => Some((&stmt.body, &stmt.handlers, &stmt.finalbody)),
         _ => None,
     };
     let inner_runs = match try_parts {
-        Some((body, handlers))
-            if suite_lines(body, line_of)
-                .is_some_and(|(start, end)| (start..=end).contains(&changed_line)) =>
-        {
-            let runs = store_path(body, changed_line, line_of, path);
-            if !runs {
-                path.dead_handlers.extend(handlers.iter().filter_map(
-                    |ast::ExceptHandler::ExceptHandler(h)| suite_lines(&h.body, line_of),
-                ));
+        Some((body, handlers, finalbody)) => {
+            let handler_lines: Vec<(usize, usize)> = handlers
+                .iter()
+                .filter_map(|ast::ExceptHandler::ExceptHandler(h)| suite_lines(&h.body, line_of))
+                .collect();
+            let mut inner = reachable.clone();
+            inner.finally.extend(suite_lines(finalbody, line_of));
+            let in_body = suite_lines(body, line_of)
+                .is_some_and(|(start, end)| (start..=end).contains(&changed_line));
+            if in_body {
+                inner.handlers.extend(handler_lines.iter().copied());
+                let runs = store_path(body, changed_line, line_of, &inner, path);
+                if !runs {
+                    path.dead_handlers.extend(handler_lines);
+                }
+                runs
+            } else {
+                compound_suites(statement)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .any(|suite| store_path(suite, changed_line, line_of, &inner, path))
             }
-            runs
         }
-        _ => compound_suites(statement)
+        None => compound_suites(statement)
             .unwrap_or_default()
             .into_iter()
-            .any(|inner| store_path(inner, changed_line, line_of, path)),
+            .any(|inner| store_path(inner, changed_line, line_of, reachable, path)),
     };
     inner_runs || !followers.is_empty()
 }
@@ -361,9 +395,15 @@ fn store_is_dead(suite: &[Stmt], changed_line: usize, line_of: &dyn Fn(usize) ->
             line_of(usize::from(range.end())),
         );
         if (first..=last).contains(&changed_line) {
+            // Only the suite holding the store decides: an exit in a sibling
+            // branch (`if x: return` before `else: <store>`) does not.
             return compound_suites(statement)
                 .unwrap_or_default()
                 .into_iter()
+                .filter(|inner| {
+                    suite_lines(inner, line_of)
+                        .is_some_and(|(start, end)| (start..=end).contains(&changed_line))
+                })
                 .any(|inner| store_is_dead(inner, changed_line, line_of));
         }
         if first > changed_line {
@@ -631,11 +671,22 @@ fn field_reaches_result(
         })
     };
     let mut path = StorePath::default();
-    store_path(body, changed_line, line_of, &mut path);
+    store_path(
+        body,
+        changed_line,
+        line_of,
+        &Reachable::default(),
+        &mut path,
+    );
     let carries = |first: usize| {
         first > store_end
             && !exclusive(first)
-            && path.exit_bound.is_none_or(|bound| first <= bound)
+            && path.exits.iter().all(|(bound, still)| {
+                first <= *bound
+                    || still
+                        .iter()
+                        .any(|&(start, end)| (start..=end).contains(&first))
+            })
             && !path
                 .dead_handlers
                 .iter()
@@ -788,7 +839,7 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     let decorated = test
         .decorators
         .iter()
-        .any(|decorator| decorator.contains("patch") && names_method(decorator, method));
+        .any(|decorator| names_patch_api(decorator) && names_method(decorator, method));
     if decorated {
         return true;
     }
@@ -809,11 +860,7 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     });
     super::module_constants::visit_exprs_in_statements(&body, &mut |expr| {
         if let Expr::Call(call) = expr
-            && callee_text(&call.func).is_some_and(|callee| {
-                ["setattr", "patch", "monkeypatch"]
-                    .iter()
-                    .any(|k| callee.contains(k))
-            })
+            && callee_text(&call.func).is_some_and(|callee| names_patch_api(&callee))
         {
             for argument in call
                 .args
@@ -831,6 +878,14 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
         }
     });
     replaced
+}
+
+/// Whether text names a patching API as a whole identifier (`setattr`,
+/// `patch`, `monkeypatch`, as in `mocker.patch.object`), so `dispatch` does
+/// not.
+fn names_patch_api(text: &str) -> bool {
+    text.split(|ch: char| !is_python_identifier_char(ch))
+        .any(|word| matches!(word, "setattr" | "patch" | "monkeypatch"))
 }
 
 /// Whether the target tree holds `<anything>.<method>` as an assigned name.

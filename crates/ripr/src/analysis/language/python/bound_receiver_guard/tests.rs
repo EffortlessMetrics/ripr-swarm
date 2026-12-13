@@ -256,6 +256,12 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     assert!(!replaces("    assert c.bump == 5", "bump")?);
     assert!(!replaces("    c.bump_all = 1", "bump")?);
     assert!(!replaces("    c.other = lambda: 1", "bump")?);
+    // Devin 3: a call whose name merely contains `patch` is not a patch API.
+    assert!(!replaces(
+        "    assert d.dispatch('bump') == 'Bump'",
+        "bump"
+    )?);
+    assert!(replaces("    mocker.patch.object(c, 'bump')", "bump")?);
     Ok(())
 }
 
@@ -717,5 +723,40 @@ fn a_read_past_an_exit_after_the_store_is_not_credited() -> Result<(), String> {
         let source = ledger_with(extra, tail);
         assert!(!withholds_at(&source, store)?, "{extra}");
     }
+    Ok(())
+}
+
+#[test]
+fn bot_review_over_withholds_keep_their_credit() -> Result<(), String> {
+    let store = "self.total += amount * 3";
+    // Devin 1: an exit in a sibling branch does not make the store dead.
+    let source = ledger_with(
+        "        if amount < 0:\n            return amount\n        else:\n            self.total += amount * 3\n",
+        "        return self.total\n",
+    );
+    assert!(!withholds_at(&source, store)?);
+    assert_credited_by_receiver(&ledger_at(
+        &source,
+        store,
+        "    c = Ledger()\n    assert c.add(3) == 9",
+    )?);
+    // Devin 2: a raise the enclosing `try` catches reaches its handler, and
+    // any exit in the `try` body reaches its `finally`.
+    for extra in [
+        "        try:\n            self.total += amount * 3\n            raise ValueError()\n        except ValueError:\n            return self.total\n",
+        "        try:\n            self.total += amount * 3\n            return amount\n        finally:\n            print(self.total)\n            return self.total\n",
+    ] {
+        let source = ledger_with(extra, "        return amount\n");
+        assert!(!withholds_at(&source, store)?, "{extra}");
+    }
+    // A plain `return` in the `try` body does not reach the handler.
+    let source = ledger_with(
+        "        try:\n            self.total += amount * 3\n            return amount\n        except ValueError:\n            return self.total\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    // Devin 4: a returned string that mentions a store is not a store.
+    let source = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        return \"\"\"\nself.total = 2\n\"\"\"\n";
+    assert!(!withholds_at(source, "self.total = 2")?);
     Ok(())
 }

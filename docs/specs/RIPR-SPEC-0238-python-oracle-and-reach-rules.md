@@ -1236,7 +1236,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    (`if big: return self.total` before the store) cannot see it, nor can a
    read past a statement after the store that returns or raises on every
    path (`self.misses += 1` then `return False` inside an `if`, before a
-   later `return self.total`), nor a read in an `except` handler of a `try`
+   later `return self.total`) unless the read sits in the `finally` of a
+   `try` holding the store, or the exit raises and the read sits in a
+   handler of a `try` whose body holds the store, nor a read in an `except` handler of a `try`
    whose body runs nothing after the store. A read
    above the store in a loop body is not credited either, even where a later
    iteration could see the store: whether the loop iterates again after the
