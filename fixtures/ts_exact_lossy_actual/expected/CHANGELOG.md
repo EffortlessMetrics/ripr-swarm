@@ -11,3 +11,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_exact_lossy_actual (2)
+
+Reason:
+RIPR-SPEC-0243: main's #18871 grades a comparison compared with true as a weak relational oracle, so the cap reason moves from observation_not_confirmed to oracle_below_strong; class weakly_exposed and repair_packet_ready unchanged
+
+Command:
+`cargo xtask goldens bless ts_exact_lossy_actual --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
