@@ -5094,7 +5094,15 @@ fn contains_attribute_read(body_text: &str, attr: &str) -> bool {
 /// reference, which over-relates in the direction this check had before.
 fn is_attribute_store_or_delete(text: &str, start: usize, end: usize) -> bool {
     let rest = text[end..].trim_start_matches([' ', '\t']);
-    let assigned = (rest.starts_with('=') && !rest.starts_with("=="))
+    // A debug f-string field (`{a.bump = }`, `{a.bump =!r}`, `{a.bump =:>8}`)
+    // reads the attribute; what follows its `=` is never an expression. The
+    // field can sit on its own line of a triple-quoted f-string, where the
+    // line prefix looks like a statement start.
+    let debug_field = rest.strip_prefix('=').is_some_and(|after| {
+        let after = after.trim_start();
+        after.is_empty() || after.starts_with(['}', '!', ':'])
+    });
+    let assigned = (rest.starts_with('=') && !rest.starts_with("==") && !debug_field)
         || [
             "+=", "-=", "*=", "/=", "//=", "%=", "**=", ">>=", "<<=", "|=", "&=", "^=", "@=",
         ]

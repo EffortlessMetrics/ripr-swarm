@@ -70,6 +70,9 @@ fn given_a_read_of_the_attribute_then_the_name_heuristic_is_kept() -> Check {
         // A delete through the attribute's value reads the attribute.
         "    del Version.bump.cache\n    assert 1 == 1",
         "    del Version.bump[0]\n    assert 1 == 1",
+        // A debug f-string field on its own line reads the attribute.
+        "    label = f\"\"\"method: {\n    Version.bump =!r}\"\"\"\n    assert label",
+        "    label = f\"\"\"method: {\n    Version.bump = }\"\"\"\n    assert label",
         // Not the statement's target: an argument and a condition.
         "    seen = [Version.bump]\n    assert seen",
         "    if Version.bump == 1:\n        pass\n    assert 1 == 1",
