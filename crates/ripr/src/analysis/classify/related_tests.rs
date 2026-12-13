@@ -61,6 +61,15 @@ pub(in crate::analysis) use fmt_dispatch::{
     assertion_pins_display_string, changes_only_string_literals, is_display_fmt_owner,
 };
 
+/// #18342: the one production function that formats the self type of a
+/// `Display`/`Debug` `fmt` owner, the reach edge above that `fmt`.
+pub(in crate::analysis::classify) fn fmt_dispatch_production_caller<'i>(
+    index: &'i RustIndex,
+    owner: &FunctionSummary,
+) -> Option<&'i FunctionSummary> {
+    fmt_dispatch::production_dispatch_caller(index, owner)
+}
+
 /// Per-pass workspace dependency context for the #2972 cross-crate admit.
 /// Built once per classification pass in the Rust adapter and shared by
 /// every probe; `None` (no workspace root, narrower diff passes) disables
