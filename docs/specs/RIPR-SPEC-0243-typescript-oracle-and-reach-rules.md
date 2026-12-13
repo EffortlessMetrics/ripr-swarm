@@ -1025,6 +1025,17 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 
 ### Reach
 
+For direct calls in a test, reach and observation use the runtime identifier
+of the callee (#19168). Parentheses, `as`, `satisfies`, non-null assertions
+and angle-bracket type assertions around that identifier leave the call
+unchanged. For example, `expect((f as T)(1)).toBe(3)` observes the same
+result as `expect(f(1)).toBe(3)`. Binding, shadowing and independent
+observation checks still apply. This rule does not select a callee from
+a conditional, sequence, assignment or member access. Passing `f` as an
+argument or casting it without a call gives no direct call of `f`.
+File checks match the original registration. Rounding checks read arguments
+from the execution view after that match (RIPR-SPEC-0248 rule 2).
+
 Setup-derived receiver identity requires a known hook callable at the registration
 call. Parsed assignment, update, destructuring and loop targets affect subsequent
 registrations of that binding, including properties of known global roots.
@@ -1361,7 +1372,12 @@ Candidates come from the first non-empty tier:
    it is no closure edge), a call-built
    constant passed or referenced as a value (`parse(input, Grammar)`), the
    callbacks of such a constant (`const Rule = match(re, (s) => upper(s))`)
-   and the combinator that built it (`match`). A name the referencing code
+   and the combinator that built it (`match`). An unshadowed reference to a
+   private module `const` initialized by binary `*`, `/`, `%`, `**` or `-` is
+   eligible for the same indirect reach (#11137). Those operators yield a
+   number or bigint when they complete. This rule excludes addition, which
+   can also concatenate strings, and makes no claim about the result of
+   evaluating the initializer. A name the referencing code
    binds anywhere (parameter, local, inner function, nested callback
    parameter, catch binding), a name the module ever assigns or updates, and
    a reference in a type position add no edge. An owner reached from an
@@ -1439,6 +1455,16 @@ non-relative specifier resolves only through tsconfig `paths` (unless
 package name, which is always on. Anything else is unresolved, and an
 owner import through an unresolved alias reports
 `typescript_path_alias_unresolved`.
+
+When the workspace root is known, a direct relative import must also
+identify the edited file (#11034). An explicit sibling such as `x.js`
+beside `x.ts` names its own file. A missing JavaScript spelling can name
+one compatible TypeScript source under the extension rewrites in
+RIPR-SPEC-0099. An extensionless import with competing source files,
+a join above the workspace, or an uncertain file probe cannot establish
+the binding. These probes use the same committed or working files as the
+analysis. A possibly matching second binding still withholds credit when
+another member could replace the observed one under rule 5.
 
 Mocks and spies: `vi.` or `jest.` with `mock`, `doMock`,
 `unstable_mockModule` or `setMock`, and `mock.module` from `bun:test` or
@@ -4036,6 +4062,11 @@ keys); do not take the next number.
   infection `no`. The adapter test `isolated_throw_message_after_a_nonzero_return`
   pairs this case with a zero input checking the message and a zero input
   checking only that an error is thrown.
+  A first statement such as `if (b === 0) throw new Error("zero");`
+  can also exclude a changed literal message (#11034). Every related call
+  must supply numeric literals at all parameter positions and a nonzero
+  value at the position for `b`. The condition still runs. Changing the
+  condition itself withdraws this inference.
   The `guard_entry_guard.rs` unit tests (`reads_then_else_if_and_else_arms`,
   `comments_before_if_do_not_shift_the_condition_text`,
   `mock_module_loaders_and_call_result_chains_are_unreadable`,
