@@ -211,9 +211,10 @@ move with them, so the reading stays weak.
   which stays `static_unknown` and earns no relation or credit.
 - Function-to-helper and cross-module façade reach (#4568).
 - Seeing a route method replaced outside the test body (a helper the test
-  calls, or an autouse fixture). Inside the body, any patch writer aimed at the
-  owner's class withholds the slice 2 relation, even when ripr cannot read the
-  replaced name (#18946 review).
+  calls, or an autouse fixture) or through an indirect class reference
+  (`type(obj)`, `obj.__class__`, an alias of the class). Inside the body, any
+  patch writer aimed at the owner's class by name, bare or module-qualified,
+  withholds the slice 2 relation, whatever name it replaces (#18946 review).
 - Promoting classification, emitting a repair packet, or claiming coverage.
 
 ## Acceptance Examples

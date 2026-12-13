@@ -75,6 +75,9 @@ fn class_writer_with_an_unread_name_is_seen() {
         "Gauge.__dict__",
         "mocker.patch(\"src.gauge.Gauge.\" + n)",
         "patch('Gauge.' + n)",
+        "patch.object(pkg.Gauge, name)",
+        "setattr(mod.Gauge, n, v)",
+        "vars(mod.Gauge)[k] = 1",
     ] {
         assert!(writes_into_class(body, "Gauge"), "{body}");
     }

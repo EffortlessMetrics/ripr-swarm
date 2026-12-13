@@ -226,10 +226,10 @@ fn chain_may_be_replaced(
     if route_replaced(&owner.name) {
         return true;
     }
-    // A patch writer aimed at the owner's class with a name ripr cannot read
-    // (`patch.object(Gauge, name)`, `setattr(Gauge, "_" + "x", ...)`,
-    // `vars(Gauge)[...]`) may replace any route method, so the reach is
-    // withheld (#18946 review).
+    // A patch writer aimed at the owner's class may replace any route method,
+    // and its name may be one ripr cannot read (`patch.object(Gauge, name)`,
+    // `setattr(Gauge, "_" + "x", ...)`, `vars(Gauge)[...]`), so any such
+    // writer withholds the reach, readable name or not (#18946 review).
     if (aliased_patch_import || has_patch_writer(body))
         && writes_into_class(body, owner_class_name(owner))
     {
@@ -284,6 +284,10 @@ fn writes_into_class(body: &str, class: &str) -> bool {
         format!("\"{class}."),
         format!("'{class}."),
         format!(".{class}."),
+        // Module-qualified class arguments: `patch.object(pkg.Gauge, n)`,
+        // `setattr(mod.Gauge, n, v)`, `vars(mod.Gauge)`.
+        format!(".{class},"),
+        format!(".{class})"),
     ]
     .iter()
     .any(|pattern| compact.contains(pattern.as_str()))
