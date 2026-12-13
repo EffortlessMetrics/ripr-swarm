@@ -779,3 +779,84 @@ fn given_no_dunder_use_when_repo_mode_then_helper_stays_no_static_path() -> Resu
     assert_eq!(repo.class, diff.class, "{repo:?}");
     Ok(())
 }
+
+/// python-semver's shape (#17472): `Version(1) < Version(2)` runs `__lt__`,
+/// which calls `self.compare`, which bare-calls the module helper `_cmp`.
+const SEMVER_HELPER_PY: &str = "def _cmp(a, b):
+    return (a < b) - (a > b)
+
+
+class Version:
+    def __init__(self, major):
+        self.major = major
+
+    def compare(self, other):
+        return _cmp(self.major, other.major)
+
+    def __lt__(self, other):
+        return self.compare(other) < 0
+";
+
+#[test]
+fn given_operator_reaches_module_helper_through_a_method_then_weakly_reached() -> Result<(), String>
+{
+    let tests =
+        "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n";
+    let finding = finding_at_path(
+        Path::new("src/semver/__init__.py"),
+        "tests/test_compare.py",
+        SEMVER_HELPER_PY,
+        tests,
+        "return (a < b) - (a > b)",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_reached_without_credit(&finding);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            // #17855: the reach names the method between the operator and
+            // the helper.
+            .any(|line| line
+                .starts_with("helper_owner_call: Version.__lt__ calls _cmp through compare (")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// Negative controls (#17472): an operator the class does not route to the
+/// calling method, a method that does not call the helper, and a test that
+/// never names the class keep `no_static_path`.
+#[test]
+fn given_operator_that_does_not_reach_the_calling_method_then_no_static_path() -> Result<(), String>
+{
+    let other_operator = "from semver import Version\n\n\ndef test_add():\n    assert Version(1) + Version(2) is not None\n";
+    let unrelated_dunder = SEMVER_HELPER_PY.replace(
+        "        return self.compare(other) < 0\n",
+        "        return self.major < other.major\n",
+    );
+    let no_class = "def test_ints():\n    assert 1 < 2\n";
+    for (source, tests) in [
+        (SEMVER_HELPER_PY, other_operator),
+        (
+            unrelated_dunder.as_str(),
+            "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n",
+        ),
+        (SEMVER_HELPER_PY, no_class),
+    ] {
+        let finding = finding_at_path(
+            Path::new("src/semver/__init__.py"),
+            "tests/test_compare.py",
+            source,
+            tests,
+            "return (a < b) - (a > b)",
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{tests}\n{finding:?}"
+        );
+    }
+    Ok(())
+}

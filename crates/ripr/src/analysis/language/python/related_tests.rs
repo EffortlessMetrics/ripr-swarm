@@ -638,7 +638,34 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
             return Vec::new();
         } else {
-            (module_function_callers(owner, owners), true)
+            let mut callers = module_function_callers(owner, owners);
+            // A method that bare-calls the helper is reached through the
+            // operators of its class too: `Version(1) < Version(2)` runs
+            // `__lt__`, which calls `self.compare`, which calls `_cmp`
+            // (#17472). Its same-class dunder entries are callers on the
+            // same path, after every direct caller.
+            // The dunder reaches the owner through the method, then the
+            // method's own path (#17855).
+            let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
+            for (caller, crossed, via) in &callers {
+                for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
+                    if !callers
+                        .iter()
+                        .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+                        && !dunders
+                            .iter()
+                            .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+                    {
+                        let through = std::iter::once(caller.name.clone())
+                            .chain(via.iter().cloned())
+                            .collect();
+                        dunders.push((dunder, *crossed, through));
+                    }
+                }
+            }
+            callers.extend(dunders);
+            callers.sort_by_key(|(_, crossed, _)| *crossed);
+            (callers, true)
         };
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
@@ -3997,6 +4024,12 @@ fn client_app_source(
         return None;
     }
     let def = test.fixture_defs.iter().find(|def| def.name == root)?;
+    // Another decorator can replace the value pytest registers, and another
+    // fixture that runs in this test can patch the client before the request,
+    // so neither body says which application answers (#19385).
+    if def.extra_decorators || def.client_patch_possible {
+        return None;
+    }
     let application = super::route_client::fixture_client_app_name(&def.body_text)?;
     // The fixture's own local bindings are not module imports.
     if super::route_client::rebinds_name(&def.body_text, application.spelled_name()) {
@@ -4033,7 +4066,7 @@ fn client_app_source(
     let mut chain = def.client_fixture_chain.iter();
     for _ in 0..super::route_client::MAX_CLIENT_FIXTURE_CHAIN {
         let next = chain.next()?;
-        if next.name != parameter {
+        if next.name != parameter || next.extra_decorators {
             return None;
         }
         let returned = super::route_client::fixture_returned_name(&next.body_text)?;
