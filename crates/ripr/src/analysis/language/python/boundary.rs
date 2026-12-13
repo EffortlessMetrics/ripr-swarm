@@ -2563,7 +2563,7 @@ fn constant_integer_value(text: &str) -> Option<String> {
 fn constant_integer_expression(expr: &Expr) -> Option<i128> {
     match expr {
         Expr::Constant(constant) => match &constant.value {
-            ast::Constant::Int(value) => value.to_string().parse().ok(),
+            ast::Constant::Int(value) => i128::try_from(value).ok(),
             _ => None,
         },
         Expr::UnaryOp(unary) => {

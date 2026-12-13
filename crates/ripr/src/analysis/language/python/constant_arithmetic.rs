@@ -674,7 +674,7 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
             (
                 ast::Constant::Int(_) | ast::Constant::Float(_),
                 ast::Constant::Int(_) | ast::Constant::Float(_),
-            ) => Some(format!("{:?}", old.value) != format!("{:?}", new.value)),
+            ) => Some(old.value != new.value),
             (ast::Constant::Bool(old), ast::Constant::Bool(new)) => (old == new).then_some(false),
             _ => None,
         },
