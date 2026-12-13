@@ -12,11 +12,11 @@ mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    ForwardedCallbackParam, InvokedCallbackParam, call_making_closure_positions,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns,
-    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
+    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
+    passes_call_making_closure_many, unconditionally_invoked_param_positions,
 };
 pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;
@@ -1617,20 +1617,25 @@ fn compact_syntax_text(text: String) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Same-named owners in one file (cfg-gated twins) get a 1-based `#<n>`
+/// suffix in source order. The ordinal, unlike a line number, does not move
+/// when an edit lands above the twins, so their seams and canonical gap ids
+/// stay put (#18075). Readers treat a suffixed owner as one that cannot
+/// establish identity on its own (`duplicate_owner_base` in the outcome output).
 fn disambiguate_duplicate_symbol_ids(functions: &mut [FunctionFact]) {
-    let mut totals = BTreeMap::new();
-    for function in functions.iter() {
-        let entry = totals.entry(function.id.0.clone()).or_insert(0usize);
-        *entry += 1;
+    let mut by_id = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (index, function) in functions.iter().enumerate() {
+        by_id
+            .entry(function.id.0.clone())
+            .or_default()
+            .push((function.start_line, index));
     }
-
-    for function in functions.iter_mut() {
-        let total = match totals.get(&function.id.0) {
-            Some(total) => *total,
-            None => 0,
-        };
-        if total > 1 {
-            function.id.0 = format!("{}#L{}", function.id.0, function.start_line);
+    for mut twins in by_id.into_values().filter(|twins| twins.len() > 1) {
+        twins.sort_unstable();
+        for (ordinal, (_, index)) in twins.into_iter().enumerate() {
+            if let Some(function) = functions.get_mut(index) {
+                function.id.0 = format!("{}#{}", function.id.0, ordinal + 1);
+            }
         }
     }
 }
@@ -2956,6 +2961,47 @@ fn call_is_argument(call: &ast::CallExpr) -> bool {
         .parent()
         .and_then(ast::ArgList::cast)
         .is_some()
+}
+
+/// #18664: a call that is the sole argument of an `Err(..)` construction
+/// (`Err(E::Code(8))`, `Result::Err(..)`, `Err::<T, E>(..)`) is the error
+/// payload, whatever its type is named. Without this, only payloads whose
+/// text happens to contain `Error::` got their own error-path shape, so a
+/// multi-line `Err(\n    E::Code(8),\n)` payload edit was judged by the line
+/// text when the enum was named `E` and by the payload when it was named
+/// `PayError`.
+fn call_is_err_payload(call: &ast::CallExpr) -> bool {
+    let Some(arguments) = call.syntax().parent().and_then(ast::ArgList::cast) else {
+        return false;
+    };
+    if arguments.args().count() != 1 {
+        return false;
+    }
+    let Some(ast::Expr::PathExpr(callee)) = arguments
+        .syntax()
+        .parent()
+        .and_then(ast::CallExpr::cast)
+        .and_then(|outer| outer.expr())
+    else {
+        return false;
+    };
+    let Some(path) = callee.path() else {
+        return false;
+    };
+    let names_err = path
+        .segment()
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|name| name.text() == "Err");
+    // Bare `Err` or a `..Result::Err` path; `Other::Err(..)` names another
+    // enum's variant and is not the error exit.
+    let result_qualified = match path.qualifier() {
+        None => true,
+        Some(qualifier) => qualifier
+            .segment()
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "Result"),
+    };
+    names_err && result_qualified
 }
 
 fn is_tail_return_value_text(text: &str) -> bool {

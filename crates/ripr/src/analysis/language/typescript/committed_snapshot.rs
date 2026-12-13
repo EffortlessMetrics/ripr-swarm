@@ -588,6 +588,18 @@ fn is_known_non_relocating_preset(name: &str) -> bool {
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains(['/', '.'])))
 }
 
+fn json_preset_is_unread(preset: Option<&serde_json::Value>) -> bool {
+    preset.is_some_and(|value| !value.as_str().is_some_and(is_known_non_relocating_preset))
+}
+
+/// An escaped JSON property name can still decode to `jest`.
+fn manifest_preset_is_unread(text: &str) -> bool {
+    (text.contains("jest") || text.contains("\\u"))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|manifest| {
+            json_preset_is_unread(manifest.get("jest").and_then(|config| config.get("preset")))
+        })
+}
+
 /// JS line terminators: LF, CR, U+2028 and U+2029 (#8895).
 fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
@@ -879,7 +891,8 @@ fn root_inherits_unread_keys(text: &str) -> bool {
 /// not read. A Jest config whose only such key is a plain inline `projects`
 /// array (#10139) does not: the walk reads that array itself.
 fn delegates_beyond_plain_projects(file_name: &str, text: &str) -> bool {
-    if config_admission::exported_config_is_unread(text) {
+    let jest = file_name.split(['.', '-', '_']).any(|part| part == "jest");
+    if config_admission::exported_config_is_unread(text, jest) {
         return true;
     }
     if let Some(rest) = file_name
@@ -1051,7 +1064,8 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
             // Vitest reads `update` from its own config only; a
             // `package.json` script may be named `update`.
             || (file_name != "package.json" && mentions_update_key(&text))
-            || (file_name == "package.json" && passes_config_by_path(&text))
+            || (file_name == "package.json"
+                && (passes_config_by_path(&text) || manifest_preset_is_unread(&text)))
             // A Jest/Vitest config that names other configs is not walked.
             || (file_name != "package.json" && delegates_beyond_plain_projects(file_name, &text))
         {
@@ -1127,14 +1141,88 @@ fn is_submodule_pointer(marker: &Path) -> bool {
         return false;
     };
     let target = target.trim();
-    let mut components = target.split(['/', '\\']).filter(|part| !part.is_empty());
-    // A `worktrees` component is not evidence of a worktree here: Git names a
-    // submodule's directory after its path, so `.git/modules/worktrees` is a
-    // legitimate submodule. A target with a `modules` component always reads as
-    // a submodule, which keeps the walk going to the superproject; the
-    // ambiguous worktree-of-a-submodule spelling errs the same way, since
-    // reading more configs can only withhold credit.
-    components.any(|part| part == "modules")
+    let components = target.split(['/', '\\']).filter(|part| !part.is_empty());
+    let has_modules = components.clone().any(|part| part == "modules");
+    let mut tail = components.clone().rev();
+    if tail.next().is_some_and(|id| !matches!(id, "." | "..")) && tail.next() == Some("worktrees") {
+        let canonical = tail.next() == Some(".git");
+        let mut previous = "";
+        let nested_module = components.clone().any(|part| {
+            let is_module = previous == ".git" && part == "modules";
+            previous = part;
+            is_module
+        });
+        if canonical
+            || !has_modules
+            || (!nested_module && registered_worktree_pointer(marker, Path::new(target)))
+        {
+            return marker.parent().is_some_and(|checkout| {
+                run_cached_snapshot_superproject(checkout, || checkout_has_superproject(checkout))
+            });
+        }
+    }
+    has_modules
+}
+
+/// A linked worktree added with `git submodule add` keeps its original
+/// administrative directory. The enclosing repository's index decides whether
+/// its runner configs apply. No Git process is needed without a possible
+/// enclosing index. Read failures and the depth bound leave ownership open.
+fn checkout_has_superproject(checkout: &Path) -> bool {
+    // The same depth as the runner-config parent walk. Its own name keeps this
+    // probe independent of where that walk's limit is defined.
+    const SUPERPROJECT_SEARCH_LIMIT: usize = 16;
+    let mut ancestors = checkout.ancestors().skip(1);
+    let enclosing_index = ancestors
+        .by_ref()
+        .take(SUPERPROJECT_SEARCH_LIMIT)
+        .find_map(|dir| {
+            let marker = dir.join(".git");
+            match std::fs::symlink_metadata(&marker) {
+                Ok(metadata) if metadata.is_dir() => Some(
+                    marker.join("index").try_exists().unwrap_or(true)
+                        || dir.join(".gitmodules").try_exists().unwrap_or(true),
+                ),
+                Ok(_) => Some(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(true),
+            }
+        });
+    match enclosing_index {
+        Some(false) => false,
+        None if ancestors.next().is_none() => false,
+        known => crate::git::enclosing_index_gitlink(checkout, known.is_some()).unwrap_or(true),
+    }
+}
+
+/// With `--separate-git-dir` or a bare common repository, the final three
+/// components need not include `.git`. Git writes a `commondir` and a `gitdir`
+/// backlink in the linked checkout's administrative directory. Require both
+/// and verify the backlink resolves to this checkout before stopping the walk.
+fn registered_worktree_pointer(marker: &Path, target: &Path) -> bool {
+    let Some(checkout) = marker.parent() else {
+        return false;
+    };
+    let admin = checkout.join(target);
+    let read_pointer = |name: &str| {
+        let path = admin.join(name);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        metadata.is_file().then_some(())?;
+        crate::bounded_input::read_repository_artifact_with_limit(path, 4096).ok()
+    };
+    if !read_pointer("commondir").is_some_and(|text| Path::new(text.trim()) == Path::new("../..")) {
+        return false;
+    }
+    let Some(backlink) = read_pointer("gitdir") else {
+        return false;
+    };
+    let Ok(expected) = marker.canonicalize() else {
+        return false;
+    };
+    admin
+        .join(backlink.trim())
+        .canonicalize()
+        .is_ok_and(|path| path == expected)
 }
 
 /// The runner configs and `package.json` files in the test's directory and

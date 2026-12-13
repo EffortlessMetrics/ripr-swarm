@@ -344,6 +344,18 @@ fn suggested_assertion_shape(
             "Name the mock callee and payload before suggesting a repair shape.".to_string()
         }
         Some(OracleKind::BroadError) => {
+            // Name Jest's matchers only for a Jest/Vitest `expect(...)`
+            // check: a `node:assert` or AVA suite pins the error through its
+            // own assertion's second argument (#17576).
+            let non_jest = crate::output::related_test_miss::typescript_script_preview_related_test(
+                finding,
+            )
+            .and_then(|test| test.oracle.as_deref())
+            .is_some_and(|oracle| !oracle.trim_start_matches("await ").starts_with("expect"));
+            if non_jest {
+                return "Pass the exact expected error (its literal message, or its class and message) to the related error assertion; broad error checks stay weak."
+                    .to_string();
+            }
             "Use literal toThrow/rejects.toThrow or rejects.toMatchObject payload evidence; broad error checks stay weak."
                 .to_string()
         }

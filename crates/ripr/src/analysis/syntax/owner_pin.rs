@@ -386,8 +386,10 @@ pub(crate) fn empty_macro_binding_ambiguities(
     .collect()
 }
 
-/// Where a file may rebind a trusted macro name, and how.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a file may rebind a trusted macro name, and how. Serialized only by
+/// the persisted per-file macro-site scan (`repo-macro-site-scans`), whose
+/// schema version must move with any change to this shape.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MacroBindingSite {
     /// 1-based line of the binding item; 0 when the file did not parse.
     pub(crate) line: usize,
@@ -412,7 +414,7 @@ pub(crate) struct MacroBindingSite {
     pub(crate) module_local: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MacroBindingKind {
     /// The file is not parser-clean, so any binding may hide in it.
     Unparsed,
@@ -4792,7 +4794,9 @@ fn owner_pin_assertions_with_matches(
     };
     result.parsed = true;
     let _extern_crate_scan = ExternCrateScan::enter();
-    let _module_scan = scan_memo::ModuleScan::enter();
+    let _module_scan = scan_memo::ModuleScan::enter(
+        super::native_host_items::is_native_host_test_build(default_features),
+    );
     result.file_binds_test = file_binds_test_name(parse.tree().syntax());
     let lines = LineIndex::new(source);
     let empty_macros = local_empty_macros(parse.tree().syntax());
@@ -5048,28 +5052,7 @@ fn owner_pin_assertions_with_matches(
             }
         }
         let macros = invoked_macro_names(function.syntax());
-        // Compute the conservative prefix boundary once per function, rather
-        // than rescanning its body for every candidate assertion/invocation.
-        // A nested helper or async block has its own return context.
-        // The earlier escape gate still refuses returns in any closure.
-        let first_return = body
-            .syntax()
-            .descendants()
-            .filter_map(ast::ReturnExpr::cast)
-            .filter(|expression| {
-                expression
-                    .syntax()
-                    .ancestors()
-                    .find(|node| {
-                        ast::Fn::can_cast(node.kind())
-                            || ast::BlockExpr::cast(node.clone())
-                                .is_some_and(|block| block.async_token().is_some())
-                    })
-                    .is_some_and(|owner| owner == *function.syntax())
-            })
-            .map(|expression| expression.syntax().text_range().start())
-            .chain(root_divergence_start(&function, &process_names))
-            .min();
+        let first_return = first_execution_exit(&body, &function, &process_names);
         let mut assertions = admitted_assertions(candidates, &function, first_return);
         // RIPR-SPEC-0231 harness-compared return: a clean `#[test_case(..
         // => literal)]` function has no assertion macro, so the oracle the
@@ -5120,6 +5103,70 @@ fn owner_pin_assertions_with_matches(
         .functions
         .retain(|key, _| identities.get(key) == Some(&1));
     result
+}
+
+/// The earliest return from this function or root statement that diverges.
+fn first_execution_exit(
+    body: &ast::BlockExpr,
+    function: &ast::Fn,
+    process_names: &StdProcessNames,
+) -> Option<TextSize> {
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .filter(|expression| {
+            expression
+                .syntax()
+                .ancestors()
+                .find(|node| {
+                    ast::Fn::can_cast(node.kind())
+                        || ast::BlockExpr::cast(node.clone())
+                            .is_some_and(|block| block.async_token().is_some())
+                })
+                .is_some_and(|owner| owner == *function.syntax())
+        })
+        .map(|expression| expression.syntax().text_range().start())
+        .chain(root_divergence_start(function, process_names))
+        .min()
+}
+
+/// Top-level macro initializers in a registered doc example whose invocation
+/// and operand can run, using the same control-flow boundary as assertions.
+pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let Some(function) = tree.syntax().children().find_map(ast::Fn::cast) else {
+        return Vec::new();
+    };
+    let Some(body) = function.body() else {
+        return Vec::new();
+    };
+    if node_has_macro_escape(body.syntax()) {
+        return Vec::new();
+    }
+    let Some(stmts) = body.stmt_list() else {
+        return Vec::new();
+    };
+    let first_exit =
+        first_execution_exit(&body, &function, &StdProcessNames::of_file(tree.syntax()));
+    stmts
+        .statements()
+        .filter_map(|stmt| {
+            let ast::Stmt::LetStmt(binding) = stmt else {
+                return None;
+            };
+            let ast::Expr::MacroExpr(expr) = binding.initializer()? else {
+                return None;
+            };
+            let call = expr.macro_call()?;
+            if eager_path(call.syntax().clone(), &function, false, first_exit).is_err() {
+                return None;
+            }
+            Some(call)
+        })
+        .collect()
 }
 
 /// Where a root statement of `function` never completes: a `loop` (or
@@ -6240,7 +6287,7 @@ fn builtin_name_holds(name: &str, module: &SyntaxNode) -> bool {
 /// [`builtin_name_holds`] computed directly.
 fn builtin_name_holds_uncached(name: &str, module: &SyntaxNode) -> bool {
     !extern_crate_binds_name(module, name)
-        && module_use_leaves(module)
+        && host_compiled_use_leaves(module)
             .iter()
             .all(|leaf| match &leaf.binding {
                 UseBinding::Name(binding) => unraw(binding) != name,
@@ -6255,6 +6302,27 @@ fn builtin_name_holds_uncached(name: &str, module: &SyntaxNode) -> bool {
                     parent.is_none_or(|parent| builtin_name_holds(name, &parent))
                 }
             })
+}
+
+/// [`module_use_leaves`] without the imports a native host build does not
+/// compile (#17829): in a scan of a test target that a plain `cargo test`
+/// builds for the host, `#[cfg(target_family = "wasm")] use
+/// wasm_bindgen_test::wasm_bindgen_test as test;` binds nothing. Outside
+/// such a scan every import counts.
+fn host_compiled_use_leaves(module: &SyntaxNode) -> Vec<UseLeaf> {
+    if !scan_memo::native_host_build() {
+        return module_use_leaves(module);
+    }
+    let mut leaves = Vec::new();
+    for item in module.children().filter_map(ast::Use::cast) {
+        if super::native_host_items::compiled_out_on_native_host(item.syntax()) {
+            continue;
+        }
+        if let Some(tree) = item.use_tree() {
+            flatten_use_tree(&tree, &[], &mut leaves);
+        }
+    }
+    leaves
 }
 
 /// Whether a direct `extern crate .. as test;` of `module` rebinds `test`.
@@ -8035,6 +8103,14 @@ fn eager_path(
             if let Some(statement) = super::bolero::bolero_for_each_consumer(&closure, function) {
                 return eager_path(statement, function, false, first_return);
             }
+            // `[rows].iter().for_each(|row| ..)` over a non-empty literal
+            // array runs the closure once per row, like a `for` table
+            // (RIPR-SPEC-0197 rule 8, #14215). Only constant rows are admitted:
+            // [`opaque_row_names`] reads `for` patterns only, so a row computed
+            // by a call could otherwise compare the owner with itself.
+            if let Some(table) = for_each_table(&closure, constant_rows) {
+                return eager_path(table.call.syntax().clone(), function, false, first_return);
+            }
             if let Some(call) = closure_invocation(&closure, function, first_return) {
                 return eager_path(call.syntax().clone(), function, true, first_return);
             }
@@ -8159,12 +8235,102 @@ fn conditional_construct(node: &SyntaxNode, child: &SyntaxNode) -> &'static str 
     }
 }
 
-/// The non-empty array of constant rows `table` iterates, per [`row_array`].
-/// A row is constant when every leaf is a literal, a variant or tuple-struct
-/// constructor, or `vec![..]` of literal tokens: it cannot call the owner,
-/// so an expected value in the row is never the owner's own output.
-fn constant_row_array(table: &ast::ForExpr, function: &ast::Fn) -> Option<ast::ArrayExpr> {
-    row_array(table, function, constant_rows)
+/// `argument` without one leading `*` when the rest is a plain identifier:
+/// `.iter()` hands a `for_each` closure references, so its cells reach the
+/// owner as `*q` (#14215). A literal cell is the same value through the
+/// reference; any other `*` expression is returned unchanged.
+pub(crate) fn dereferenced_identifier(argument: &str) -> &str {
+    let text = argument.trim();
+    match text.strip_prefix('*').map(str::trim_start) {
+        Some(rest)
+            if !rest.is_empty()
+                && !rest.starts_with(|ch: char| ch.is_ascii_digit())
+                && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+        {
+            rest
+        }
+        _ => text,
+    }
+}
+
+/// A `[rows].iter().for_each(|row| ..)` or `[rows].into_iter().for_each(..)`
+/// statement over an inline array, the closure form of a `for` table
+/// (#14215). Only the two direct spellings qualify: any other
+/// adaptor between the array and `for_each` (`filter`, `take`, `skip`) may
+/// leave rows unrun, so it is not a table.
+struct ForEachTable {
+    call: ast::MethodCallExpr,
+    rows: ast::ArrayExpr,
+}
+
+/// The table `closure` is the sole argument of, when `rows_hold` accepts
+/// its rows and the closure is a plain one-parameter, non-nested closure
+/// whose body cannot leave early: a `return`, `?`, `break`, `continue`,
+/// `yield` or inner closure in the body refuses.
+fn for_each_table(
+    closure: &ast::ClosureExpr,
+    rows_hold: fn(&ast::ArrayExpr) -> bool,
+) -> Option<ForEachTable> {
+    if closure_parameters(closure) != Some(1) || closure.ret_type().is_some() {
+        return None;
+    }
+    let body = closure.body()?;
+    if body.syntax().descendants().any(|node| {
+        matches!(
+            node.kind(),
+            ra_ap_syntax::SyntaxKind::RETURN_EXPR
+                | ra_ap_syntax::SyntaxKind::TRY_EXPR
+                | ra_ap_syntax::SyntaxKind::BREAK_EXPR
+                | ra_ap_syntax::SyntaxKind::CONTINUE_EXPR
+                | ra_ap_syntax::SyntaxKind::YIELD_EXPR
+                | ra_ap_syntax::SyntaxKind::CLOSURE_EXPR
+        )
+    }) {
+        return None;
+    }
+    // Macro arguments are token trees, not parsed expressions, so an early
+    // exit inside `assert_eq!(..)` is only visible as a token. A process
+    // exit (`exit`, `abort`, any `process` path) after the first row's
+    // assertion would end the test before the other rows run.
+    if body.syntax().descendants_with_tokens().any(|element| {
+        matches!(
+            element.kind(),
+            ra_ap_syntax::SyntaxKind::RETURN_KW
+                | ra_ap_syntax::SyntaxKind::QUESTION
+                | ra_ap_syntax::SyntaxKind::BREAK_KW
+                | ra_ap_syntax::SyntaxKind::CONTINUE_KW
+                | ra_ap_syntax::SyntaxKind::YIELD_KW
+                | ra_ap_syntax::SyntaxKind::PIPE
+                | ra_ap_syntax::SyntaxKind::PIPE2
+        ) || element.as_token().is_some_and(|token| {
+            token.kind() == ra_ap_syntax::SyntaxKind::IDENT
+                && matches!(token.text(), "exit" | "abort" | "process")
+        })
+    }) {
+        return None;
+    }
+    let arguments = ast::ArgList::cast(closure.syntax().parent()?)?;
+    if arguments.args().count() != 1 {
+        return None;
+    }
+    let call = ast::MethodCallExpr::cast(arguments.syntax().parent()?)?;
+    if call.name_ref()?.text() != "for_each" || call.generic_arg_list().is_some() {
+        return None;
+    }
+    let ast::Expr::MethodCallExpr(adaptor) = call.receiver()? else {
+        return None;
+    };
+    let adaptor_name = adaptor.name_ref()?;
+    if !matches!(adaptor_name.text(), "iter" | "into_iter")
+        || adaptor.generic_arg_list().is_some()
+        || adaptor.arg_list()?.args().next().is_some()
+    {
+        return None;
+    }
+    let ast::Expr::ArrayExpr(rows) = adaptor.receiver()? else {
+        return None;
+    };
+    rows_hold(&rows).then_some(ForEachTable { call, rows })
 }
 
 /// The array `table` iterates when `rows_hold` accepts it: written inline
@@ -8322,7 +8488,7 @@ fn table_column(
     }
     let parent = pattern.syntax().parent()?;
     let mut row_keys: Vec<(String, Option<usize>)> = Vec::new();
-    let (table, position) = if let Some(table) = ast::ForExpr::cast(parent.clone()) {
+    let (table, position) = if let Some(table) = RowTable::of(&parent) {
         row_keys.push((name.to_string(), None));
         (table, None)
     } else {
@@ -8344,14 +8510,14 @@ fn table_column(
         let position = fields
             .iter()
             .position(|field| field.syntax() == pattern.syntax())?;
-        let table = ast::ForExpr::cast(tuple.syntax().parent()?)?;
+        let table = RowTable::of(&tuple.syntax().parent()?)?;
         (table, Some((position, fields.len())))
     };
     if table.pat().is_none_or(|pat| {
         !pat.syntax()
             .text_range()
             .contains_range(pattern.syntax().text_range())
-    }) || table.label().is_some()
+    }) || table.labeled()
     {
         return None;
     }
@@ -8362,8 +8528,11 @@ fn table_column(
     // the `None` rows. Tokens, so control flow inside a macro counts too; a
     // `|` may open a closure that never runs, and `&&` or `||` may skip the
     // call on its right.
-    let body = table.loop_body()?;
-    let guard = module_source.and_then(|source| skip_guard(&body, &row_keys, source));
+    let body = table.body()?;
+    let guard = match (&body, module_source) {
+        (ast::Expr::BlockExpr(block), Some(source)) => skip_guard(block, &row_keys, source),
+        _ => None,
+    };
     let guard_range = guard.as_ref().map(|found| found.range);
     if body
         .syntax()
@@ -8415,10 +8584,10 @@ fn table_column(
     {
         return None;
     }
-    let rows = constant_row_array(&table, &function)?;
+    let rows = table.rows(&function, constant_rows)?;
     let range = body.syntax().text_range();
     let body_range = usize::from(range.start())..usize::from(range.end());
-    let arity = row_arity(&table)?;
+    let arity = table.arity()?;
     let cell = |row: &ast::Expr, at: Option<usize>| -> Option<String> {
         match at {
             None => Some(row.syntax().text().to_string()),
@@ -8450,11 +8619,62 @@ fn table_column(
     Some((column, body_range, guard.is_some()))
 }
 
-/// The arity of the tuple pattern a `for` binds, 0 for a plain identifier.
-fn row_arity(table: &ast::ForExpr) -> Option<usize> {
-    match table.pat()? {
-        ast::Pat::TuplePat(tuple) => Some(tuple.fields().count()),
-        _ => Some(0),
+/// What runs a body once per row of a literal array: a `for` loop or the
+/// closure of a [`for_each_table`] (#14215).
+enum RowTable {
+    For(ast::ForExpr),
+    ForEach(ast::ClosureExpr),
+}
+
+impl RowTable {
+    /// The table whose row pattern is held by `node`: the `for` itself, or
+    /// the closure parameter of a `for_each` table.
+    fn of(node: &SyntaxNode) -> Option<Self> {
+        if let Some(table) = ast::ForExpr::cast(node.clone()) {
+            return Some(Self::For(table));
+        }
+        let param = ast::Param::cast(node.clone())?;
+        let closure = ast::ClosureExpr::cast(param.syntax().parent()?.parent()?)?;
+        Some(Self::ForEach(closure))
+    }
+
+    fn pat(&self) -> Option<ast::Pat> {
+        match self {
+            Self::For(table) => table.pat(),
+            Self::ForEach(closure) => closure.param_list()?.params().next()?.pat(),
+        }
+    }
+
+    fn labeled(&self) -> bool {
+        matches!(self, Self::For(table) if table.label().is_some())
+    }
+
+    /// The expression run once per row.
+    fn body(&self) -> Option<ast::Expr> {
+        match self {
+            Self::For(table) => table.loop_body().map(ast::Expr::BlockExpr),
+            Self::ForEach(closure) => closure.body(),
+        }
+    }
+
+    fn rows(
+        &self,
+        function: &ast::Fn,
+        rows_hold: fn(&ast::ArrayExpr) -> bool,
+    ) -> Option<ast::ArrayExpr> {
+        match self {
+            Self::For(table) => row_array(table, function, rows_hold),
+            Self::ForEach(closure) => for_each_table(closure, rows_hold).map(|table| table.rows),
+        }
+    }
+
+    /// The arity of the tuple pattern the table binds, 0 for a plain
+    /// identifier.
+    fn arity(&self) -> Option<usize> {
+        match self.pat()? {
+            ast::Pat::TuplePat(tuple) => Some(tuple.fields().count()),
+            _ => Some(0),
+        }
     }
 }
 
@@ -9343,6 +9563,10 @@ const BLOCK_ON_PATHS: &[(&str, &str)] = &[
     ("pollster", "pollster::block_on"),
     ("smol", "smol::block_on"),
     ("async_std", "async_std::task::block_on"),
+    // #17398: smol's own executor crates, the standard doctest shape in the
+    // smol ecosystem (`futures_lite::future::block_on(async { .. })`).
+    ("futures_lite", "futures_lite::future::block_on"),
+    ("async_io", "async_io::block_on"),
 ];
 
 /// Where an `async` block's panic reaches the test thread, for a block that
@@ -9541,6 +9765,9 @@ mod binding_free_index_tests;
 
 #[cfg(test)]
 mod closure_invocation_tests;
+
+#[cfg(test)]
+mod for_each_table_tests;
 
 #[cfg(test)]
 mod skipping_table_tests;

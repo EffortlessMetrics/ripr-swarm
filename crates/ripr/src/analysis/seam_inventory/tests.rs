@@ -1224,17 +1224,31 @@ pub fn parse(value: &str) -> Result<i32, String> {
     Ok(())
 }
 
+/// The one indexed function of `source`, standing in for a seam's owner.
+fn owner_of(source: &str) -> Result<rust_index::FunctionSummary, String> {
+    let path = PathBuf::from("src/owner.rs");
+    let index = index_from_files(&[(path, source)])?;
+    index
+        .functions()
+        .first()
+        .cloned()
+        .ok_or_else(|| "premise: the owner source indexes one function".to_string())
+}
+
 #[test]
-fn error_variant_discriminator_stores_exact_variant_identity() {
+fn error_variant_discriminator_stores_exact_variant_identity() -> Result<(), String> {
+    let owner = owner_of("pub fn check() -> Result<(), AuthError> { Ok(()) }\n")?;
     assert_eq!(
         required_discriminator_for(
             SeamKind::ErrorVariant,
             "return Err(AuthError::RevokedToken);",
+            &owner,
         ),
         RequiredDiscriminator::ErrorVariant {
             variant: "AuthError::RevokedToken".to_string(),
         }
     );
+    Ok(())
 }
 
 #[test]
@@ -1290,8 +1304,9 @@ pub fn last_code(slot: Option<Result<u32, E>>) -> Result<u32, E> {
     // A closure-local `?` names no owner-level variant: the text stays
     // opaque and downstream variant checks stay fail-closed.
     let closure = "return |c| digit(c).ok_or(CodeError::NotDigit)?";
+    let owner = owner_of("pub fn code() -> Result<u32, CodeError> { Ok(0) }\n")?;
     assert_eq!(
-        required_discriminator_for(SeamKind::ErrorVariant, closure),
+        required_discriminator_for(SeamKind::ErrorVariant, closure, &owner),
         RequiredDiscriminator::ErrorVariant {
             variant: closure.to_string(),
         }
@@ -1300,14 +1315,105 @@ pub fn last_code(slot: Option<Result<u32, E>>) -> Result<u32, E> {
 }
 
 #[test]
-fn unparseable_error_variant_discriminator_stays_fail_closed() {
+fn unparseable_error_variant_discriminator_stays_fail_closed() -> Result<(), String> {
     let expression = "return Err(format!(\"failed: {reason}\"));";
+    let owner = owner_of("pub fn fail() -> Result<(), String> { Ok(()) }\n")?;
     assert_eq!(
-        required_discriminator_for(SeamKind::ErrorVariant, expression),
+        required_discriminator_for(SeamKind::ErrorVariant, expression, &owner),
         RequiredDiscriminator::ErrorVariant {
             variant: expression.to_string(),
         }
     );
+    Ok(())
+}
+
+/// #6915: `?` converts the `ok_or` variant through `From` when the owner
+/// returns another error type, so the variant is not what the owner returns
+/// and the seam's identity stays opaque, as diff mode's error-path sink does.
+/// An enum of the same name in another module is another type too.
+#[test]
+fn ok_or_question_mark_variant_of_another_error_type_stays_opaque() -> Result<(), String> {
+    let path = PathBuf::from("src/conv.rs");
+    let source = r#"
+pub enum Inner {
+    Bad,
+}
+
+pub enum Outer {
+    Missing,
+}
+
+impl From<Inner> for Outer {
+    fn from(_: Inner) -> Self {
+        Outer::Missing
+    }
+}
+
+pub mod other {
+    pub enum Outer {
+        Missing,
+    }
+}
+
+pub fn converted(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(Inner::Bad)?
+}
+
+pub fn same(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(Outer::Missing)?
+}
+
+pub fn elsewhere(slot: Option<Result<u32, Outer>>) -> Result<u32, Outer> {
+    slot.ok_or(other::Outer::Missing)?
+}
+"#;
+    let index = index_from_files(&[(path.clone(), source)])?;
+    let seams = inventory_seams_from_index(&[path], &index);
+    let variant_of = |owner: &str| -> Result<RequiredDiscriminator, String> {
+        seams
+            .iter()
+            .find(|seam| {
+                seam.kind() == SeamKind::ErrorVariant
+                    && seam.owner().ends_with(&format!("::{owner}"))
+            })
+            .map(|seam| seam.required_discriminator().clone())
+            .ok_or_else(|| {
+                format!(
+                    "premise: an ok_or ErrorVariant seam in `{owner}`, got {:?}",
+                    seams
+                        .iter()
+                        .map(|seam| format!(
+                            "{}:{}:{}",
+                            seam.owner(),
+                            seam.kind().as_str(),
+                            seam.expression()
+                        ))
+                        .collect::<Vec<_>>()
+                )
+            })
+    };
+    assert_eq!(
+        variant_of("converted")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "slot.ok_or(Inner::Bad)?".to_string(),
+        },
+        "a From-converted variant is not the owner's returned error"
+    );
+    assert_eq!(
+        variant_of("same")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "Outer::Missing".to_string(),
+        },
+        "the owner's own error enum keeps the variant identity"
+    );
+    assert_eq!(
+        variant_of("elsewhere")?,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "slot.ok_or(other::Outer::Missing)?".to_string(),
+        },
+        "a same-named enum in another module is another type"
+    );
+    Ok(())
 }
 
 #[test]
@@ -3956,6 +4062,36 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
     if preparations != 1 {
         return Err(format!(
             "a lookup after the scope must prepare its own workspace, got {preparations}"
+        ));
+    }
+
+    // A nested scope joins the open one and leaves its preparation in place
+    // for the rest of the outer body. The corpus edit first makes every
+    // lookup below miss the earlier results.
+    write_file(
+        &root.join("tests/nested.rs"),
+        "use sharedprep::fees;\n\n#[test]\nfn nested() {\n    assert!(fees::waived(0));\n}\n",
+    )?;
+    let (nested, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            inventory_file_guidance_at_with_config(&root, &config, &lib)?;
+            with_shared_complete_preparation(|| {
+                inventory_file_guidance_at_with_config(&root, &config, &fees)
+            })?;
+            // A different identity than the nested lookup, so it misses the
+            // result store and must read the outer slot.
+            inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )
+        })
+    });
+    nested?;
+    if preparations != 1 {
+        return Err(format!(
+            "a nested scope must keep the outer preparation, got {preparations}"
         ));
     }
 
@@ -9051,8 +9187,11 @@ pub fn check_b(x: i32) -> bool { x < 0 }
 
 #[test]
 fn built_in_inventory_default_is_the_product_cap_without_a_pilot_guard() {
-    // No lib test holds `PilotInventoryDefault`, so non-pilot callers keep
-    // the product default; an explicit value still wins and is configured.
+    // With no pilot guard held, non-pilot callers keep the product default;
+    // an explicit value still wins and is configured. Sibling lib tests do
+    // hold `PilotInventoryDefault` (the guard tests below), so read under the
+    // mutator lock: while it is free the cap is the restored base.
+    let _no_pilot_guard = hold_seam_limit_mutators();
     if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_none() {
         assert_eq!(
             repo_exposure_seam_limit(),
