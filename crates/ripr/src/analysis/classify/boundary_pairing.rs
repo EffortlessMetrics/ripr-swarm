@@ -30,6 +30,7 @@ use ra_ap_syntax::{AstNode, ast};
 
 mod bound_result;
 mod folded_operand;
+mod literal_cast;
 
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
@@ -354,9 +355,10 @@ fn test_pairs_boundary_input_with_oracle(
             .unwrap_or_else(|| assertion.text.clone());
         // #19523: an asserted operand that folds the call's value to a
         // constant (`over(q) as u32 * 0`) observes no boundary.
+        let bound = folded_operand::result_bindings(&test.body, &owner.name);
         if asserted_result_operands(test, &assertion.text, owner)
             .iter()
-            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name))
+            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
         {
             return false;
         }
@@ -1679,9 +1681,12 @@ pub(in crate::analysis) fn every_owner_call_casts_an_argument(
             return None;
         }
         for arguments in sites {
-            let cast = arguments
-                .iter()
-                .find(|argument| super::reveal::contains_as_whole_word(argument, "as"))?;
+            // A literal the target type keeps (`10u8 as u32`) is as resolved
+            // as the literal itself.
+            let cast = arguments.iter().find(|argument| {
+                super::reveal::contains_as_whole_word(argument, "as")
+                    && !literal_cast::is_exact_literal_cast(argument)
+            })?;
             example.get_or_insert_with(|| format!("{}({cast})", owner.name));
         }
     }

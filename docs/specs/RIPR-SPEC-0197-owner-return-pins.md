@@ -513,25 +513,42 @@ wrong credits.
    assertion refuses it, as for `loop`. This admits the assertion's
    execution only; every other rule still applies to it.
    Literal-row honesty (#19523): a nested block (a `for` row body, an `if`
-   arm, an inner block) that declares any item (`use`, `fn`, `mod`, `const`,
-   `static`, `struct`, ..) refuses every invocation it encloses, because the
-   item may rebind the owner's name there (`use other::over;`). A root
+   arm, an inner block) that declares an item able to rebind the invoked
+   callee refuses every invocation it encloses. Such an item is a glob
+   `use`, a `use`, `fn`, `mod`, `const`, `static`, `struct`, `extern crate` or
+   macro item binding the callee's own identifier (after `r#`
+   normalization), an `as` alias that takes it, or a macro-expanded item. An
+   unrelated `const`, `use std::collections::HashMap;` or helper `fn` in the
+   block refuses nothing, and `use super::over;` in a tests module whose
+   parent declares `fn over` (and which binds the name no other way) resolves
+   to the function the unqualified name already reaches, so it refuses
+   nothing. A root
    statement of the test that always leaves it (`panic!`, `unreachable!`,
    `todo!`, `unimplemented!`, `Err(..)?`, a standard process exit) or that
-   names a same-file function whose body reaches `process::exit`/`abort`
-   (directly or through another such function) keeps every later invocation
-   from running on a passing test, so it refuses them as an earlier
-   `return` does; a macro operand that names such a function (a message
-   argument runs only on failure, turning it into a pass) refuses its own
-   assertion. A function the file does not define is not read, so an
+   calls a same-file function that exits the process at its top level
+   (directly or through a top-level call of another such function) keeps every
+   later invocation from running on a passing test, so it refuses them as an
+   earlier `return` does. Only a call position counts (`finish(..)`,
+   `(finish)(..)`, `m::finish::<T>(..)`); a variable, value or method named
+   like the helper does not. A helper whose only exit sits under an `if`, a
+   `match` arm, a loop, a closure or a nested function may return normally and
+   is not one. The helpers read are those declared beside the test, inside
+   its body, and in an enclosing module of the same file that the tests module
+   imports by `use super::*` or `use super::name`. A macro operand that calls
+   such a function (a message argument runs only on failure, turning it into
+   a pass) refuses its own assertion. A function the file does not define is
+   not read, so an
    imported callee withholds nothing. An asserted operand that discards the
-   owner's value (a literal `* 0` or `& 0`, `% 1`, `&& false`, `|| true`
-   applied to the call, `assert_eq!(over(q) as u32 * 0, e)`) is no boundary
-   observation. The return-value credit of a table cell reads the cell like
+   owner's value (a zero literal `* 0` or `& 0` in any integer spelling
+   (`0x0`, `0b0`, `0o0`, `0_u32`) or as `0.0`, `% 1`, `&& false`, `|| true`
+   applied to the call or to a name the test binds directly to it,
+   `assert_eq!(over(q) as u32 * 0, e)`) is no boundary observation. The return-value credit of a table cell reads the cell like
    a plain literal: a cell at which both versions return the same value
    (`[(0, 0)]` for `qty * 2` changed to `qty * 3`) credits nothing, and a
-   test whose every owner call passes a cast argument (`over(-1i64 as
-   u32)`) has no resolved activating input. A two-operand `&&`/`||` owner
+   test whose every owner call passes a cast argument ripr does not resolve
+   (`over(-1i64 as u32)`) has no resolved activating input. A cast of an
+   integer literal (optionally negated) whose value the target integer type
+   keeps (`10u8 as u32`) is as resolved as the literal. A two-operand `&&`/`||` owner
    whose other operand is an unchanged comparison reads like one guarded by a
    Boolean parameter: the changed operand counts only on a pinned call where
    the other operand lets it decide. A row value counts
@@ -3965,7 +3982,22 @@ assertions. This repair shares the existing callback without that larger migrati
     `[(0, 0)]` stays below `exposed` and `[(2, 6)]` reads `exposed`; given
     `fn over2(a: u32, b: u32) -> bool { a >= 10 && b > 10 }` changed from
     `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
-    because `b > 10` is false.
+    because `b > 10` is false. Unrelated items in a nested block (`const K`
+    in a `for` body, `use std::collections::HashMap;`, `use super::over;`),
+    `10u8 as u32` arguments, a helper whose only exit is on an error branch
+    and a local variable named like an exiting helper do not withhold
+    `exposed`, while a helper in the parent module reached by `use super::*`
+    that exits at its top level does.
+    Residual limits that remain, each a missed refusal rather than a
+    downgrade: after a root `panic!`, `unreachable!`, `Err(..)?` or process
+    exit, or a call of an exiting helper, the predicate family refuses a pin
+    that never runs but the return-value family still credits its boundary
+    literal; `let r: Result<(), &str> = Err("x"); r?;` (a `?` on a bound
+    always-`Err` value) is not read as a leaving statement; a zero spelled as
+    a named constant (`* ZERO`) is not read as a discarding operand; and a
+    function-pointer alias of an exiting helper (`let g = finish; g(0);`) or
+    a helper reached only through a function of another scope is not
+    followed. A local closure named like an exiting helper over-refuses.
 
 ## Test Mapping
 

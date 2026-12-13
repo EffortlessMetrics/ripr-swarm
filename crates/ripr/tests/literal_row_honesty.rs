@@ -64,10 +64,34 @@ index 1111111..2222222 100644
 ",
 };
 
+const OVER2_OR: Owner = Owner {
+    changed: "pub fn over2(a: u32, b: u32) -> bool {\n    a >= 10 || b > 10\n}\n",
+    original: "pub fn over2(a: u32, b: u32) -> bool {\n    a > 10 || b > 10\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn over2(a: u32, b: u32) -> bool {
+-    a > 10 || b > 10
++    a >= 10 || b > 10
+ }
+",
+};
+
 const OTHER_TOP: &str =
     "\nmod other {\n    pub fn over(q: u32) -> bool {\n        q > 10\n    }\n}\n";
 
 const FINISH: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n";
+
+/// The exiting helper declared in the parent module of the tests.
+const FINISH_TOP: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\n";
+
+/// A helper whose only exit is on an error branch.
+const GUARDED_EXIT: &str = "    fn check(x: u32) {\n        if x > 100 {\n            std::process::exit(1)\n        }\n    }\n";
+
+/// A helper that exits through another helper, at its top level.
+const CHAINED_EXIT: &str = "    fn inner() {\n        std::process::exit(0)\n    }\n    fn outer() {\n        inner();\n    }\n";
 
 /// A body that uses `?` runs in a `Result` test.
 fn result_shape(body: &str) -> (&'static str, &'static str) {
@@ -275,6 +299,8 @@ struct Case {
     /// credits a boundary literal from a pin that never runs (#19523, the
     /// write-up in the handback).
     predicate_only: bool,
+    /// Controls: the families that must read `exposed`.
+    expect: &'static [&'static str],
 }
 
 fn case(name: &'static str, owner: &'static Owner, items: &str, body: &str) -> Case {
@@ -286,6 +312,21 @@ fn case(name: &'static str, owner: &'static Owner, items: &str, body: &str) -> C
         top: "",
         integration: false,
         predicate_only: false,
+        expect: &[],
+    }
+}
+
+/// A control that must read `exposed` on exactly the `expect` families.
+fn control(
+    name: &'static str,
+    owner: &'static Owner,
+    expect: &'static [&'static str],
+    items: &str,
+    body: &str,
+) -> Case {
+    Case {
+        expect,
+        ..case(name, owner, items, body)
     }
 }
 
@@ -342,6 +383,24 @@ fn refusals() -> Vec<Case> {
             &OVER,
             shadow_const,
             "        {\n            use shadow::over;\n            assert_eq!(over(10), false);\n            assert_eq!(over(11), true);\n        }",
+        ),
+        case(
+            "a: glob use in for body",
+            &OVER,
+            other,
+            "        for (q, e) in [(10, false), (11, true)] {\n            use other::*;\n            assert_eq!(over(q), e);\n        }",
+        ),
+        case(
+            "a: aliased use of another function in for body",
+            &OVER,
+            other,
+            "        for (q, e) in [(10, false), (11, true)] {\n            use other::over as renamed;\n            assert_eq!(renamed(q), e);\n        }",
+        ),
+        case(
+            "a: raw-identifier alias in for body",
+            &OVER,
+            other,
+            "        for (q, e) in [(10, false), (11, true)] {\n            use other::over as r#over;\n            assert_eq!(r#over(q), e);\n        }",
         ),
         case_with_top(
             "a: use of a crate-level module in for body",
@@ -420,6 +479,19 @@ fn refusals() -> Vec<Case> {
             FINISH,
             "        finish(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
+        case_with_top(
+            "c: exiting helper in the parent module",
+            &OVER,
+            FINISH_TOP,
+            "",
+            "        finish(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: helper exiting through another helper at top level",
+            &OVER,
+            CHAINED_EXIT,
+            "        outer();\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
         case(
             "c: expression callee in the assert operand",
             &OVER,
@@ -487,38 +559,102 @@ fn refusals() -> Vec<Case> {
 }
 
 /// Shapes that must keep reading `exposed`, each really telling the two
-/// versions apart.
+/// versions apart, on exactly the families the unchanged analysis credits.
 fn controls() -> Vec<Case> {
+    const BOTH: &[&str] = &["predicate", "return_value"];
+    const RETURN_VALUE: &[&str] = &["return_value"];
+    const PREDICATE: &[&str] = &["predicate"];
     vec![
-        case(
+        control(
             "for table",
             &OVER,
+            BOTH,
             "",
             "        for (q, e) in [(10, true), (9, false)] {\n            assert_eq!(over(q), e);\n        }",
         ),
-        case(
+        control(
             "plain literals either side",
             &OVER,
+            BOTH,
             "",
             "        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
-        case(
+        control(
             "helper that does not exit before pins",
             &OVER,
+            BOTH,
             "    fn note(_: u32) -> bool {\n        true\n    }\n",
             "        note(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
-        case(
+        control(
             "non-zero row on dbl",
             &DBL,
+            RETURN_VALUE,
             "",
             "        for (q, e) in [(2, 6)] {\n            assert_eq!(dbl(q), e);\n        }",
         ),
-        case(
+        control(
             "short-circuit operand lets the change decide",
             &OVER2,
+            RETURN_VALUE,
             "",
             "        assert_eq!(over2(10, 11), true);\n        assert_eq!(over2(9, 11), false);",
+        ),
+        control(
+            "unrelated const in a nested for block",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, true), (9, false)] {\n            const K: u32 = 1;\n            assert_eq!(over(q), e);\n        }",
+        ),
+        control(
+            "unrelated use in a nested block",
+            &OVER,
+            BOTH,
+            "",
+            "        {\n            use std::collections::HashMap;\n            let _map: HashMap<u32, u32> = HashMap::new();\n            assert_eq!(over(10), true);\n            assert_eq!(over(9), false);\n        }",
+        ),
+        control(
+            "owner re-imported by its own path in a nested for block",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, true), (9, false)] {\n            use super::over;\n            assert_eq!(over(q), e);\n        }",
+        ),
+        control(
+            "mixed zero and non-zero rows on dbl",
+            &DBL,
+            RETURN_VALUE,
+            "",
+            "        for (q, e) in [(0, 0), (2, 6)] {\n            assert_eq!(dbl(q), e);\n        }",
+        ),
+        control(
+            "or gate that is false, pins either side",
+            &OVER2_OR,
+            RETURN_VALUE,
+            "",
+            "        assert_eq!(over2(10, 5), true);\n        assert_eq!(over2(9, 5), false);",
+        ),
+        control(
+            "resolvable literal cast",
+            &OVER,
+            RETURN_VALUE,
+            "",
+            "        assert_eq!(over(10u8 as u32), true);\n        assert_eq!(over(9u8 as u32), false);",
+        ),
+        control(
+            "helper whose only exit is on an error branch",
+            &OVER,
+            BOTH,
+            GUARDED_EXIT,
+            "        check(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "local variable named like an exiting helper",
+            &OVER,
+            BOTH,
+            FINISH,
+            "        let finish = 3;\n        let _unused = finish;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
     ]
 }
@@ -584,8 +720,11 @@ fn literal_rows_that_tell_the_versions_apart_stay_exposed() -> Result<(), String
             "{}: premise: the tests must catch the original owner",
             case.name
         );
-        if exposed.is_empty() {
-            mismatches.push(format!("{}: no family reads exposed", case.name));
+        if exposed != case.expect {
+            mismatches.push(format!(
+                "{}: expected exactly {:?} to read exposed, got {exposed:?}",
+                case.name, case.expect
+            ));
         }
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
