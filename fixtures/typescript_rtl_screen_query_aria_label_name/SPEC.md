@@ -23,5 +23,4 @@ text. The honesty corpus independently rejects promotion to `exposed`.
 
 ## Must Not
 
-- Credit a role-name query whose name an attribute on the changed line supplies.
-- Infer a runtime mutation result from static evidence.
+Credit a role-name query whose name an attribute on the changed line supplies, or infer a runtime mutation result from static evidence.

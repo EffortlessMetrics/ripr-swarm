@@ -23,5 +23,4 @@ promotion to `exposed`.
 
 ## Must Not
 
-- Credit a text query the edit cannot turn red.
-- Infer a runtime mutation result from static evidence.
+Credit a text query the edit cannot turn red, or infer a runtime mutation result from static evidence.

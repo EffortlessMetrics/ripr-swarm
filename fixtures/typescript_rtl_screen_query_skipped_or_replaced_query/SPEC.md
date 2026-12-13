@@ -6,7 +6,7 @@ Spec: RIPR-SPEC-0243
 
 `Badge` changes the capped text from `9+` to `10+`. Three tests render
 `<Badge n={10} />` and assert `9+` through a query the analyzer cannot trust:
-the assertion sits inside `if (/}/.test(...))`, the destructured `getByText`
+the assertion sits inside `if (/>}</.test(...))`, the destructured `getByText`
 is reassigned, and a module template substitution behind a `/* } */` comment
 replaces `screen.getByText`.
 
@@ -22,5 +22,4 @@ rejects promotion to `exposed`.
 
 ## Must Not
 
-- Read a regex or comment brace as the end of a block.
-- Infer a runtime mutation result from static evidence.
+Read a regex or comment brace as the end of a block, or infer a runtime mutation result from static evidence.

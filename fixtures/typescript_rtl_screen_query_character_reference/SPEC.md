@@ -24,5 +24,4 @@ the credit. The honesty corpus independently rejects promotion to `exposed`.
 
 ## Must Not
 
-- Read a JSX character reference as a different text from its decoded value.
-- Infer a runtime mutation result from static evidence.
+Read a JSX character reference as a different text from its decoded value, or infer a runtime mutation result from static evidence.

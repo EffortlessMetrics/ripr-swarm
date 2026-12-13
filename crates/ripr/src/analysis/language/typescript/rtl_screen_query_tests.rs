@@ -804,6 +804,9 @@ fn an_assertion_the_test_can_skip_does_not_read_exposed() -> Result<(), String> 
         format!(
             "  render(<Badge n={{10}} />);\n  if (/}}/.test(process.env.RIPR_ASSERT ?? \"\")) {{\n    {query}\n  }}"
         ),
+        format!(
+            "  render(<Badge n={{10}} />);\n  if (/>}}</.test(process.env.RIPR_ASSERT ?? \"\")) {{\n    {query}\n  }}"
+        ),
     ] {
         let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
         assert_eq!(

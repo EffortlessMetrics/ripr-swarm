@@ -465,13 +465,9 @@ fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
         return false;
     }
     let before = strip_block_comments(&lines[..offset].join("\n"));
-    // A regex literal (`/}/.test(x)`) can hold braces the counter would
-    // read as blocks; only the `/` of a JSX tag (`</b>`, `/>`) is known.
-    let bytes = before.as_bytes();
-    let regex_like = bytes.iter().enumerate().any(|(idx, &byte)| {
-        byte == b'/' && !(idx > 0 && bytes[idx - 1] == b'<') && bytes.get(idx + 1) != Some(&b'>')
-    });
-    if regex_like {
+    // A regex literal (`/}/.test(x)`, `/>}</`) can hold braces the counter
+    // would read as blocks; a `/` is known only as part of a whole JSX tag.
+    if !slashes_only_in_jsx_tags(&before) {
         return false;
     }
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
@@ -521,6 +517,47 @@ fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
     });
     let open_operator = previous.ends_with(['&', '|', '?', ':', ',', '=', '(', '!', '+', '-']);
     !control && !open_operator
+}
+
+/// True when every `/` belongs to a closing tag `</Name>` or ends an opening
+/// tag `<Name ...>` as `/>`, scanned tag by tag; any other slash (a regex,
+/// a division) or a malformed tag reads as unknown.
+fn slashes_only_in_jsx_tags(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    let is_name =
+        |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-' | b':');
+    let mut idx = 0;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'/' => return false,
+            b'<' if bytes.get(idx + 1) == Some(&b'/') => {
+                let mut end = idx + 2;
+                while end < bytes.len() && is_name(bytes[end]) {
+                    end += 1;
+                }
+                if end == idx + 2 || bytes.get(end) != Some(&b'>') {
+                    return false;
+                }
+                idx = end + 1;
+            }
+            b'<' if bytes.get(idx + 1).is_some_and(u8::is_ascii_alphabetic) => {
+                let Some(close) = bytes[idx..].iter().position(|&byte| byte == b'>') else {
+                    return false;
+                };
+                let end = idx + close;
+                if bytes[idx..end]
+                    .iter()
+                    .enumerate()
+                    .any(|(at, &byte)| byte == b'/' && idx + at + 1 != end)
+                {
+                    return false;
+                }
+                idx = end + 1;
+            }
+            _ => idx += 1,
+        }
+    }
+    true
 }
 
 /// Whether some element in `source` can join text from more than one

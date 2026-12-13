@@ -23,6 +23,4 @@ The honesty corpus independently rejects promotion to `exposed`.
 
 ## Must Not
 
-- Credit a screen query for another arm's text.
-- Advise comparing the returned JSX element with `toBe`.
-- Infer a runtime mutation result from static evidence.
+Credit a screen query for another arm's text; advise comparing the returned JSX element with `toBe`; or infer a runtime mutation result from static evidence.

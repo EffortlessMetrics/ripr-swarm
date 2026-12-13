@@ -24,5 +24,4 @@ independently rejects promotion to `exposed`.
 
 ## Must Not
 
-- Credit a text query when the test's props select another arm that can render the literal.
-- Infer a runtime mutation result from static evidence.
+Credit a text query when the test's props select another arm that can render the literal, or infer a runtime mutation result from static evidence.

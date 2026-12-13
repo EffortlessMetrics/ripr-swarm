@@ -24,5 +24,4 @@ independently rejects promotion to `exposed`.
 
 ## Must Not
 
-- Decide a conditional arm from a prop value the owner writes before the return.
-- Infer a runtime mutation result from static evidence.
+Decide a conditional arm from a prop value the owner writes before the return, or infer a runtime mutation result from static evidence.

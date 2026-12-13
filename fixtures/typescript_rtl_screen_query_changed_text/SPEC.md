@@ -21,6 +21,4 @@ that literal, and the literal is the text the edit removes. A real
 
 ## Must Not
 
-- Credit a regex, `{ exact: false }`, `getAllBy*` or `queryBy*` query.
-- Credit a literal the edit does not add or remove.
-- Infer a runtime mutation result from static evidence.
+Credit a regex, `{ exact: false }`, `getAllBy*` or `queryBy*` query; credit a literal the edit does not add or remove; or infer a runtime mutation result from static evidence.

@@ -24,5 +24,4 @@ wrappers is credited. The honesty corpus independently rejects promotion to
 
 ## Must Not
 
-- Credit a text query when another component in the rendered tree can render the literal.
-- Infer a runtime mutation result from static evidence.
+Credit a text query when another component in the rendered tree can render the literal, or infer a runtime mutation result from static evidence.
