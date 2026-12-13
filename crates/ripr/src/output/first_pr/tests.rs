@@ -57,7 +57,11 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
+use crate::config::{detect_python_project, detect_typescript_project};
+use crate::domain::LanguageId;
+use std::time::Duration;
 
 fn start_here_cli_summary(packet: &Value, json_path: &Path, markdown_path: &Path) -> String {
     super::start_here_cli_summary("first-pr", packet, json_path, markdown_path)
@@ -3049,6 +3053,10 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
 const CARD_REPAIR_COMMAND: &str =
     "ripr agent repair --root crates/pricing --seam-id seam-b --phase before";
 
+/// How human surfaces show [`CARD_REPAIR_COMMAND`]: the public `ripr repair`
+/// spelling `ripr check` prints (#17620).
+const CARD_REPAIR_DISPLAY: &str = "ripr repair seam-b --root crates/pricing";
+
 /// A ledger whose only actionable record is repo-scoped, as generated CI
 /// builds it from repo-exposure: first-pr selects no top gap from it.
 fn ledger_with_repo_scoped_gap_only() -> Value {
@@ -3407,7 +3415,7 @@ fn review_card_repair_start_is_carried_when_the_ledger_selects_nothing() -> Resu
     let after_phase = format!("{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n");
     let start = position(
         &summary,
-        &format!("Start repair: `{CARD_REPAIR_COMMAND}`\n{after_phase}"),
+        &format!("Start repair: `{CARD_REPAIR_DISPLAY}`\n{after_phase}"),
     )?;
     assert!(start < position(&summary, &format!("{MANUAL_VERIFY_LABEL}: `"))?);
     assert!(start < position(&summary, &format!("{MANUAL_RECEIPT_LABEL}: `"))?);
@@ -3415,12 +3423,12 @@ fn review_card_repair_start_is_carried_when_the_ledger_selects_nothing() -> Resu
     assert!(!summary.contains("Receipt command:"), "{summary}");
     let bullet = position(
         &markdown,
-        &format!("- Start repair: `{CARD_REPAIR_COMMAND}`\n- {after_phase}"),
+        &format!("- Start repair: `{CARD_REPAIR_DISPLAY}`\n- {after_phase}"),
     )?;
     assert!(bullet < position(&markdown, &format!("- {MANUAL_VERIFY_LABEL}: `"))?);
     let block = position(
         &markdown,
-        &format!("Start repair:\n`{CARD_REPAIR_COMMAND}`\n"),
+        &format!("Start repair:\n`{CARD_REPAIR_DISPLAY}`\n"),
     )?;
     let block_after_phase = position(&markdown, &format!("\n{after_phase}\n"))?;
     assert!(block < block_after_phase);

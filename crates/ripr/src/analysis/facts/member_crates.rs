@@ -108,6 +108,10 @@ pub(crate) struct LibraryExportSummary {
     pub(crate) modules: BTreeSet<String>,
     /// The `use ..;` text of every plain `pub use` in the owner's files.
     pub(crate) public_uses: Vec<String>,
+    /// The leading identifier run after every `const`/`static` (and `mut`)
+    /// in `masked_files`, built on the first per-name check so later names
+    /// read a set instead of rescanning every file (#11613).
+    pub(crate) value_names: OnceLock<BTreeSet<String>>,
 }
 
 /// Per-analysis cache of member-crate import names, keyed by the test file's
@@ -137,12 +141,22 @@ pub(crate) struct MemberCrates {
     /// Per root-relative file: [`Self::is_declared_test_only_entry`], so the
     /// related tests of one declared file read its manifest once per analysis.
     declared_test_only_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative file: [`Self::is_declared_target_entry`]. The
+    /// library export summary asks it for every indexed file of every owner
+    /// crate root, so without the memo each question re-reads a manifest.
+    declared_target_entries: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
+    /// Per root-relative crate root: [`Self::is_custom_lib_path_root`],
+    /// asked once per indexed file like the entry above.
+    custom_lib_path_roots: Arc<Mutex<BTreeMap<PathBuf, bool>>>,
     /// Per source directory: the custom `[lib] path` root of its nearest
     /// package, read once per analysis (#14495).
     custom_lib_roots: Arc<Mutex<BTreeMap<PathBuf, Option<CustomLibRoot>>>>,
     /// Per source directory: the crate names its nearest package binds to a
     /// registry or git dependency (#16078).
     foreign_dependencies: Arc<Mutex<BTreeMap<PathBuf, Arc<ForeignDependencies>>>>,
+    /// Whether a plain `cargo test` at the root builds for the host, read
+    /// once per analysis (#17399).
+    native_host_test_build: Arc<OnceLock<bool>>,
     /// Per source directory: [`Self::features_possibly_enabled`] of its
     /// nearest package, read once per analysis (#17464).
     possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
@@ -166,8 +180,11 @@ impl MemberCrates {
             library_roots: Arc::default(),
             imported_macro_exports: Arc::default(),
             declared_test_only_entries: Arc::default(),
+            declared_target_entries: Arc::default(),
+            custom_lib_path_roots: Arc::default(),
             custom_lib_roots: Arc::default(),
             foreign_dependencies: Arc::default(),
+            native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
             tree_manifests: Arc::default(),
         }
@@ -552,6 +569,19 @@ impl MemberCrates {
     /// [`Self::is_default_target_root`]; this admits only a root the manifest
     /// moved there. Without manifest authority the answer is no.
     pub(crate) fn is_custom_lib_path_root(&self, crate_root: &Path) -> bool {
+        if let Ok(memo) = self.custom_lib_path_roots.lock()
+            && let Some(answer) = memo.get(crate_root)
+        {
+            return *answer;
+        }
+        let answer = self.read_custom_lib_path_root(crate_root);
+        if let Ok(mut memo) = self.custom_lib_path_roots.lock() {
+            memo.insert(crate_root.to_path_buf(), answer);
+        }
+        answer
+    }
+
+    fn read_custom_lib_path_root(&self, crate_root: &Path) -> bool {
         let Some(root) = &self.root else {
             return false;
         };
@@ -598,12 +628,16 @@ impl MemberCrates {
 
     /// Whether `crate_root` is a crate no other crate can depend on, so a
     /// macro it defines or exports stays in it: a binary root
-    /// ([`Self::is_binary_target_root`]), or an integration test, bench or
+    /// ([`Self::is_binary_target_root`]), an integration test, bench or
     /// example root that automatic discovery alone makes a root
-    /// ([`Self::auto_discovers_target_root`]). A test harness is a binary
-    /// too; nothing can name it as a dependency.
+    /// ([`Self::auto_discovers_target_root`]), or one its manifest declares
+    /// by `[[test]]`, `[[bench]]` or `[[example]]` `path` (ripgrep's
+    /// `autotests = false` plus `[[test]] path = "tests/tests.rs"`, #5940).
+    /// A test harness is a binary too, and Cargo has no dependency edge to
+    /// an example, so nothing can name any of them as a dependency.
     pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
         self.is_binary_target_root(crate_root)
+            || self.is_explicit_target_root(crate_root, &["test", "bench", "example"], false)
             || (self.auto_discovers_target_root(crate_root)
                 && !self.may_be_selected_library_root(crate_root))
     }
@@ -628,6 +662,21 @@ impl MemberCrates {
     /// selected source epoch, and refuse unknown or overlapping library
     /// declarations instead of inferring a crate kind from a directory name.
     pub(crate) fn is_binary_target_root(&self, crate_root: &Path) -> bool {
+        self.is_explicit_target_root(crate_root, &["bin"], true)
+    }
+
+    /// Whether the nearest package manifest in the selected source epoch
+    /// names `crate_root` as the `path` of a target in one of the `kinds`
+    /// arrays (`bin`, `test`, `bench`, `example`), or, with
+    /// `automatic_bins`, Cargo discovers it as a binary. A virtual or
+    /// unreadable manifest, a `..` or absolute path, and a file some
+    /// package may select as its `[lib]` answer no.
+    fn is_explicit_target_root(
+        &self,
+        crate_root: &Path,
+        kinds: &[&str],
+        automatic_bins: bool,
+    ) -> bool {
         let Some(read_root) = &self.root else {
             return false;
         };
@@ -664,17 +713,23 @@ impl MemberCrates {
             }
             (joined != directory).then_some(joined)
         };
-        let explicit = manifest
-            .get("bin")
-            .and_then(toml::Value::as_array)
-            .is_some_and(|bins| {
-                bins.iter().any(|bin| {
-                    bin.get("path")
-                        .and_then(toml::Value::as_str)
-                        .and_then(relative_path)
-                        .is_some_and(|path| path == file)
+        let explicit = kinds.iter().any(|kind| {
+            manifest
+                .get(*kind)
+                .and_then(toml::Value::as_array)
+                .is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        target
+                            .get("path")
+                            .and_then(toml::Value::as_str)
+                            .and_then(relative_path)
+                            .is_some_and(|path| path == file)
+                    })
                 })
-            });
+        });
+        if !automatic_bins {
+            return explicit;
+        }
         let autodiscovered_bin = |path: &Path| {
             path.extension().is_some_and(|extension| extension == "rs")
                 && (path.parent() == Some(directory.join("src/bin").as_path())
@@ -1258,7 +1313,13 @@ impl MemberCrates {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
         let (package, _) = nearest_package_snapshot(&root, file.parent()?, true)?;
-        self.package_default_features(&package)
+        let mut features = self.package_default_features(&package)?;
+        if *self.native_host_test_build.get_or_init(|| {
+            !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
+        }) {
+            features.insert(crate::analysis::facts::NATIVE_HOST_TEST_BUILD.to_string());
+        }
+        Some(features)
     }
 
     /// Every feature of the package owning `file` (root-relative) that a
@@ -1609,7 +1670,16 @@ impl MemberCrates {
     /// through the committed-source overlay; a missing, unreadable or
     /// virtual manifest, or absent manifest authority, answers no.
     pub(crate) fn is_declared_target_entry(&self, file: &Path) -> bool {
-        self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+        if let Ok(memo) = self.declared_target_entries.lock()
+            && let Some(answer) = memo.get(file)
+        {
+            return *answer;
+        }
+        let answer = self.is_declared_entry_of(file, &["bin", "example", "test", "bench"]);
+        if let Ok(mut memo) = self.declared_target_entries.lock() {
+            memo.insert(file.to_path_buf(), answer);
+        }
+        answer
     }
 
     /// [`Self::is_declared_target_entry`] for `[[test]]` targets only: the
@@ -1685,6 +1755,49 @@ impl MemberCrates {
             _ => names("build.rs"),
         };
         library || build_script
+    }
+
+    /// Whether `file` (root-relative, directly beside `bin_root`) can only be
+    /// a module of the explicit `[[bin]]` target rooted at `bin_root` (#19001).
+    /// The nearest package manifest turns `autobins` off, so Cargo discovers
+    /// no `src/bin/*.rs` root of its own, and names `file` as no target path,
+    /// library or build script. Any unreadable manifest answers no.
+    pub(crate) fn is_flat_bin_module_of(&self, file: &Path, bin_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root = lexical(read_root);
+        let file_abs = lexical(&root.join(file));
+        if file.parent() != bin_root.parent()
+            || !self.is_declared_entry_of(bin_root, &["bin"])
+            || self.is_declared_entry_of(file, &["bin", "example", "test", "bench"])
+            || self.is_library_or_build_script_entry(file)
+        {
+            return false;
+        }
+        file_abs
+            .parent()
+            .and_then(|directory| committed_package(read_root, &root, directory))
+            .is_some_and(|(_, manifest)| {
+                let autobins_off = manifest
+                    .get("package")
+                    .and_then(|package| package.get("autobins"))
+                    .and_then(toml::Value::as_bool)
+                    == Some(false);
+                // A `[[bin]]` with no `path` whose name is the file's stem
+                // makes Cargo root a target at `src/bin/<name>.rs` too.
+                let stem = file.file_stem().and_then(|stem| stem.to_str());
+                let inferred_bin_root = manifest
+                    .get("bin")
+                    .and_then(toml::Value::as_array)
+                    .is_some_and(|targets| {
+                        targets.iter().any(|target| {
+                            target.get("path").is_none()
+                                && target.get("name").and_then(toml::Value::as_str) == stem
+                        })
+                    });
+                autobins_off && !inferred_bin_root
+            })
     }
 
     fn is_declared_entry_of(&self, file: &Path, kinds: &[&str]) -> bool {

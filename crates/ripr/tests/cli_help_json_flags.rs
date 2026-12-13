@@ -545,8 +545,9 @@ fn bare_gate_row_covers_help_and_evaluation() -> Result<(), Box<dyn std::error::
 #[test]
 fn every_flag_an_own_body_row_lists_is_accepted_by_the_parser() -> Result<(), String> {
     const SENTINEL: &str = "--zz-not-a-ripr-flag";
-    // `check --all` is the help modifier (`ripr check --help --all`), listed
-    // among check's options but meaningful only next to `--help`.
+    // `check --all` is the help modifier (`ripr check --help --all`). It is
+    // listed among check's help options but left out of the catalog (#17342);
+    // the skip stays so a reappearance is caught by the test below.
     const HELP_ONLY: &[(&str, &str)] = &[("check", "--all")];
     // Listed in the help body as rejected, with the reason.
     const DOCUMENTED_AS_REJECTED: &[(&str, &str)] =
@@ -671,6 +672,70 @@ fn required_names_only_flags_every_usage_form_needs() -> Result<(), String> {
     Ok(())
 }
 
+/// #17342: `Usage:` forms wrap onto indented continuation lines at 80
+/// columns. A line may run longer only when it is one bracketed group that
+/// cannot be split without breaking `usage_lines_parenthesise_flag_choices`
+/// (for example a long `(--a PATH|--b PATH|...)` choice). The wrapped
+/// flags must still reach the catalog: `policy readiness` lists
+/// `--previous-readiness`, which now sits on a continuation line.
+#[test]
+fn usage_lines_wrap_at_80_columns_and_keep_their_flags() -> Result<(), String> {
+    let document = catalog()?;
+    let rows = document["commands"].as_array().ok_or("commands missing")?;
+    let mut offenders = Vec::new();
+    for row in rows {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        let mut args: Vec<&str> = path.split(' ').collect();
+        args.push("--help");
+        let output = run_ripr(&args)?;
+        let body = String::from_utf8_lossy(&output.stdout);
+        let mut in_usage = false;
+        for line in body.lines() {
+            if line.starts_with("Usage:") {
+                in_usage = true;
+            } else if line.trim().is_empty() {
+                in_usage = false;
+            }
+            if !in_usage || line.chars().count() <= 80 {
+                continue;
+            }
+            let content = line.trim_start().trim_start_matches("Usage:").trim_start();
+            let mut depth = 0i32;
+            let top_level_space = content.chars().any(|ch| {
+                match ch {
+                    '[' | '(' | '<' => depth += 1,
+                    ']' | ')' | '>' => depth -= 1,
+                    _ => {}
+                }
+                ch == ' ' && depth == 0
+            });
+            if top_level_space {
+                offenders.push(format!("{path}: {line}"));
+            }
+        }
+    }
+    if !offenders.is_empty() {
+        return Err(format!("usage lines over 80 columns: {offenders:#?}"));
+    }
+    let readiness = rows
+        .iter()
+        .find(|row| row["path"] == "policy readiness")
+        .ok_or("policy readiness row missing")?;
+    let listed = readiness["flags"].as_array().is_some_and(|flags| {
+        flags
+            .iter()
+            .any(|flag| flag["name"] == "--previous-readiness")
+    });
+    if !listed {
+        return Err(
+            "policy readiness lost --previous-readiness from its catalog flags".to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
 /// usage line reads as two required flags to the catalog (and to a person),
 /// so every own-body usage line keeps its flag alternatives in parentheses.
@@ -716,4 +781,26 @@ fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
     assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
     assert!(offenders.is_empty(), "{offenders:#?}");
     Ok(())
+}
+
+/// #17342: `--all` only widens `ripr check --help`; the parser refuses it
+/// alone, so no catalog row may list it as a flag to pass.
+#[test]
+fn no_catalog_row_lists_the_help_only_all_modifier() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let listed: Vec<&str> = commands
+        .iter()
+        .filter(|row| {
+            row["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag["name"] == "--all"))
+        })
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rows list the help-only --all flag: {listed:?}"))
+    }
 }
