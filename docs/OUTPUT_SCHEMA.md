@@ -4323,7 +4323,16 @@ generator marker in a comment (`@generated`, `DO NOT EDIT` beside the word
 setuptools-scm's `don't track in version control`) is omitted the same way
 (#17747): it is build output, such as the
 `_version.py` that hatch-vcs and setuptools-scm write, so `git add -f` advice
-would lead to committing it.
+would lead to committing it. A gitignored Rust file is omitted too when the
+module file that would declare it is present beside it (`lib.rs`, `main.rs`,
+`mod.rs`, or `<dir>.rs` for files under `<dir>/`) and neither declares it with
+`mod <name>` nor names the file in a string such as `#[path = "..."]` or
+`include!`, and no other Rust file in its directory or the directory above
+names the file in a string (#17747): it is not part of the crate. Only the
+list and its note change: an omitted file still counts as local source when
+ripr decides whether an empty range may be rescoped to the last commit. Crate roots, `build.rs`,
+files under `tests/`, `examples/`, `benches/` or `bin/`, and files with no
+such module file beside them stay listed.
 
 Example:
 
@@ -5790,7 +5799,10 @@ retained-count fallback and floor as check findings: older findings without
 matched-total metadata supply their known retained row count, which cannot
 establish how many rows an older producer discarded. `related_tests` remains
 the selected bounded window. Identical eight-row windows with totals 12 and
-13 therefore remain distinguishable. `witness` is additive and is always present;
+13 therefore remain distinguishable. For a Rust finding the analysis retains at most
+eight rows, one per assertion (two rows can name the same test), so
+`--max-related-tests` above eight returns no more rows there; other
+languages are not held to that limit (#17744). `witness` is additive and is always present;
 its value is `null` when an exposed finding has no unresolved discriminator. It contains only
 producer-owned facts: `fix_site` and `oracle_location` are absent when the
 producer cannot identify them, and `suggested_assertion` is omitted until
