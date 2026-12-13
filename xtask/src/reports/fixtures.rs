@@ -2013,47 +2013,62 @@ fn compare_golden_for_host(
 
 /// Fixture goldens pin the Bash action. On Windows the product instead gives
 /// manual guidance; project only exact, simple fixture-owned actions, keeping
-/// the selected test token and requiring the expected fixture root.
+/// the selected test token and requiring the expected fixture root. The adjacent
+/// confidence line belongs to the Bash action and has no Windows manual counterpart.
 fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bool) -> String {
     if !windows {
         return text.to_string();
     }
     let root = format!("<cwd>/fixtures/{fixture}/input");
-    text.split_inclusive('\n')
-        .map(|line| {
-            let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
-            let (prefix, replacement) = if let Some(rest) =
-                body.strip_prefix("  Verify command (Bash): (cd -P -- ")
-            {
+    let mut projected = String::new();
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
+        let (prefix, replacement, confidence_prefix) =
+            if let Some(rest) = body.strip_prefix("  Verify command (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  Suggested command (unverified; inspect and run from the selected root): ",
+                    "  Verify confidence: ",
                 )
             } else if let Some(rest) = body.strip_prefix("  verify (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  suggested command (unverified; inspect and run from the selected root): ",
+                    "  verify confidence: ",
                 )
             } else {
-                return line.to_string();
+                projected.push_str(line);
+                continue;
             };
-            let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
-                return line.to_string();
-            };
-            let Some(selector) = selector.strip_suffix(") (high)") else {
-                return line.to_string();
-            };
-            if declared_root != root
-                || selector.is_empty()
-                || !selector
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
-            {
-                return line.to_string();
-            }
-            format!("{replacement}python -m pytest {selector}{newline}")
-        })
-        .collect()
+        let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
+            projected.push_str(line);
+            continue;
+        };
+        let Some(selector) = selector.strip_suffix(')') else {
+            projected.push_str(line);
+            continue;
+        };
+        if declared_root != root
+            || selector.is_empty()
+            || !selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        projected.push_str(&format!(
+            "{replacement}python -m pytest {selector}{newline}"
+        ));
+        if lines
+            .peek()
+            .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            lines.next();
+        }
+    }
+    projected
 }
 
 pub(crate) fn normalize_golden_text(value: &str) -> String {
@@ -3985,8 +4000,31 @@ mod tests {
     }
 
     #[test]
+    fn windows_python_golden_projection_drops_the_separate_confidence_line() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash
+            .replace("Verify command", "verify")
+            .replace("Verify confidence", "verify confidence");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+    }
+
+    #[test]
     fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         assert_eq!(
             super::project_windows_python_verify_expected("py", bash, true),
@@ -4010,7 +4048,9 @@ mod tests {
             super::project_windows_python_verify_expected("py", &other, true),
             manual
         );
-        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        let full = bash
+            .replace("Verify command (Bash)", "verify (Bash)")
+            .replace("Verify confidence", "verify confidence");
         assert_eq!(
             super::project_windows_python_verify_expected("py", &full, true),
             manual.replace("Suggested command", "suggested command")
@@ -4607,12 +4647,16 @@ mod tests {
     #[test]
     fn bless_gate_equivalent_windows_output_preserves_canonical_bytes() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-windows-noop")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for surface in ["human.txt", "human-full.txt", "github.txt"] {
             let (golden, emitted) = if surface == "human-full.txt" {
                 (
-                    bash.replace("Verify command", "verify"),
+                    bash.replace("Verify command", "verify")
+                        .replace("Verify confidence", "verify confidence"),
                     manual.replace("Suggested command", "suggested command"),
                 )
             } else {
@@ -4663,7 +4707,10 @@ mod tests {
         // Refusing late would partially update check.json and lose canonical bytes.
         fs::write(&run.check_json, "{\"findings\":[{\"new\":true}]}")
             .map_err(|error| error.to_string())?;
-        let bash = "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  verify confidence: high\n"
+        );
         let manual = "  suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         fs::write(expected.join("human-full.txt"), bash).map_err(|error| error.to_string())?;
         fs::write(&run.human_full_txt, manual).map_err(|error| error.to_string())?;
@@ -4735,7 +4782,10 @@ mod tests {
     #[test]
     fn bless_windows_projection_rejects_wrong_selector_and_root() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-identity")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for (golden, actual) in [
             (bash.to_string(), manual.replace("test_one", "test_two")),
