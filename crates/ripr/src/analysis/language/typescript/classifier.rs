@@ -12190,7 +12190,10 @@ fn classify_resolved_owner_once(
             old_line_text,
             related_candidates,
             &predicate_activations,
-            workspace_root,
+            super::direct_comparison::Workspace {
+                root: workspace_root,
+                alias_map,
+            },
         )
     } else {
         None

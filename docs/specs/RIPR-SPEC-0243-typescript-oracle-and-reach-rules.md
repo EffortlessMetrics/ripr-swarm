@@ -205,6 +205,12 @@ The assertion can pin either result. The adapter records both results,
 the expected value, the call and the assertion location. This is a static
 calculation. It makes no claim that a runner executed the test.
 
+A bundler or runner alias can load another module for the written
+specifier, for example `resolve.alias` in `vitest.config.ts` pointing
+`../src/owner` at a stub. When any workspace config that the reach-gap
+disclosure treats as able to remap imports applies to the test file, the
+adapter records neither stage (Devin review of #19348).
+
 A missing binding, a setup call, an intervening expression or a separate
 unasserted call supplies no such evidence. This reader considers at most
 16 related tests and reads at most 64 KiB per source. Existing stage

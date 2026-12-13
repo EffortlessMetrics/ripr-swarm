@@ -238,6 +238,13 @@ fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> boo
             })
 }
 
+/// Where the sources are read from and what the root alias map models.
+#[derive(Clone, Copy)]
+pub(super) struct Workspace<'a> {
+    pub root: Option<&'a Path>,
+    pub alias_map: Option<&'a TsAliasMap>,
+}
+
 pub(super) fn witness(
     owner: &TypeScriptOwner,
     line: usize,
@@ -245,10 +252,11 @@ pub(super) fn witness(
     old: Option<&str>,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     activations: &[TypeScriptPredicateActivation],
-    root: Option<&Path>,
+    workspace: Workspace<'_>,
 ) -> Option<Witness> {
     let edit = ComparisonEdit::returned(old?, new)?;
-    let root = root?;
+    let root = workspace.root?;
+    let alias_map = workspace.alias_map;
     if owner.params.as_slice() != [edit.parameter.as_str()]
         || candidates.len() > MAX_RELATED_CANDIDATES
     {
@@ -281,7 +289,14 @@ pub(super) fn witness(
             }
             let (input, expected, line) = direct_argument(root, test, &owner.name, &import.source)?;
             let (old, new) = edit.results(input as f64);
-            (old != new).then(|| Witness {
+            // A bundler or runner alias can load another module for the
+            // written specifier (`resolve.alias` in vitest.config.ts), so
+            // the assertion may never receive the changed boolean. Checked
+            // last: it reads the workspace's config files.
+            if old == new || super::gap_reach::import_may_be_remapped(root, alias_map, &test.file) {
+                return None;
+            }
+            Some(Witness {
                 call: format!("{}({input})", owner.name),
                 assertion: format!(
                     "{}:{line}",

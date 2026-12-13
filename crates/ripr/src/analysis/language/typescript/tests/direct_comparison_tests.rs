@@ -302,3 +302,38 @@ fn a_same_named_javascript_file_cannot_supply_the_typescript_result() -> Result<
     }
     Ok(())
 }
+
+/// Devin review of #19348: a runner alias can load a stub for the written
+/// relative specifier, so the assertion never receives the changed boolean.
+/// Any config that can remap imports withholds the two affirmative stages;
+/// the same workspace without the alias keeps them.
+#[test]
+fn a_runner_alias_that_can_redirect_the_import_withholds_the_witness() -> Result<(), String> {
+    let alias = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({\n  resolve: { alias: [{ find: '../src/owner', replacement: '/stubs/owner.ts' }] },\n});\n";
+    let plain = "import { defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { globals: false } });\n";
+    let redirected = finding_with_sibling(
+        "alias-redirect",
+        SOURCE,
+        OLD,
+        TEST,
+        Some(("vitest.config.ts", alias)),
+    )?;
+    assert_ne!(redirected.ripr.infect.state, StageState::Yes);
+    assert_ne!(redirected.ripr.propagate.state, StageState::Yes);
+    assert!(
+        !redirected
+            .evidence
+            .iter()
+            .any(|e| e.starts_with("typescript_direct_comparison: "))
+    );
+    let control = finding_with_sibling(
+        "alias-free-config",
+        SOURCE,
+        OLD,
+        TEST,
+        Some(("vitest.config.ts", plain)),
+    )?;
+    assert_eq!(control.ripr.infect.state, StageState::Yes);
+    assert_eq!(control.ripr.propagate.state, StageState::Yes);
+    Ok(())
+}
