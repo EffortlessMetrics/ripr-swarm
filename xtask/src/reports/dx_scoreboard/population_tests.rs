@@ -1825,6 +1825,97 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         let (numerator, denominator) = population.totals()?;
         assert!(numerator > 0 && numerator < denominator);
     }
+    // Seeded with the durable abstention/missed-credit measurement rows
+    // (#9619). They are additive corpus-owned rows: verify each exact rate,
+    // cohort population, value and status, then remove them before the
+    // immutable witness equality check.
+    let measurement_rows = [
+        (
+            "trust.verdict_corpus_upstream_avoidable_abstention",
+            "verdict-corpus:fixtures/rust-verdict-corpus#by_origin.upstream.avoidable_abstention_rate",
+            "by_origin.upstream.avoidable_abstention_rate",
+            28,
+            41,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_missed_credit",
+            "verdict-corpus:fixtures/rust-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            163,
+            449,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_typescript_abstention",
+            "verdict-corpus:fixtures/typescript-verdict-corpus#abstention_rate",
+            "abstention_rate",
+            49,
+            379,
+            "meets_target",
+        ),
+        (
+            "trust.verdict_corpus_typescript_missed_credit",
+            "verdict-corpus:fixtures/typescript-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            17,
+            214,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_python_abstention",
+            "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate",
+            "abstention_rate",
+            73,
+            413,
+            "meets_target",
+        ),
+        (
+            "trust.verdict_corpus_python_missed_credit",
+            "verdict-corpus:fixtures/python-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            11,
+            190,
+            "below_target",
+        ),
+        (
+            "trust.perl_verdict_corpus_missed_credit",
+            "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.missed_credit_rate",
+            "by_packet_provenance.producer.missed_credit_rate",
+            27,
+            30,
+            "below_target",
+        ),
+    ];
+    for (id, source, rate, numerator, denominator, status) in measurement_rows {
+        let metrics = live["metrics"].as_array_mut().ok_or("metrics missing")?;
+        let at = metrics
+            .iter()
+            .position(|metric| metric["id"] == id)
+            .ok_or("measurement metric missing")?;
+        let metric = metrics.remove(at);
+        assert_eq!(metric["source"], source, "{id} source");
+        assert_eq!(metric["status"], status, "{id} status");
+        assert_eq!(
+            metric["value"].as_f64(),
+            Some(round(numerator as f64 / denominator as f64)),
+            "{id} value"
+        );
+        let samples = metric["samples"].as_array().ok_or("samples missing")?;
+        assert_eq!(samples.len(), 1, "{id} samples");
+        let population: Population = serde_json::from_value(samples[0]["population"].clone())
+            .map_err(|err| err.to_string())?;
+        assert_eq!(population.rate, rate, "{id} rate");
+        assert_eq!(
+            population.totals()?,
+            (numerator, denominator),
+            "{id} totals"
+        );
+        assert!(
+            population.cases.iter().all(|case| case.origin.is_some()),
+            "{id} missing origin dimensions"
+        );
+    }
     // #16641 restored the hosted workload identity of the measured corpus rows
     // after the witness snapshot. Admit those fields against the configured
     // pins, then remove exactly them; id, sha, status and url still match the
