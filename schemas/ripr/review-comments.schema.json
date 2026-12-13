@@ -529,7 +529,8 @@
             "eol_only_churn",
             "verification_only_change",
             "unevaluated_condition",
-            "requested_scope_excluded"
+            "requested_scope_excluded",
+            "evidence_only_change"
           ]
         },
         "producer_stage": {

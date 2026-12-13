@@ -709,6 +709,11 @@ fn audited_qualified_value_macro_wrapper_forwards_the_helper_result() -> Result<
             ("serde_json", "1.0.150"),
             "let _ = serde_json::json!([qty, null]);",
         ),
+        (
+            SERDE_JSON,
+            ("serde_json", "1.0.157"),
+            "let _ = serde_json::json!({ \"qty\": qty });",
+        ),
     ] {
         let source = bulk_source(&wrapper(call), BOUNDARY_TESTS);
         for family in ["predicate", "return_value"] {
