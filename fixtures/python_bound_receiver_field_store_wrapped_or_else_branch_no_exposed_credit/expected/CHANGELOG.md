@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit (2)
+
+Reason:
+RIPR-SPEC-0238: #19409 bound-receiver credit guards, wrapped store and else-branch read (python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit)
+
+Command:
+`cargo xtask goldens bless python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
