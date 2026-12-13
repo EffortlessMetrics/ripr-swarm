@@ -8500,6 +8500,32 @@ fn closure_call_rows(
     {
         return None;
     }
+    // Each parameter is a whole argument, `over(q)` or `assert_eq!(.., e)`:
+    // an operator or wrapper around it, `over(-q)`, `over(!q)` or
+    // `over(*&q)`, hides the value the owner receives, so the cells would
+    // not be the owner's inputs.
+    let tokens: Vec<ra_ap_syntax::SyntaxToken> = body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let text = token.text().trim_start_matches("r#");
+        if token.kind() != ra_ap_syntax::SyntaxKind::IDENT
+            || !parameter_names.iter().any(|parameter| parameter == text)
+        {
+            continue;
+        }
+        let before = index
+            .checked_sub(1)
+            .and_then(|at| tokens.get(at))
+            .map(|token| token.text());
+        let after = tokens.get(index + 1).map(|token| token.text());
+        if !matches!(before, Some("(" | ",")) || !matches!(after, Some(")" | ",")) {
+            return None;
+        }
+    }
     if eager_path(binding.syntax().clone(), function, true, first_return).is_err() {
         return None;
     }

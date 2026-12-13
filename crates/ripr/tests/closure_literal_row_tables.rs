@@ -454,3 +454,15 @@ fn a_bound_closure_that_casts_a_parameter_is_not_exposed() -> Result<(), String>
     assert_ne!(return_value, ExposureClass::Exposed, "return_value");
     Ok(())
 }
+
+/// An operator around a parameter hides the value the owner receives:
+/// `over(!q)` with rows `10` and `9` calls `over(!10)` and `over(!9)`, which
+/// both versions answer `true`, so the returned value is not credited.
+#[test]
+fn a_bound_closure_that_negates_a_parameter_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |q: u32, e: bool| assert_eq!(over(!q), e);\n        check(10, true);\n        check(9, true);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}

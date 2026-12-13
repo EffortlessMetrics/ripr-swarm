@@ -3886,7 +3886,9 @@ assertions. This repair shares the existing callback without that larger migrati
     `match` arm, `use`, item or nested closure, which may shadow a parameter
     or the owner, as in `{ let q = 3; assert_eq!(over(q), e) }` or
     `{ use other::over; .. }`; also inside an assertion macro), holds an
-    `as` cast, which hides the value the owner receives (`over(q as u32)`),
+    `as` cast or uses a parameter other than as a whole call or macro
+    argument, which hides the value the owner receives (`over(q as u32)`,
+    `over(-q)`, `over(*&q)`, `assert!(over(q) == e)`),
     holds a nested closure, a `return`,
     `?`, `break`, `continue` or a process exit (also inside an assertion
     macro); and when the rows do not reach the changed boundary.

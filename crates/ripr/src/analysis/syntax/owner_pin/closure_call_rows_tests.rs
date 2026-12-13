@@ -141,6 +141,19 @@ fn a_closure_that_is_not_a_plain_non_capturing_non_exiting_binding_is_refused() 
             "let check = |q: i64, e: bool| assert_eq!(over(q as u32), e);",
             "check(1, true);",
         ),
+        // An operator around a parameter hides the value the owner receives.
+        (
+            "let check = |q: i32, e: bool| assert_eq!(over(-q), e);",
+            "check(10, false);",
+        ),
+        (
+            "let check = |q: u32, e: bool| assert_eq!(over(*&q), e);",
+            "check(10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| assert!(over(q) == e);",
+            "check(10, true);",
+        ),
         // An import in the body may shadow the owner.
         (
             "let check = |q: u32, e: bool| { use other::over; assert_eq!(over(q), e) };",
