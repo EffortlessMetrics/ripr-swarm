@@ -1,11 +1,16 @@
-//! A multi-segment type annotation names the workspace type only through a
-//! qualifier established as local (#19560; RIPR-SPEC-0197). A test-body `let`
-//! or a test function parameter annotated `std::path::Path` is the standard
-//! library type even when the workspace declares its own `Path`, so the
-//! test's `q.starts_with(..)` is not a call on the workspace method. The
-//! `crate::`, `self::` and `super::` qualifiers and the package's own crate
-//! name (including its hyphen-folded and nested-module spellings) keep their
-//! reading, as does a single-segment annotation.
+//! A multi-segment type annotation stops naming the workspace type only when
+//! its path qualifier is shown foreign (#19560; RIPR-SPEC-0197). A test-body
+//! `let` or a test function parameter annotated `std::path::Path` is the
+//! standard library type even when the workspace declares its own `Path`, so
+//! the test's `q.starts_with(..)` is not a call on the workspace method. A
+//! qualifier is shown foreign when it is `std`/`core`/`alloc`, when the test's
+//! file binds its first segment through a `use` or `extern crate` rooted
+//! outside the workspace, or when nothing in the file (no `use`, `extern
+//! crate`, `mod` or glob import) could bind it, leaving only the extern
+//! prelude. Every other qualifier (a module or alias bound to the workspace,
+//! `mod` declared in the file, a possible glob, `crate`/`self`/`super`, the
+//! package's own crate name) keeps the last-segment reading, as does a
+//! single-segment annotation.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
@@ -193,6 +198,8 @@ fn a_qualified_foreign_let_annotation_leaves_the_receiver_untyped() -> Result<()
         "core::path::Path",
         "alloc::path::Path",
         "other::Path",
+        // Bound by nothing in the file and no glob import: only the extern
+        // prelude can supply the name.
         "unresolved_module::Path",
     ] {
         let found = finding(&shape(
@@ -295,5 +302,117 @@ fn crate_and_super_qualifiers_keep_the_unit_test_receiver_typed() -> Result<(), 
         Some(baseline.as_str()),
         "the foreign unit-test receiver must not read as the workspace type: {foreign}"
     );
+    Ok(())
+}
+
+/// The (b) rows: the file binds the qualifier by a `use` or `extern crate`
+/// rooted outside the workspace.
+#[test]
+fn a_foreign_rooted_binding_leaves_the_receiver_untyped() -> Result<(), String> {
+    for (imports, annotation) in [
+        ("use std::path;\n", "path::Path"),
+        ("use std::path as p;\n", "p::Path"),
+        ("use other_crate::thing;\n", "thing::Path"),
+        ("use ::other_crate::thing;\n", "thing::Path"),
+        ("use other_crate::{thing, more};\n", "&thing::Path"),
+        ("use other_crate::thing::{self, more};\n", "thing::Path"),
+        ("extern crate other as o;\n", "o::Path"),
+        ("use std::path;\nuse path as alias;\n", "alias::Path"),
+        // A glob import cannot rebind a name a `use` already binds.
+        ("use std::path;\nuse std::io::*;\n", "path::Path"),
+    ] {
+        let found = finding(&shape(
+            "mycrate",
+            let_test(imports, &[&format!("let q: {annotation} = todo!();"), CALL]),
+        ))?;
+        assert_eq!(
+            relation_of(&found),
+            None,
+            "{imports}let q: {annotation}: the foreign receiver must not relate the test: {found}"
+        );
+    }
+    Ok(())
+}
+
+/// A glob import could bring a module of the qualifier's name into scope, so
+/// an otherwise unbound qualifier is not shown foreign and keeps main's
+/// reading.
+#[test]
+fn a_possible_glob_binding_keeps_the_last_segment_reading() -> Result<(), String> {
+    let baseline = baseline()?;
+    for imports in ["use mycrate::*;\n", "use std::io::*;\n"] {
+        let found = finding(&shape(
+            "mycrate",
+            let_test(imports, &["let q: nested::Path = todo!();", CALL]),
+        ))?;
+        assert_eq!(
+            relation_of(&found).as_deref(),
+            Some(baseline.as_str()),
+            "{imports}let q: nested::Path: {found}"
+        );
+    }
+    Ok(())
+}
+
+/// The module- and alias-qualified spellings of the workspace type are not
+/// shown foreign, so they keep main's reading.
+#[test]
+fn a_module_or_alias_bound_to_the_workspace_keeps_the_receiver_typed() -> Result<(), String> {
+    let baseline = baseline()?;
+    let inline_module = "mod nested {\n    pub use mycrate::nested::Path;\n}\n";
+    for (imports, annotation) in [
+        ("use mycrate::nested;\n", "nested::Path"),
+        ("use mycrate::nested;\n", "&nested::Path"),
+        ("use mycrate::nested;\n", "&mut nested::Path"),
+        ("use mycrate::nested;\n", "&'static nested::Path"),
+        ("use mycrate::nested;\n", "nested::Path<u8>"),
+        ("use mycrate::nested;\n", "nested :: Path"),
+        ("use mycrate::nested as m;\n", "m::Path"),
+        ("use crate::nested as m;\n", "m::Path"),
+        ("use mycrate as mc;\n", "mc::nested::Path"),
+        ("use mycrate as mc;\n", "mc::Path"),
+        ("use mycrate as mc;\nuse mc::nested;\n", "nested::Path"),
+        ("extern crate mycrate as mc;\n", "mc::Path"),
+        ("use mycrate::*;\n", "nested::Path"),
+        ("use mycrate::{nested, Path as _};\n", "nested::Path"),
+        ("use mycrate::{self as mc, Path as _};\n", "mc::Path"),
+        ("use mycrate::nested::{self, Path as _};\n", "nested::Path"),
+        ("mod nested;\n", "nested::Path"),
+        (inline_module, "nested::Path"),
+        ("", "::mycrate::Path"),
+        ("", "::mycrate::nested::Path"),
+    ] {
+        let found = finding(&shape(
+            "mycrate",
+            let_test(imports, &[&format!("let q: {annotation} = todo!();"), CALL]),
+        ))?;
+        assert_eq!(
+            relation_of(&found).as_deref(),
+            Some(baseline.as_str()),
+            "{imports}let q: {annotation}: {found}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_multi_line_or_tuple_annotation_keeps_the_receiver_typed() -> Result<(), String> {
+    let baseline = baseline()?;
+    let multi_line = let_test(
+        "use mycrate::nested;\n",
+        &["let q: nested::Path", "    = todo!();", CALL],
+    );
+    let tuple = let_test(
+        "use mycrate::nested;\n",
+        &["let (q, _n): (nested::Path, u8) = todo!();", CALL],
+    );
+    for (name, text) in [("multi-line", multi_line), ("tuple", tuple)] {
+        let found = finding(&shape("mycrate", text))?;
+        assert_eq!(
+            relation_of(&found).as_deref(),
+            Some(baseline.as_str()),
+            "{name} let annotation: {found}"
+        );
+    }
     Ok(())
 }

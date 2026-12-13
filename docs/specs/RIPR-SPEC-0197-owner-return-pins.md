@@ -757,15 +757,23 @@ wrong credits.
      parameters, a macro that mentions it) leaves the type unestablished. A
      named type must be a struct, enum or union declared in the workspace,
      and a multi-segment annotation (`let q: T`, `q: &T`, a test parameter)
-     names it only when its qualifier is established as local: it starts
-     with `crate::`, `self::` or `super::`, or its first segment is one of
-     the workspace's own crate names (the manifest names the same-name import
-     gate reads, hyphens folded to underscores), so
-     `let q: mycrate::module::Path` keeps its reading. A leading `::`,
-     `std`, `core`, `alloc`, another crate and a module or alias name the
-     index does not resolve leave the receiver untyped, so
+     is read by its last segment unless its qualifier is shown foreign
+     (#19560). With FIRST the first path segment (after an optional leading
+     `::`, `&`, lifetime and `mut`), the qualifier is shown foreign when FIRST
+     is `std`, `core` or `alloc`; when the test's file binds FIRST by a `use`
+     or `extern crate` whose path root (through `as` aliases and brace groups)
+     is itself shown foreign, and no `mod FIRST` declares it; or when nothing
+     in the file binds FIRST, it is not `crate`, `self`, `super`, `Self`, a
+     workspace crate name (package or `[lib]` name, hyphens folded to
+     underscores) or the root library name, and the file has no glob import
+     that could bring a module of that name into scope, so only the extern
+     prelude can supply it. A module or alias bound to the workspace
+     (`use mycrate::models;`, `use mycrate as mc;`), a `mod` declared in the
+     file, a possible glob, `crate`/`self`/`super` and a workspace crate name
+     are not shown foreign and keep the last-segment reading, so
      `let q: std::path::Path` is not a call on a workspace `Path` that shares
-     its last segment (#19560); a single-segment annotation is unchanged.
+     its last segment while `let q: models::Path` after
+     `use mycrate::models;` is; a single-segment annotation is unchanged.
      The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a

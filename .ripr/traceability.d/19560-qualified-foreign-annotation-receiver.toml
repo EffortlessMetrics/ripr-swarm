@@ -1,9 +1,13 @@
-# A qualified foreign type annotation leaves an owner-pin receiver untyped (#19560).
+# A type annotation whose qualifier is shown foreign leaves an owner-pin receiver untyped (#19560).
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::a_qualified_foreign_let_annotation_leaves_the_receiver_untyped",
   "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::a_qualified_foreign_test_parameter_leaves_the_receiver_untyped",
+  "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::a_foreign_rooted_binding_leaves_the_receiver_untyped",
+  "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::a_possible_glob_binding_keeps_the_last_segment_reading",
+  "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::a_module_or_alias_bound_to_the_workspace_keeps_the_receiver_typed",
+  "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::a_multi_line_or_tuple_annotation_keeps_the_receiver_typed",
   "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::an_established_local_qualifier_keeps_the_receiver_typed",
   "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::an_established_local_qualifier_keeps_a_test_parameter_typed",
   "crates/ripr/tests/qualified_foreign_receiver_annotation.rs::crate_and_super_qualifiers_keep_the_unit_test_receiver_typed",

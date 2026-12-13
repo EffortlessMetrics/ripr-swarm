@@ -21,10 +21,12 @@ is `std::path::Path::starts_with`, which never reaches `inner`.
 ## Then
 
 The test is not related to the changed predicate through that receiver. The
-annotation's last segment `Path` names the workspace type only when its
-qualifier is `crate`, `self`, `super` or a workspace crate name; `std` is
-none of them, so the receiver stays untyped and the finding does not read
-`infection_unknown` with the test related.
+annotation's last segment `Path` keeps naming the workspace type unless the
+qualifier is shown foreign; `std` (like `core`, `alloc`, a name the file
+binds through a `use` or `extern crate` rooted outside the workspace, or an
+unbound name no glob import could supply) is shown foreign, so the receiver
+stays untyped and the finding does not read `infection_unknown` with the test
+related.
 
 ```expected-classes
 probe:src_lib.rs:predicate:b17e0724 -> no_static_path
