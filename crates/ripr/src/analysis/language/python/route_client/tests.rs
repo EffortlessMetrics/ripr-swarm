@@ -1,4 +1,13 @@
-use super::{client_app_name, client_receivers};
+use super::{ClientApplication, client_receivers, fixture_client_app_name};
+
+/// The application a receiver's client is built over, spelled as the test
+/// writes it: `app`, or `build_app()` for a factory call.
+fn client_app_name(body: &str, receiver: &str) -> Option<String> {
+    Some(match super::client_app_name(body, receiver)? {
+        ClientApplication::Name(name) => name,
+        ClientApplication::FactoryCall(factory) => format!("{factory}()"),
+    })
+}
 
 fn receivers(body: &str) -> Vec<String> {
     client_receivers(body)
@@ -53,7 +62,9 @@ fn keyword_spacing_and_wrapping_do_not_hide_the_application() {
 #[test]
 fn an_unidentifiable_application_is_unknown() {
     for construction in [
-        "TestClient(make_app())",
+        "TestClient(make_app(settings))",
+        "TestClient(make_app()())",
+        "TestClient(main.make_app())",
         "TestClient(main.app)",
         "TestClient(app).get(\"/x\")",
         "AsyncClient(base_url=\"https://payments.example\")",
@@ -266,4 +277,44 @@ fn attribute_and_subscript_stores_do_not_rebind_their_root() {
     assert_eq!(client_app_name(rival, "client"), Some("other".to_string()));
     let rebound = "def test_items(client):\n    api = client\n    api = Store()\n    assert api.get(\"/items\")\n";
     assert_eq!(client_receivers(rebound), vec!["client"]);
+}
+
+#[test]
+fn a_no_argument_factory_call_is_read_as_the_factory() {
+    for construction in [
+        "TestClient(build_app())",
+        "TestClient(build_app( ))",
+        "TestClient(app=build_app())",
+        "TestClient(\n    build_app(),\n)",
+        "AsyncClient(transport=ASGITransport(app=build_app()), base_url=\"http://t\")",
+    ] {
+        let body = format!("client = {construction}\n");
+        assert_eq!(
+            client_app_name(&body, "client").as_deref(),
+            Some("build_app()"),
+            "{construction}"
+        );
+    }
+}
+
+#[test]
+fn a_fixture_over_a_factory_call_reads_the_factory_and_disagreeing_exits_do_not() {
+    assert_eq!(
+        fixture_client_app_name("def client():\n    return TestClient(build_app())\n"),
+        Some(ClientApplication::FactoryCall("build_app".to_string()))
+    );
+    assert_eq!(
+        fixture_client_app_name(
+            "def client():\n    with TestClient(build_app()) as held:\n        yield held\n"
+        ),
+        Some(ClientApplication::FactoryCall("build_app".to_string()))
+    );
+    // A factory call on one path and the plain name on another are two
+    // spellings the reader does not equate.
+    assert_eq!(
+        fixture_client_app_name(
+            "def client(flag):\n    if flag:\n        return TestClient(app)\n    return TestClient(build_app())\n"
+        ),
+        None
+    );
 }
