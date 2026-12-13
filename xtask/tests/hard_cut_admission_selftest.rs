@@ -87,6 +87,13 @@ fn history_sync_live_authorization_controls_pass() -> Result<(), String> {
 
 #[cfg(unix)]
 #[test]
+fn history_sync_landing_composition_controls_pass() -> Result<(), String> {
+    // Real-Git controls for the pre-landing check of live main merged with H.
+    run_python_control("test_history_sync_landing.py", "-q", "Ran 8 tests in")
+}
+
+#[cfg(unix)]
+#[test]
 fn mechanical_relocation_result_controls_pass() -> Result<(), String> {
     // #15217: the verified-relocation evidence rules of the Result block.
     run_python_control("test_relocation_scope.py", "-q", "Ran 7 tests in")

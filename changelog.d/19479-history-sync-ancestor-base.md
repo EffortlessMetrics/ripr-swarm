@@ -6,3 +6,6 @@
   tested merge must still have parents `[admitted base, head]`, and a `main`
   that no longer contains the admitted base still refuses. Commits that land
   during the run are not in the hosted-tested tree (#19479).
+  A new local pre-landing check, `history_sync_landing.py`, builds live `main`
+  merged with the qualified head in a scratch worktree and refuses the landing
+  unless the workspace compiles and the golden and architecture gates pass.

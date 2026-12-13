@@ -779,8 +779,24 @@ refuse a moved `main` that conflicts with `H` ("Base moved and now conflicts",
 in `Prepare fresh base merge for goldens` and `Base still merges cleanly`),
 with no history-sync exemption, and GitHub refuses a conflicting merge at
 landing. The goldens gate also runs on `H` merged with the `main` it reads at
-that step. Apart from that, a clean textual merge with later landings is not
-re-tested by this route.
+that step. Apart from that, the hosted run does not re-test a clean textual
+merge with later landings.
+
+That gap is bounded before landing, not by the hosted run. With `M` the live
+`main` commit and both commits fetched, the operator runs:
+
+```bash
+python3 .github/actions/pr-candidate-admission/history_sync_landing.py --main <M> --head <H>
+```
+
+It builds the merge `[M, H]` in a scratch worktree, moving no ref, and runs
+`cargo check --workspace --all-targets`, `cargo xtask goldens check` and
+`cargo xtask check-architecture` there. A conflict, an unread commit or any
+failed gate refuses, and nothing may land. A pass names the exact `M` it
+judged. The landing step must read `main` again immediately before the merge
+and stop if it is no longer that `M`; the check is then repeated on the new
+tip. It is a local operator check, not hosted proof and not a lease on `main`:
+a landing in the seconds between that read and the merge is not covered.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved

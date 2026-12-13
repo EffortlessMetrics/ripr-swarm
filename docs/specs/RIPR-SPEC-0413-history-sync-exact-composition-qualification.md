@@ -48,6 +48,10 @@ product-qualification shortcut.
   historical PR synthetic merge, a recomposed merge on another base, or a base
   that live main no longer contains is not G. Commits that reach main after
   the admitted base are outside the tested tree.
+- **M**: the live main commit at landing. Because M may be past the admitted
+  base, a landing requires a passing local composition check of [M, H]
+  (compile, goldens, architecture) that names M, and main must still be that
+  M when the merge is made. This is an operator precondition, not hosted proof.
 
 The history-sync exception requires a `pull_request` request, an explicitly
 selected `merge-ready` candidate, a matching `history-sync` label and exactly
@@ -115,6 +119,10 @@ lock; those remain separate protected integration controls.
   source/base/head, label and ancestry admission.
 - `test_history_sync_scope.py` executes the routed workflow's real Bash
   scope/result blocks with positive and falsifying negative inputs.
+- `test_history_sync_landing.py` runs the landing composition check against
+  real Git repositories with injected gates: judged parents [M, H], every gate
+  required, conflict and unread identities refused, no ref moved. Its Rust
+  entry point is `history_sync_landing_composition_controls_pass`.
 - `test_history_sync_live.py` executes the continuity helper against an
   injected API/validator and checks invalidation of event/actor/H/B/G.
 - `xtask/tests/hard_cut_admission_selftest.rs` owns the Rust test entry points
@@ -132,6 +140,8 @@ lock; those remain separate protected integration controls.
 
 - `.github/actions/pr-candidate-admission/candidate_admission.py`:
   canonical history-sync admission from the earlier candidate.
+- `.github/actions/pr-candidate-admission/history_sync_landing.py`:
+  local pre-landing compile/golden/architecture check of [live main, H].
 - `.github/actions/pr-candidate-admission/history_sync_live.py`:
   read-only final event/actor/graph/currentness witness.
 - `.github/workflows/routed-rust.yml`: effective docs-only scope,
