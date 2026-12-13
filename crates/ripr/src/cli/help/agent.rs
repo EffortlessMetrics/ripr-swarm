@@ -74,7 +74,9 @@ with the cause on stderr.
 "#;
 pub(super) const AGENT_BRIEF_HELP: &str = r#"Write a bounded brief for a coding agent over the current diff or change.
 
-Usage: ripr agent brief [--root PATH] (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [--max-seams N] [--line-ranges]
+Usage: ripr agent brief [--root PATH]
+                        (--diff PATH|--base REV|--files PATHS|--seam-id ID)
+                        --json [--max-seams N] [--line-ranges]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -168,7 +170,9 @@ prose only, like the sibling verify and repair commands.
 
 pub(super) const AGENT_STUB_HELP: &str = r#"Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
-Usage: ripr agent stub [--root PATH] (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write] [--json]
+Usage: ripr agent stub [--root PATH]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
+                       [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -247,7 +251,8 @@ the prose; without `--json` stdout stays empty on a refusal.
 
 pub(super) const AGENT_VERIFY_HELP: &str = r#"Verify static-evidence movement between a before and after snapshot.
 
-Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID] --json
+Usage: ripr agent verify [--root PATH] --before PATH --after PATH [--gap-id ID]
+                         --json
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -289,7 +294,8 @@ save it in the verify loop, for example:
 "#;
 pub(super) const AGENT_VERIFY_EXECUTE_HELP: &str = r#"Execute one validated producer-owned verification route.
 
-Usage: ripr agent verify-execute [--root PATH] --packet PATH --result-json PATH --authorize --json [--cancel-after-ms N]
+Usage: ripr agent verify-execute [--root PATH] --packet PATH --result-json PATH
+                                 --authorize --json [--cancel-after-ms N]
 
 Options:
   --root PATH          Workspace root. Defaults to the current directory, then
@@ -332,7 +338,9 @@ prove adequacy, or grant gate or merge authority.
 "#;
 pub(super) const AGENT_RECEIPT_HELP: &str = r#"Write a provenance receipt with bounded next-action guidance for one change.
 
-Usage: ripr agent receipt [--root PATH] --verify-json PATH --seam-id ID [--attempt ID] --json [--test NAME] [--command CMD] [--out PATH]
+Usage: ripr agent receipt [--root PATH] --verify-json PATH --seam-id ID
+                          [--attempt ID] --json [--test NAME] [--command CMD]
+                          [--out PATH]
 
 Options:
   --root PATH         Workspace root. Defaults to the current directory, then
@@ -343,7 +351,9 @@ Options:
   --seam-id ID        Select one seam from the verify JSON.
   --attempt ID        Bind the receipt to one repair attempt by id. Without
                       it the seam must have exactly one repair attempt; the
-                      refusal names the ids found.
+                      refusal names the ids found. A repository with neither
+                      a repair packet nor an attempt store (a manual verify
+                      pair only) gets a receipt with no attempt binding.
   --json              Required until a human receipt surface exists.
   --test NAME         Optional focused test added or changed by the agent.
   --command CMD       Optional verification command that was run. Repeatable.
@@ -362,7 +372,8 @@ change cache behavior, or touch LSP/MCP surfaces.
 "#;
 pub(super) const AGENT_STATUS_HELP: &str = r#"Report local agent-loop artifact state and the next command to run.
 
-Usage: ripr agent status [--root PATH] [--store PATH] [--attempt ID] [--json] [--out PATH]
+Usage: ripr agent status [--root PATH] [--store PATH] [--attempt ID] [--json]
+                         [--out PATH]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -418,11 +429,15 @@ tests, edit files, change cache behavior, or touch LSP/MCP surfaces.
 "#;
 pub(super) const AGENT_REPAIR_HELP: &str = r#"Run the before/edit/after repair transaction and its verification phase for one named gap.
 
-Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF] --phase before [--json]
-       ripr agent repair [--root PATH] [--store PATH] (--attempt ID|--seam-id ID) --phase after [--json]
+Usage: ripr agent repair [--root PATH] [--store PATH] --seam-id ID
+                         --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH] --gap-id ID [--base REF]
+                         --phase before [--json]
+       ripr agent repair [--root PATH] [--store PATH]
+                         (--attempt ID|--seam-id ID) --phase after [--json]
            [--test-result FILE]
-       ripr agent repair [--root PATH] [--store PATH] --attempt ID --phase verify [--json]
+       ripr agent repair [--root PATH] [--store PATH] --attempt ID
+                         --phase verify [--json]
            [--verify-authorized --verify-authority ID] [--verify-rollback]
 
 Options:

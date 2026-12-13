@@ -1,7 +1,9 @@
 pub(super) const RERUN_HELP: &str = r#"Re-evaluate static evidence affected by one edited Rust test.
 
-Usage: ripr rerun --changed-test PATH[::TEST_NODE] [--before PATH] [--root PATH] [--json] [--out PATH] [--check-parity]
-       ripr rerun --gap CANONICAL_GAP_ID --gap-ledger PATH [--before PATH] [--root PATH] [--json] [--out PATH] [--check-parity]
+Usage: ripr rerun --changed-test PATH[::TEST_NODE] [--before PATH] [--root PATH]
+                  [--json] [--out PATH] [--check-parity]
+       ripr rerun --gap CANONICAL_GAP_ID --gap-ledger PATH [--before PATH]
+                  [--root PATH] [--json] [--out PATH] [--check-parity]
 
 Options:
   --changed-test PATH[::TEST_NODE]
@@ -15,9 +17,11 @@ Options:
   --root PATH          Workspace root. Defaults to the current directory, then
                        walks up to the enclosing workspace or package, or the
                        git top level; `--root .` pins this directory. A relative
-                       --out resolves against the resolved root; --before and
-                       --gap-ledger paths are read as typed from the current
-                       directory.
+                       --out or --changed-test path resolves against the
+                       resolved root, so from a subdirectory pass the test path
+                       as seen from the root (tests/t.rs, not ../tests/t.rs);
+                       --before and --gap-ledger paths are read as typed from
+                       the current directory.
   --json               Emit the structured current-state report.
   --out PATH           Write the report to a file instead of stdout.
 
