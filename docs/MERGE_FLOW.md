@@ -764,6 +764,19 @@ the base tip then `H`, `B` must be in that base tip, `S` must be in `H`, and `S`
 must not already be in that base tip. A moved head, a base that already carries
 `S`, or any unreadable ancestry fails the job.
 
+The continuity witness (`history_sync_live.py`), read at admission and again
+before the terminal result, binds the admitted base, not the live tip. With
+`B0` the base this request carried, the live PR must still name head `H`, base
+`B0` and merge commit `G`; `G`'s parents must be exactly `[B0, H]`; and `B0`
+must be live `main` or an ancestor of it. `main` landing other work during the
+hosted run therefore does not refuse the run, because the tested tree is still
+`B0` merged with `H`. A `main` that no longer contains `B0` (rewritten,
+diverged, or unreadable), a moved head, or a recomposed merge commit refuses.
+What the result then proves is that exact composition: commits that landed on
+`main` after `B0` are not in the hosted-tested tree. The landing step binds the
+qualified `H`, and GitHub refuses a merge that conflicts with the newer `main`;
+a clean textual merge with later landings is not re-tested by this route.
+
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved
 threads, Draft state and head binding still refuse as usual. Every gate still

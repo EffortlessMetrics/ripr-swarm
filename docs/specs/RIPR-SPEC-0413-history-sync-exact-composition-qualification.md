@@ -42,8 +42,12 @@ product-qualification shortcut.
 - **H**: reviewed same-repository PR head. H may be a repair descendant of an
   actual source-history merge, not necessarily a two-parent commit itself.
 - **G**: the exact tested GitHub merge composition with ordered parents
-  [current base, H], whose tree and source reachability are checked. A
-  historical PR synthetic merge or a changed base is not G.
+  [admitted base, H], whose tree and source reachability are checked. The
+  admitted base is the PR base the request carried; it must be live main or an
+  ancestor of live main at admission and again before the terminal result. A
+  historical PR synthetic merge, a recomposed merge on another base, or a base
+  that live main no longer contains is not G. Commits that reach main after
+  the admitted base are outside the tested tree.
 
 The history-sync exception requires a `pull_request` request, an explicitly
 selected `merge-ready` candidate, a matching `history-sync` label and exactly
@@ -99,7 +103,9 @@ lock; those remain separate protected integration controls.
   exact typed result; all implementation lanes skipped → refusal.
 - Ordinary docs-only PR → unchanged docs gate, with no typed sync claim.
 - Wrong typed receipt or H, missing hosted shard, changed authorization event,
-  changed actor permission, changed G parent/tree, or base movement → refusal.
+  changed actor permission, changed G parent/tree, a changed PR base, or a
+  live main that does not contain the admitted base → refusal. Main advancing
+  past the admitted base during the run → same witness, no refusal.
 - Native runner/permission API and branch-protection checks remain required
   hosted acceptance beyond controlled local fixtures.
 

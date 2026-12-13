@@ -82,7 +82,7 @@ fn history_sync_scope_real_bash_controls_pass() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn history_sync_live_authorization_controls_pass() -> Result<(), String> {
-    run_python_control("test_history_sync_live.py", "-q", "Ran 26 tests in")
+    run_python_control("test_history_sync_live.py", "-q", "Ran 31 tests in")
 }
 
 #[cfg(unix)]
