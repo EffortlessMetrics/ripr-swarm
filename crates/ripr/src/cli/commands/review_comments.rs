@@ -500,6 +500,47 @@ fn load_check_output_suppressed_findings(
     ))
 }
 
+/// Records on the receipt what the working-tree comparison found (#19023) and
+/// returns the warning for stderr and the guidance document. A revision that
+/// never resolved to a commit id has no commit to compare with, and the
+/// receipt already shows it unresolved, so that case adds nothing.
+fn disclose_worktree_head_state(
+    receipt: &mut ReviewCommentsReceiptRun,
+    state: analysis::WorktreeCommitMatch,
+) -> Option<String> {
+    let head_is_resolved = matches!(receipt.head_sha.len(), 40 | 64)
+        && receipt
+            .head_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit());
+    match state {
+        analysis::WorktreeCommitMatch::Matches => None,
+        analysis::WorktreeCommitMatch::Unverified(_) if !head_is_resolved => None,
+        analysis::WorktreeCommitMatch::Differs => {
+            receipt.worktree_differs_from_head();
+            Some(format!(
+                "{}: tracked files in the working tree differ from --head ({}). The diff is the \
+                 committed range, but the evidence was read from the working tree, so this \
+                 guidance does not describe that commit. Next step: {}",
+                output::review_comments_receipt::WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY,
+                receipt.head_sha,
+                receipt.worktree_head_repair_route()
+            ))
+        }
+        analysis::WorktreeCommitMatch::Unverified(reason) => {
+            receipt.worktree_head_unverified(&reason);
+            Some(format!(
+                "{}: the working tree could not be compared with --head ({}): {reason}. The \
+                 evidence was read from the working tree, so this guidance is not shown to \
+                 describe that commit. Next step: {}",
+                output::review_comments_receipt::WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY,
+                receipt.head_sha,
+                receipt.worktree_head_repair_route()
+            ))
+        }
+    }
+}
+
 pub(in crate::cli) fn review_comments(args: &[String]) -> Result<(), String> {
     // review-comments takes no `--diff`, so the missing-git message must not
     // name it (#15257).
@@ -807,12 +848,14 @@ fn review_comments_with_admission(
             }
         }
     })?;
-    if analysis::working_tree_has_tracked_changes(&input.root) {
-        eprintln!(
-            "ripr: warning: working tree has uncommitted tracked changes; \
-             the committed diff at {}...{} does not include them.",
-            options.base, options.head
-        );
+    // #19023: the diff is the committed range, but owners, tests and evidence
+    // are read from the files on disk. When those are not the head commit the
+    // run goes on, and every surface says the guidance is not bound to it.
+    let worktree_head_state =
+        analysis::worktree_tracked_content_matches_commit(&input.root, &receipt.head_sha, None);
+    let worktree_head_warning = disclose_worktree_head_state(&mut receipt, worktree_head_state);
+    if let Some(warning) = &worktree_head_warning {
+        eprintln!("ripr: warning: {warning}");
     }
     enforce_review_comments_deadline(
         &mut receipt,
@@ -1031,6 +1074,7 @@ fn review_comments_with_admission(
     let mut selection = selection_builder.selection().map_err(|error| {
         record_review_comments_error(&mut receipt, &receipt_path, "route_construction", error)
     })?;
+    selection.warnings.extend(worktree_head_warning);
     if !scoped_inventory.absent_changed_files.is_empty() {
         let listed = scoped_inventory
             .absent_changed_files
