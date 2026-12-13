@@ -80,3 +80,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_package_alias_nested_root (8)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_package_alias_nested_root --reason "..."`
+
+Updated:
+- `expected/human.txt`

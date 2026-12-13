@@ -67,3 +67,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_coarse_sign (7)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints a suggested test but no verified command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_coarse_sign --reason "..."`
+
+Updated:
+- `expected/human.txt`

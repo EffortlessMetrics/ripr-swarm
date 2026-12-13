@@ -520,6 +520,32 @@ impl RepairRouteRefusal {
         }
     }
 
+    /// [`Self::advisory`] for a Python finding card whose printed manual
+    /// route is `route`: the no-seam-inventory reason then points only at
+    /// what the card printed (a verify command, a suggested test, or
+    /// nothing). TypeScript keeps its gap-id verify route, and every other
+    /// arm is unchanged.
+    pub(crate) fn advisory_for_card(
+        &self,
+        full_gate_command: &str,
+        route: super::task_first::PrintedManualRoute,
+    ) -> String {
+        match self {
+            Self::NoSeamInventory { language, file }
+                if language == "Python"
+                    && route != super::task_first::PrintedManualRoute::VerifyCommand =>
+            {
+                format!(
+                    "no repair start offered: {}",
+                    super::task_first::no_seam_inventory_reason_plain_for_route(
+                        language, file, route
+                    )
+                )
+            }
+            _ => self.advisory(full_gate_command),
+        }
+    }
+
     /// The one-line advisory for the check triage screen (#8729).
     /// `full_gate_command` is the bound `ripr repair <finding-id>` command
     /// for this navigation. The seam-budget arm names its own recovery instead: the full

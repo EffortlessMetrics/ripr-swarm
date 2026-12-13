@@ -379,3 +379,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_transitive_reach_positive (32)
+
+Reason:
+RIPR-SPEC-0122: a Python card that prints no suggested test or verify command no longer points at the printed verify command
+
+Command:
+`cargo xtask goldens bless python_transitive_reach_positive --reason "..."`
+
+Updated:
+- `expected/human.txt`

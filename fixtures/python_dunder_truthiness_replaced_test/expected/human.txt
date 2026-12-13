@@ -35,7 +35,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_dunder_truthiness_replaced_test/input --diff <cwd>/fixtures/python_dunder_truthiness_replaced_test/diff.patch --mode fast probe:src_shapes_money.py:python_preview:aacb327b
   ripr context --root <cwd>/fixtures/python_dunder_truthiness_replaced_test/input --diff <cwd>/fixtures/python_dunder_truthiness_replaced_test/diff.patch --mode fast --at probe:src_shapes_money.py:python_preview:aacb327b
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/shapes/money.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/shapes/money.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. ripr prints no suggested test or verify command for this finding, so add the missing check by hand to a test that calls the changed code, run your tests, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
