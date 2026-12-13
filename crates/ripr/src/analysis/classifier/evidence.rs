@@ -772,7 +772,10 @@ impl ClassifiedProbeEvidence {
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_deref()) {
             (Some(owner), Some(baseline))
-                if matches!(infect.state, StageState::Yes)
+                if (matches!(infect.state, StageState::Yes)
+                    || crate::analysis::classify::is_operator_edit_agreeing_at_equality(
+                        &infect,
+                    ))
                     && !assertion_rebinding.after_module_resolution =>
             {
                 crate::analysis::classify::agreeing_inputs_infection(
