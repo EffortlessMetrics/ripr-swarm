@@ -114,6 +114,23 @@
 //!   [`ForwardedCallbackLimit`] is recorded so the classifier can name that
 //!   limit instead of reading the test as having no assertion.
 //!
+//! - opaque parameter calls (#9478): a helper that calls a parameter outside
+//!   that eager grammar (inside a loop or an assertion, as bitflags'
+//!   `case(value, &rows, TestFlags::contains)` does) is credited for a test
+//!   that hands it no call-making closure (a function value, a plain value)
+//!   when every name the helper both binds and calls is a plain parameter
+//!   bound nowhere else (`mut` admitted, [`opaque_callable_param_names`]).
+//!   Such a call runs whatever the test passed, and this pass names none of
+//!   it: the parameter calls are not added to the test, and an assertion is
+//!   copied only when it calls a function the helper names and every name
+//!   the helper binds that it reads is an immutable, uncalled parameter of a
+//!   type that cannot be written through, or a `for` binding over one
+//!   ([`lendable_names`]). That is an allowlist: `assert_eq!(*expected,
+//!   Flags::contains(&value, *input))` is copied; `let got = f(..)`,
+//!   `s.push(f(..))` or any other store into a local keeps the assertion that
+//!   reads it out. The function value itself stays unrelated; an owner
+//!   reached only through it keeps its RIPR-SPEC-0240 reading.
+//!
 //! The credited calls sit outside the test's line span. Value resolution
 //! reads only [`TestFact::body_calls`], because a helper call's arguments
 //! name the helper's parameters, which the test's `let` bindings and case
@@ -125,10 +142,11 @@
 
 use super::{FunctionFact, FunctionSourceRole, OracleFact, RustIndex, TestFact};
 use crate::analysis::syntax::{
-    ForwardedCallbackParam, InvokedCallbackParam, ModuleItemScopes, call_making_closure_positions,
-    cfg_gated_statement_lines, closure_argument_positions, closure_argument_positions_many,
-    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
-    macro_call_columns, module_item_scopes, param_never_mentioned, parser_oracles_for_function,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleItemScopes,
+    call_making_closure_positions, cfg_gated_statement_lines, closure_argument_positions,
+    closure_argument_positions_many, forwarded_callback_params, invoked_callback_params,
+    invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
+    opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
     parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
@@ -279,6 +297,7 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             // receiving call is not one this pass can show runs it.
             let mut forward_target: Option<(&FunctionFact, InvokedCallbackParam)> = None;
             let mut unestablished_callee: Option<String> = None;
+            let mut opaque_calls = false;
             if !helper_body_is_plain(scopes, &helper_key, helper, &[]) {
                 let invoked = helper_callbacks
                     .entry((test.file.clone(), helper.start_line, helper.name.clone()))
@@ -310,14 +329,23 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .collect::<Vec<_>>();
                 if reached.is_empty() || !helper_body_is_plain(scopes, &helper_key, helper, &names)
                 {
-                    continue;
+                    // #9478: the test hands this helper no call-making
+                    // closure (a function value such as `T::contains`, a
+                    // plain value), so each parameter call is opaque.
+                    let Some(opaque) = opaque_parameter_calls(test, helper, scopes, &helper_key)
+                    else {
+                        continue;
+                    };
+                    callback_names = opaque;
+                    opaque_calls = true;
+                } else {
+                    first_callback_end = reached
+                        .iter()
+                        .map(|param| (helper.start_line + param.end_line - 1, param.end_column))
+                        .min()
+                        .unwrap_or((usize::MAX, 0));
+                    callback_names = names;
                 }
-                first_callback_end = reached
-                    .iter()
-                    .map(|param| (helper.start_line + param.end_line - 1, param.end_column))
-                    .min()
-                    .unwrap_or((usize::MAX, 0));
-                callback_names = names;
             } else if passes_call_making_closure(&test.body, &call.name) {
                 // #9997: a plain helper invokes no parameter, so a call-making
                 // closure handed to it is never run or only forwarded, and its
@@ -406,6 +434,29 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
             // can observe what the closure did.
             let assertions = if callback_names.is_empty() {
                 assertions
+            } else if opaque_calls {
+                // An allowlist, not a taint walk (#18633 review): a value a
+                // parameter call produced can reach any local the helper
+                // binds. An assertion is lent only when every name the helper
+                // binds that it reads is an immutable, uncalled parameter (or
+                // a `for` binding over one), and it calls a function the
+                // helper names.
+                let Some(names) = lendable_names(&helper.body, &callback_names) else {
+                    continue;
+                };
+                let named: Vec<String> = helper
+                    .calls
+                    .iter()
+                    .filter(|call| !callback_names.contains(&call.name))
+                    .map(|call| call.name.clone())
+                    .collect();
+                assertions
+                    .into_iter()
+                    .filter(|assertion| {
+                        reads_only_lendable(&assertion.text, &names)
+                            && calls_any(&assertion.text, &named)
+                    })
+                    .collect::<Vec<_>>()
             } else {
                 assertions
                     .into_iter()
@@ -1112,6 +1163,81 @@ fn helper_body_is_plain(
                 .iter()
                 .any(|call| bound.contains(&call.name) && !callbacks.contains(&call.name))
         })
+}
+
+/// #9478: the helper's called parameters, when every name the helper both
+/// binds and calls is a plain parameter and the test passes the helper no
+/// call-making closure. Such a parameter call runs whatever function value or
+/// non-calling closure the test handed over; this pass names none of them, so
+/// the caller copies neither those calls nor the assertions that read them,
+/// and lends the helper's other calls and assertions as for a plain helper.
+/// A closure literal (or a binding of one) whose body makes a call is the
+/// #9981 callback route's alone: its calls sit in the test body, and an
+/// assertion after an invocation this pass cannot order could be credited to
+/// them.
+fn opaque_parameter_calls(
+    test: &TestFact,
+    helper: &FunctionFact,
+    scopes: &ModuleItemScopes,
+    helper_key: &(usize, String),
+) -> Option<Vec<String>> {
+    let bound = scopes.bound_names.get(helper_key)?;
+    let mut called: Vec<String> = Vec::new();
+    for call in helper.calls.iter() {
+        if bound.contains(&call.name) && !called.contains(&call.name) {
+            called.push(call.name.clone());
+        }
+    }
+    if called.is_empty() || passes_call_making_closure(&test.body, &helper.name) {
+        return None;
+    }
+    let params = opaque_callable_param_names(&helper.body)?;
+    (called.iter().all(|name| params.contains(name))
+        && helper_body_is_plain(scopes, helper_key, helper, &called))
+    .then_some(called)
+}
+
+/// Whether `text`, with comments and strings masked, calls any of `names`:
+/// the name as a whole identifier followed by `(`.
+fn calls_any(text: &str, names: &[String]) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    identifier_spans(&masked).any(|(at, ident)| {
+        names.iter().any(|name| name == ident)
+            && masked[at + ident.len()..].trim_start().starts_with('(')
+    })
+}
+
+/// Whether every identifier of `text` (comments and strings masked) that the
+/// helper binds is one an assertion may read (#9478). Unbound identifiers are
+/// paths, functions, constants, macro names and keywords.
+fn reads_only_lendable(text: &str, names: &LendableNames) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    identifier_spans(&masked)
+        .all(|(_, ident)| !names.bound.contains(ident) || names.readable.contains(ident))
+}
+
+/// Whole identifiers of `text` with their byte offsets.
+fn identifier_spans(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut spans = Vec::new();
+    let mut start: Option<usize> = None;
+    for (at, ch) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+    {
+        match (start, is_ident(ch)) {
+            (None, true) => start = Some(at),
+            (Some(from), false) => {
+                let word = &text[from..at];
+                if !word.starts_with(|first: char| first.is_ascii_digit()) {
+                    spans.push((from, word));
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    spans.into_iter()
 }
 
 /// Whether `assertion` starts at or after `end`, the (line, byte column)

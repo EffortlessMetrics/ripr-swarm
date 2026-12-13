@@ -1542,7 +1542,22 @@ pub(crate) fn expect_assertion_from_expression(
             .arguments
             .first()
             .is_some_and(|argument| argument.as_expression().is_some());
-    let (mut oracle_kind, mut oracle_strength) = if error_payload.is_some() {
+    // Both throw-snapshot matchers fail before comparing or recording a
+    // snapshot if the callback returns normally. Only read that throw
+    // requirement, never the snapshot contents or an exact error payload.
+    let throw_snapshot = !negated
+        && !bindings.registers_matchers
+        && async_modifier.is_none()
+        && expect_call.arguments.len() == 1
+        && bindings.runner_expects.iter().any(|name| name == "expect")
+        && match matcher {
+            "toThrowErrorMatchingSnapshot" => outer_call.arguments.is_empty(),
+            "toThrowErrorMatchingInlineSnapshot" => has_literal_snapshot_text(outer_call),
+            _ => false,
+        };
+    let (mut oracle_kind, mut oracle_strength) = if throw_snapshot {
+        (OracleKind::BroadError, OracleStrength::Weak)
+    } else if error_payload.is_some() {
         (OracleKind::ExactErrorVariant, OracleStrength::Strong)
     } else if matcher == "toMatchObject" && async_modifier == Some("rejects") {
         // An error object this extraction could not read stays unresolved
@@ -1586,6 +1601,13 @@ pub(crate) fn expect_assertion_from_expression(
     // assertion carries no expected value and no expected-value evidence line.
     let (expected_value_or_variant, has_dynamic_matcher_arg) = if negated {
         (None, false)
+    } else if throw_snapshot {
+        // Only the verified inline form carries literal snapshot text.
+        let text = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| source_text_for_argument(arg, source));
+        (text, false)
     } else {
         match instance_class_argument(matcher, async_modifier, outer_call) {
             Some(class) => (Some(class), false),
@@ -1752,39 +1774,6 @@ fn ava_thrower_matches(thrower: &Argument<'_>, asynchronous: bool) -> bool {
     }
 }
 
-/// AVA's expectation object holds exactly one property, a plain `message`
-/// (`instanceOf`, `is`, `name`, `code` and `any` are other contracts).
-fn ava_message_only(expectation: &Argument<'_>) -> bool {
-    let Argument::ObjectExpression(object) = expectation else {
-        return false;
-    };
-    matches!(
-        object.properties.as_slice(),
-        [ObjectPropertyKind::ObjectProperty(property)]
-            if !property.computed
-                && !property.shorthand
-                && !property.method
-                && property.key.static_name().as_deref() == Some("message")
-    )
-}
-
-/// `{ message: <literal> }` rebuilt from the one admitted property's own
-/// string-literal span, so no comment or whitespace in the written object
-/// reaches the text-based message guard.
-fn ava_message_object_text(expectation: &Argument<'_>, source: &str) -> Option<String> {
-    let Argument::ObjectExpression(object) = expectation else {
-        return None;
-    };
-    let [ObjectPropertyKind::ObjectProperty(property)] = object.properties.as_slice() else {
-        return None;
-    };
-    let Expression::StringLiteral(literal) = &property.value else {
-        return None;
-    };
-    let text = source.get(literal.span.start as usize..literal.span.end as usize)?;
-    Some(format!("{{ message: {text} }}"))
-}
-
 /// Match an AVA / `node:test`-style assertion `<receiver>.method(actual, expected?)`
 /// where `receiver` is the test callback's first parameter (the `t` in
 /// `test('name', t => { t.is(...) })`). Requiring the exact receiver identifier
@@ -1859,11 +1848,10 @@ pub(crate) fn ava_assertion_from_expression(
     let has_dynamic_matcher_arg = expected_arg.is_some() && !expected_is_literal;
 
     // RIPR-SPEC-0243 rule 10 (AVA): `t.throws` / `t.throwsAsync` whose
-    // expectation is an all-literal object with a string `message` compares
-    // the message by equality, as `node:assert` does. Only that object form
-    // credits: AVA's other expectation fields (`instanceOf`, `is`) are
-    // non-literal and fail the all-literal gate, and `notThrows*` keep their
-    // broad reading.
+    // expectation object holds a string-literal `message` (optionally with an
+    // `instanceOf` class, #17576) compares the message by equality, as
+    // `node:assert` does. Other expectation fields (`is`, `name`, `code`,
+    // `any`) keep the broad reading, and so do `notThrows*`.
     // Only a test registered through AVA's own `test` import: tape and uvu
     // give `t.throws` a different expectation contract.
     let error_payload = match method {
@@ -1877,19 +1865,11 @@ pub(crate) fn ava_assertion_from_expression(
                 .zip(call.arguments.first())
                 .filter(|(_, thrower)| ava_thrower_matches(thrower, method == "throwsAsync"))
                 .and_then(|(arg, _)| {
-                    node_assert_error_payload(method == "throwsAsync", arg, source)
-                })
-                .filter(|_| {
-                    call.arguments
-                        .get(1)
-                        .is_some_and(|arg| ava_message_only(arg))
-                })
-                .and_then(|_validated| {
                     // The guard reads the payload as text, so hand it the
-                    // admitted `message` literal alone: a comment inside the
+                    // admitted literal spans alone: a comment inside the
                     // object (`{ /* message: "blank" */ message: "x" }`)
                     // must not supply the value.
-                    let expected = ava_message_object_text(call.arguments.get(1)?, source)?;
+                    let expected = throws_payload::ava_message_expectation_text(arg, source)?;
                     Some(TypeScriptErrorPayload {
                         expected,
                         kind: if method == "throwsAsync" {
@@ -2815,8 +2795,9 @@ fn assert_call_assertion(
 
 /// The exact error payload of a `node:assert` `throws` / `rejects` second
 /// argument (RIPR-SPEC-0243 rule 10): a regex literal anchored with `^` and
-/// `$` and no top-level alternation, or an all-literal object whose
-/// `message` is a string literal. Anything else stays broad.
+/// `$` and no top-level alternation, an all-literal object whose
+/// `message` is a string literal, or a built-in error instance with a
+/// string-literal message (#17576). Anything else stays broad.
 fn node_assert_error_payload(
     rejects: bool,
     arg: &Argument<'_>,
@@ -2843,6 +2824,10 @@ fn node_assert_error_payload(
                 TypeScriptErrorPayloadKind::AssertThrowsContainsRegex
             },
         });
+    }
+    if let Some(payload) = throws_payload::node_assert_error_instance_payload(rejects, arg, source)
+    {
+        return Some(payload);
     }
     let Argument::ObjectExpression(object) = arg else {
         return None;
@@ -5266,6 +5251,9 @@ fn js_double_quoted(text: &str) -> String {
     out.push('"');
     out
 }
+
+pub(crate) mod throws_advice;
+mod throws_payload;
 
 #[cfg(test)]
 mod js_literal_tests;
