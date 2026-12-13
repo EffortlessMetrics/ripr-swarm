@@ -79,7 +79,7 @@ pub(super) fn route_through_manage_py(
         return;
     };
     let imports_django = |path: &Path| {
-        std::fs::read_to_string(path)
+        crate::bounded_input::read_repository_artifact(path)
             .ok()
             .and_then(|text| import_scan::scan(&text))
             .filter(|facts| facts.heads.iter().any(|head| head == "django"))
@@ -179,7 +179,7 @@ pub(super) fn cap_unconfigured_django(
 }
 
 fn scan_file(path: &Path) -> Option<import_scan::ImportFacts> {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .ok()
         .and_then(|text| import_scan::scan(&text))
 }
@@ -256,15 +256,17 @@ fn selected_pytest_config(dir: &Path) -> Option<String> {
     ];
     if let Some(text) = ALWAYS
         .iter()
-        .find_map(|file| std::fs::read_to_string(dir.join(file)).ok())
+        .find_map(|file| crate::bounded_input::read_repository_artifact(dir.join(file)).ok())
     {
         return Some(text);
     }
     SECTIONED.iter().find_map(|(file, headers)| {
-        std::fs::read_to_string(dir.join(file)).ok().filter(|text| {
-            text.lines()
-                .any(|line| headers.contains(&section_header(line)))
-        })
+        crate::bounded_input::read_repository_artifact(dir.join(file))
+            .ok()
+            .filter(|text| {
+                text.lines()
+                    .any(|line| headers.contains(&section_header(line)))
+            })
     })
 }
 
