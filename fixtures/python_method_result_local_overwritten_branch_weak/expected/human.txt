@@ -29,7 +29,9 @@ Start here:
   Suggested test: test_headers_for
   Test node: tests/test_view.py::test_headers_for
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input && python -m pytest tests/test_view.py::test_headers_for) (high)
-  Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `status == 500`
+  Next step — Python preview: a related test already calls `headers_for` with `status == 500`, but
+    static evidence cannot confirm its assertion reads that call's result; check that the assertion
+    observes the changed behavior rather than adding another boundary case
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `headers_for`

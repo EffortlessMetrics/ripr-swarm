@@ -54,7 +54,7 @@ Weakness
   - missing discriminator status == 500: changed Python equality-boundary at line 4 lacks a concrete repair discriminator
 
 Next step
-  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `status == 500`
+  Python preview: a related test already calls `headers_for` with `status == 500`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1

@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_method_result_local_overwritten_branch_weak (2)
+
+Reason:
+RIPR-SPEC-0238: main's related-test-calls-the-boundary next step now applies to this fixture; class and card unchanged
+
+Command:
+`cargo xtask goldens bless python_method_result_local_overwritten_branch_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
