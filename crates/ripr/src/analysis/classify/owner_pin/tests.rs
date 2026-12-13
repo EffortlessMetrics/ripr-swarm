@@ -15633,6 +15633,41 @@ fn priming_fans_the_workspace_macro_scan_out_once_and_lookups_only_read_it() -> 
     let leaked = pool.install(scan_fans_out);
     assert!(!leaked, "the priming fan-out must not outlive the prime");
 
+    // #18222: the owner-side non-returning macro scan is primed too, so a
+    // worker that asks for it later only reads the memo, and it holds what
+    // the unprimed in-line scan computes.
+    assert!(
+        primed_index
+            .call_identity_memos
+            .owner_macro_binding_sites
+            .get()
+            .is_some(),
+        "priming fills the owner-side macro scan"
+    );
+    let owner_after = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&primed_index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_after.1, None,
+        "the owner-side lookup after priming must not scan"
+    );
+    let owner_in_line = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_in_line.1,
+        Some(false),
+        "unprimed, the owner-side scan runs in line"
+    );
+    assert_eq!(
+        owner_after.0, owner_in_line.0,
+        "primed and in-line owner scans agree"
+    );
+
     // Same answers whether or not the scan was primed.
     for name in assertion_context_macros() {
         for test_root in [None, Some(Path::new(TESTS))] {

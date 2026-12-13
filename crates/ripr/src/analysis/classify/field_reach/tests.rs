@@ -103,3 +103,63 @@ fn mentions_count_every_use_of_the_name_but_not_its_definition() {
     assert_eq!(mentions_in(text, "bumper"), 1);
     assert_eq!(mentions_in(text, "missing"), 0);
 }
+
+/// #18222: the whole-corpus mention count is built per file (in parallel off
+/// the pool, in line on a pool worker) and summed. Both routes must give the
+/// in-order count, including names split across files and `fn` definitions
+/// that never count.
+#[test]
+fn owner_name_mentions_sums_every_file_on_both_routes() -> Result<(), String> {
+    let files = [
+        (
+            "src/a.rs",
+            "pub fn run() { helper(); helper(); }\nfn helper() {}\n",
+        ),
+        (
+            "src/b.rs",
+            "// helper is named here\npub fn other() { run(); helper() }\n",
+        ),
+        (
+            "tests/t.rs",
+            "#[test]\nfn helper_test() { let helper = 1; run(); }\n",
+        ),
+    ];
+    let build = || {
+        let mut index = RustIndex::default();
+        for (path, source) in files {
+            let path = PathBuf::from(path);
+            let facts = summarize_file(path.clone(), source.to_string());
+            index.insert_file_only(path, facts);
+        }
+        index
+    };
+    // The in-order reference count the memo replaced.
+    let mut expected: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, source) in files {
+        for_each_identifier(source, |word, definition| {
+            if !definition {
+                *expected.entry(word.to_string()).or_insert(0) += 1;
+            }
+        });
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let off_pool = build();
+    let on_worker = build();
+    for name in ["helper", "run", "other", "helper_test", "fn", "absent"] {
+        let want = expected.get(name).copied().unwrap_or(0);
+        let fanned = owner_name_mentions(&off_pool, name);
+        let in_line = pool.install(|| owner_name_mentions(&on_worker, name));
+        if fanned != want || in_line != want {
+            return Err(format!(
+                "{name}: expected {want}, fanned out {fanned}, in line {in_line}"
+            ));
+        }
+    }
+    if expected.get("helper").copied() != Some(5) || expected.get("run").copied() != Some(2) {
+        return Err(format!("fixture counts drifted: {expected:?}"));
+    }
+    Ok(())
+}
