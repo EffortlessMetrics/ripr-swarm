@@ -63,6 +63,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
     }
 }
 

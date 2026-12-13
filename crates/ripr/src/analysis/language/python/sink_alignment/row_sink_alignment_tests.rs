@@ -44,6 +44,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        pydantic_validator: false,
     }
 }
 

@@ -563,6 +563,11 @@ pub(crate) struct GapItem {
     /// finding's probe family (`describe_for_family`), so the MCP reason cannot
     /// drift from them (#11821).
     static_limit_reason: Option<String>,
+    /// The producer limit's next step when the finding's missing lines record
+    /// a Python cause the human section also reads
+    /// (`python_static_limit_guidance`, #18099); otherwise the kind's own
+    /// language step applies (`static_limit_recovery`).
+    static_limit_specific_recovery: Option<&'static str>,
     /// Whether the finding's probe family is `predicate`, captured for the
     /// terminal-static-limit marker (#11622).
     predicate_family: bool,
@@ -699,9 +704,16 @@ impl GapItem {
             predicate_family: finding.probe.family == crate::domain::ProbeFamily::Predicate,
             static_limit: finding.static_limit_kind,
             proof_harness_only: finding.is_proof_harness_only(),
-            static_limit_reason: finding
+            static_limit_reason: finding.static_limit_kind.map(|kind| {
+                crate::domain::python_static_limit_guidance(&finding.missing).map_or_else(
+                    || kind.describe_for_family(&finding.probe.family).into_owned(),
+                    |(cause, _)| cause.to_string(),
+                )
+            }),
+            static_limit_specific_recovery: finding
                 .static_limit_kind
-                .map(|kind| kind.describe_for_family(&finding.probe.family).into_owned()),
+                .and_then(|_| crate::domain::python_static_limit_guidance(&finding.missing))
+                .map(|(_, next)| next),
         })
     }
 
@@ -749,7 +761,9 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": self.static_limit_recovery(kind),
+            "recovery": self
+                .static_limit_specific_recovery
+                .unwrap_or_else(|| self.static_limit_recovery(kind)),
         }))
     }
 
@@ -791,7 +805,9 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": self.static_limit_recovery(kind),
+                "recovery": self
+                    .static_limit_specific_recovery
+                    .unwrap_or_else(|| self.static_limit_recovery(kind)),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,

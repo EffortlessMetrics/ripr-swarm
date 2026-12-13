@@ -23,6 +23,7 @@ use super::related_tests::{
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
+use super::template_registration::is_template_registration_decorator;
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -208,16 +209,26 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
+            && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
     }) {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DecoratorIndirection,
             evidence: format!("static_limit decorator_indirection: `{decorator}`"),
-            missing: format!(
-                "Static limit `decorator_indirection`: owner `{}` is decorated with `{decorator}`; syntax-first preview evidence does not resolve decorator-modified call behavior.",
-                owner.qualified_name
-            ),
+            missing: {
+                let limit = format!(
+                    "Static limit `decorator_indirection`: owner `{}` is decorated with `{decorator}`; syntax-first preview evidence does not resolve decorator-modified call behavior.",
+                    owner.qualified_name
+                );
+                // A validator or request guard is not tested by calling the
+                // undecorated function; the cause selects its own next step
+                // on every surface (#18099).
+                match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                    Some((cause, _)) => format!("{limit} {cause}"),
+                    None => limit,
+                }
+            },
         });
     }
     // A route decorator edit changes where the handler is registered, which
