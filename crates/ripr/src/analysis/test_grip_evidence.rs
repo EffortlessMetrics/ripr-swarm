@@ -23,6 +23,7 @@ mod panic_outcome;
 mod reach_limit;
 mod related_tests;
 pub(crate) mod shared_grips;
+mod smoke_owner_result;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
 mod whole_value_field_pin;
@@ -5780,6 +5781,8 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
+                ) || smoke_owner_result::smoke_reads_owner_result(
+                    seam, oracle, owner_fn, test, index,
                 ) || (seam.kind() == SeamKind::ReturnValue
                     && matches!(oracle.kind, OracleKind::ExactErrorVariant)
                     && exact_err_return_matches_error_pin(seam, &oracle.text))
@@ -6186,7 +6189,7 @@ fn effective_oracle_strength(
             evaluated,
         } => (
             OracleStrength::Weak,
-            Some(contradiction_summary(&expected, evaluated)),
+            Some(contradiction_summary(&expected, &evaluated)),
         ),
         _ if boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax)) => {
             (OracleStrength::Strong, None)

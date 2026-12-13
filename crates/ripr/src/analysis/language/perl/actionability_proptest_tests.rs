@@ -15,7 +15,8 @@
 //! - owner confidence, or any confidence folded into the evidence confidence
 //!   (owner, relation, test, oracle, verify command), is `low`/`unknown`;
 //! - a behavior hint without a repair kind (`call_effect`, `unknown`);
-//! - relation kind other than `direct_owner_call`/`helper_call`;
+//! - relation kind other than `direct_owner_call` (#6606: `helper_call` keeps
+//!   weak credit but, like the projection, earns no repair target);
 //! - reachability other than `reachable`;
 //! - the relation has no oracle, the oracle is not bound to the owner, the
 //!   oracle belongs to another test, its strength is not `strong_exact`, or an
@@ -577,7 +578,7 @@ fn supporting_draw() -> impl Strategy<Value = Draw> {
         select(&CONFIDENCES[..2]),
         prop::array::uniform4(select(&CONFIDENCES[..2])),
         select(&MATCHED_HINTS),
-        select(&[RelationKind::DirectOwnerCall, RelationKind::HelperCall]),
+        select(&[RelationKind::DirectOwnerCall]),
         select(&FRAMEWORKS[..6]),
         any::<bool>(),
         1usize..3,
@@ -763,10 +764,7 @@ fn refusals(draw: &Draw) -> Vec<&'static str> {
         "unsupported_behavior",
     );
     note(
-        !matches!(
-            draw.relation_kind,
-            RelationKind::DirectOwnerCall | RelationKind::HelperCall
-        ),
+        draw.relation_kind != RelationKind::DirectOwnerCall,
         "advisory_relation_kind",
     );
     note(

@@ -77,7 +77,7 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "5_000".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     Ok(())
@@ -97,7 +97,7 @@ fn wrongval_assertion_through_a_turbofish_call_is_contradicted() -> Result<(), S
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "5_000".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     let consistent = verdict_for_owner(
@@ -235,7 +235,7 @@ fn wrong_assert_ne_is_contradicted_and_correct_ne_is_consistent() -> Result<(), 
         wrong?,
         ExactValueVerdict::Contradicted {
             expected: "3_500".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     let correct = verdict_for_owner(
@@ -248,7 +248,7 @@ fn wrong_assert_ne_is_contradicted_and_correct_ne_is_consistent() -> Result<(), 
 
 #[test]
 fn contradiction_summary_names_both_values() {
-    let summary = contradiction_summary("5_000", 3_500);
+    let summary = contradiction_summary("5_000", "3500");
     assert!(
         summary.contains("5_000") && summary.contains("3500"),
         "{summary}"
@@ -280,7 +280,7 @@ pub fn discounted_total(amount_cents: u64, discount_threshold_cents: u64) -> u64
         contradicted?,
         ExactValueVerdict::Contradicted {
             expected: "3_000".to_string(),
-            evaluated: 2_700,
+            evaluated: "2700".to_string(),
         }
     );
     let consistent =
@@ -308,7 +308,7 @@ pub fn discounted_total(amount_cents: i64, discount_threshold_cents: i64) -> i64
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "-40".to_string(),
-            evaluated: 40,
+            evaluated: "40".to_string(),
         }
     );
     Ok(())
@@ -800,7 +800,7 @@ fn an_rstest_case_row_is_folded_with_its_own_literals() -> Result<(), String> {
         verdict("    #[case(4, 12)]\n    #[case::five(5, 14)]")?,
         ExactValueVerdict::Contradicted {
             expected: "14".to_string(),
-            evaluated: 15,
+            evaluated: "15".to_string(),
         }
     );
     // A row value the fold cannot read leaves the table not evaluable.
