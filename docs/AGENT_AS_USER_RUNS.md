@@ -535,7 +535,8 @@ gap id, and a co-located test as the next step. An agent that obeyed the bare
 `stop=` had no bounded route to the evidence short of the 57-110 KB JSON
 document. After the fix the same run prints `limits=` plus `next=ripr explain <id>`
 (#13594 later dropped the per-finding `missing=-` records for static-limited
-findings; only a finding with a producer discriminator keeps one), and
+findings; they now print as `limit=` rows with an `owner=` line, and only a
+finding with a producer discriminator prints `missing=`), and
 the terminal line names the co-located-test route instead of claiming nothing
 more is fixable. Base-side or unresolved findings still get no record, and an
 incomplete analysis keeps its own terminal.

@@ -28,3 +28,10 @@ Promote the changed owner to `exposed` because the strong exact-value rows call
 `ordinal` and one passes `11`, a member kept on both sides, or report a clean
 result. RIPR-SPEC-0108 independently enforces the finding count, weak class,
 owner and `must_not_promote`, even if generated goldens are re-blessed.
+
+## Repair Card
+
+The weak finding carries one `direct` Python repair card: the strong
+exact-value rows observe `ordinal` by name, and the drafted case
+`ordinal(13) == "13th"` is the missing discriminator. The repair-card
+inventory pins it as `("python_membership_computed_operand", Direct, 1)`.

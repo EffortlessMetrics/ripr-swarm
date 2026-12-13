@@ -169,6 +169,22 @@ fn unknown_argument_still_points_at_help_without_a_near_match() {
     );
 }
 
+/// #17342: a wrapped `Usage:` form keeps its continuation-line flags for
+/// the owning command only; a sibling's continuation lines do not leak.
+#[test]
+fn known_flags_read_wrapped_usage_continuation_lines() {
+    let body = "Usage: ripr demo alpha [--root PATH]\n                       [--wrapped-flag PATH]\n       ripr demo beta [--root PATH]\n                      [--beta-only PATH]\n\nOptions:\n  --root PATH  Root.\n";
+    let flags = known_flags("demo alpha", body);
+    assert!(flags.contains(&"--wrapped-flag"), "{flags:?}");
+    assert!(!flags.contains(&"--beta-only"), "{flags:?}");
+    assert!(is_usage_continuation(
+        "                       [--wrapped-flag PATH]"
+    ));
+    assert!(!is_usage_continuation(
+        "       ripr demo beta [--root PATH]"
+    ));
+}
+
 /// #15201: `--all` only widens `--help`, and check rejects it alone, so a
 /// near miss on it must not be answered with it. The pointer already
 /// names the `--help --all` spelling that works.
@@ -183,6 +199,29 @@ fn unknown_argument_never_suggests_a_help_only_modifier() {
     assert!(
         unknown_argument("check", "--quite").contains("Did you mean `--quiet`?"),
         "--quite"
+    );
+}
+
+/// #17342: one idea, two spellings across commands. The refusal names the
+/// spelling this command documents, and never a pair member it lacks.
+#[test]
+fn unknown_argument_names_this_commands_spelling_of_a_synonym() {
+    assert_eq!(
+        unknown_argument("pr-ledger record", "--pull-request"),
+        "unknown pr-ledger record argument \"--pull-request\". This command spells it `--pr-number`. Run `ripr pr-ledger record --help`."
+    );
+    assert_eq!(
+        unknown_argument("pr-comments summary", "--pr-number=7"),
+        "unknown pr-comments summary argument \"--pr-number=7\". This command spells it `--pull-request`. Run `ripr pr-comments summary --help`."
+    );
+    assert!(
+        unknown_argument("explain", "--finding").contains("This command spells it `--at`."),
+        "explain --finding"
+    );
+    // `check` documents neither --pr-number nor --pull-request.
+    assert!(
+        !unknown_argument("check", "--pull-request").contains("spells it"),
+        "check --pull-request"
     );
 }
 
@@ -574,4 +613,15 @@ fn single_command_help_still_mines_the_full_option_list() {
     };
     assert!(flags.contains(&"--format"), "{flags:?}");
     assert!(flags.contains(&"--worktree"), "{flags:?}");
+}
+
+/// #17342: `explain` has no JSON form; the refusal names the JSON route.
+#[test]
+fn explain_json_refusal_names_the_context_route() {
+    assert_eq!(
+        unknown_argument("explain", "--json"),
+        "unknown explain argument \"--json\". `ripr explain` prints prose; for the same \
+         finding as JSON run `ripr context --at <finding-id>` (output is always JSON). \
+         Run `ripr explain --help`."
+    );
 }

@@ -71,6 +71,123 @@ fn truthy_cases(cases: &str) -> String {
     )
 }
 
+/// Exercise the production classifier and its run memo. A table row looks
+/// like a membership element until the enclosing comparison is checked.
+#[test]
+fn changed_rows_share_the_module_parse_but_keep_individual_edits() -> Result<(), String> {
+    use super::membership_activation::SITE_PARSES;
+
+    let tests = extract_tests(
+        Path::new(TEST_FILE),
+        &format!("{IMPORTS}\n\n{}", truthy_cases("11")),
+    );
+    assert!(!tests.is_empty());
+    for (source, membership) in [
+        (
+            "def to_bool(val):\n    rows = [\n        11,\n        12,\n        13,\n    ]\n    return val in rows\n",
+            false,
+        ),
+        (
+            "def to_bool(val):\n    return val in (\n        11,\n        12,\n        13,\n    )\n",
+            true,
+        ),
+    ] {
+        let file = Path::new(OWNER_FILE);
+        let owners = extract_owners(file, source);
+        let mut origins = crate::value_origins::ValueOrigins::default();
+        let mut memo = related_tests::RelatedCandidateMemo::default();
+        SITE_PARSES.with(|count| count.set(0));
+        for (line, new, old) in [(3, 11, 21), (4, 12, 22), (5, 13, 23)] {
+            let finding = classify_change_with_value_origins(
+                file,
+                line,
+                &format!("        {new},"),
+                Some(&format!("        {old},")),
+                &owners,
+                &tests,
+                PythonNoBehaviorContext::default(),
+                Some(source),
+                &mut origins,
+                Some(&mut memo),
+            )
+            .ok_or_else(|| format!("line {line} should classify"))?;
+            if membership {
+                assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+                assert_eq!(discriminators(&finding), vec![format!("val == {old}")]);
+            }
+        }
+        assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 1, "{source}");
+    }
+    Ok(())
+}
+
+/// A cached parse error must neither trigger repeated work nor mask a
+/// comparison at the same coordinates in the next file (#19109).
+#[test]
+fn membership_parse_failures_stay_with_their_file() -> Result<(), String> {
+    use super::membership_activation::{SITE_PARSES, python_membership_member_gap};
+
+    let valid = "def to_bool(val):\n    return val in (\n        11,\n        12,\n    )\n";
+    let invalid = valid.replace("val):", "val)");
+    let owners = extract_owners(Path::new(OWNER_FILE), valid);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "to_bool")
+        .ok_or_else(|| "missing to_bool".to_string())?;
+    let mut memo = related_tests::RelatedCandidateMemo::default();
+    SITE_PARSES.with(|count| count.set(0));
+    for (line, new, old) in [
+        (3, "        11,", "        21,"),
+        (4, "        12,", "        22,"),
+    ] {
+        let focus = assertion_selection::PythonAssertionFocus::for_change(
+            crate::domain::ProbeFamily::Predicate,
+            new,
+            Some(old),
+        );
+        for (path, source, expected) in [
+            ("src/broken.py", invalid.as_str(), false),
+            (OWNER_FILE, valid, true),
+        ] {
+            let sites = memo.membership_sites(Path::new(path));
+            let gap =
+                python_membership_member_gap(&sites, owner, source, line, new, old, &[], &focus);
+            assert_eq!(gap.is_some(), expected, "{path}:{line}");
+        }
+    }
+    assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 2);
+    Ok(())
+}
+
+#[test]
+fn deleted_members_share_one_parse_per_revision() -> Result<(), String> {
+    use super::membership_activation::{
+        MembershipSites, SITE_PARSES, python_membership_deleted_gap,
+    };
+
+    let old = "def to_bool(val):\n    return val in (\n        1,\n        2,\n        3,\n        4,\n    )\n";
+    let new = "def to_bool(val):\n    return val in (\n        1,\n        4,\n    )\n";
+    let owners = extract_owners(Path::new(OWNER_FILE), new);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "to_bool")
+        .ok_or_else(|| "fixture should have a function owner".to_string())?;
+    let sites = MembershipSites::default();
+    SITE_PARSES.with(|count| count.set(0));
+    for (line, removed) in [(4, "        2,"), (5, "        3,")] {
+        let focus = assertion_selection::PythonAssertionFocus::for_change(
+            crate::domain::ProbeFamily::Predicate,
+            removed,
+            None,
+        );
+        let gap =
+            python_membership_deleted_gap(&sites, owner, old, line, new, 4, removed, &[], &focus);
+        assert!(gap.is_some(), "missing gap on old line {line}");
+    }
+    assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 2);
+    Ok(())
+}
+
 #[test]
 fn a_removed_member_no_case_passes_does_not_credit() -> Result<(), String> {
     let body = truthy_cases("\"true\", \"t\", \"yes\", \"on\", \"1\"");

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- An exact Rust assertion on an owner whose whole body is `f(..).unwrap_or(..)` or `.unwrap_or_default()` now confirms a change inside the receiver when it pins a literal other than the fallback's value for its literal arguments (so the call took the `Some` path), and `ripr check` no longer reports a test gap and offers a stub for it. A pin equal to the fallback value, a computed fallback or a change in the fallback argument stays unconfirmed (#17345).

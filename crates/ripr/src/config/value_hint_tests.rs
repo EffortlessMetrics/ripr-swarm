@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! Near-miss hints for rejected closed-set `ripr.toml` values: a value that is
 //! an accepted spelling in another case, padded, or a small typo names the
 //! value that was meant. Unrelated values keep the plain accepted-values error.
@@ -63,6 +64,16 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
             "[severity.seams]\nopaque = \"Off\"\n",
             "severity.seams.opaque `Off` is not supported; expected info, warning, note, or off (did you mean `off`?)",
         ),
+        // An unambiguous prefix of three or more characters: `warn` is the
+        // spelling clippy and eslint accept, too far from `warning` by edits.
+        (
+            "[severity.findings]\nexposed = \"warn\"\n",
+            "severity.findings.exposed `warn` is not supported; expected info, warning, or note (did you mean `warning`?)",
+        ),
+        (
+            "[oracles]\nsnapshot_strength = \"med\"\n",
+            "oracles.snapshot_strength `med` is not supported; expected strong, medium, weak, smoke, none, or unknown (did you mean `medium`?)",
+        ),
     ] {
         assert_eq!(error(text)?, expected, "{text}");
     }
@@ -72,6 +83,19 @@ fn near_miss_values_name_the_accepted_value() -> Result<(), String> {
             && language.ends_with(" (did you mean `rust`?)"),
         "{language}"
     );
+    for (short, name) in [
+        ("ts", "typescript"),
+        ("js", "javascript"),
+        ("py", "python"),
+        ("rs", "rust"),
+        ("pl", "perl"),
+    ] {
+        let message = error(&format!("[languages]\nenabled = [\"{short}\"]\n"))?;
+        assert!(
+            message.ends_with(&format!(" (did you mean `{name}`?)")),
+            "{message}"
+        );
+    }
     Ok(())
 }
 
@@ -85,6 +109,8 @@ fn unrelated_values_get_no_hint() -> Result<(), String> {
         "[languages]\nenabled = [\"cobol\"]\n",
         "[lsp]\ndiagnostic_profile = \"verbose\"\n",
         "[perl]\nproducer = \"python\"\n",
+        // A prefix of several accepted values names none of them.
+        "[perl]\nproducer = \"perl\"\n",
     ] {
         let message = error(text)?;
         assert!(!message.contains("did you mean"), "{text}: {message}");

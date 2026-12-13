@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{CallFact, FileFacts, FunctionImplContext, FunctionSummary};
@@ -665,6 +666,117 @@ fn uniqueness_stop_names_the_ambiguous_entry_tests_call() {
     );
 }
 
+// #18921: the changed owner itself carries the non-unique name (a free `kb`
+// beside `ByteSize::kb`), so the chain stops with no hop. A test that calls
+// only `ByteSize::kb(` does not enter the free owner; a bare `kb(` still
+// does, and so does `ByteSize::kb(` when the owner is that associated fn.
+#[test]
+fn uniqueness_stop_on_the_owner_does_not_credit_a_qualified_sibling() {
+    let mut free_kb = function("src/lib.rs", "kb", &[]);
+    free_kb.impl_context = FunctionImplContext::Free;
+    let mut assoc_kb = function("src/size.rs", "kb", &[]);
+    assoc_kb.impl_context = FunctionImplContext::Impl {
+        self_type: "ByteSize".to_string(),
+    };
+    let mut unknown_kb = function("src/lib.rs", "kb", &[]);
+    unknown_kb.impl_context = FunctionImplContext::Unknown;
+    let with_test = |text: &str| {
+        let mut test = test_summary_calling("kb", text);
+        test.name = "calls_kb".to_string();
+        test
+    };
+    let entry = |owner: &FunctionSummary, functions: Vec<FunctionSummary>, text: &str| {
+        let index = index_with_tests(functions, vec![with_test(text)]);
+        let chain = resolve_chain("kb", &index, true, &[]);
+        assert!(chain.hops.is_empty(), "a non-unique owner resolves no hop");
+        assert_eq!(uniqueness_refusal_callee(&chain), Some("kb"));
+        (
+            ambiguous_helper_entry_called_by_tests_of(&chain, &index, Some(owner))
+                .map(str::to_string),
+            ambiguous_helper_entry_called_by_tests(&chain, &index).map(str::to_string),
+        )
+    };
+    let both = || vec![free_kb.clone(), assoc_kb.clone()];
+
+    let (bound, unbound) = entry(&free_kb, both(), "ByteSize::kb(2)");
+    assert_eq!(bound, None, "ByteSize::kb( is never the free fn kb");
+    assert_eq!(
+        unbound.as_deref(),
+        Some("kb"),
+        "with no owner in hand the name alone still abstains"
+    );
+
+    let (bound, _) = entry(&free_kb, both(), "kb(2)");
+    assert_eq!(
+        bound.as_deref(),
+        Some("kb"),
+        "a bare kb( may be the free owner"
+    );
+
+    let (bound, _) = entry(&assoc_kb, both(), "ByteSize::kb(2)");
+    assert_eq!(
+        bound.as_deref(),
+        Some("kb"),
+        "ByteSize::kb( targets the associated owner"
+    );
+
+    let (bound, _) = entry(&assoc_kb, both(), "kb(2)");
+    assert_eq!(
+        bound.as_deref(),
+        Some("kb"),
+        "a bare kb( stays an unresolved entry for either owner (fail closed)"
+    );
+
+    let mut other_kb = function("src/other.rs", "kb", &[]);
+    other_kb.impl_context = FunctionImplContext::Impl {
+        self_type: "Other".to_string(),
+    };
+    let (bound, _) = entry(
+        &assoc_kb,
+        vec![assoc_kb.clone(), other_kb.clone()],
+        "Other::kb(2)",
+    );
+    assert_eq!(bound, None, "Other::kb( is not ByteSize::kb");
+
+    let (bound, _) = entry(
+        &unknown_kb,
+        vec![unknown_kb.clone(), assoc_kb.clone()],
+        "ByteSize::kb(2)",
+    );
+    assert_eq!(
+        bound.as_deref(),
+        Some("kb"),
+        "an owner with unknown impl context competes for every type path"
+    );
+
+    // A receiver call shares only the bare name, for any owner.
+    let (bound, _) = entry(&free_kb, both(), "size.kb()");
+    assert_eq!(bound, None);
+
+    // Only a qualifier that is a sibling's own self type removes an entry.
+    // A module path or a type alias is no impl's self type, so it keeps
+    // whatever the name-only rule decided (here a trait default method
+    // makes every type path a possible entry).
+    let with_default = || vec![free_kb.clone(), assoc_kb.clone(), unknown_kb.clone()];
+    let (bound, unbound) = entry(&free_kb, with_default(), "units::kb(2)");
+    assert_eq!(unbound.as_deref(), Some("kb"));
+    assert_eq!(
+        bound, unbound,
+        "a module-qualified call may be the free owner"
+    );
+    let (bound, unbound) = entry(&assoc_kb, with_default(), "Alias::kb(2)");
+    assert_eq!(unbound.as_deref(), Some("kb"));
+    assert_eq!(
+        bound, unbound,
+        "an alias of the owner's type is not a sibling type"
+    );
+    let (bound, _) = entry(&free_kb, with_default(), "ByteSize::kb(2)");
+    assert_eq!(
+        bound, None,
+        "the sibling's own self type still does not enter the free owner"
+    );
+}
+
 // #7268: the uniqueness-stop name is `parse`, but the hop is `A::parse`.
 // `B::parse` must not credit that hop; bare `parse(` and `A::parse(` still
 // enter. Distinct Impl contexts establish the specific functions.
@@ -852,6 +964,56 @@ fn one_hop_chain(caller_body: &str) -> HelperChain {
         }],
         stop_above: None,
     }
+}
+
+/// #18017: a method name another type shares is not identity; the receiver's
+/// declared type decides whether the test enters the entry.
+#[test]
+fn method_entry_with_a_shared_name_is_entered_only_through_its_own_receiver_type()
+-> Result<(), String> {
+    let path = PathBuf::from("src/lib.rs");
+    let source = |receiver_type: &str| {
+        format!(
+            "pub struct Marks(pub i32);\npub struct Other(pub i32);\nimpl Marks {{\n    pub fn update(&mut self) {{ self.0 += 1; }}\n}}\nimpl Other {{\n    pub fn update(&mut self) {{ self.0 += 2; }}\n}}\n#[test]\nfn enters() {{\n    let mut m: {receiver_type} = {receiver_type}(3);\n    m.update();\n}}\n"
+        )
+    };
+    let entered = |receiver_type: &str| -> Result<bool, String> {
+        let facts =
+            crate::analysis::syntax::ra::summarize_file_with_parser(&path, &source(receiver_type))?;
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            tests: facts.tests.clone(),
+            files: [(path.clone(), facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        let caller = index
+            .functions()
+            .iter()
+            .find(|item| item.name == "update" && impl_self_type(item).as_deref() == Some("Marks"))
+            .ok_or("missing Marks::update")?
+            .clone();
+        let chain = HelperChain {
+            hops: vec![HelperHop {
+                caller,
+                call_text: String::new(),
+                arguments: Vec::new(),
+                receiver: None,
+                through_macro: false,
+                multi_site: false,
+                module_qualified: false,
+                crate_qualifier: None,
+                transparent_macros_rebound: false,
+                verified_macro_roots: Vec::new(),
+                diverging_handlers: Vec::new(),
+            }],
+            stop_above: None,
+        };
+        let test = index.tests().iter().next().ok_or("missing test")?;
+        Ok(test_calls_method_entry(&index, test, &chain))
+    };
+    assert!(entered("Marks")?);
+    assert!(!entered("Other")?);
+    Ok(())
 }
 
 #[test]

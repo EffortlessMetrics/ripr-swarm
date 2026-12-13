@@ -21,6 +21,8 @@ Linked plan:
 Linked issues:
 
 - #6654 (TypeScript corpus cases scored false after RIPR-SPEC-0243)
+- #17553 (AVA `t.like` read as a relational check)
+- #17692 (AVA `t.like` credit requires the AVA runner and a plain receiver)
 
 Linked PRs:
 
@@ -125,6 +127,35 @@ a name used nowhere else in the file but as a direct call `f(`, and a call
 whose one argument is the owner call itself. A helper that rebuilds or
 transforms its argument (`return { ...p, adult: true }`) is not an
 identity and keeps the weak reading.
+
+Amended 2026-12-08 (#17553, AVA `t.like`): AVA's `t.like(actual,
+selector)` compares every property the selector lists with `t.deepEqual`
+semantics and ignores the rest, as `toMatchObject` does. In a test file that
+imports `ava`, a `t.like(owner(...), o)` assertion is a match-object pin under
+every rule 1 condition above (`actual` takes the place of the `expect(...)`
+subject). A `t.like` in a file that does not import `ava` keeps the weak
+reading: node-tap's `t.like` is an alias of `t.match`, which matches a string
+field by substring, so it does not compare a listed field exactly.
+
+Amended 2026-12-09 (#17692): the AVA `t.like` pin also needs the test to be
+registered through AVA's own `test` import and `t` to be used only as
+`t.method(...)`, the same two facts the AVA `t.throws` payload credit reads. A
+type-only `import type { ExecutionContext } from "ava"` beside a `tap.test`
+registration, or an AVA test that rebinds or passes `t` on, keeps the weak
+reading when the registration is discovered. A callback with extra parameters,
+a reference to `arguments` or `eval`, or a shadowed or escaped receiver also
+keeps the weak reading. A regular callback can replace the matcher through
+`arguments[0]`.
+
+**Listed field outside rule 1** (#17553). On a `field_construction` change,
+a related pin (`toMatchObject`, or `t.like` in an AVA file) whose object lists
+a key the changed line writes as an object-literal key (`{` or `,` before it,
+`:` after it) with a value that differs from the removed line's value for that
+key, but which rule 1 did not credit, names
+`typescript_match_object_listed_field_unresolved`. A one-line
+`return { len: n, kind: "s" };` is the common case. The pin may already
+compare the changed field, so the finding keeps its weak reading and offers no
+repair start instead of asking for an assertion the test may already make.
 
 **Scalar expected value** (rule 4, #11256). `toMatchObject` with a string,
 number, boolean or `null` literal (or a signed number) is not an object

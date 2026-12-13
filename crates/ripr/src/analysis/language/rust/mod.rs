@@ -20,6 +20,7 @@ mod boundary_input;
 mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
+mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
 mod proof_harness;
@@ -27,7 +28,8 @@ mod repo;
 
 pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 pub(crate) use probes::{
-    changed_let_binding, mask_rust_char_literals, mask_rust_comments_and_strings,
+    changed_let_binding, mask_rust_char_literals, mask_rust_comments,
+    mask_rust_comments_and_strings,
 };
 
 use super::super::probes as analysis_probes;
@@ -846,7 +848,9 @@ pub(crate) const PARTIAL_DIFF_LINE_BUDGET_ENV: &str = "RIPR_PARTIAL_DIFF_LINE_BU
 /// Selection-algorithm version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps only on a contract revision of the
 /// selection algorithm.
-pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v2";
+/// `partial-diff-v3` (#17396): within a language tier, files the language
+/// adapter names test files sort after production files.
+pub const PARTIAL_DIFF_SELECTION_VERSION: &str = "partial-diff-v3";
 
 /// Language-tier ordering version stamped into the partition identity
 /// (RIPR-PROP-0019 decision 7). Bumps if language tiers are added or
@@ -1371,6 +1375,10 @@ struct PartitionCandidate {
     normalized_path: String,
     package: String,
     language_tier: usize,
+    /// `1` for a file its language adapter names a test file (#17396): it
+    /// sorts after the tier's production files, so the budget reaches the
+    /// changed behavior first.
+    test_tier: usize,
     changed_lines: usize,
     /// Whether the language adapter for this file is enabled for the run.
     /// Disabled-language files are never selected, but still count toward the
@@ -1658,6 +1666,7 @@ fn select_admitted_partial_diff_partition(
                 return None;
             }
             let language_tier = if language == LanguageId::Rust { 0 } else { 1 };
+            let test_tier = partial_test_tier::partial_selection_test_tier(&file.path, language);
             let normalized_path = normalize_changed_path(&file.path);
             let enabled = language_adapter_enabled(enabled_languages, language);
             let (limit, limit_env) = budgets.file_line_limit(language);
@@ -1665,6 +1674,7 @@ fn select_admitted_partial_diff_partition(
                 package: workspace::package_root(&file.path).unwrap_or_default(),
                 normalized_path,
                 language_tier,
+                test_tier,
                 changed_lines,
                 enabled,
                 over_limit: enabled && changed_lines > limit,
@@ -1683,6 +1693,7 @@ fn select_admitted_partial_diff_partition(
     candidates.sort_by(|left, right| {
         left.language_tier
             .cmp(&right.language_tier)
+            .then_with(|| left.test_tier.cmp(&right.test_tier))
             .then_with(|| left.package.cmp(&right.package))
             .then_with(|| left.normalized_path.cmp(&right.normalized_path))
     });
@@ -2054,6 +2065,15 @@ fn needs_no_static_path_limit(finding: &Finding) -> bool {
         && finding.static_limit_kind.is_none()
 }
 
+/// #19011: a `static_unknown` finding with no related test and no limit yet.
+/// Its reach stage reads no test path, the same unresolved negative a
+/// `no_static_path` finding has, so a transitive witness names the limit.
+fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::StaticUnknown
+        && finding.related_tests.is_empty()
+        && finding.static_limit_kind.is_none()
+}
+
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
 /// related test shares the owner's file, module or a name token (an
@@ -2124,6 +2144,19 @@ fn apply_rust_no_static_path_limit(
         {
             apply_rust_macro_reach_limit(finding, &owner, &witness);
             unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, &owner);
+        }
+        return;
+    }
+    if needs_static_unknown_reach_limit(finding) {
+        // #19011: a `static_unknown` change with no related test, such as a
+        // changed `const` read by a branch condition, names the test a
+        // name-only call chain reaches its owner from. The class stays.
+        if let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file)
+            && let Some(witness) = transitive_reach
+                .transitive_witness(&owner_name)
+                .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
+        {
+            apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         }
         return;
     }
@@ -2952,6 +2985,7 @@ impl RustAdapter {
             workspace::split_unreadable_unchanged_files(&options.root, rust_files, &changed_paths);
         unreadable_unchanged_paths.extend(unreadable_files);
         unreadable_unchanged_paths.sort();
+        let discovered_rust_file_count = rust_files.len();
         let analyzable_rust_files = rust_files
             .into_iter()
             .filter(|path| !generated_sources.contains(path))
@@ -3358,6 +3392,24 @@ impl RustAdapter {
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        // A runnable test can be missing from the index when a harness or cfg
+        // is unsupported. Offer a first test only when the files themselves
+        // also give no reason to look for an existing one.
+        let first_rust_test = workspace_index_complete
+            && index.tests().is_empty()
+            && options.test_harnesses.is_empty()
+            && discovered_rust_file_count == analyzable_rust_files.len()
+            && index.non_utf8_sources.is_empty()
+            && index.include_limitations.is_empty()
+            && analyzable_rust_files.iter().all(|path| {
+                workspace::seeds_repo_seams(path, &source_role_context)
+                    && !rust_index::path_may_hold_unindexed_rust_tests(path)
+                    && index.files().get(path).is_some_and(|file| {
+                        !file.used_lexical_fallback
+                            && file.unresolved_property_macros.is_empty()
+                            && !rust_index::mentions_rust_test_marker(&file.source)
+                    })
+            });
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
         // #5316: instant (and any run with unchanged tests excluded) must not
         // emit definite `no_static_path` without searching omitted test files.
@@ -3457,12 +3509,29 @@ impl RustAdapter {
         // limitation.
         let mut files_with_findings = std::collections::BTreeSet::new();
         let mut seeded_probes = Vec::new();
+        // Index of each seeded probe's changed file in `analyzable_changed_files`.
+        let mut seeded_file_indices: Vec<usize> = Vec::new();
         let mut verification_only_files: Vec<(String, usize)> = Vec::new();
+        // #18038: changed files that seed no probe because of their source
+        // role (tests, benches, examples, loose files outside `src`), and
+        // whether any other changed file was in scope (seeded, orphaned,
+        // absent or unnameable). When every changed file is evidence by role,
+        // the run names them instead of reading "no changed behavior" with no
+        // reason.
+        let mut evidence_only_files: Vec<(String, EvidenceOnlyRole)> = Vec::new();
+        // A bounded partition left changed files out, and a generated file is
+        // skipped before this loop: either way a changed Rust file is not
+        // seen here, so "every changed file is evidence" cannot be claimed.
+        let mut any_non_evidence_file = partial_scope.is_some()
+            || changed_files.iter().any(|file| {
+                self.accepts_path(&file.path) && generated_sources.contains(&file.path)
+            });
         let mut panicked_files: BTreeSet<PathBuf> = BTreeSet::new();
-        for changed in analyzable_changed_files
+        for (changed_index, changed) in analyzable_changed_files
             .iter()
-            .filter(|file| self.accepts_path(&file.path))
-            .filter(|file| {
+            .enumerate()
+            .filter(|(_, file)| self.accepts_path(&file.path))
+            .filter(|(_, file)| {
                 partial_scope
                     .as_ref()
                     .is_none_or(|scope| scope.selects(&file.path))
@@ -3478,15 +3547,37 @@ impl RustAdapter {
             // and seed too. `seeds_diff_probes` is shared with
             // the LSP scope partition so the editor keeps what this loop
             // reports.
-            if non_utf8_changed_rust_paths.contains(&changed.path)
-                || !workspace::seeds_diff_probes(&changed.path, &source_role_context)
-            {
+            if non_utf8_changed_rust_paths.contains(&changed.path) {
+                any_non_evidence_file = true;
                 continue;
             }
             // #4586: a changed file the working tree does not contain has no
             // owner in the disk-built index. Building a probe from the diff
             // text alone yields a false `no_static_path`.
-            if absent_changed_set.contains(&workspace::normalize_path(&changed.path)) {
+            let absent = absent_changed_set.contains(&workspace::normalize_path(&changed.path));
+            if !workspace::seeds_diff_probes(&changed.path, &source_role_context) {
+                // An orphan the layout would seed keeps its own incomplete
+                // `language_scope_unsupported` record, and an absent file its
+                // absent-file record; neither is evidence by role.
+                let orphan = layout_seeded_rust_paths.contains(&changed.path)
+                    && source_role_context
+                        .module_graph_orphans
+                        .contains(&changed.path);
+                if orphan || absent {
+                    any_non_evidence_file = true;
+                } else {
+                    evidence_only_files.push((
+                        changed.path.to_string_lossy().replace('\\', "/"),
+                        EvidenceOnlyRole::File(workspace::classify_with(
+                            &changed.path,
+                            &source_role_context,
+                        )),
+                    ));
+                }
+                continue;
+            }
+            if absent {
+                any_non_evidence_file = true;
                 continue;
             }
             // RIPR-SPEC-0367: lines changed inside a proof harness seed no
@@ -3513,6 +3604,7 @@ impl RustAdapter {
             if single_file_patch
                 && classify::reversed_integer_guard(&options.root, changed, &index).is_some()
             {
+                any_non_evidence_file = true;
                 continue;
             }
             let probes = analysis_probes::probes_for_file_with_relations(
@@ -3524,6 +3616,19 @@ impl RustAdapter {
             if !probes.is_empty() {
                 files_with_findings.insert(changed.path.clone());
             }
+            // #18055: a production file whose changed lines all sit in inline
+            // test code (`#[cfg(test)]` modules, `#[test]` fns) seeds nothing
+            // for the same reason a test file does; name it beside them.
+            match (probes.is_empty() && verification_lines == 0)
+                .then(|| analysis_probes::changed_lines_only_in_test_code(&index, changed))
+                .flatten()
+            {
+                Some(lines) => evidence_only_files.push((
+                    changed.path.to_string_lossy().replace('\\', "/"),
+                    EvidenceOnlyRole::InlineTestLines(lines),
+                )),
+                None => any_non_evidence_file = true,
+            }
             for seeded in probes {
                 seeded.record_span(&mut parser_spans);
                 candidate_lines.insert((
@@ -3532,10 +3637,14 @@ impl RustAdapter {
                 ));
                 cancellation::checkpoint()?;
                 seeded_probes.push((changed, seeded));
+                seeded_file_indices.push(changed_index);
             }
         }
 
         limitations.extend(verification_only_limitation(&verification_only_files)?);
+        if !any_non_evidence_file {
+            limitations.extend(evidence_only_limitation(&evidence_only_files)?);
+        }
 
         // Classifying a probe reads the immutable index and the run-shared
         // candidate index, whose memos are thread-safe and pure in their keys
@@ -3688,7 +3797,50 @@ impl RustAdapter {
         cancellation::checkpoint()?;
 
         {
-            for ((changed, seeded), classified) in seeded_probes.into_iter().zip(classified) {
+            // #18014: identical-text removed lines of one run are named by
+            // probe order, per file/family/coordinate/text group. This relies
+            // on the seeder emitting at most one probe per removed line per
+            // family, so a group's probe count equals its identical-line
+            // count exactly when position determines the pairing; otherwise
+            // `resolve_probe_base_line` withholds `base_line`.
+            let mut twin_totals: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let twin_key = |file_index: usize, seeded: &analysis_probes::SeededProbe| {
+                let probe = &seeded.probe;
+                match (&probe.after, &probe.before) {
+                    (None, Some(before)) => Some((
+                        file_index,
+                        probe.family.as_str().to_string(),
+                        probe.location.line,
+                        before.trim().to_string(),
+                    )),
+                    _ => None,
+                }
+            };
+            for (file_index, (_, seeded)) in seeded_file_indices.iter().zip(&seeded_probes) {
+                if let Some(key) = twin_key(*file_index, seeded) {
+                    *twin_totals.entry(key).or_default() += 1;
+                }
+            }
+            let mut twin_ranks: BTreeMap<(usize, String, usize, String), usize> = BTreeMap::new();
+            let positions: Vec<(usize, usize)> = seeded_file_indices
+                .iter()
+                .zip(&seeded_probes)
+                .map(
+                    |(file_index, (_, seeded))| match twin_key(*file_index, seeded) {
+                        Some(key) => {
+                            let total = twin_totals.get(&key).copied().unwrap_or(1);
+                            let rank = twin_ranks.entry(key).or_default();
+                            let at = *rank;
+                            *rank += 1;
+                            (at, total)
+                        }
+                        None => (0, 1),
+                    },
+                )
+                .collect();
+            for (((changed, seeded), classified), (rank, twins)) in
+                seeded_probes.into_iter().zip(classified).zip(positions)
+            {
                 let (mut finding, pre_cap_syntax_only) = match classified {
                     ClassifiedProbe::Classified(finding) => *finding,
                     ClassifiedProbe::Dropped => {
@@ -3711,8 +3863,12 @@ impl RustAdapter {
                                 changed,
                                 &seeded.probe,
                             );
-                        finding.base_line =
-                            analysis_probes::resolve_probe_base_line(changed, &seeded.probe);
+                        finding.base_line = analysis_probes::resolve_probe_base_line(
+                            changed,
+                            &seeded.probe,
+                            rank,
+                            twins,
+                        );
                         panicked_files.insert(changed.path.clone());
                         push_retained_finding(&mut findings, finding);
                         continue;
@@ -3728,7 +3884,8 @@ impl RustAdapter {
                 finding.source_currentness =
                     analysis_probes::resolve_probe_source_currentness(changed, &probe);
                 // #15335: the old-file line of a removed line, read from the diff.
-                finding.base_line = analysis_probes::resolve_probe_base_line(changed, &probe);
+                finding.base_line =
+                    analysis_probes::resolve_probe_base_line(changed, &probe, rank, twins);
                 // `language_status` is omitted for Rust per RIPR-SPEC-0026.
                 // RIPR-SPEC-0114: when the direct-call classifier finds no related
                 // test (no_static_path + empty related_tests), run the bounded
@@ -3986,6 +4143,17 @@ impl RustAdapter {
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
+                if first_rust_test
+                    && finding.class == crate::domain::ExposureClass::NoStaticPath
+                    && finding.static_limit_kind.is_none()
+                    && finding.is_candidate_actionable()
+                    && finding.probe.owner.is_some()
+                    && finding.recommended_next_step.as_deref()
+                        == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
+                {
+                    finding.recommended_next_step =
+                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+                }
                 push_retained_finding(&mut findings, finding);
             }
         }
@@ -4142,7 +4310,7 @@ fn unresolved_route_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "{named} is reached only through the `mod` at {declaration}, whose \
                          `#[path]` target ripr cannot resolve (a `cfg_attr` or non-literal \
@@ -4187,7 +4355,7 @@ fn unreached_module_limitations<'a>(
                 AnalysisLimitationKind::LanguageScopeUnsupported,
                 AnalysisStage::LanguageAdapter,
                 AnalysisRecovery::new(
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     format!(
                         "No `mod`, `#[path]` or `include!` from a Cargo target reaches \
                          {named}, so rustc does not compile it and its change was not \
@@ -4238,7 +4406,7 @@ fn non_utf8_name_limitations<'a>(
             let (kind, recovery_kind, template, detail) = if present {
                 (
                     AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisRecoveryKind::InspectFailure,
+                    AnalysisRecoveryKind::EditSource,
                     "The changed Rust file {name} has a name that is not valid UTF-8 \
                      ({escapes}), so no `mod`, `#[path]` or Cargo target can compile it \
                      and its change was not analyzed. Rename the file to a UTF-8 name and \
@@ -4386,7 +4554,7 @@ fn verification_only_limitation(
             AnalysisLimitationKind::VerificationOnlyChange,
             AnalysisStage::ProbeGeneration,
             AnalysisRecovery::new(
-                AnalysisRecoveryKind::InspectFailure,
+                AnalysisRecoveryKind::VerifySeparately,
                 "Verification contract or proof text changed. ripr does not evaluate contracts, \
                  proofs or ghost code and a test cannot observe them; re-run the verifier \
                  (for example cargo kani, cargo creusot or cargo prusti) on the affected items.",
@@ -4404,6 +4572,87 @@ fn verification_only_limitation(
             .collect::<String>(),
         )?,
     ))
+}
+
+/// Why a changed Rust file seeded no probe and reads as test evidence
+/// (#18038, #18055).
+enum EvidenceOnlyRole {
+    /// The whole file is test, bench, example or loose evidence by role.
+    File(workspace::SourceRole),
+    /// A production file whose changed lines all sit in inline test code;
+    /// carries how many changed lines that was.
+    InlineTestLines(usize),
+}
+
+/// One aggregate disclosure for a run whose changed Rust files are all test,
+/// bench or example code, loose files outside any `src` layout (#18038), or
+/// production files whose edit stayed inside inline test code (#18055).
+/// ripr reads those as test evidence for production code and seeds no probe
+/// from them, so the run checked no behavior. The disclosure says so and
+/// names the files, so the empty result does not read as "checked and
+/// clean". It is not an incomplete analysis: the whole changed scope was read.
+fn evidence_only_limitation(
+    files: &[(String, EvidenceOnlyRole)],
+) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+    use workspace::SourceRole;
+    let role_count = |role: SourceRole| {
+        files
+            .iter()
+            .filter(|(_, file)| matches!(file, EvidenceOnlyRole::File(found) if *found == role))
+            .count()
+    };
+    let inline_files = files
+        .iter()
+        .filter(|(_, file)| matches!(file, EvidenceOnlyRole::InlineTestLines(_)))
+        .count();
+    let inline_lines: usize = files
+        .iter()
+        .map(|(_, file)| match file {
+            EvidenceOnlyRole::InlineTestLines(lines) => *lines,
+            EvidenceOnlyRole::File(_) => 0,
+        })
+        .sum();
+    let mut kinds = Vec::new();
+    for (label, count) in [
+        ("test", role_count(SourceRole::TestEvidence)),
+        ("bench", role_count(SourceRole::BenchEvidence)),
+        ("example", role_count(SourceRole::ExampleEvidence)),
+        (
+            "outside a Cargo source layout",
+            role_count(SourceRole::FixtureOrReceiptEvidence),
+        ),
+    ] {
+        if count > 0 {
+            kinds.push(format!("{label}: {count}"));
+        }
+    }
+    if inline_files > 0 {
+        kinds.push(format!(
+            "inline test code: {inline_files} file(s), {inline_lines} line(s)"
+        ));
+    }
+    let wording = if inline_files > 0 {
+        crate::analysis::evidence_only::EvidenceOnlyWording {
+            language: "Rust",
+            every_file_is: "is test, bench or example code, sits outside a Cargo source \
+                            layout, or changed only inside inline test code (`#[cfg(test)]` \
+                            modules or `#[test]` functions)",
+            files_are: "are test, bench or example code, sit outside a Cargo source layout, \
+                        or changed only inside inline test code",
+        }
+    } else {
+        crate::analysis::evidence_only::EvidenceOnlyWording {
+            language: "Rust",
+            every_file_is: "is test, bench or example code, or sits outside a Cargo source \
+                            layout",
+            files_are: "are test, bench or example code or sit outside a Cargo source layout",
+        }
+    };
+    let paths = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    crate::analysis::evidence_only::evidence_only_limitation(&wording, &paths, &kinds)
 }
 
 /// One typed limitation per changed Rust file whose facts came from the

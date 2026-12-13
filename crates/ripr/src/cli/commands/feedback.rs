@@ -4,7 +4,7 @@ use crate::app::feedback::{
     ExportFeedbackOptions, RecordFeedbackOptions, RecordStatus, export_feedback_join,
     record_feedback, record_result_json,
 };
-use crate::cli::commands_context::ensure_command_root;
+use crate::cli::commands_context::ensure_command_root_noted;
 use crate::cli::help;
 use crate::cli::parse::{expect_value, reconcile_root};
 use crate::cli::suggest::{unknown_argument, unknown_value};
@@ -41,7 +41,7 @@ fn run_record(args: &[String]) -> Result<(), String> {
     let (options, json) = parse_record_options(args)?;
     // #14222: a mistyped `--root` is refused by the shared validator instead of
     // being created as a new directory tree.
-    ensure_command_root(&options.root, "feedback record")?;
+    ensure_command_root_noted(&options.root, "feedback record")?;
     // Feedback records land under `target/ripr/feedback`, never the cache, so
     // an explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
@@ -70,7 +70,7 @@ fn run_export(args: &[String]) -> Result<(), String> {
     let (options, json, out) = parse_export_options(args)?;
     // #14222: a mistyped `--root` is refused by the shared validator instead of
     // being created as a new directory tree.
-    ensure_command_root(&options.root, "feedback export")?;
+    ensure_command_root_noted(&options.root, "feedback export")?;
     // Feedback records land under `target/ripr/feedback`, never the cache, so
     // an explicit `RIPR_CACHE_DIR` must not waive the link check (#11477).
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
@@ -278,8 +278,10 @@ pub(in crate::cli) fn parse_export_options(
 pub(in crate::cli) const FEEDBACK_HELP: &str = r#"Record local usefulness feedback against an immutable analysis result.
 
 Usage:
-  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json]
-  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH]
+                       [--json]
+  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                       [--json]
 
 `ripr feedback record` writes one versioned receipt under
 `target/ripr/feedback/`. Recording is explicit: analyze, hover, and packet
@@ -314,7 +316,8 @@ Run `ripr feedback record --help` or `ripr feedback export --help` for flags.
 pub(in crate::cli) const FEEDBACK_RECORD_HELP: &str = r#"Record one local usefulness-feedback receipt bound to an immutable result.
 
 Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
-                            [--route-digest DIGEST] [--attempt ID] [--receipt ID]
+                            [--route-digest DIGEST] [--attempt ID]
+                            [--receipt ID]
                             [--actor human|agent|unknown]
                             [--review unreviewed|reviewed_accepted|reviewed_rejected]
                             [--review-actor human|agent|unknown]
@@ -367,7 +370,8 @@ accepted as identity.
 
 pub(in crate::cli) const FEEDBACK_EXPORT_HELP: &str = r#"Join local usefulness-feedback receipts onto existing route-quality rows.
 
-Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                            [--json]
 
 Options:
   --root PATH             Repository root. Default `.`. Reads

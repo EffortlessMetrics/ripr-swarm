@@ -244,14 +244,20 @@ anchor, and it is never folded into a grouped multi-line row; rows for
 different old lines therefore stay separate (#17421). A finding without
 `base_line` keeps `./path:N`.
 
-When `ripr check` runs from a directory strictly below an absolute analysis
-root, the human location rows (the `File:` digest row, the arm-head note,
-owner opt-out and suppression-selector rows, and triage rows) replace the
-leading `./` with one `../` per directory between the invocation directory and
-the root, so a copied path opens from where the command ran (#15473). At the
-root, with a relative root, or for a path outside the root, the text is the
-shared renderer's byte for byte. The finding header line, `--format agent`,
-JSON, MCP, LSP and selector identities keep the shared `./` spelling.
+From a directory below the analysis root, human `File:`, arm-head, condition-only,
+owner opt-out, suppression and triage rows give the path from the invocation
+directory. For example, from `py/`, both an absolute root and `--root ..`
+show `../src/price%tax.rs:2` for the file named `price%tax.rs`. A literal
+percent stays literal in these rows. Non-UTF-8 bytes keep their escapes.
+At the root, and for files outside it, the shared spelling still applies
+(#15473, #15566).
+
+The finding header and JSON keep the encoded finding location
+(`./src/price%25tax.rs` in this example). In `--format agent`, read an
+in-root gap location and its `tN=` test path from the analysis root. Gap
+rows omit JSON's leading `./` and retain its percent encoding, so this gap
+reads `src/price%25tax.rs:2` from either directory. Selector identities,
+test references and gap folding keep their existing keys.
 
 When the hidden identity list exceeds its 20-row window, its remainder
 line tells readers to set `RIPR_CHECK_FINDINGS_BYTES=0` for all JSON IDs.
@@ -638,6 +644,29 @@ as `T`, and `impl AsRef<str>` / `impl AsRef<[u8]>` as `&str` / `&[u8]` (#8361).
 Any other `impl Trait` parameter, including `impl AsRef<Path>` whose `Path`
 could be shadowed, still refuses as `parameter_unsupported`.
 
+A stub for the `fmt` method of a `std::fmt` trait formats the value and
+compares the text. When the changed arm belongs to `match <formatter>.align()`
+and its whole pattern is `Some(..Alignment::Left|Center|Right)`, the format
+spec names that alignment and takes a `width` fill-in
+(`std::format!("{subject:^width$}")`), because `Formatter::align` is `None`
+for a spec with no alignment and the arm would never run (#17744). The arm
+must have no guard or attribute, every earlier arm must be `None` or another
+alignment written the same way, and the formatter parameter must not be `mut`
+or rebound before the match. Any other arm keeps the plain spec.
+
+A stub owner that takes a `&mut fmt::Formatter` parameter and is not the `fmt`
+method of a trait impl refuses as `formatter_parameter` (#18827): a test cannot
+build a `Formatter`, so the stub would hold a `todo!()` nobody can fill in. The
+reason names the way out, which is to call the owner from a small type's
+`Display::fmt` in the test and assert on the formatted string, and the
+hand-written test step of `ripr check` says the same. The parameter is matched
+by spelling (`Formatter`, `fmt::Formatter`, or the path through `std`, `core`
+or `alloc`), so a file's own type of that name is refused too and an aliased
+import is not. A trait impl's `fmt` method is left as it was: a `std::fmt`
+trait's `fmt` that the formatted-string rule recognises keeps that stub
+(#15802), and any other trait impl method named `fmt` keeps its direct-call
+stub, which is a remaining limit.
+
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
 (#8361, #14825). A constructor is an associated function of an inherent impl
@@ -893,6 +922,14 @@ completeness, with the shared repair-packet validator as the only authority:
   must resolve the limitation and rerun preview evidence before acting.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
+- When that limit is `dynamic_dispatch`, `metaprogramming`,
+  `missing_import_graph` or `decorator_indirection` on a TypeScript or
+  JavaScript finding, the adapter raised it from the changed production line or
+  the owner's own decorator, so no test change clears it (#17693). The action
+  says so and asks for a hand check instead of a rerun; the `Static limitation`
+  `Next:` line (`StaticLimitKind::next_step_for_language`) and the
+  `no repair start offered` line say the same and never tell the reader to add
+  a test. Rust, Python and Perl wording is unchanged.
 - An `exposed` preview finding says there is no repair to make and must be
   verified independently, in every preview language (#4216).
 - Otherwise, when `preview_actionability_for` projects a packet the shared
@@ -1078,6 +1115,18 @@ A repository therefore cannot clear the screen, retitle the window, overwrite a
 line with a bare carriage return, or reorder displayed text. The escape changes
 no classification, count or selection. Machine formats keep the raw value and
 escape it with their own encoders.
+
+Repository text can also carry a real newline, such as a multi-line string
+literal in a changed expression or an observed value. A line of such text that
+starts with `::` after its leading whitespace would read as a GitHub Actions
+workflow command in a CI log (a forged annotation, `::add-mask::`, or
+`::stop-commands::` that silences later annotations), and the runner trims
+leading whitespace before it matches, so indentation is no defense. The same
+final escape therefore spells the first `:` of every such line as `\u{3a}`
+(#17467). No line ripr writes itself starts with `::`, so only repository text
+changes, and it stays visible. The GitHub workflow annotation encoders apply the
+character escape alone to their data, so their own `::warning`/`::notice` lines
+are unchanged.
 
 The same escape covers the other terminal-bound text: the GitHub workflow
 annotation encoders (`--format github`), the command-failure line on stderr
@@ -1468,8 +1517,11 @@ already be tested, so reading it as a gap would be a wrong actionable signal.
 most one `limit=` line, `owner=` and `before=` lines when the producer recorded
 them (plus a `seen=` line of observed test inputs when `next=` is omitted), exactly one terminal line, and a scope-bound `next=ripr context ...`
 command. `next=` is omitted only for an `open=` test-side gap that names no
-concrete missing discriminator and has at most one related test, because the
-packet then restates the record (#14298). The terminal states are:
+concrete missing discriminator and has at most four related tests, all
+retained by the producer. Those tests are then all listed as `tK=` rows, so
+the packet restates the record (#14298, #18836). Past four tests, or when the
+producer's display limit cut any, only the headline test is listed and
+`next=` stays. The terminal states are:
 
 - `open=` only for a candidate-current, unsuppressed test-side gap (or a
   reach-only limit that still carries a weak related test), using the same
@@ -1479,6 +1531,9 @@ packet then restates the record (#14298). The terminal states are:
   `done=` with the preview advisory qualifier, on this surface and as the
   `check --format agent` terminal when it is the selected finding without a
   repair start (#13803);
+- `open=a suggested test can be strengthened by hand (`place=`); ...` for a
+  Python preview finding with a producer repair route (#17795, below) that
+  no earlier rule opened;
 - `stop=` for everything else. A base-deleted, moved or unresolved-subject
   finding (`Finding::is_candidate_actionable` false) never prints `open=` or
   `done=`; its `stop=` names the source currentness. A policy-suppressed finding
@@ -1503,16 +1558,71 @@ stderr by default (`RIPR_PROGRESS` restores the stream; `--quiet` and
 line adds no progress lines to an agent's merged output. Human explain keeps
 its progress (#13803).
 
+### Python repair routes on every machine format (#17795)
+
+Human output prints a Python preview finding's producer repair placement
+(suggested test file, name, pytest node and verify command) and its first
+`missing` line as `Missing check`, and JSON carries the same facts in
+`repair_placement` and `missing[]`, whether or not the finding has a
+`python_repair_card`. The agent, GitHub and SARIF formats project them from
+one shared route (`output::python_repair_card::python_repair_route`), defined
+for a candidate-current, not base-side, Python preview `weakly_exposed` or
+`reachable_unrevealed` finding with no `static_limit_kind`, not heuristic-only
+(the Python no-action `heuristic_only` state), whose evidence names a
+suggested test file, name, verify command and confidence. Everything else
+gets no route on any format.
+
+- Agent: `missing=` stays limited to a concrete producer discriminator
+  (#13594); a card-less finding's `missing` line is guidance prose, never a
+  value to assert. The route prints on its own
+  `place=TEST|run=COMMAND|confidence=C` line, `TEST` the pytest node (or
+  `FILE NAME`), `run=` the same root-bound pytest action human prints;
+  `run_unverified=COMMAND` replaces it when only the producer's unconfirmed
+  command is available, and neither prints when no command is available or
+  the command holds a `|`. `check --format agent` prints it after each limited
+  record's `stages=` row (and its `owner=` line, when printed); a card-less
+  finding prints a record without `missing=` (#18397), so its route prints
+  there as well as in the `next=ripr explain ... --format agent` drill-in.
+  `explain --format agent` prints it after the `tK=` row of an `open=`
+  record, followed by `advice=TEXT` (the producer's missing-check guidance)
+  when no discriminator is named. Python findings never take the confirmed
+  test-side gap branch (preview findings are never `gaps=` entries), so its
+  `missing=` prose fallback does not apply to them. An explain finding that no earlier terminal
+  rule opened takes the route's own `open=` terminal instead of the
+  "no test-side gap is offered" `stop=`, and its `missing=` shows a
+  discriminator only when the producer named one.
+- GitHub: when the finding has neither a Python repair card nor a Python
+  no-action note, the annotation appends `Python repair route: missing check:
+  TEXT; strengthen `NAME` in `FILE`; verify `COMMAND`` (with `from `DIR/`` for
+  a nested project) and the preview advisory qualifier.
+- SARIF: under the same condition, `properties.python_repair_route` carries
+  the suggested location, verify command (with `cwd`) and confidence, the
+  guidance as `missing_check`, `repair_card_present = false` and
+  `repair_packet_ready = false`. When no discriminator is named the message
+  leads with `Missing check: TEXT` (bounded like a discriminator reason) and
+  names `Suggested test: `TEST`; verify `COMMAND``.
+
+The route is advisory placement only: it adds no repair card, agent packet,
+receipt or gap count, and changes no class, severity or `verify=` record.
+
 ### Zero-gap limited records in `check --format agent` (#13594)
 
 When `check --format agent` stops with no test-side gap and no open-limited
-finding, it prints a record only for a limited finding that carries a concrete
-next step: preview-limited evidence with a producer-established discriminator
-that is not also static-limited. Records are capped at five, with the rest
-counted. A static-limited finding would print `missing=-`, so it gets no record;
-it stays counted in `limits=`. The `next=ripr explain` drill-in targets the
-first printed record, or the first limited finding when none is printed, so a
-report with zero records still carries its route.
+finding, it prints one record per limited finding, capped at five with the rest
+counted, so an agent learns every limited finding exists rather than only a
+`limits=` count. `missing=` stays limited to a concrete producer discriminator
+on preview-limited evidence that is not also static-limited (#13594). Every
+other limited record replaces `missing=` with `limit=KIND` (the producer's
+static-limit kind in its serde spelling; the field is omitted when the
+producer named none) and is followed by its `stages=` row and, when it
+differs from the previous printed row's, an `owner=NAME` line, the function the
+changed line belongs to (the explain grammar's `owner=`), so the row is
+identified without the JSON document. `stop=` rows without `missing=` are
+analyzer limits, not gaps. Records that carry a discriminator print
+first, so the cap drops the least actionable rows. The `next=ripr explain`
+drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
+names what ripr could not establish, never a runtime outcome or a value to
+assert.
 
 ## Test Mapping
 
@@ -1521,9 +1631,9 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
-- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594 negative: no `missing=-` record, `limits=` and drill-in kept.
+- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.
-- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_drills_into_the_printed_record` — #13594: `next=` follows the printed record.
+- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_orders_discriminator_rows_first` — #13594: `next=` follows the printed record.
 - `crates/ripr/tests/weak_reach_hint.rs::producer_evidence_and_public_renderers_agree_about_reach` — real shadow and direct-owner findings: digest hint agrees with JSON and full human reach (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unestablished_reach_never_takes_the_weak_discriminator_shortcut` — every non-`yes` reach state withholds the reaching-test hint (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::guard_refusal_does_not_override_unestablished_reach` — guard refusal positive and unestablished-reach controls (#7330).
@@ -1535,6 +1645,8 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_context_pointer_when_the_packet_holds_more`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_lists_every_retained_related_test_in_place_of_the_context_pointer`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_limit`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_prints_observed_inputs_only_when_it_drops_the_context_pointer`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_before_line_is_omitted_when_it_repeats_the_expression`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_exposed_finding_is_done_not_open`

@@ -55,13 +55,40 @@ shows through its diagnostics and commands, are in the
 - Agent-loop copy commands run from the Command Palette, without a ripr
   diagnostic to act on, explain how to reach them from a code action instead
   of a generic "not available" message ([#2152](https://github.com/EffortlessMetrics/ripr-swarm/issues/2152)).
-- The Command Palette shows nine primary commands (such as Show Status,
+- `ripr: Show Status` prints the status summary, the live run state and the
+  next step first. On a first run with no saved gap report, one plain line
+  says the report is optional and the editor repair cockpit fields move to a
+  labelled details section at the end; a saved queue, a fail-closed queue or a
+  setup problem still leads. `ripr: Show Main Analysis Limit` opens with a
+  plain sentence and what to do, and keeps the raw server fields under
+  Details ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- The Command Palette shows ten primary commands (such as Show Status,
   Diagnose Setup, Start or Continue Repair and Copy Repair Packet at Cursor).
   About 20 copy and specialised commands, including the First PR, Copy Top
   and repair-attempt commands, are hidden from it but stay registered, so
   their key bindings, code actions and menus still work [#17161](https://github.com/EffortlessMetrics/ripr-swarm/pull/17161).
 
 ### Fixed
+
+- When the matching ripr release has no server download published yet (its
+  server manifest returns 404), the missing-server message now offers Copy
+  Install Command and the `cargo install ripr` route. Installing ripr on PATH
+  is what fixes it, and the message offered only settings, diagnostics and
+  retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- Status bar: every state now has its own words. Three first-action states
+  all read `ripr: first action` and differed only by icon and background;
+  they now read `ripr: first action ready`, `ripr: first action needs
+  attention` and `ripr: no repair needed`. `ripr: circuit open` is now
+  `ripr: server stopped`, and the output line says automatic restarts are
+  paused ([#17835](https://github.com/EffortlessMetrics/ripr-swarm/issues/17835)).
+
+- `ripr: Show Main Analysis Limit` is back in the Command Palette. Limited-run
+  status text tells you to run it, and #17161 had hidden it, so that next step
+  led nowhere. The repair cockpit's next step now names
+  `ripr: Start or Continue Repair` instead of the hidden Start Current Repair
+  and Copy Current Repair Packet commands. A manifest test fails if status
+  text names a palette-hidden command
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
@@ -106,6 +133,12 @@ shows through its diagnostics and commands, are in the
 
 - Hover prefers a column-precise finding over a line-level one on the same
   line.
+
+- `ripr: Inspect Test Gap - Copy Context` from the Command Palette copies the
+  finding under the cursor, asks which one when the line holds several
+  findings, and names a line whose findings the actionable profile hides,
+  instead of failing with "ripr context failed" on a changed comparison
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
 - Start the server when Workspace Trust is granted or a first folder is added.
   Activation in an untrusted or folderless window was recorded as a running
@@ -166,6 +199,13 @@ shows through its diagnostics and commands, are in the
   ([#3191](https://github.com/EffortlessMetrics/ripr-swarm/issues/3191), [#4173](https://github.com/EffortlessMetrics/ripr-swarm/issues/4173)).
 - Copied agent-loop commands must equal the server's rendering, and
   first-PR, gap-queue and agent-loop redirects must stay inside the workspace ([#4222](https://github.com/EffortlessMetrics/ripr-swarm/issues/4222), [#4236](https://github.com/EffortlessMetrics/ripr-swarm/issues/4236), [#4272](https://github.com/EffortlessMetrics/ripr-swarm/issues/4272)).
+
+- A `limited` run whose analysis components all completed, so the limit
+  comes from a finding that names a static limit, now says that some changed
+  behavior is beyond what ripr can trace statically and points at
+  `ripr: Show Main Analysis Limit`. Before, it said findings may be missing
+  and asked for a retry, which gives the same result
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 
 ### Security
 
