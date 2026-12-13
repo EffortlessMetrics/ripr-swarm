@@ -1026,6 +1026,15 @@ pub(crate) struct GapRecordQueueModel {
     pub(crate) excluded_by_reason: BTreeMap<String, usize>,
 }
 
+/// Queue language selector meaning "no language filter": every record in the
+/// ledger is considered, whatever its language (#17769).
+pub(crate) const QUEUE_ALL_LANGUAGES: &str = "all";
+
+/// Whether a record's language is selected by the queue's language filter.
+fn queue_language_matches(record_language: &str, filter: &str) -> bool {
+    filter == QUEUE_ALL_LANGUAGES || record_language == filter
+}
+
 /// Build the typed GapRecord-backed queue model over explicit GapRecords that
 /// are already eligible for bounded agent-packet projection.
 pub(crate) fn build_gap_record_queue_model(
@@ -1037,7 +1046,7 @@ pub(crate) fn build_gap_record_queue_model(
     let mut language_records_total = 0usize;
 
     for (source_index, record) in records.iter().enumerate() {
-        if record.language != language {
+        if !queue_language_matches(&record.language, language) {
             continue;
         }
         language_records_total += 1;
@@ -1311,7 +1320,7 @@ pub(crate) fn render_agent_gap_record_queue_wrong_root_json(
 ) -> Result<String, String> {
     let language_records_total = records
         .iter()
-        .filter(|record| record.language == language)
+        .filter(|record| queue_language_matches(&record.language, language))
         .count();
     let reason = format!(
         "gap ledger root {ledger_root} does not match requested --root {root}; regenerate the gap decision ledger for the selected root before assigning swarm work"
@@ -1382,7 +1391,7 @@ pub(crate) fn render_agent_gap_record_queue_missing_root_json(
 ) -> Result<String, String> {
     let language_records_total = records
         .iter()
-        .filter(|record| record.language == language)
+        .filter(|record| queue_language_matches(&record.language, language))
         .count();
     let reason = format!(
         "gap ledger {} is missing root metadata; regenerate the gap decision ledger for requested --root {root} before assigning swarm work",
