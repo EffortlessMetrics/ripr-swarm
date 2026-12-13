@@ -574,6 +574,20 @@ impl ClosedChange {
         })
     }
 
+    /// The two versions of `name` when the diff shows the whole old owner:
+    /// `old_definition` is the old text of `definition`, so neither version
+    /// borrows a line from the other.
+    pub(super) fn read_versions(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+    ) -> Option<Self> {
+        Some(Self {
+            after: ClosedOwner::read_current(definition, name)?,
+            before: ClosedOwner::read(old_definition, name)?,
+        })
+    }
+
     /// #12394 item 5: the two versions of one struct field's initializer,
     /// each read as a scalar owner over the same integer parameters, so a
     /// pinned value for `field` that neither version computes for `call` is

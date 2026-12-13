@@ -1193,9 +1193,7 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
-                let pin = OwnerReturnPin::establish(context.probe, owner, context.index);
-                eprintln!("DBG establish line {} -> {}", context.probe.location.line, pin.is_some());
-                let pin = pin?;
+                let pin = OwnerReturnPin::establish(context.probe, owner, context.index)?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1203,6 +1201,18 @@ impl ClassifiedProbeEvidence {
                     owner,
                     context.probe.location.line,
                 )
+            })
+            // A bare-call closed reading takes the owner's other lines from
+            // the old owner, not the new one.
+            .map(|pin| match context.owner_fn {
+                Some(owner) => pin.reading_closed_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_body.as_deref(),
+                    context.probe.before.is_some(),
+                    owner,
+                    context.index,
+                ),
+                None => pin,
             })
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.

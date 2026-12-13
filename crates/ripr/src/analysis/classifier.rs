@@ -450,6 +450,9 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    context.owner_old_body = changed_file
+        .zip(owner_fn)
+        .and_then(|(changed, owner)| owner_old_body(changed, owner));
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -1204,6 +1207,61 @@ fn owner_sole_change(
     // The counterpart must be this very removed line, not one elsewhere in
     // the file with the same text (#14786 review).
     (added.new_side_line == line && std::ptr::eq(paired, removed)).then(|| removed.text.clone())
+}
+
+/// #19190: `owner`'s text before the diff, when the diff shows all of it:
+/// every added line inside the owner replaces one removed line (the diff's
+/// positional pairing) and no removed line inside it replaces nothing. Each
+/// added line is put back to its removed text; other lines are kept. `None`
+/// when a line was only added or only removed, since the old owner then has a
+/// different shape than the new.
+fn owner_old_body(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &crate::analysis::rust_index::FunctionSummary,
+) -> Option<String> {
+    let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
+    let added = changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+        .count();
+    let removed = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line))
+        .count();
+    if added != removed {
+        return None;
+    }
+    let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
+    let mut paired: Vec<&crate::analysis::diff::ChangedLine> = Vec::new();
+    for added in changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+    {
+        let old = changed.replaced_line_counterpart(added.new_side_line)?;
+        // The paired old line must itself sit in the owner's span, and no
+        // other added line may claim it.
+        if old.text.contains('\n')
+            || !inside(old.new_side_line)
+            || paired.iter().any(|seen| std::ptr::eq(*seen, old))
+        {
+            return None;
+        }
+        paired.push(old);
+        *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
+    }
+    // Exactly the removed lines attributed to the owner were paired.
+    if !changed
+        .removed_lines
+        .iter()
+        .filter(|removed| inside(removed.new_side_line))
+        .all(|removed| paired.iter().any(|seen| std::ptr::eq(*seen, removed)))
+    {
+        return None;
+    }
+    Some(lines.join("\n"))
 }
 
 #[cfg(test)]
