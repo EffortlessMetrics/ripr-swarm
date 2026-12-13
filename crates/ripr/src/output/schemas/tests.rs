@@ -352,14 +352,14 @@ fn swarm_queue_example_matches_live_envelope_contract() -> Result<(), String> {
             ));
         }
     }
-    if !(follow_on.contains("defaults to `python`") || follow_on.contains("defaults to python")) {
+    if !(follow_on.contains("defaults to `all`") && follow_on.contains("no language filter")) {
         return Err(format!(
-            "queue docs must say --language defaults to python: {follow_on}"
+            "queue docs must say --language defaults to all, with no language filter: {follow_on}"
         ));
     }
     if !(follow_on.contains("language_records_total") && follow_on.contains("--language rust")) {
         return Err(format!(
-            "queue docs must say a Rust-only ledger is empty under the python default: {follow_on}"
+            "queue docs must say --language NAME narrows the queue and a non-matching name reports language_records_total 0: {follow_on}"
         ));
     }
     Ok(())

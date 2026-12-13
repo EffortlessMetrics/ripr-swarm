@@ -23,6 +23,11 @@ The honesty corpus holds this as a `must_stay_weakly_exposed` control. Its
 paired fixture `python_unittest_bool_assert_on_boundary_exposed` is the other
 half of the case.
 
+The finding carries one direct-aligned Python repair card: the strong
+`assertTrue(is_small(3))` oracle reaches the owner, and the card names the
+missing `n == 10` boundary input (row in
+`gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+
 ## Must Not
 
 - Promote the finding at an input where old and new agree.

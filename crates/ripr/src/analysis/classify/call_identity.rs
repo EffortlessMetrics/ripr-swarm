@@ -90,7 +90,9 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+mod local_macro_items;
 mod rename_spellings;
+pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 
 /// `(bare name, enum name, test file)`.
 type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
@@ -152,9 +154,21 @@ pub(crate) struct CallIdentityMemos {
             crate::analysis::syntax::MacroBindingSite,
         )>,
     >,
+    /// #6900: every binding site in the workspace that may rebind a trusted
+    /// non-returning macro name, for the owner-side return-path gate. Parsed
+    /// once per index; files whose stored candidates rule every name out
+    /// are skipped.
+    pub(super) owner_macro_binding_sites:
+        std::sync::OnceLock<Vec<super::owner_pin::OwnerMacroBindingSite>>,
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
+    /// #19001: the flat-bin placement of each `src/bin/<name>.rs` asked
+    /// about, so the manifest reads behind it run once per file per index
+    /// rather than once per layout or module-path query.
+    mounted_flat_bins: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<PathBuf, std::sync::Arc<Option<MountedFlatBin>>>,
+    >,
     /// RIPR-SPEC-0035: every workspace `const`/`static` by name with its
     /// file and masked initializer, built once per index on first use by
     /// the owner-return pin's self-computed expected-value check.
@@ -180,6 +194,10 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
+    /// Whole-index assertion binding decisions. The invisible-change reading
+    /// can follow a macro-use module into its indexed file (#17911).
+    pub(super) input_assertion_rebinding:
+        std::sync::OnceLock<super::infection::InputAssertionRebinding>,
     /// #10977: whole-index macro-rebound answers keyed by requested name
     /// set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
@@ -559,6 +577,51 @@ struct PackageCallIdentityShape {
     layout: CrateLayout,
 }
 
+/// What [`scan_call_identity_shapes`] reads from one indexed file.
+struct CallIdentityFileReading {
+    package: Option<String>,
+    includes_source: bool,
+    mounts_outside_directory: bool,
+    /// A `#[path]` remap that may move a module: `Some(true)` when it only
+    /// rearranges an integration-test crate.
+    remap: Option<bool>,
+    root: Option<(CrateRootSource, std::sync::Arc<str>)>,
+}
+
+enum CrateRootSource {
+    Lib,
+    Main,
+}
+
+fn read_call_identity_file(
+    index: &RustIndex,
+    path: &Path,
+    facts: crate::analysis::facts::FileFactsView<'_>,
+) -> CallIdentityFileReading {
+    let source = &facts.data().source;
+    let remap = (has_path_attribute(source)
+        && !path_attributes_only_select_cfg_alternatives(source))
+    // A `tests/` file whose remaps stay in its own directory can only
+    // rearrange that integration-test crate (#12771).
+    .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    let root = if under_tests_dir(path) {
+        None
+    } else {
+        match src_body(&super::related_tests::normalize_path(path)) {
+            Some("lib.rs") => Some((CrateRootSource::Lib, std::sync::Arc::clone(source))),
+            Some("main.rs") => Some((CrateRootSource::Main, std::sync::Arc::clone(source))),
+            _ => None,
+        }
+    };
+    CallIdentityFileReading {
+        package: package_key_in(index, path),
+        includes_source: source_includes_a_file(source),
+        mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
+        remap,
+        root,
+    }
+}
+
 /// One workspace pass over `index.files()`, grouping the `#[path]` remap
 /// flag and the crate-root sources by package key. Mirrors the per-package
 /// scans it replaces exactly: `has_path_attribute` over every file of the
@@ -575,24 +638,26 @@ fn scan_call_identity_shapes(
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
     let mut mains: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
-    for (path, facts) in index.files().iter() {
-        let package = package_key_in(index, path);
+    // #18222: each file's reading is independent and some parse the file,
+    // so they fan out where that is safe; the fold below stays in index order.
+    let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
+    let files: Vec<_> = index.files().iter().collect();
+    let read: Vec<CallIdentityFileReading> = if super::owner_pin::nested_parallelism_allowed() {
+        use rayon::prelude::*;
+        files.into_par_iter().map(read_file).collect()
+    } else {
+        files.into_iter().map(read_file).collect()
+    };
+    for file in read {
+        let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
-        if source_includes_a_file(&facts.data().source) {
+        if file.includes_source {
             includes.insert(package.clone());
         }
-        if has_path_attribute(&facts.data().source)
-            && !path_literals_stay_below(&facts.data().source)
-        {
+        if file.mounts_outside_directory {
             mounts.insert(package.clone());
         }
-        if has_path_attribute(&facts.data().source)
-            && !path_attributes_only_select_cfg_alternatives(&facts.data().source)
-        {
-            // A `tests/` file whose remaps stay in its own directory can only
-            // rearrange that integration-test crate (#12771).
-            let in_tests =
-                under_tests_dir(path) && path_attributes_stay_in_test_dir(&facts.data().source);
+        if let Some(in_tests) = file.remap {
             let flags = remaps.entry(package.clone()).or_insert((false, false));
             if in_tests {
                 flags.1 = true;
@@ -600,19 +665,10 @@ fn scan_call_identity_shapes(
                 flags.0 = true;
             }
         }
-        if under_tests_dir(path) {
-            continue;
-        }
-        match src_body(&super::related_tests::normalize_path(path)) {
-            Some("lib.rs") => libs
-                .entry(package)
-                .or_default()
-                .push(std::sync::Arc::clone(&facts.data().source)),
-            Some("main.rs") => mains
-                .entry(package)
-                .or_default()
-                .push(std::sync::Arc::clone(&facts.data().source)),
-            _ => {}
+        match file.root {
+            Some((CrateRootSource::Lib, source)) => libs.entry(package).or_default().push(source),
+            Some((CrateRootSource::Main, source)) => mains.entry(package).or_default().push(source),
+            None => {}
         }
     }
     // Every file's package key is inserted into `remaps` above, so it
@@ -2043,6 +2099,9 @@ pub(super) fn definition_module_path_in(
     index: &RustIndex,
     function: &FunctionSummary,
 ) -> Option<Vec<String>> {
+    if let Some(mounted) = mounted_flat_bin(index, &function.file) {
+        return module_path_from(mounted.segments, function, false);
+    }
     match custom_lib_root_reading(index, &function.file) {
         CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
         CustomRootReading::Unplaced => None,
@@ -2054,11 +2113,75 @@ pub(super) fn definition_module_path_in(
 /// reads definitions, so a test module's own path and the owner's path
 /// below a `[lib] path` root are compared in one reading (#14495 review).
 fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    if let Some(mounted) = mounted_flat_bin(index, file) {
+        return Some(mounted.segments);
+    }
     match custom_lib_root_reading(index, file) {
         CustomRootReading::Placed(segments) => Some(segments),
         CustomRootReading::Unplaced => None,
         CustomRootReading::NotBelowRoot => file_module_segments(file),
     }
+}
+
+/// A flat `src/bin/<name>.rs` read as a module of the one explicit `[[bin]]`
+/// root that declares it (#19001).
+#[derive(Clone)]
+struct MountedFlatBin {
+    crate_class: String,
+    segments: Vec<String>,
+}
+
+/// `src/bin/<name>.rs` is its own crate root only when Cargo discovers it.
+/// With `autobins = false` and no target naming it, the file is a module of
+/// the declared bin root that holds `mod <name>;` in the same directory, so
+/// its module path is `[<name>]` relative to that root, not the empty root
+/// path the layout shape gives. Anything less certain (autodiscovery on,
+/// several or unresolved parents, a `#[path]` remap, an unreadable manifest)
+/// returns `None` and keeps the path-shape reading.
+fn mounted_flat_bin(index: &RustIndex, file: &Path) -> Option<MountedFlatBin> {
+    if super::related_tests::path_is_absolute_form(file)
+        || file.extension().is_none_or(|extension| extension != "rs")
+        || file
+            .parent()
+            .is_none_or(|directory| !directory.ends_with("src/bin"))
+    {
+        return None;
+    }
+    index
+        .call_identity_memos
+        .mounted_flat_bins
+        .get_or_build(&file.to_path_buf(), || {
+            mounted_flat_bin_uncached(index, file)
+        })
+        .as_ref()
+        .clone()
+}
+
+/// [`mounted_flat_bin`] for a `.rs` file directly in a `src/bin` directory,
+/// read from the module composition and the package manifest.
+fn mounted_flat_bin_uncached(index: &RustIndex, file: &Path) -> Option<MountedFlatBin> {
+    let name = file.file_stem()?.to_str()?;
+    let context = index.execution_context(file)?;
+    let mut roots = context.roots.iter();
+    let (Some(root), None) = (roots.next(), roots.next()) else {
+        return None;
+    };
+    let [edge] = context.edges.as_slice() else {
+        return None;
+    };
+    if root == file
+        || edge.kind != crate::analysis::facts::SourceRoleProvenanceEdgeKind::Module
+        || edge.parent != *root
+        || edge.child != file
+        || package_remaps_module_paths(index, package_key(file).as_deref())
+        || !index.member_crates.is_flat_bin_module_of(file, root)
+    {
+        return None;
+    }
+    Some(MountedFlatBin {
+        crate_class: format!("bin:{}", root.file_stem()?.to_str()?),
+        segments: vec![name.to_string()],
+    })
 }
 
 /// How a file reads against its package's `[lib] path` root (#14495).
@@ -2580,11 +2703,32 @@ pub(super) fn root_library_item_module_path(
 /// (however its tokens are spaced or commented) or invokes any macro in item
 /// position (when `item_position_macros`). Read from the syntax tree, so `include /* c */ !(..)` counts.
 pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) -> bool {
+    source_may_splice_items_in(source, item_position_macros, false)
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
     parse.tree().syntax().descendants().any(|node| {
+        if native_host_build
+            && (ast::MacroRules::can_cast(node.kind())
+                || ast::MacroDef::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+            && crate::analysis::syntax::native_host_items::compiled_out_on_native_host(&node)
+        {
+            return false;
+        }
         if ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()) {
             return true;
         }
@@ -3072,6 +3216,11 @@ impl CrateLayout {
     }
 
     fn classify(&self, index: &RustIndex, file: &Path) -> CrateClass {
+        // A flat `src/bin/<name>.rs` that its one declared bin root mounts is
+        // that bin crate's module (#19001).
+        if let Some(mounted) = mounted_flat_bin(index, file) {
+            return CrateClass::Crate(mounted.crate_class);
+        }
         // A file a custom library root places is that library's module, even
         // outside `src/` (#14495); one whose crate is not established names
         // none.
@@ -5011,11 +5160,11 @@ fn names_a_type(qualifier: &[String]) -> bool {
 
 /// One `use` leaf: its full path (the last segment is a name or `*`) and
 /// the name it is renamed to, if any, and whether its path is external.
-type UseLeaf = (Vec<String>, Option<String>, bool);
+pub(super) type UseLeaf = (Vec<String>, Option<String>, bool);
 
 /// Walk parsed groups, inheriting the path and external marker only into
 /// their own descendants. Sibling leaves cannot change each other's origin.
-fn expand_use_tree(
+pub(super) fn expand_use_tree(
     tree: &ra_ap_syntax::ast::UseTree,
     prefix: &[String],
     external: bool,
