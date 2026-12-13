@@ -3063,6 +3063,9 @@ fn balanced_inner(after_open: &str) -> Option<&str> {
 
 fn first_call_argument(payload: &str) -> Option<String> {
     let mut depth = 0usize;
+    // #19097: open turbofish generic lists (`Ok::<_, ()>(..)`); their commas
+    // do not end the argument.
+    let mut angle = 0usize;
     let mut quote = None;
     let mut escaped = false;
     for (index, character) in payload.char_indices() {
@@ -3075,7 +3078,11 @@ fn first_call_argument(payload: &str) -> Option<String> {
         match character {
             '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return payload.get(..index).map(|text| text.trim().to_string()),
+            '<' if angle > 0 || payload[..index].trim_end().ends_with("::") => angle += 1,
+            '>' if angle > 0 && !payload[..index].ends_with('-') => angle -= 1,
+            ',' if depth == 0 && angle == 0 => {
+                return payload.get(..index).map(|text| text.trim().to_string());
+            }
             _ => {}
         }
     }
