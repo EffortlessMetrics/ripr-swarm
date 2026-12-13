@@ -8491,6 +8491,9 @@ fn closure_call_rows(
                         // A cast hides the value the owner receives:
                         // `over(q as u32)` with `q = -1`.
                         | "as"
+                        // With `break` refused, a `loop` never ends, so the
+                        // later rows never run.
+                        | "loop"
                 )
             })
     {

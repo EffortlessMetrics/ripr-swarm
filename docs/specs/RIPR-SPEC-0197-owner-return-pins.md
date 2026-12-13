@@ -3882,7 +3882,8 @@ assertions. This repair shares the existing callback without that larger migrati
     rebound or shadowed) or it is bound `mut`; when it captures a local
     binding, takes a pattern parameter, declares a return type (`|q| -> bool {..}`),
     is bound with a type annotation or attribute, is called as a tail
-    expression without `;`, holds any binding of its own (a `let`, `for`,
+    expression without `;`, holds a `loop` (which never ends once `break`
+    is refused), holds any binding of its own (a `let`, `for`,
     `match` arm, `use`, item or nested closure, which may shadow a parameter
     or the owner, as in `{ let q = 3; assert_eq!(over(q), e) }` or
     `{ use other::over; .. }`; also inside an assertion macro), holds an

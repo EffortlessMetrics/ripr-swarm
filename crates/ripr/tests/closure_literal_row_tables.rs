@@ -515,3 +515,14 @@ fn a_bound_closure_that_calls_a_parenthesized_exit_is_not_exposed() -> Result<()
     assert_ne!(return_value, ExposureClass::Exposed, "return_value");
     Ok(())
 }
+
+/// A `loop` in the body never ends (a `break` refuses), so the boundary row
+/// after the first never runs.
+#[test]
+fn a_bound_closure_whose_body_loops_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |q: u32, e: bool| {\n            loop {\n                assert_eq!(over(q), e);\n            }\n        };\n        check(9, false);\n        check(10, true);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
