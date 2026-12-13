@@ -3880,7 +3880,9 @@ assertions. This repair shares the existing callback without that larger migrati
     return, or has a non-literal argument or the wrong argument count; when
     its name is used other than as a call (passed away, aliased, returned,
     rebound or shadowed) or it is bound `mut`; when it captures a local
-    binding, takes a pattern parameter, holds a nested closure, a `return`,
+    binding, takes a pattern parameter, declares a return type (`|q| -> bool {..}`),
+    is bound with a type annotation or attribute, is called as a tail
+    expression without `;`, holds a nested closure, a `return`,
     `?`, `break`, `continue` or a process exit (also inside an assertion
     macro); and when the rows do not reach the changed boundary.
 

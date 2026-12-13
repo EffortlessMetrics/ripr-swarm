@@ -8802,6 +8802,10 @@ fn table_column(
 
 /// The literal cells the call statements of a [`closure_call_rows`] closure
 /// pass for the parameter `pattern` binds.
+///
+/// Reads the column without the first-return check: crediting still goes
+/// through `eager_path`, which refuses a call after an early return, the same
+/// dependency the `for` table column has.
 fn column_of_call_rows(
     closure: &ast::ClosureExpr,
     function: &ast::Fn,
