@@ -235,6 +235,27 @@ fn a_get_default_stays_credited_when_the_table_can_change() -> Result<(), String
         classify_with_implicit_reach(RATES, RATES_OLD, RATES_IMPORT, present, true)?,
         ExposureClass::Exposed
     );
+    // A fixture the test requests by name and a helper it calls, both in the
+    // test's own file, name the table outside the test function.
+    let named_fixture = "import pytest\nfrom src import shop\nfrom src.shop import lookup\n\n\n@pytest.fixture\ndef empty():\n    shop.RATE_TABLE.clear()";
+    let requests = "def test_lookup(empty):\n    assert lookup(\"gold\") == 1\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, named_fixture, requests)?,
+        ExposureClass::Exposed
+    );
+    let helper = "from src import shop\nfrom src.shop import lookup\n\n\ndef _wipe():\n    shop.RATE_TABLE.clear()";
+    let calls = "def test_lookup():\n    _wipe()\n    assert lookup(\"gold\") == 1\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, helper, calls)?,
+        ExposureClass::Exposed
+    );
+    // A helper that does not name the table leaves the rule in place.
+    let other_helper = "from src.shop import lookup\n\n\ndef _noop():\n    return 1";
+    let calls_other = "def test_lookup():\n    _noop()\n    assert lookup(\"gold\") == 10\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, other_helper, calls_other)?,
+        ExposureClass::WeaklyExposed
+    );
     // A table that is not one literal dict is not read.
     let computed = RATES.replace("{\"gold\": 10, \"silver\": 5}", "build_table()");
     assert_eq!(
