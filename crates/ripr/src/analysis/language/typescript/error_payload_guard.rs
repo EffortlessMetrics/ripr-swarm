@@ -509,6 +509,9 @@ pub(crate) struct ErrorChangeFacts {
     /// The old line calls something that may throw its own error: any call
     /// but a pure `Math` method or a built-in construction (#13827).
     old_line_calls_unknown: bool,
+    /// Both sides throw and the text before the throw site is the same, so
+    /// the change lies inside the thrown expression (#17576).
+    throw_prefix_unchanged: bool,
 }
 
 impl ErrorChangeFacts {
@@ -624,6 +627,10 @@ impl ErrorChangeFacts {
             new_shape,
             old_line_read: old_line.is_some(),
             sole_throw_site_allowing_pure_math: false,
+            throw_prefix_unchanged: matches!(
+                (old_split, new_split),
+                (Some((old_prefix, _)), Some((new_prefix, _))) if old_prefix == new_prefix
+            ),
             old_line_calls_unknown: old_line.is_some_and(|line| {
                 let masked = ts_mask_literals_and_comments(line);
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
@@ -1107,7 +1114,7 @@ fn has_top_level_comma(tokens: &[LineToken]) -> bool {
 }
 
 /// Built-in error classes whose `name` is their class name.
-const BUILTIN_ERROR_CLASSES: &[&str] = &[
+pub(super) const BUILTIN_ERROR_CLASSES: &[&str] = &[
     "Error",
     "TypeError",
     "RangeError",
@@ -1214,18 +1221,7 @@ pub(crate) fn error_payload_credits(
         | Kind::AssertRejectsObject
         | Kind::AvaThrowsObject
         | Kind::AvaThrowsAsyncObject => {
-            // An object that checks no `name` reads the same on both
-            // versions of a class-only change (#17989).
-            if facts.builtin_class_only {
-                return object_has_top_level_key(&payload.expected, "name");
-            }
-            if !facts.message_only {
-                return true;
-            }
-            let Some(message) = object_message_value(&payload.expected) else {
-                return false;
-            };
-            facts.separates(|candidate| candidate == message)
+            exact_message::exact_message_payload_credits(&payload.expected, facts)
         }
         Kind::AssertThrowsContainsRegex | Kind::AssertRejectsContainsRegex => {
             let Some(literal) = plain_unanchored_regex_text(&payload.expected) else {
@@ -1398,6 +1394,8 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
     }
     Some(literal)
 }
+
+mod exact_message;
 
 #[cfg(test)]
 mod tests;
