@@ -440,7 +440,7 @@ fn any_file_imports_through(root: &Path, files: &[PathBuf], alias: &Path) -> boo
         if metadata.len() > ALIAS_IMPORT_SCAN_MAX_BYTES {
             return true;
         }
-        let Ok(text) = std::fs::read_to_string(&full) else {
+        let Some(text) = super::read_source_text(&full) else {
             return true;
         };
         literal_reaches_alias(
