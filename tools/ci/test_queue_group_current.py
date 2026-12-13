@@ -142,6 +142,7 @@ class Fixture:
         self.calls = self.root / "calls"
         self.marker = self.root / "producer-started"
         self.summary = self.root / "summary"
+        self.main = self.root / "main"
         self.env = {
             key: value
             for key, value in os.environ.items()
@@ -169,6 +170,9 @@ class Fixture:
             "#!/usr/bin/env bash\nset -u\n"
             "printf '%s\\0' \"$@\" >> \"$FIXTURE_CALLS\"\n"
             "if [ \"${FIXTURE_SLEEP:-0}\" != 0 ]; then sleep \"$FIXTURE_SLEEP\"; fi\n"
+            "case \"$*\" in\n"
+            "  *git/ref/heads/main*) cat \"$FIXTURE_MAIN\"; exit \"${FIXTURE_MAIN_EXIT:-${FIXTURE_EXIT:-0}}\" ;;\n"
+            "esac\n"
             "cat \"$FIXTURE_FRAME\"\nexit \"${FIXTURE_EXIT:-0}\"\n"
         )
         stub.chmod(0o700)
@@ -189,8 +193,10 @@ class Fixture:
             "GITHUB_STEP_SUMMARY": str(self.summary),
             "FIXTURE_CALLS": str(self.calls),
             "FIXTURE_FRAME": str(self.frame),
+            "FIXTURE_MAIN": str(self.main),
             "FIXTURE_PRODUCER": str(self.marker),
         })
+        self.set_main(self.base_sha)
 
     def git(self, *args):
         return subprocess.run(
@@ -201,6 +207,14 @@ class Fixture:
     def commit(self, message):
         self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", message)
         return self.git("rev-parse", "HEAD").strip()
+
+    def set_main(self, sha, **changes):
+        row = {
+            "ref": "refs/heads/main",
+            "url": API + "/git/refs/heads/main",
+            "object": {"type": "commit", "sha": sha, "url": API + "/git/commits/" + sha},
+        }
+        self.main.write_text(json.dumps(row | changes))
 
     def row(self, ref=None, sha=None):
         ref = self.ref if ref is None else ref
@@ -263,6 +277,8 @@ class QueueGroupCurrent(unittest.TestCase):
         self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
             b"api", b"--hostname", b"github.com", b"--method", b"GET", b"--include",
             b"repos/" + REPOSITORY.encode() + b"/git/matching-refs/heads/gh-readonly-queue/main/",
+            b"api", b"--hostname", b"github.com", b"--method", b"GET",
+            b"repos/" + REPOSITORY.encode() + b"/git/ref/heads/main",
         ])
 
     def descendant(self):
@@ -270,6 +286,7 @@ class QueueGroupCurrent(unittest.TestCase):
         middle = f.sha
         ahead = f.commit("ahead group")
         f.sha = f.commit("descendant head")
+        f.env["QUEUE_BASE_SHA"] = ahead
         f.env["QUEUE_HEAD_SHA"] = f.sha
         f.env["QUEUE_NATIVE_SHA"] = f.sha
         return f, ahead, middle
@@ -290,6 +307,57 @@ class QueueGroupCurrent(unittest.TestCase):
         f, ahead, _middle = self.descendant()
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
+
+    def test_predecessor_already_in_main_is_not_ahead(self):
+        f, ahead, middle = self.descendant()
+        f.set_main(middle)
+        f.respond([
+            f.row(),
+            f.row(ref=self.predecessor_ref("b" * 40), sha=ahead),
+        ])
+        self.assert_continues(f, f.run(), "current")
+
+    def test_main_read_failure_or_invalid_main_ref_cannot_withhold_proof(self):
+        for updates, changes in (
+            ({"FIXTURE_MAIN_EXIT": "37"}, {}),
+            ({}, {"ref": "refs/heads/release"}),
+            ({}, {"url": API + "/git/refs/heads/main/extra"}),
+            ({}, {"object": {"type": "commit", "sha": "not-a-sha"}}),
+        ):
+            with self.subTest(updates=updates, changes=changes):
+                f, ahead, middle = self.descendant()
+                f.set_main(f.base_sha, **changes)
+                f.respond([
+                    f.row(),
+                    f.row(ref=self.predecessor_ref("b" * 40), sha=ahead),
+                    f.row(ref=self.predecessor_ref("c" * 40), sha=middle),
+                ])
+                result = f.run(updates=updates)
+                self.assert_continues(f, result)
+                self.assertRegex(result.stdout, r"reason=(main_read_failed|invalid_main_ref)")
+
+    def test_main_off_chain_or_wrong_native_base_cannot_prove_staleness(self):
+        for wrong_main, wrong_base in ((True, False), (False, True)):
+            with self.subTest(wrong_main=wrong_main, wrong_base=wrong_base):
+                f, ahead, middle = self.descendant()
+                if wrong_main:
+                    f.set_main("d" * 40)
+                updates = {"QUEUE_BASE_SHA": middle} if wrong_base else {}
+                f.respond([
+                    f.row(),
+                    f.row(ref=self.predecessor_ref("b" * 40), sha=ahead),
+                    f.row(ref=self.predecessor_ref("c" * 40), sha=middle),
+                ])
+                result = f.run(updates=updates)
+                self.assert_continues(f, result)
+                self.assertRegex(result.stdout, r"reason=(main_not_in_chain|history_not_linear)")
+
+    def test_exact_ref_absence_does_not_depend_on_main_read(self):
+        f = Fixture()
+        f.respond([])
+        result = f.run(updates={"FIXTURE_MAIN_EXIT": "37"})
+        self.assert_withheld(f, result, "exact_ref_absent")
+        self.assertNotIn(b"git/ref/heads/main", f.calls.read_bytes())
 
     def test_renamed_exact_ref_does_not_run_even_when_its_sha_is_live_elsewhere(self):
         f = Fixture()
