@@ -450,8 +450,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // Only a diff that changes other owner lines needs the old owner.
     context.owner_old_body = changed_file
         .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner));
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
@@ -1233,6 +1235,9 @@ fn owner_old_body(
     if added != removed {
         return None;
     }
+    // One map for the whole owner: a lookup per added line would rebuild the
+    // file's pairing each time.
+    let counterparts = changed.replacement_counterparts();
     let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
     let mut paired: Vec<&crate::analysis::diff::ChangedLine> = Vec::new();
     for added in changed
@@ -1240,7 +1245,7 @@ fn owner_old_body(
         .iter()
         .filter(|added| inside(added.new_side_line))
     {
-        let old = changed.replaced_line_counterpart(added.new_side_line)?;
+        let old = counterparts.get(&added.new_side_line).copied()?;
         // The paired old line must itself sit in the owner's span, and no
         // other added line may claim it.
         if old.text.contains('\n')
