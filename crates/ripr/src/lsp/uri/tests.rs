@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 
 fn parse_uri(value: &str) -> Result<Uri, String> {
