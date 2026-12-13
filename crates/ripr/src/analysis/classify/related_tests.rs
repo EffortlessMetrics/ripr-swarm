@@ -8475,7 +8475,7 @@ fn substitute_self_type(ty: &str, self_ty: &str) -> String {
 )]
 fn method_return_initializer_names_type(
     initializer: &ast::MethodCallExpr,
-    call: &SyntaxNode,
+    _call: &SyntaxNode,
     impl_type: &str,
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
@@ -8532,7 +8532,7 @@ fn method_return_initializer_names_type(
         for ty in types {
             if scoped_receiver_names_type(
                 receiver.clone(),
-                call,
+                receiver.syntax(),
                 ty,
                 unit_struct,
                 unit_variant,

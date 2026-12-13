@@ -882,6 +882,29 @@ impl<B: BufMut + Sized> std::io::Write for Writer<B> {\n\
 }\n";
 
 const WRITER_WRITE_ALL: &str = "impl std::io::Write for Writer<B>::write_all";
+const CONCRETE_STORE_OWNER: &str = "impl StoreAll for Writer<BytesMut>::store_all";
+
+/// The writer fixture with a local `StoreAll` implementation for exactly
+/// `Writer<BytesMut>`, so substitute-`Self` mistakes cannot hide behind the
+/// fixture's generic writer impl.
+fn concrete_store_all_fixture() -> String {
+    let local_required_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write for Writer<B> {\nfn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\nfn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n}\n",
+        "impl<B: BufMut + Sized> WriteAll for Writer<B> {\nfn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n",
+        1,
+    );
+    assert_ne!(local_required_impl, WRITER);
+    let generic_store = local_required_impl
+        .replace("WriteAll", "StoreAll")
+        .replace("write_all", "store_all");
+    let concrete_store = generic_store.replacen(
+        "impl<B: BufMut + Sized> StoreAll for Writer<B>",
+        "impl StoreAll for Writer<BytesMut>",
+        1,
+    );
+    assert_ne!(concrete_store, generic_store);
+    concrete_store
+}
 
 /// A receiver bound to the return of an indexed method reaches the trait
 /// impl on that return type: both the issue's local-receiver shape and the
@@ -1052,6 +1075,28 @@ fn method_return_coverage_and_factory_selection_fail_closed() -> Result<(), Stri
         impl other::BufMut for BytesMut {{\n    fn mark(&self) {{}}\n}}\n"
     );
     assert!(!direct(&namesake_only, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
+/// Factory receiver typing is fixed at the factory call: a later rebinding
+/// of the receiver name cannot change the type the factory ran on.
+#[test]
+fn a_later_rebinding_does_not_change_the_factory_receiver_type() -> Result<(), String> {
+    let concrete_store = concrete_store_all_fixture();
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    assert!(direct(&concrete_store, CONCRETE_STORE_OWNER, body)?);
+
+    let raw_buf = format!(
+        "{concrete_store}pub struct RawBuf {{ len: usize }}\n\
+        impl RawBuf {{\n    pub fn new() -> RawBuf {{ RawBuf {{ len: 0 }} }}\n}}\n\
+        impl BufMut for RawBuf {{\n    fn advance_mut(&mut self, cnt: usize) {{ self.len += cnt; }}\n}}\n"
+    );
+    let rebind_after_factory = "let mut buf = RawBuf::new(); let mut w = buf.writer(); let buf = BytesMut::new(); w.store_all(b\"hi\");";
+    assert!(!direct(
+        &raw_buf,
+        CONCRETE_STORE_OWNER,
+        rebind_after_factory
+    )?);
     Ok(())
 }
 
