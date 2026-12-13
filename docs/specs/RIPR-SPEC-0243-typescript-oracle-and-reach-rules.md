@@ -43,9 +43,9 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
-- #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
@@ -3677,24 +3677,6 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
-- #19460 (rule 29, source prototype write; rule 19, writes beside a class
-  whole export):
-  `crates/ripr/tests/typescript_class_source_prototype_writes.rs` runs
-  `ripr check` on a `module.exports = Negotiator;` class whose source file
-  replaces `first` through `Object.assign`, `Object.getPrototypeOf(..)[k]`
-  (before and after the export line), a computed or string-literal key, a
-  prototype alias, `Object.defineProperty` and a destructured `prototype`:
-  each reads `no_static_path` and names the prototype write. Controls that
-  keep `exposed`: no write, a write naming another member, a
-  `setPrototypeOf(this, ..)` in the constructor, prototype reads, a static
-  property before or after the export line, and a second named export. A
-  named `require` beside a static property or second export is not credited;
-  a class exported under its own name keeps its named reading; a
-  `module.exports.prototype` write, a `default` property, a compound static
-  write and an export read stay `no_static_path`. Runtime columns (Jest 29.7,
-  Vitest) are in the test comments. The fixture
-  `fixtures/javascript_class_source_prototype_assign_withheld` and its
-  honesty-corpus case pin the `Object.assign` row at `no_static_path`.
 - #16314 (rule 29, replaced class method):
   `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
   runs `analyze_diff` on a method replaced by a constructor `this.total = ...`
@@ -3716,6 +3698,24 @@ keys); do not take the next number.
   whose own method the write does replace. The owner is marked `Replaced`, while a
   constructor assignment to an accessor leaves the setter and getter as they
   are. Each test body asserts the runtime value.
+- #19460 (rule 29, source prototype write; rule 19, writes beside a class
+  whole export):
+  `crates/ripr/tests/typescript_class_source_prototype_writes.rs` runs
+  `ripr check` on a `module.exports = Negotiator;` class whose source file
+  replaces `first` through `Object.assign`, `Object.getPrototypeOf(..)[k]`
+  (before and after the export line), a computed or string-literal key, a
+  prototype alias, `Object.defineProperty` and a destructured `prototype`:
+  each reads `no_static_path` and names the prototype write. Controls that
+  keep `exposed`: no write, a write naming another member, a
+  `setPrototypeOf(this, ..)` in the constructor, prototype reads, a static
+  property before or after the export line, and a second named export. A
+  named `require` beside a static property or second export is not credited;
+  a class exported under its own name keeps its named reading; a
+  `module.exports.prototype` write, a `default` property, a compound static
+  write and an export read stay `no_static_path`. Runtime columns (Jest 29.7,
+  Vitest) are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_assign_withheld` and its
+  honesty-corpus case pin the `Object.assign` row at `no_static_path`.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
