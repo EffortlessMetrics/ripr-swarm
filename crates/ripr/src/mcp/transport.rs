@@ -40,10 +40,13 @@ type Failure = Arc<TransportFailure>;
 /// it runs the transport keeps reading. A request whose answer does not
 /// depend on that attempt's outcome ([`Lane::Observer`], and a repeated
 /// refresh, which the session refuses `analysis_in_flight`) is admitted one
-/// at a time into the `serial` slot. Any other request is held unanswered,
-/// with nothing read behind it, until the refresh reply is flushed, so a
-/// pipelined follower still binds the snapshot that refresh commits. At most
-/// two requests and two replies exist at once and only one is an analysis.
+/// at a time into the `serial` slot. Any other request is held unanswered
+/// until the refresh reply is flushed, so a pipelined follower still binds
+/// the snapshot that refresh commits. Input is still read behind one held
+/// request, so a status poll, `ping` or a cancellation written after it is
+/// answered beside the refresh (#17790); reading stops at a second held
+/// request. At most two requests are admitted and two replies exist at once,
+/// at most two more are held, and only one is an analysis.
 #[derive(Default)]
 struct Admission {
     slots: StdMutex<AdmissionSlots>,
@@ -264,6 +267,13 @@ fn request_lane(request: &ClientRequest) -> Lane {
         _ => Lane::Ordered,
     }
 }
+/// The id of a request message, `None` for anything else.
+fn request_id(message: Option<&ClientJsonRpcMessage>) -> Option<&RequestId> {
+    match message {
+        Some(ClientJsonRpcMessage::Request(request)) => Some(&request.id),
+        _ => None,
+    }
+}
 /// The refresh attempt's cancellation state (#18022): the token the running
 /// handler published under its request id, plus the ids of admitted refreshes
 /// whose cancel or EOF arrived before their handler published a token.
@@ -382,8 +392,8 @@ fn forget_recorded_cancel(attempt_cancel: &AttemptCancel, id: &RequestId) {
 /// The SDK drops the reply of a request it cancelled, so no reply frame would
 /// ever release that request's slot. Only the SDK-typed notification counts:
 /// one whose params do not type (and which the SDK therefore does not act on)
-/// releases nothing. Only reachable while a refresh runs: input is not read
-/// while the serial slot is occupied.
+/// releases nothing. Only reachable while a refresh runs or a request is
+/// held behind one: input is not read while the serial slot is occupied.
 fn cancelled_request_id(notification: &ClientNotification) -> Option<RequestId> {
     match notification {
         ClientNotification::CancelledNotification(cancelled) => cancelled.params.request_id.clone(),
@@ -452,6 +462,10 @@ struct BoundedTransport<R, W> {
     writer_needs_drain: bool,
     /// A request read while a refresh runs whose answer waits for it.
     held: Option<ClientJsonRpcMessage>,
+    /// A second such request. Input is read past one held request, so status,
+    /// ping and cancellation still reach the server (#17790); it stops only
+    /// once this slot fills, keeping at most two held reads.
+    held_next: Option<ClientJsonRpcMessage>,
     /// The serving session's attempt flag (see [`BesideRunningRefresh`]).
     attempt_running: Arc<AtomicBool>,
     /// The running attempt's cancellation (#18022).
@@ -695,8 +709,16 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     self.writer_needs_drain = false;
                 }
             }
+            if self.held.is_none() {
+                self.held = self.held_next.take();
+            }
             if self.held.is_some() {
                 match self.admission.refresh_pending() {
+                    // One held read does not stop input (#17790): observers,
+                    // a repeated refresh and cancellations written behind it
+                    // are still read and answered beside the running refresh.
+                    // A second held read fills the bound and stops reading.
+                    Ok(true) if self.held_next.is_none() => {}
                     Ok(true) => {
                         tokio::select! {
                             _ = self.failure.wake.notified() => return None,
@@ -708,7 +730,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                         if let ClientJsonRpcMessage::Request(request) = &message
                             && self
                                 .admission
-                                .admit(request.id.clone(), Lane::Ordered)
+                                .admit(request.id.clone(), request_lane(&request.request))
                                 .is_err()
                         {
                             record_failure(&self.failure, "MCP admission unavailable");
@@ -855,34 +877,67 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                         _ => None,
                     };
                     let admitted = match request {
-                        Some((id, mut lane)) => match self.admission.refresh_pending() {
-                            Ok(true) if lane == Lane::Ordered => {
-                                self.held = Some(message);
-                                continue;
-                            }
-                            Ok(beside_running) => {
-                                if beside_running
-                                    && lane == Lane::Refresh
-                                    && self.attempt_running.load(Ordering::SeqCst)
-                                    && let ClientJsonRpcMessage::Request(request) = &mut message
+                        Some((id, mut lane)) => {
+                            // One reading for both arms below.
+                            let running = self.attempt_running.load(Ordering::SeqCst);
+                            match self.admission.refresh_pending() {
+                                // A held read keeps its place (#17790): while
+                                // one is held, every later request except an
+                                // observer, or a refresh refused in flight
+                                // beside a running attempt, is held behind it.
+                                // That covers a read arriving just after the
+                                // refresh reply flushed (the slot is already
+                                // free, so it would otherwise overtake), and a
+                                // refresh after the attempt ended, which would
+                                // otherwise start a successor analysis the held
+                                // read then binds.
+                                Ok(pending)
+                                    if (pending && lane == Lane::Ordered)
+                                        || (self.held.is_some()
+                                            && lane != Lane::Observer
+                                            && !(pending && running && lane == Lane::Refresh)) =>
                                 {
-                                    request
-                                        .request
-                                        .extensions_mut()
-                                        .insert(BesideRunningRefresh);
-                                    // Its handler returns the in-flight refusal.
-                                    lane = Lane::Observer;
+                                    if self.held.is_some() {
+                                        self.held_next = Some(message);
+                                    } else {
+                                        self.held = Some(message);
+                                    }
+                                    continue;
                                 }
-                                if lane == Lane::Refresh {
-                                    forget_recorded_cancel(&self.attempt_cancel, &id);
+                                Ok(beside_running) => {
+                                    if beside_running
+                                        && lane == Lane::Refresh
+                                        && running
+                                        && let ClientJsonRpcMessage::Request(request) = &mut message
+                                    {
+                                        request
+                                            .request
+                                            .extensions_mut()
+                                            .insert(BesideRunningRefresh);
+                                        // Its handler returns the in-flight refusal.
+                                        lane = Lane::Observer;
+                                    }
+                                    if lane == Lane::Refresh {
+                                        forget_recorded_cancel(&self.attempt_cancel, &id);
+                                    }
+                                    self.admission.admit(id, lane)
                                 }
-                                self.admission.admit(id, lane)
+                                Err(error) => Err(error),
                             }
-                            Err(error) => Err(error),
-                        },
+                        }
                         None => match &message {
                             ClientJsonRpcMessage::Notification(notification) => {
                                 let cancelled = cancelled_request_id(&notification.notification);
+                                // A cancelled held read is never dispatched, so
+                                // it gets no reply, as for any cancelled request.
+                                if cancelled.is_some() {
+                                    if request_id(self.held_next.as_ref()) == cancelled.as_ref() {
+                                        self.held_next = None;
+                                    }
+                                    if request_id(self.held.as_ref()) == cancelled.as_ref() {
+                                        self.held = self.held_next.take();
+                                    }
+                                }
                                 // Only the running refresh's own cancellation
                                 // stops the analysis (#18022); a cancel naming
                                 // any other request leaves it running.
@@ -1097,6 +1152,7 @@ where
             pending_protocol_error: None,
             writer_needs_drain: false,
             held: None,
+            held_next: None,
             attempt_running,
             attempt_cancel,
             input_closed: input_closed.clone(),

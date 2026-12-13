@@ -1,0 +1,27 @@
+{
+  "id": "python_recorded_container_unchanged_row_slot",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_recorded_container_unchanged_row_slot",
+  "vector": "recorded_row_reader_selects_an_unchanged_element",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/clock.py::Clock.tick"
+    }
+  ]
+}

@@ -45,9 +45,18 @@ pub(crate) use oxc_span::{GetSpan, SourceType};
 pub(crate) use relation_index::RelationIndex;
 pub(crate) use std::path::{Path, PathBuf};
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod spy;` in `mock_payload_guard.rs`, file `mock_payload_guard/spy.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod actionability;
 #[cfg(test)]
 mod actionability_proptest_tests;
+mod added_alternative_guard;
+#[cfg(test)]
+mod added_alternative_guard_tests;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -65,12 +74,15 @@ mod assertion_selection_tests;
 mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
+mod boundary_input_one_line_tests;
+#[cfg(test)]
 mod boundary_input_tests;
 #[cfg(test)]
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
 mod bun_bridge;
+mod call_argument_field;
 mod call_lexer;
 mod call_removal_guard;
 #[cfg(test)]
@@ -94,6 +106,7 @@ mod decorated_entries;
 mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
+mod destructured_result;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
@@ -101,12 +114,14 @@ mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
 mod export_equals;
+mod export_value_alias;
 mod extraction_cache;
 mod fact_prefetch;
 mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod named_object_calls;
 mod push_argument_guard;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -131,10 +146,14 @@ mod helper_inline_tests;
 mod hook_owner_guard;
 #[cfg(test)]
 mod identifier_write_scale_tests;
+mod ignored_emit;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
 mod inline_new_receiver;
+mod inline_require;
+#[cfg(test)]
+mod inline_require_tests;
 mod instance_class_guard;
 mod instance_factories;
 mod join_separator;
@@ -165,7 +184,9 @@ mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
 mod nullish_chain_guard;
+mod object_member_replacement;
 mod object_rows;
+mod prototype_write_guard;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;
 mod overwritten_methods;
@@ -194,6 +215,7 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
@@ -234,6 +256,9 @@ mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
 mod boolean_pin_guard;
+mod boolean_projection_guard;
+#[cfg(test)]
+mod boolean_projection_guard_tests;
 mod close_to_guard;
 mod implementation_tables;
 #[cfg(test)]
@@ -268,6 +293,7 @@ mod workspace_packages;
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
 // uses `use super::*;` can access all items.
 pub(crate) use actionability::*;
+pub(crate) use added_alternative_guard::*;
 pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };
@@ -277,6 +303,7 @@ pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
 pub(crate) use boolean_pin_guard::*;
+pub(crate) use boolean_projection_guard::*;
 pub(crate) use boundary_arm_guard::*;
 pub(crate) use boundary_input::*;
 pub(crate) use boundary_selection::{
@@ -685,10 +712,20 @@ impl TypeScriptAdapter {
         // Phase 1: discover and index every accepted file in the workspace
         // so we can find related tests for any owner regardless of whether
         // the test file itself changed in this diff.
-        let workspace_scan = collect_workspace_typescript_files_with_handwritten(
+        let changed_sources: Vec<&Path> = changed_files
+            .iter()
+            .map(|changed| changed.path.as_path())
+            .filter(|path| {
+                TypeScriptAdapter.accepts_path(path)
+                    && !typescript_adapter_excludes_path(path, handwritten, excluded_file_patterns)
+            })
+            .collect();
+        let workspace_scan = visit_workspace_with_changed_paths(
             &options.root,
+            ts_workspace_file_limit(),
             handwritten,
             excluded_file_patterns,
+            &changed_sources,
         );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
@@ -696,16 +733,9 @@ impl TypeScriptAdapter {
             // names, which would leave that change with no owner and no
             // finding at all. The diff is the authority for what changed, so
             // every accepted changed source joins the partial set.
-            for changed in changed_files {
-                if TypeScriptAdapter.accepts_path(&changed.path)
-                    && !typescript_adapter_excludes_path(
-                        &changed.path,
-                        handwritten,
-                        excluded_file_patterns,
-                    )
-                    && !workspace_files.contains(&changed.path)
-                {
-                    workspace_files.push(changed.path.clone());
+            for path in changed_sources {
+                if !workspace_files.iter().any(|file| file == path) {
+                    workspace_files.push(path.to_path_buf());
                 }
             }
             workspace_files.sort();
@@ -1292,6 +1322,13 @@ impl TypeScriptAdapter {
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.
+        let named_object_sites = named_object_calls::collect(
+            &source_cache,
+            &changed_paths,
+            &reexport_index,
+            alias_map_ref,
+            &options.root,
+        );
         let mut findings: Vec<Finding> = Vec::new();
         // Enum-member findings carry no probe owner, but their id was minted
         // over an `Enum::Member` identity; collision ranking needs it (#10349).
@@ -1312,6 +1349,11 @@ impl TypeScriptAdapter {
         // not reachable by TypeScript imports, so it keeps the workspace-wide
         // partial-extraction disclosure (#10436).
         let mut cross_language_consumed = false;
+        // #18053: changed test files, and whether any other accepted file
+        // changed (production, declaration, or excluded/generated). Only an
+        // all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = false;
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1337,6 +1379,7 @@ impl TypeScriptAdapter {
                     excluded_file_patterns,
                 )
             {
+                any_non_evidence_file |= TypeScriptAdapter.accepts_path(&changed.path);
                 continue;
             }
             changed_count += 1;
@@ -1348,8 +1391,10 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             // Declaration files are counted but never probed: they are
             // type-only and have no runtime behavior a test could observe.
             if is_typescript_declaration_file(&changed.path) {
@@ -1692,6 +1737,11 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.named_object_sites = named_object_calls::sites_for(
+                                &named_object_sites,
+                                owner,
+                                &all_tests,
+                            );
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
@@ -1727,7 +1777,54 @@ impl TypeScriptAdapter {
                     });
                 if let Some(mut finding) = resolved_finding {
                     test_index_consumed = true;
-                    finding.evidence.extend(discovery_evidence.clone());
+                    let best_test = crate::domain::typescript_script_preview_related_test(&finding)
+                        .map(|test| (test.file.clone(), test.line));
+                    // #17529: the verify command runs the related test, so its
+                    // package, framework and runner come from the test file's
+                    // package. In a workspace the strongest test often lives in
+                    // another package than the changed file (B's test imports A
+                    // by package name); A's manifest may not declare B's
+                    // framework at all, and A's root is not where B's test runs.
+                    // The test's package carries the route only when it names
+                    // tooling of its own: a framework in its manifest or in its
+                    // own config files, or a `scripts.test` that takes the file
+                    // argument. The analyzer's own `node --test` and Bun
+                    // fallbacks do not count. A package that names no tooling
+                    // does not take the route away from the package that
+                    // collects its test: the changed file's package keeps the
+                    // route while the related test is inside its root, and a
+                    // related test in a package that stands alone keeps its own
+                    // facts and names no command, because the changed file's
+                    // package is not its working directory.
+                    let test_package = best_test.as_ref().and_then(|(file, _)| {
+                        let discovery = resolve_package_discovery(file, &options.root);
+                        if discovery.package_root.is_some() {
+                            Some(discovery)
+                        } else {
+                            None
+                        }
+                    });
+                    let route = match (&test_package, best_test.as_ref()) {
+                        (Some(discovery), Some((file, _))) => {
+                            verify_route(&pkg_discovery, discovery, file, &options.root)
+                        }
+                        _ => VerifyRoute::ChangedPackage,
+                    };
+                    let verify_discovery = match route {
+                        VerifyRoute::ChangedPackage => Some(&pkg_discovery),
+                        VerifyRoute::TestPackage => test_package.as_ref(),
+                        VerifyRoute::NoRoute => None,
+                    };
+                    match verify_discovery {
+                        Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
+                        // No package names a runnable route: the related test's
+                        // own package keeps its facts, and no command is named.
+                        None => {
+                            if let Some(discovery) = &test_package {
+                                finding.evidence.extend(discovery.evidence_lines());
+                            }
+                        }
+                    }
                     // Inject verify-command evidence derived from the strongest
                     // related test and the package-discovery facts already
                     // resolved above. Fail-closed: invent no command when
@@ -1741,17 +1838,12 @@ impl TypeScriptAdapter {
                     // lockfile, …) omit the limitation rather than contradict
                     // the detected name. Do not invent a second limitation
                     // code for the no-related-test case (#7646).
-                    let inferred_cmd = crate::domain::typescript_script_preview_related_test(
-                        &finding,
-                    )
-                    .and_then(|best_test| {
-                        verify_command_for_test_file(
-                            &pkg_discovery,
-                            &best_test.file,
-                            best_test.line,
-                            &options.root,
-                        )
-                    });
+                    let inferred_cmd = match verify_discovery {
+                        Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
+                            verify_command_for_test_file(discovery, file, *line, &options.root)
+                        }),
+                        None => None,
+                    };
                     if let Some(cmd) = inferred_cmd {
                         finding
                             .evidence
@@ -1771,8 +1863,9 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
-                    } else if pkg_discovery.framework_hint.is_none()
-                        && pkg_discovery.runner_hint.is_none()
+                    } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
+                        && discovery.framework_hint.is_none()
+                        && discovery.runner_hint.is_none()
                     {
                         finding.evidence.push(
                             "typescript_package_limitation: typescript_test_runner_unresolved"
@@ -1859,6 +1952,8 @@ impl TypeScriptAdapter {
                             alias_map_ref,
                             &cross_module_fan_in_limited,
                         );
+                        context.named_object_sites =
+                            named_object_calls::sites_for(&named_object_sites, owner, &all_tests);
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);
@@ -2152,7 +2247,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::IncreaseConfiguredLimit,
-                        "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.",
+                        crate::analysis_outcome::TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
                     )?,
                 )
                 .with_detail(format!(
@@ -2213,6 +2308,18 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "TypeScript/JavaScript",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),
             findings,

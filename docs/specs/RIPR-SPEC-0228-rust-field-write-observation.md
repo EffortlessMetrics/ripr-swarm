@@ -190,11 +190,11 @@ Both operand orders use the same rule (#18413). Fail closed (#18003): when one c
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
-later plain reassignment (`d = make_bag(20)`) of that same binding. A write to
-a block-local shadow ends with its block. A new `let` enters scope after its
-initializer, so a write inside it may still change the preceding binding. A
-conditional write can leave either value at the assertion. An alias reads the
-value visible at its initializer. Parentheses preserve the enclosed value.
+later plain reassignment (`d = make_bag(20)`) of that same binding. A
+definition at another block depth (an inner-block shadow, a write inside an
+`if` or a loop) leaves the live value unresolved, so the comparison refuses.
+An alias reads the value visible at its initializer. Parentheses preserve the
+enclosed value.
 A compared side that is a block, `if`, `match` or other control-flow
 expression (`assert_eq!(c.items, { make_bag(20).items })`) is never read as
 an independent whole-object operand: ripr does not follow the value it builds,
