@@ -228,8 +228,10 @@ pub(crate) struct HelperHop {
     /// rows (`arguments` is empty) and never forwards the callee's result.
     pub(crate) multi_site: bool,
     /// Bound by the own-module qualified-call route (#8999). Its receiver
-    /// entry needs the stricter identity rules, and the hop establishes only
-    /// reach, never result forwarding. Preserve this provenance through chains.
+    /// entry needs the stricter identity rules, and the hop establishes
+    /// reach; it forwards a result only through the tail rule's exact
+    /// qualified-call shape (`qualified_hop::own_module_qualifier`, #5330)
+    /// and never carries an effect or data-carrier proof. Preserve this provenance through chains.
     pub(crate) module_qualified: bool,
     /// Bound by the cross-crate route (#11401): the path the call is spelled
     /// through, led by the one crate name read from the caller package's
@@ -1007,7 +1009,10 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
-            let arguments = split_call_arguments_text(&call.text, callee_name)?;
+            let arguments = direct_call_paren(&call.text, callee_name).and_then(|name_start| {
+                // `direct_call_paren` is where the callee name starts.
+                call_arguments(caller, call, name_start + callee_name.len())
+            })?;
             sites.push((call.text.to_string(), arguments));
             continue;
         }
@@ -1033,7 +1038,7 @@ pub(crate) fn call_sites(
         {
             continue;
         }
-        let arguments = split_call_arguments_at_paren(&call.text, paren)?;
+        let arguments = call_arguments(caller, call, paren)?;
         sites.push((call.text.to_string(), arguments));
     }
     (!sites.is_empty()).then_some(sites)
@@ -1119,12 +1124,71 @@ pub(crate) fn split_call_arguments_text(text: &str, callee_name: &str) -> Option
     None
 }
 
-/// Split the argument texts of the call whose argument list opens at
-/// byte `open_paren` in `text` (the method-call form of
-/// [`split_call_arguments_text`]).
-fn split_call_arguments_at_paren(text: &str, open_paren: usize) -> Option<Vec<String>> {
-    let after = &text[open_paren + 1..];
-    let mut arguments = Vec::new();
+/// The argument texts of `call`, whose argument list opens at byte `paren`
+/// of its recorded source line. A call fact carries only that line, so an
+/// argument list rustfmt wrapped over several lines (`self.unit(\n 1,\n)`)
+/// is completed from the caller's body, the same way the one-line spelling
+/// reads (#18009). The line must be the body's own line at `call.line`.
+pub(super) fn call_arguments(
+    caller: &FunctionSummary,
+    call: &crate::analysis::facts::CallFact,
+    paren: usize,
+) -> Option<Vec<String>> {
+    if let Some(arguments) = split_masked_call_arguments(&call.text, paren) {
+        return Some(arguments);
+    }
+    let index = call.line.checked_sub(caller.start_line)?;
+    let mut lines = caller.body.lines().skip(index);
+    if lines.next()?.trim() != call.text.trim() {
+        return None;
+    }
+    let mut text = call.text.to_string();
+    for line in lines.take(MAX_CALL_ARGUMENT_LINES) {
+        text.push('\n');
+        text.push_str(line);
+        if let Some(arguments) = split_masked_call_arguments(&text, paren) {
+            return Some(arguments);
+        }
+    }
+    None
+}
+
+/// Bound on how many following lines complete a wrapped argument list. A
+/// list that is still open after this many lines fails closed: the call is
+/// not a call site, so the chain stops rather than binding truncated text.
+const MAX_CALL_ARGUMENT_LINES: usize = 64;
+
+/// The argument texts of the list opening at `open_paren`. The list
+/// structure is found on the comment- and string-masked text (offsets are
+/// preserved), so a `)` or `,` inside a comment or literal cannot close or
+/// split the list early. The argument texts are sliced from the original; a
+/// span holding only comment lines (a comment after a trailing comma) is not
+/// an argument.
+fn split_masked_call_arguments(text: &str, open_paren: usize) -> Option<Vec<String>> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let spans = argument_spans(&masked, open_paren)?;
+    let uncommented = crate::analysis::language::mask_rust_comments(text);
+    Some(
+        spans
+            .into_iter()
+            .filter_map(|(start, end)| {
+                // Read the argument back with only its comments blanked:
+                // a literal stays verbatim, a deref (`*a`) is code, and a
+                // span holding only a comment is dropped as empty.
+                let argument = uncommented.get(start..end)?.trim();
+                (!argument.is_empty()).then(|| argument.to_string())
+            })
+            .collect(),
+    )
+}
+
+/// Byte ranges of the argument texts of the call whose list opens at
+/// `open_paren` (the method-call form of [`split_call_arguments_text`]),
+/// quote- and nesting-aware; `None` when the list never closes.
+fn argument_spans(text: &str, open_paren: usize) -> Option<Vec<(usize, usize)>> {
+    let base = open_paren + 1;
+    let after = &text[base..];
+    let mut spans = Vec::new();
     let mut depth = 0usize;
     let mut literal: Option<char> = None;
     let mut escaped = false;
@@ -1145,19 +1209,13 @@ fn split_call_arguments_at_paren(text: &str, open_paren: usize) -> Option<Vec<St
             '(' | '[' => depth += 1,
             ')' | ']' => {
                 if depth == 0 {
-                    let last = after[start..at].trim();
-                    if !last.is_empty() {
-                        arguments.push(last.to_string());
-                    }
-                    return Some(arguments);
+                    spans.push((base + start, base + at));
+                    return Some(spans);
                 }
                 depth -= 1;
             }
             ',' if depth == 0 => {
-                let argument = after[start..at].trim();
-                if !argument.is_empty() {
-                    arguments.push(argument.to_string());
-                }
+                spans.push((base + start, base + at));
                 start = at + 1;
             }
             _ => {}
@@ -1955,6 +2013,44 @@ fn extend_chain(
         mut hops,
         stop_above,
     } = resolve_chain(&caller.name, index, workspace_complete, &next_visited);
+    // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
+    // chain stops at it. The one production function that formats the
+    // impl's type in the same file is the edge above it, carried as reach
+    // only: formatting forwards no result to the caller's value.
+    if hops.is_empty()
+        && workspace_complete
+        && next_visited.len() < MAX_HELPER_HOPS
+        && let Some(dispatcher) =
+            super::related_tests::fmt_dispatch_production_caller(index, caller)
+        && !next_visited.contains(&dispatcher.name)
+    {
+        let dispatch_hop = HelperHop {
+            caller: dispatcher.clone(),
+            call_text: String::new(),
+            arguments: Vec::new(),
+            receiver: None,
+            through_macro: true,
+            multi_site: false,
+            module_qualified: false,
+            crate_qualifier: None,
+            transparent_macros_rebound: transparent_macro_name_rebound(&dispatcher.body, index),
+            verified_macro_roots: audited_macro_roots::verified_macro_roots(dispatcher, index),
+            diverging_handlers: Vec::new(),
+        };
+        let above = extend_chain(
+            dispatch_hop,
+            &caller.name,
+            index,
+            workspace_complete,
+            &next_visited,
+        );
+        let mut resolved = vec![hop];
+        resolved.extend(above.hops);
+        return HelperChain {
+            hops: resolved,
+            stop_above: above.stop_above,
+        };
+    }
     // #3296 review M2: tests are ordinary functions in the index, so
     // the chain must never climb into a test body — the entry a test
     // can call directly is the topmost production caller.
@@ -3663,15 +3759,11 @@ fn hops_forward_owner_result_with(
         && hops.iter().enumerate().all(|(step, hop)| {
             // #6614: a macro-argument hop is not expanded; whether the
             // macro hands the callee's result on is unknown.
-            // #8999: a module-qualified hop has no result-forwarding proof.
+            // #8999: a module-qualified hop forwards only through the
+            // qualifier its route resolved (#11401 crate name, #5330 own
+            // module path); any other qualified hop has no forwarding proof.
             // #9329: a method hop never forwards: its caller makes a
             // receiver call whose result no tail-forwarding rule reads.
-            if hop.reach_only()
-                || (hop.module_qualified && hop.crate_qualifier.is_none())
-                || hop.receiver.is_some()
-            {
-                return false;
-            }
             let callee = match step.checked_sub(1) {
                 None => owner_name,
                 Some(below) => match hops.get(below) {
@@ -3679,13 +3771,21 @@ fn hops_forward_owner_result_with(
                     None => return false,
                 },
             };
+            let own_module = qualified_hop::own_module_qualifier(hop, callee);
+            let qualifier = hop.crate_qualifier.as_deref().or(own_module.as_deref());
+            if hop.reach_only()
+                || (hop.module_qualified && qualifier.is_none())
+                || hop.receiver.is_some()
+            {
+                return false;
+            }
             caller_tail_forwards_call(
                 &hop.caller,
                 callee,
                 &hop.call_text,
                 &hop.diverging_handlers,
                 integer_offset,
-                hop.crate_qualifier.as_deref(),
+                qualifier,
             )
                 // #10284: a caller that binds its callee's name
                 // (`let is_bulk = |_| true;`) calls the binding, and a
@@ -4569,7 +4669,7 @@ fn caller_tail_forwards_call(
     call_text: &str,
     diverging_handlers: &[String],
     integer_offset: bool,
-    crate_qualifier: Option<&str>,
+    qualifier: Option<&str>,
 ) -> bool {
     let body: &str = &caller.body;
     let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
@@ -4630,7 +4730,9 @@ fn caller_tail_forwards_call(
     // shapes below apply to it.
     // The hop admits one mention of the callee, spelled through the crate
     // name or (after a `use` by name) bare; the tail must be exactly it.
-    if let Some(qualifier) = crate_qualifier {
+    // #5330: an own-module qualified hop passes its resolved qualifier here
+    // under the same rule; its route admits only the qualified spelling.
+    if let Some(qualifier) = qualifier {
         return is_exact_call(tail, callee)
             || tail
                 .strip_prefix(qualifier)

@@ -526,9 +526,10 @@ text differ only in one `param <op> <number>` comparison written as a whole
 operand, including a ternary condition on a field-construction line. Besides
 the starts above, the comparison may follow `&&`, `||` or `[`, but a bare
 operand may not open the line (the line above may continue into it with
-`base +`), and it ends at `)`, `}`, `]`, `,`, `;`, `:`, `?`, `&&`, `||` or
-the end of the line, so nothing that binds tighter than the
-comparison sits on either side of it (`return ok && a >= 1;`,
+`base +`), and it ends at `)`, `}`, `]`, `,`, `;`, `:`, `?`, `&&` or `||`
+written on the same line (the end of the line does not end it, since the
+next line may continue the number with `+ 2`), so nothing that binds tighter
+than the comparison sits on either side of it (`return ok && a >= 1;`,
 `Boolean(a >= 1)`, `[a >= 1]`, `adult: age >= 18,`). Whatever the comparison
 feeds, a call whose argument both comparisons treat alike returns the same
 value before and after. The observed-call reading, the fail-open cases and
