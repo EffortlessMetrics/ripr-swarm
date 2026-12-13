@@ -608,6 +608,14 @@ fn a_receiver_rebound_in_a_multi_name_statement_head_gets_no_card() -> Result<()
             "def test_it():\n    item: Target = make_target()\n    match Rival():\n        case item:\n            assert item.total(1)\n",
         ),
         (
+            "classmethod-built local read through a comprehension tuple target",
+            "def test_it():\n    t = Target.make(1)\n    assert all(t.total(1) for _, t in [(0, Rival())])\n",
+        ),
+        (
+            "annotated local rebound by an import list on later lines",
+            "def test_it():\n    t: Target = make_target()\n    from rivals import (\n        first,\n        t,\n    )\n    assert t.total(1)\n",
+        ),
+        (
             "global instance shadowed by a tuple loop target",
             "SUBJECT = Target()\n\n\ndef test_it():\n    for _, SUBJECT in [(0, Rival())]:\n        assert SUBJECT.total(1)\n",
         ),
@@ -664,8 +672,24 @@ fn an_annotation_over_a_test_double_or_an_open_value_gets_no_card() -> Result<()
             "def test_it():\n    t: Target = make_fake_target()\n    assert t.total(1)\n",
         ),
         (
+            "annotated value with an operand on the next line",
+            "def test_it(flag):\n    t: Target = (flag and\n        Rival())\n    assert t.total(1)\n",
+        ),
+        (
             "annotated value continued on the next line",
             "def test_it():\n    t: Target = (\n        Rival()\n    )\n    assert t.total(1)\n",
+        ),
+    ])?;
+    // Controls: a word that only contains a double's spelling, an unrelated
+    // loop, import and `as` clause, and a docstring saying "as" keep the card.
+    assert_repair_only(&[
+        (
+            "annotated value from a dispatch helper",
+            "def test_it():\n    t: Target = dispatch_target()\n    assert t.total(1)\n",
+        ),
+        (
+            "annotated local beside unrelated binders",
+            "def test_it():\n    \"\"\"Behaves as the target does.\"\"\"\n    import os\n    t: Target = make_target()\n    for index, other in enumerate([1]):\n        pass\n    with open(os.devnull) as handle:\n        assert t.total(1)\n",
         ),
     ])
 }

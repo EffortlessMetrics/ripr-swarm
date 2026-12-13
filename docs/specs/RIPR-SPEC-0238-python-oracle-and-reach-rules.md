@@ -912,13 +912,16 @@ of a module class whose only base is the class and that does not define the
 method, or an instance built by a classmethod of the class whose every return
 is `cls(...)`. Each name must be bound once and not shadowed by the test:
 a tuple, list, chained or one-line assignment counts, and so does a `for`
-target list, an `as` clause, an `import` list or a `case` pattern that spells
-the name. A local bound to a construction must hold the call itself, with
+target list (a comprehension's included), a `with` or `except` `as` clause,
+an `import` list or a `case` pattern that spells the name, or one that
+continues on a later line. A local bound to a construction must hold the call itself, with
 nothing after its closing bracket (`Target.make(1) if flag else Rival()` and
 `Sub().child` are not read). An annotation is taken as declared: the assigned
 value is not read beyond rejecting a construction of another class
-(`t: Target = Rival()`), a callee spelled like a test double (`mock`, `spec`,
-`stub`, `fake`, `patch`) and a value that continues on a later line. A test
+(`t: Target = Rival()`), a callee other than the class's own constructors
+with a whole word that names a test double (`mock`, `spec`, `stub`, `fake`,
+`patch`) and a value whose first line leaves a bracket open or ends in a
+comma or backslash. A test
 file that assigns an attribute named like the method gets no repair target
 through these shapes, and one that assigns an attribute named like a
 constructor classmethod gets none through that classmethod. A write to a

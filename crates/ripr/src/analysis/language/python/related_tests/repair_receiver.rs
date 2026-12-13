@@ -194,7 +194,8 @@ fn annotated_receiver(
     let declarations = annotated_declarations(body);
     declarations.iter().any(|declaration| {
         declaration.value.as_deref().is_some_and(|value| {
-            !constructs_another_class(value, constructors) && !value_is_open_or_double(value)
+            !constructs_another_class(value, constructors)
+                && !value_is_open_or_double(value, constructors)
         }) && (subclasses.contains(&declaration.annotation)
             || (class_locals.contains(&declaration.annotation)
                 && module_name_is_stable(test, &declaration.annotation)))
@@ -212,20 +213,63 @@ fn annotated_receiver(
     })
 }
 
-/// An annotated value this reader will not take as declared: one that
-/// continues on a later line (an open bracket or a trailing backslash, so the
-/// first line does not show what is built) or whose callee is spelled like a
-/// test double (`mocker.create_autospec(Target)`, `make_fake_target()`).
-fn value_is_open_or_double(value: &str) -> bool {
+/// An annotated value this reader will not take as declared: one whose first
+/// line does not show the whole value (unbalanced brackets, a trailing comma
+/// or backslash) or whose callee has a word that names a test double
+/// (`mocker.create_autospec(Target)`, `make_fake_target()`). A callee that is
+/// one of the accepted `constructors` is never a double, whatever the class
+/// is called, and words are whole (`dispatch_target` is not `patch`).
+fn value_is_open_or_double(value: &str, constructors: &[String]) -> bool {
     let code = value.split('#').next().unwrap_or(value).trim_end();
-    if code.is_empty() || code.ends_with(['(', '[', '{', '\\', ',']) {
+    let opened = code.chars().filter(|ch| "([{".contains(*ch)).count();
+    let closed = code.chars().filter(|ch| ")]}".contains(*ch)).count();
+    if code.is_empty() || opened != closed || code.ends_with(['\\', ',']) {
         return true;
     }
-    let callee = code.split('(').next().unwrap_or(code);
-    let lower = callee.to_ascii_lowercase();
-    ["mock", "spec", "stub", "fake", "patch"]
-        .iter()
-        .any(|double| lower.contains(double))
+    let Some((callee, _)) = code.split_once('(') else {
+        return false;
+    };
+    let callee = callee.trim();
+    if constructors.iter().any(|constructor| constructor == callee) {
+        return false;
+    }
+    callee_words(callee).iter().any(|word| {
+        [
+            "mock",
+            "magicmock",
+            "spec",
+            "autospec",
+            "stub",
+            "fake",
+            "patch",
+            "monkeypatch",
+            "double",
+        ]
+        .contains(&word.as_str())
+    })
+}
+
+/// The lowercase words of a dotted callee: split at `.`, `_` and each
+/// lower-to-upper step (`mocker.create_autospec` gives `mocker`, `create`,
+/// `autospec`; `MagicMock` gives `magic`, `mock`).
+fn callee_words(callee: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut previous_lower = false;
+    for ch in callee.chars() {
+        let boundary = ch == '.' || ch == '_' || (ch.is_uppercase() && previous_lower);
+        if boundary && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        if ch != '.' && ch != '_' {
+            current.extend(ch.to_lowercase());
+        }
+        previous_lower = ch.is_lowercase();
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
 }
 
 /// Whether the call opened at `open_paren_idx` is the whole right-hand side:
@@ -271,32 +315,44 @@ fn call_ends_statement(text: &str, open_paren_idx: usize) -> bool {
 }
 
 /// Whether a statement head that binds names without `=` spells `name`: a
-/// `for` target list (`for _, t in ...`), an `as` clause (`with c as (a, t)`,
-/// `except E as t`), an `import` list (`from m import a, t`), a `case`
-/// pattern, or `del`/`global`/`nonlocal`. The single-name forms are already
-/// read by the shared binding check; this one reads the whole head so a
-/// tuple or list of names counts too. A head that only reads the name
-/// (`case t.kind:`) also counts, which only makes the readers decline.
+/// `for` target list (`for _, t in ...`, in a statement or a comprehension),
+/// an `as` clause of a `with` or `except` (`with c as (a, t)`), an `import`
+/// list (`from m import a, t`), a `case` pattern, or `del`/`global`/
+/// `nonlocal`. The single-name forms are already read by the shared binding
+/// check; this one reads the whole head so a tuple or list of names counts
+/// too. A head that only reads the name (`case t.kind:`) also counts, and a
+/// head that continues on a later line counts for every name, which only
+/// makes the readers decline.
 fn binder_head_names(body: &str, name: &str) -> bool {
     body.lines().any(|line| {
         let code = line.split('#').next().unwrap_or(line);
+        // Every `for <targets> in` on the line, a comprehension's included.
+        let padded = format!(" {code}");
+        if padded.split(" for ").skip(1).any(|rest| {
+            let targets = rest.split(" in ").next().unwrap_or(rest);
+            contains_identifier(targets, name)
+        }) {
+            return true;
+        }
         let trimmed = code.trim_start();
         let trimmed = trimmed.strip_prefix("async ").unwrap_or(trimmed);
-        let head = if let Some(rest) = trimmed.strip_prefix("for ") {
-            rest.split(" in ").next().unwrap_or(rest)
-        } else if ["import ", "from ", "case ", "del ", "global ", "nonlocal "]
-            .iter()
-            .any(|keyword| trimmed.starts_with(keyword))
-        {
-            trimmed
-        } else if let Some((_, after)) = code.split_once(" as ") {
+        let keyword_head = |keywords: &[&str]| keywords.iter().any(|kw| trimmed.starts_with(kw));
+        let binder = keyword_head(&["for ", "import ", "from ", "with ", "except "]);
+        if binder && trimmed.trim_end().ends_with(['(', ',', '\\']) {
+            // The names sit on later lines, which this reader does not join.
+            return true;
+        }
+        if keyword_head(&["import ", "from ", "case ", "del ", "global ", "nonlocal "]) {
+            return contains_identifier(trimmed, name);
+        }
+        if keyword_head(&["with ", "except "]) {
             // `with a as x, b as (y, t):` and `except E as t:`: everything
             // after the first `as` holds every later target.
-            after
-        } else {
-            return false;
-        };
-        contains_identifier(head, name)
+            return trimmed
+                .split_once(" as ")
+                .is_some_and(|(_, after)| contains_identifier(after, name));
+        }
+        false
     })
 }
 
