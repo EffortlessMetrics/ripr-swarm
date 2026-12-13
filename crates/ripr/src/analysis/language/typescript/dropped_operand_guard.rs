@@ -118,10 +118,13 @@ pub(crate) fn ts_dropped_boolean_operand(
 /// exact assertion on any other input passes on both versions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CollapsedCondition {
-    /// The condition the old line evaluated, as written.
+    /// The condition one of the lines evaluates, as written.
     pub(crate) condition: String,
-    /// The literal the new line holds in its place.
+    /// The literal the other line holds in its place.
     pub(crate) literal: bool,
+    /// `true` when the change goes the other way: the old line held the
+    /// literal and the new line writes the condition (#18632 review).
+    pub(crate) introduced: bool,
 }
 
 impl CollapsedCondition {
@@ -132,9 +135,20 @@ impl CollapsedCondition {
         } else {
             ("false", "true")
         };
+        let replacement = if self.introduced {
+            format!(
+                "replaces `{literal}` with the condition `{}`",
+                self.condition
+            )
+        } else {
+            format!(
+                "replaces the condition `{}` with `{literal}`",
+                self.condition
+            )
+        };
         format!(
-            "The change to `{owner}` replaces the condition `{}` with `{literal}`, so behavior can differ only for an input on which `{}` is {other}, and no related test is shown to pass one; an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` {other} and whose expected result differs between the two branches. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds, so other cases are not credited.",
-            self.condition, self.condition, self.condition
+            "The change to `{owner}` {replacement}, so behavior can differ only for an input on which `{}` is {other}, and no related test is shown to pass one; an exact assertion on any other input passes on both versions. Add a case whose input makes `{}` {other} and whose expected result differs between the two branches. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds, so other cases are not credited.",
+            self.condition, self.condition
         )
     }
 }
@@ -146,8 +160,14 @@ impl CollapsedCondition {
 /// (a literal is the same for every input), and neither span may cut a
 /// literal or a comment. Anything else is `None`, so the rule stays off.
 pub(crate) fn ts_collapsed_condition(old_line: &str, new_line: &str) -> Option<CollapsedCondition> {
-    collapsed_condition_one_way(old_line.trim(), new_line.trim())
-        .or_else(|| collapsed_condition_one_way(new_line.trim(), old_line.trim()))
+    collapsed_condition_one_way(old_line.trim(), new_line.trim()).or_else(|| {
+        collapsed_condition_one_way(new_line.trim(), old_line.trim()).map(|collapsed| {
+            CollapsedCondition {
+                introduced: true,
+                ..collapsed
+            }
+        })
+    })
 }
 
 /// `with_condition` holds the condition where `with_literal` holds the
@@ -208,6 +228,7 @@ fn collapsed_condition_one_way(
             return Some(CollapsedCondition {
                 condition: condition.to_string(),
                 literal,
+                introduced: false,
             });
         }
     }

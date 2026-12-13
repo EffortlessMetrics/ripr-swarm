@@ -313,10 +313,11 @@ fn collapsed_condition_reads_condition_positions_in_both_directions() {
 }
 
 #[test]
-fn collapsed_condition_limitation_names_the_input_side_it_needs() {
+fn collapsed_condition_limitation_names_the_input_side_it_needs() -> Result<(), String> {
     let collapsed = CollapsedCondition {
         condition: "typeof value === \"string\"".to_string(),
         literal: true,
+        introduced: false,
     };
     let text = collapsed.limitation("searchParams");
     assert!(
@@ -329,4 +330,24 @@ fn collapsed_condition_limitation_names_the_input_side_it_needs() {
         ),
         "{text}"
     );
+    // The reverse edit names the literal the old line held (#18632 review).
+    let introduced = ts_collapsed_condition("return false ? a : b;", "return ready ? a : b;")
+        .ok_or("the reverse edit is read".to_string())?;
+    assert!(
+        introduced.introduced && !introduced.literal,
+        "{introduced:?}"
+    );
+    let text = introduced.limitation("pick");
+    assert!(
+        text.contains("replaces `false` with the condition `ready`"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Add a case whose input makes `ready` true"),
+        "{text}"
+    );
+    let forward = ts_collapsed_condition("return ready ? a : b;", "return false ? a : b;")
+        .ok_or("the forward edit is read".to_string())?;
+    assert!(!forward.introduced, "{forward:?}");
+    Ok(())
 }
