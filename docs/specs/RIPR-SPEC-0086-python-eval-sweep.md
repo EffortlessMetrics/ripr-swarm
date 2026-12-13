@@ -312,7 +312,11 @@ validates and publishes.
   as the pinned tree; a status command that fails is fail-closed `stale` for
   the same reason. Otherwise a local seed checkout under
   `--checkout-root` is cloned through git's local transport (no network), and
-  only then is the manifest URL cloned over the network. Every failure is a
+  only then is the manifest URL cloned over the network. Each clone records
+  `core.autocrlf=false` and `core.eol=lf` in its own config, so the checkout
+  and the synthetic-replay clone serve the pinned blob bytes on a host whose
+  git defaults convert line endings; the replay's exact-image comparison
+  stays byte-for-byte and normalizes nothing (#19516). Every failure is a
   typed disposition that keeps the subject selected: an unverifiable or
   unmaterializable pin is `stale` (materialization state `failed`), a
   clone/checkout infrastructure failure is `tempfail` (state `failed`), and

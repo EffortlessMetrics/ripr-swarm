@@ -704,12 +704,33 @@ fn materialize_subject(
 /// paths use git's local transport; the manifest URL is https. Bounded by
 /// `clone_timeout` through the shared capture helper, with terminal prompts
 /// disabled so a credential prompt can never hang the run.
+///
+/// The checkout serves the pinned blob bytes whatever the host's line-ending
+/// defaults are: the clone records `core.autocrlf=false` and `core.eol=lf` in
+/// its own config, so Git for Windows' `core.autocrlf=true` cannot add a CR
+/// that the replay's exact-image check and the analyzer would then read as
+/// source text (#19516). A repository that itself declares `eol=crlf` in its
+/// attributes still checks out as it asks.
 fn clone_into(
     from: &Path,
     to: &Path,
     clone_timeout: Duration,
     subject: &AcceptedSubject,
 ) -> Result<(), String> {
+    clone_into_on_host(from, to, clone_timeout, subject, &[])
+}
+
+/// `clone_into` with extra environment for its git commands, so a test can
+/// stand in a host whose global git config differs.
+fn clone_into_on_host(
+    from: &Path,
+    to: &Path,
+    clone_timeout: Duration,
+    subject: &AcceptedSubject,
+    host_environment: &[(&str, &str)],
+) -> Result<(), String> {
+    let mut environment = vec![("GIT_TERMINAL_PROMPT", "0")];
+    environment.extend_from_slice(host_environment);
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -723,12 +744,16 @@ fn clone_into(
         "git",
         &[
             "clone".to_string(),
+            "-c".to_string(),
+            "core.autocrlf=false".to_string(),
+            "-c".to_string(),
+            "core.eol=lf".to_string(),
             "--filter=blob:none".to_string(),
             "--no-checkout".to_string(),
             from.to_string_lossy().to_string(),
             to_text.clone(),
         ],
-        &[("GIT_TERMINAL_PROMPT", "0")],
+        &environment,
         clone_timeout,
         &format!("eval-sweep refresh git clone for `{}`", subject.id),
     )
@@ -756,7 +781,7 @@ fn clone_into(
             "--detach".to_string(),
             subject.sha.clone(),
         ],
-        &[("GIT_TERMINAL_PROMPT", "0")],
+        &environment,
         clone_timeout,
         &format!("eval-sweep refresh git checkout for `{}`", subject.id),
     )
@@ -2690,6 +2715,91 @@ mod python_eval_sweep_refresh {
             return Err(format!("git {args:?} failed: {}", output.stderr.trim()));
         }
         Ok(output.stdout)
+    }
+
+    /// #19516: the materialized checkout serves the pinned LF bytes on a host
+    /// whose global git config converts line endings (Git for Windows ships
+    /// `core.autocrlf=true`). The plain clone is the control: the same host
+    /// config does add a CR there, so the LF result is the clone's own policy
+    /// and not a host that never converts.
+    #[test]
+    fn clone_into_serves_pinned_bytes_on_a_crlf_host() -> Result<(), String> {
+        let root = temp_root("crlf-host");
+        super::discard_partial_dir(&root);
+        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed).map_err(|error| format!("create seed: {error}"))?;
+        std::fs::write(seed.join(".gitattributes"), "*.py text=auto\n")
+            .map_err(|error| format!("write attributes: {error}"))?;
+        let sha = build_seed(&seed)?;
+        let pinned = "def boundary(value):\n    if value > 0:\n        return \"ok\"\n    return \"negative\"\n";
+        let subject = test_subject("crlf", &sha, "python");
+
+        for (name, host_config) in [
+            ("autocrlf", "[core]\n\tautocrlf = true\n"),
+            ("eol", "[core]\n\tautocrlf = false\n\teol = crlf\n"),
+        ] {
+            let host = root.join(format!("{name}-host.gitconfig"));
+            std::fs::write(&host, host_config).map_err(|error| format!("write host: {error}"))?;
+            let host_text = host.to_str().ok_or("temp root is not UTF-8")?;
+            let environment = [("GIT_CONFIG_GLOBAL", host_text)];
+
+            let plain = root.join(format!("{name}-plain"));
+            let output = capture_output_with_timeout(
+                "git",
+                &[
+                    "clone".to_string(),
+                    "-q".to_string(),
+                    seed.to_string_lossy().to_string(),
+                    plain.to_string_lossy().to_string(),
+                ],
+                &environment,
+                Duration::from_mins(2),
+                "python_eval_sweep_refresh test plain clone",
+            )?;
+            assert!(
+                output.status.is_some_and(|status| status.success()),
+                "plain clone under the {name} host: {}",
+                output.stderr
+            );
+            let converted = std::fs::read_to_string(plain.join("app.py"))
+                .map_err(|error| format!("read plain app.py: {error}"))?;
+            assert_eq!(
+                converted,
+                pinned.replace('\n', "\r\n"),
+                "the {name} host config must convert a plain checkout, or this test proves nothing"
+            );
+
+            let materialized = root.join(format!("{name}-materialized"));
+            clone_into_on_host(
+                &seed,
+                &materialized,
+                Duration::from_mins(2),
+                &subject,
+                &environment,
+            )?;
+            let served = std::fs::read_to_string(materialized.join("app.py"))
+                .map_err(|error| format!("read materialized app.py: {error}"))?;
+            assert_eq!(
+                served, pinned,
+                "{name} host: checkout serves the blob bytes"
+            );
+            let status = capture_output_with_timeout(
+                "git",
+                &[
+                    "-C".to_string(),
+                    materialized.to_string_lossy().to_string(),
+                    "status".to_string(),
+                    "--porcelain".to_string(),
+                ],
+                &environment,
+                Duration::from_mins(2),
+                "python_eval_sweep_refresh test status",
+            )?;
+            assert_eq!(status.stdout.trim(), "", "{name} host: checkout is clean");
+        }
+        std::fs::remove_dir_all(&root).map_err(|error| format!("remove root: {error}"))?;
+        Ok(())
     }
 
     /// Creates a directory link (`link` -> `target`): a real symlink on Unix,
