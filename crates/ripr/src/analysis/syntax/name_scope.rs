@@ -682,6 +682,22 @@ impl TreeScopeIndex {
     }
 }
 
+impl TreeScopeIndex {
+    /// The scopes around `function`, a function of the tree this index was
+    /// built from, with the module and file scopes shared.
+    pub(super) fn scopes_of_fn(&self, function: &ast::Fn, line_index: &LineIndex) -> NameScopes {
+        scopes_around_fn(function, line_index, |node| {
+            if ast::SourceFile::can_cast(node.kind()) {
+                Some(Arc::clone(&self.file))
+            } else if ast::Module::can_cast(node.kind()) {
+                self.modules.get(&node.text_range()).cloned()
+            } else {
+                None
+            }
+        })
+    }
+}
+
 /// The scopes around `function`, innermost first. `item_scope` supplies the
 /// scope of each enclosing module and of the file.
 fn scopes_around_fn(
