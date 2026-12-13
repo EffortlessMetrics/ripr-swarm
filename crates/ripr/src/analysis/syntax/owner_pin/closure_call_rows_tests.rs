@@ -154,6 +154,24 @@ fn a_closure_that_is_not_a_plain_non_capturing_non_exiting_binding_is_refused() 
             "let check = |q: u32, e: bool| assert!(over(q) == e);",
             "check(10, true);",
         ),
+        // `#[cfg]` on a parameter or an argument may shift the cells.
+        (
+            "let check = |#[cfg(any())] skip: u32, q: u32, e: bool| assert_eq!(over(q), e);",
+            "check(11, 10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| assert_eq!(over(q), e);",
+            "check(#[cfg(any())] 11, 10, true);",
+        ),
+        // Another callee may end the process before the later rows.
+        (
+            "let check = |q: u32, e: bool| { assert_eq!(over(q), e); finish(0) };",
+            "check(9, false);\ncheck(10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| { assert_eq!(over(q), e); done!() };",
+            "check(9, false);\ncheck(10, true);",
+        ),
         // An import in the body may shadow the owner.
         (
             "let check = |q: u32, e: bool| { use other::over; assert_eq!(over(q), e) };",

@@ -3888,7 +3888,12 @@ assertions. This repair shares the existing callback without that larger migrati
     `{ use other::over; .. }`; also inside an assertion macro), holds an
     `as` cast or uses a parameter other than as a whole call or macro
     argument, which hides the value the owner receives (`over(q as u32)`,
-    `over(-q)`, `over(*&q)`, `assert!(over(q) == e)`),
+    `over(-q)`, `over(*&q)`, `assert!(over(q) == e)`), calls any function
+    besides the one owner call or any macro outside `assert!`,
+    `assert_eq!`, `assert_ne!` and `matches!` (a renamed
+    `std::process::exit` or a helper may end the test before the later
+    rows), carries an attribute on a parameter or an argument (`#[cfg]` can
+    shift which cell reaches which parameter),
     holds a nested closure, a `return`,
     `?`, `break`, `continue` or a process exit (also inside an assertion
     macro); and when the rows do not reach the changed boundary.

@@ -466,3 +466,40 @@ fn a_bound_closure_that_negates_a_parameter_is_not_exposed() -> Result<(), Strin
     assert_ne!(return_value, ExposureClass::Exposed, "return_value");
     Ok(())
 }
+
+/// A `#[cfg]` that drops a parameter and an argument shifts the cells: the
+/// compiled test calls `over(11)` and `over(9)`, which both versions answer
+/// the same way.
+#[test]
+fn a_bound_closure_with_a_cfg_parameter_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |#[cfg(any())] _skip: u32, q: u32, _extra: u32, e: bool| assert_eq!(over(q), e);\n        check(11, 10, #[cfg(any())] 0, false);\n        check(9, 9, #[cfg(any())] 0, false);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A renamed `std::process::exit` in the body ends the test after the first
+/// row, so the boundary row second never runs.
+#[test]
+fn a_bound_closure_that_calls_a_renamed_exit_is_not_exposed() -> Result<(), String> {
+    let items = "    use std::process::exit as finish;\n";
+    let body = "        let check = |q: u32, e: bool| {\n            assert_eq!(over(q), e);\n            finish(0)\n        };\n        check(9, false);\n        check(10, true);";
+    let (predicate, return_value) = TempRepo::create(&source(items, body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A test named like its closure reads the same as any other name.
+#[test]
+fn a_test_named_like_its_closure_reads_the_same() -> Result<(), String> {
+    let calls = "        check(10, true);\n        check(9, false);";
+    let lib = source("", &format!("{BOUND}{calls}"));
+    let renamed = lib.replace("fn checks()", "fn check()");
+    assert_ne!(renamed, lib, "premise: the test is renamed");
+    let original = TempRepo::create(&lib)?.classes()?;
+    assert_eq!(original, (ExposureClass::Exposed, ExposureClass::Exposed));
+    assert_eq!(TempRepo::create(&renamed)?.classes()?, original);
+    Ok(())
+}

@@ -8424,6 +8424,16 @@ fn closure_call_rows(
     // Plain, distinct, non-raw parameter identifiers: a pattern parameter
     // could destructure a cell the column reader does not read.
     let mut parameter_names: Vec<String> = Vec::new();
+    // `#[cfg]` on a parameter or an argument can drop one from each list and
+    // shift which cell reaches which parameter, so any attribute refuses.
+    if closure
+        .param_list()?
+        .syntax()
+        .descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return None;
+    }
     for param in closure.param_list()?.params() {
         let ast::Pat::IdentPat(ident) = param.pat()? else {
             return None;
@@ -8526,16 +8536,49 @@ fn closure_call_rows(
             return None;
         }
     }
+    // Any callee may end the process successfully (`finish(0)` with
+    // `use std::process::exit as finish;`, or a helper that exits), so the
+    // later rows would never run. The body holds one function call, the
+    // owner's, and macros only from the standard assertion family.
+    let mut function_calls = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(|token| token.text());
+        if token.kind() == ra_ap_syntax::SyntaxKind::IDENT && next == Some("!") {
+            if !matches!(
+                token.text(),
+                "assert" | "assert_eq" | "assert_ne" | "matches"
+            ) {
+                return None;
+            }
+            continue;
+        }
+        if token.text() == "("
+            && index
+                .checked_sub(1)
+                .and_then(|at| tokens.get(at))
+                .is_some_and(|before| {
+                    before.kind() == ra_ap_syntax::SyntaxKind::IDENT || before.text() == ">"
+                })
+        {
+            function_calls += 1;
+        }
+    }
+    if function_calls > 1 {
+        return None;
+    }
     if eager_path(binding.syntax().clone(), function, true, first_return).is_err() {
         return None;
     }
     // Every token naming the closure is its binding or a call statement
     // below: aliases, shadowing, macro arguments, passing it away, mutation
     // and capture are all unestablished.
+    // The test's own name is not a use of the closure.
+    let test_name = function.name().map(|own| own.syntax().text_range());
     let mentions = function
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
+        .filter(|token| test_name.is_none_or(|range| !range.contains_range(token.text_range())))
         .filter(|token| token.text().trim_start_matches("r#") == name)
         .count();
     let calls: Vec<ast::CallExpr> = scope
@@ -8563,6 +8606,11 @@ fn closure_call_rows(
             || call
                 .syntax()
                 .children()
+                .any(|node| ast::Attr::can_cast(node.kind()))
+            || call
+                .arg_list()?
+                .syntax()
+                .descendants()
                 .any(|node| ast::Attr::can_cast(node.kind()))
             || eager_path(call.syntax().clone(), function, true, first_return).is_err()
         {
