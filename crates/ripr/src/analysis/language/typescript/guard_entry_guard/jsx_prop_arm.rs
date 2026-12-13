@@ -116,7 +116,9 @@ pub(crate) fn changed_prop_arm(
     };
     // `children` comes from the element body (`<Owner>text</Owner>`), not
     // from an attribute, so an absent attribute does not make it undefined.
-    if prop == "children"
+    // React keeps `key` and `ref` off the props it passes (Devin on #18310),
+    // so their attributes say nothing about the prop the component reads.
+    if matches!(prop, "children" | "key" | "ref")
         || !is_plain_identifier(prop)
         || !owner_binds_prop_plainly(owner_source, prop, source_type)
     {
@@ -475,36 +477,13 @@ fn element_prop_value(body: &str, masked: &str, start: usize, prop: &str) -> Opt
     }
 }
 
-/// An expression with the whitespace between its tokens removed. Text
-/// inside a string or template literal is kept as written: `'a b'` and
-/// `'ab'` are different values.
+/// The text compared between old and new: exact apart from outer trivia.
+/// Dropping inner whitespace would also drop JSX text spaces
+/// (`<span>Go now</span>` vs `<span>Gonow</span>` render differently), so a
+/// visible edit to the arm a test renders could read as unchanged (Devin on
+/// #18310); any inner difference counts as a change, which only withholds.
 fn normalize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for c in text.chars() {
-        match quote {
-            Some(open) => {
-                out.push(c);
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else if c == open {
-                    quote = None;
-                }
-            }
-            None => {
-                if matches!(c, '\'' | '"' | '`') {
-                    quote = Some(c);
-                }
-                if !c.is_whitespace() {
-                    out.push(c);
-                }
-            }
-        }
-    }
-    out
+    text.trim().to_string()
 }
 
 fn is_plain_identifier(text: &str) -> bool {

@@ -89,3 +89,96 @@ fn a_render_that_may_select_the_changed_arm_keeps_exposed() -> Result<(), String
     }
     Ok(())
 }
+
+/// `finding` with its own owner, import header and changed line 2.
+fn finding_with(
+    label: &str,
+    owner: &str,
+    header: &str,
+    body: &str,
+    (new, old): (&str, &str),
+) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/ui/btn.tsx"), owner)?;
+    ts_write_file(
+        &root.join("src/btn.test.tsx"),
+        &format!("{header}\ntest('t', () => {{\n{body}\n}});\n"),
+    )?;
+    let line = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 2,
+        text: text.to_string(),
+        new_side_line: 2,
+    };
+    let changed = ChangedFile {
+        path: PathBuf::from("src/ui/btn.tsx"),
+        added_lines: vec![line(new)],
+        removed_lines: vec![line(old)],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+#[test]
+fn a_react_key_is_not_read_as_a_prop() -> Result<(), String> {
+    // React keeps `key` off the props, so `<Btn key="item-1" />` renders the
+    // alternate the attribute would seem to skip (Devin on #18310).
+    let new = "  <button>{key ? 'named' : 'gone'}</button>";
+    let old = "  <button>{key ? 'named' : 'go'}</button>";
+    let owner = format!("export const Btn = ({{ key }}: {{ key?: string }}) => (\n{new}\n);\n");
+    let finding = finding_with(
+        "jsx-arm-key",
+        &owner,
+        HEADER,
+        "  expect(render(<Btn key=\"item-1\" />).container.textContent).toBe('go');",
+        (new, old),
+    )?;
+    assert_ne!(finding.class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn a_jsx_text_space_edit_in_the_rendered_arm_is_a_change() -> Result<(), String> {
+    // Both arms change; the rendered alternate only loses a JSX text space,
+    // which the test sees (Devin on #18310).
+    let new = "  <button>{loading ? 'busy' : <span>Gonow</span>}</button>";
+    let old = "  <button>{loading ? 'wait' : <span>Go now</span>}</button>";
+    let owner =
+        format!("export const Btn = ({{ loading }}: {{ loading?: boolean }}) => (\n{new}\n);\n");
+    let finding = finding_with(
+        "jsx-arm-text-space",
+        &owner,
+        HEADER,
+        "  expect(render(<Btn />).container.textContent).toBe('Go now');",
+        (new, old),
+    )?;
+    assert_ne!(finding.class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn a_second_import_binding_of_the_owner_is_read_too() -> Result<(), String> {
+    // `<LoadingBtn loading />` selects the changed arm through an alias the
+    // relation did not name (Devin on #18310).
+    let header = HEADER.replace("import { Btn }", "import { Btn, Btn as LoadingBtn }");
+    let finding = finding_with(
+        "jsx-arm-two-bindings",
+        BTN,
+        &header,
+        "  expect(render(<Btn />).container.textContent).toBe('go');\n  expect(render(<LoadingBtn loading />).container.textContent).toBe('wait');",
+        (
+            "  <button>{loading ? 'busy' : 'go'}</button>",
+            "  <button>{loading ? 'wait' : 'go'}</button>",
+        ),
+    )?;
+    assert_ne!(finding.class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}

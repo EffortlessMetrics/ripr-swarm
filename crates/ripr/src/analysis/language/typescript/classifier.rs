@@ -13613,9 +13613,16 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
         }
         let test = candidate.test;
         let source_type = jsx_source_type(&test.file)?;
+        // Every local an owner import binds, so a second binding
+        // (`import { Btn, Btn as LoadingBtn }`) cannot render unread
+        // (Devin on #18310).
+        let mut owner_locals: Vec<&str> = Vec::new();
         for import in &test.imports_in_file {
             let names_owner = import.imported.as_deref() == Some(owner.name.as_str())
                 || import.local == owner.name;
+            if names_owner && !import.namespace {
+                owner_locals.push(import.local.as_str());
+            }
             let readable = if import.namespace {
                 is_test_framework_source(&import.source)
             } else if names_owner {
@@ -13639,6 +13646,12 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
         }
         let names =
             ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        if owner_locals
+            .iter()
+            .any(|local| !names.iter().any(|name| name == local))
+        {
+            return None;
+        }
         if !test_file_names_owner_only_beside_inert_constants(test, context.all_tests, &names, root)
         {
             return None;
