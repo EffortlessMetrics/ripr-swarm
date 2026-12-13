@@ -116,12 +116,11 @@ fn classify_pretty_size(rows: &str) -> Result<Finding, String> {
 
 #[test]
 fn an_input_every_interpolated_round_count_computes_alike_is_not_exposed() -> Result<(), String> {
-    // The mealie shape from #16973: `1024*1024` (also spelled `1024**2`)
-    // is exactly one megabyte, where both digit counts render `1.0 MB`; an
-    // input just above one megabyte would discriminate them.
-    let finding = classify_pretty_size(
-        "[(1, \"1 bytes\"), (1024, \"1.0 KB\"), (1024*1024, \"1.0 MB\"), (1024**2, \"1.0 MB\")]",
-    )?;
+    // The mealie shape from #16973: `1024*1024` is exactly one megabyte,
+    // where both digit counts render `1.0 MB`; an input just above one
+    // megabyte would discriminate them.
+    let finding =
+        classify_pretty_size("[(1, \"1 bytes\"), (1024, \"1.0 KB\"), (1024*1024, \"1.0 MB\")]")?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(finding.ripr.infect.state, StageState::Weak);
     Ok(())

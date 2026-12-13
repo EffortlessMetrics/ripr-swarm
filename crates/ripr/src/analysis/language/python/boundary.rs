@@ -2445,8 +2445,8 @@ fn bind_call_arguments(
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
-        } else if let Some(value) = owner_input_value(value)
-            .or_else(|| imported_constant_value(owner, constants, test, value))
+        } else if let Some(value) =
+            literal_value(value).or_else(|| imported_constant_value(owner, constants, test, value))
         {
             bindings.insert(
                 name,
@@ -2542,11 +2542,13 @@ pub(super) fn literal_elements(text: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-/// An owner input spelled as a scalar literal or as a pure integer constant
-/// expression (`1024 * 1024`). The expression evaluator is deliberately
-/// narrower than Python: names, calls, floats and division stay unread, and
-/// integer results outside `i128` are refused rather than approximated.
-fn owner_input_value(text: &str) -> Option<String> {
+/// A parametrized owner input spelled as a scalar literal or as a pure
+/// integer constant expression (`1024 * 1024`). The expression evaluator is
+/// deliberately narrower than Python: only integer literals joined by `+`,
+/// `-`, `*` and a sign are read; names, calls, floats, powers, division and
+/// integer results outside `i128` stay unread. Direct owner-call arguments
+/// keep their existing readers.
+fn parametrize_input_value(text: &str) -> Option<String> {
     literal_value(text).or_else(|| constant_integer_value(text))
 }
 
@@ -2575,17 +2577,10 @@ fn constant_integer_expression(expr: &Expr) -> Option<i128> {
         Expr::BinOp(binary) => {
             let left = constant_integer_expression(&binary.left)?;
             let right = constant_integer_expression(&binary.right)?;
-            if binary.op == ast::Operator::Pow {
-                let exponent = u32::try_from(right).ok()?;
-                return left.checked_pow(exponent);
-            }
-            match super::module_value::arithmetic(
-                &binary.op,
-                &super::module_value::Value::Int(left),
-                &super::module_value::Value::Int(right),
-                false,
-            )? {
-                super::module_value::Value::Int(value) => Some(value),
+            match binary.op {
+                ast::Operator::Add => left.checked_add(right),
+                ast::Operator::Sub => left.checked_sub(right),
+                ast::Operator::Mult => left.checked_mul(right),
                 _ => None,
             }
         }
@@ -2625,7 +2620,7 @@ fn parametrize_case_row(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(parameter.clone(), keys);
         }
-        if let Some(value) = owner_input_value(value) {
+        if let Some(value) = parametrize_input_value(value) {
             bindings.insert(
                 parameter.clone(),
                 Binding {
