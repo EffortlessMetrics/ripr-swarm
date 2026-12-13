@@ -17,6 +17,7 @@ tests = [
   "crates/ripr/tests/typescript_added_alternative.rs::a_table_row_holding_the_added_text_keeps_credit",
   "crates/ripr/tests/typescript_added_alternative.rs::an_appended_replace_keeps_credit_only_with_an_activating_input",
   "crates/ripr/tests/typescript_added_alternative.rs::widened_activating_inputs_match_the_review_matrix",
+  "crates/ripr/tests/typescript_added_alternative.rs::widened_needles_bind_to_the_chain_base_parameter",
 ]
 fixtures = [
   "fixtures/typescript_vitest_added_search_element_unactivated",

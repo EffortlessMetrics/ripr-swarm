@@ -46,6 +46,14 @@ pub(crate) struct AddedAlternative {
     pub(crate) needles: Option<Vec<String>>,
     /// The replace pattern carries the `i` flag.
     pub(crate) case_insensitive: bool,
+    /// The reading before any #17589 widening: the needles and flag an
+    /// input must match when it is not the argument the widening reads.
+    pub(crate) plain: (Option<Vec<String>>, bool),
+    /// The bare name the searched argument or replace chain starts from.
+    /// The widened reading holds only for the owner argument at that
+    /// parameter's position; every other argument and the test-file
+    /// fallback use [`Self::plain`].
+    pub(crate) base: Option<String>,
 }
 
 impl AddedAlternative {
@@ -76,11 +84,20 @@ impl AddedAlternative {
         )
     }
 
-    /// Whether one observed call argument activates the alternative. A
-    /// case-folded value search compares the whole argument with the
-    /// element, so a literal argument must equal it in some case: `"BETA"`
-    /// does not activate an added `"b"` (#17589).
-    fn matches_argument(&self, argument: &str) -> bool {
+    /// Whether the owner call argument at `position` activates the
+    /// alternative. Only the argument bound to [`Self::base`] gets the
+    /// widened reading: in `f(s, t)` an `&` in `t` never reaches
+    /// `s.replace(/&/g, ";")` (#17589). A case-folded value search compares
+    /// the whole argument with the element, so a literal argument must
+    /// equal it in some case: `"BETA"` does not activate an added `"b"`.
+    fn matches_argument(&self, argument: &str, position: usize, params: &[String]) -> bool {
+        let at_base = self
+            .base
+            .as_ref()
+            .is_some_and(|base| params.get(position) == Some(base));
+        if !at_base {
+            return self.matches(argument);
+        }
         if self.folded_value_search() {
             let Some(needles) = &self.needles else {
                 return false;
@@ -90,27 +107,35 @@ impl AddedAlternative {
                 needles.iter().any(|needle| needle.to_lowercase() == value)
             });
         }
-        self.matches(argument)
+        self.matches_widened(argument)
     }
 
     fn folded_value_search(&self) -> bool {
         self.case_insensitive && matches!(self.kind, AddedAlternativeKind::ArrayElement { .. })
     }
 
+    /// The plain reading, for any text the widening does not read.
     fn matches(&self, text: &str) -> bool {
-        let Some(needles) = &self.needles else {
-            return false;
-        };
-        // Outside a literal argument a folded value search keeps the plain
-        // reading: the text must hold the element as written.
-        if self.case_insensitive && !self.folded_value_search() {
-            let text = text.to_lowercase();
-            needles
-                .iter()
-                .any(|needle| text.contains(&needle.to_lowercase()))
-        } else {
-            needles.iter().any(|needle| text.contains(needle.as_str()))
-        }
+        let (needles, case_insensitive) = &self.plain;
+        contains_needle(needles.as_deref(), *case_insensitive, text)
+    }
+
+    fn matches_widened(&self, text: &str) -> bool {
+        contains_needle(self.needles.as_deref(), self.case_insensitive, text)
+    }
+}
+
+fn contains_needle(needles: Option<&[String]>, case_insensitive: bool, text: &str) -> bool {
+    let Some(needles) = needles else {
+        return false;
+    };
+    if case_insensitive {
+        let text = text.to_lowercase();
+        needles
+            .iter()
+            .any(|needle| text.contains(&needle.to_lowercase()))
+    } else {
+        needles.iter().any(|needle| text.contains(needle.as_str()))
     }
 }
 
@@ -272,10 +297,11 @@ fn added_array_element(
     // finds the element for an input holding it in any case, but only when
     // the element is already in the case the change produces: a lowered
     // argument never equals `"B"`, so no input activates it (#17589).
-    let (needles, case_insensitive) = match case_mode {
-        Some(mode) if !mode.keeps(&content) => (None, false),
-        Some(_) => (Some(vec![content]), true),
-        None => (Some(vec![content]), false),
+    let plain = (Some(vec![content.clone()]), false);
+    let (needles, case_insensitive, base) = match case_mode {
+        Some((mode, _)) if !mode.keeps(&content) => (None, false, None),
+        Some((_, base)) => (Some(vec![content]), true, Some(base)),
+        None => (Some(vec![content]), false, None),
     };
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ArrayElement {
@@ -284,6 +310,8 @@ fn added_array_element(
         added: element.to_string(),
         needles,
         case_insensitive,
+        plain,
+        base,
     })
 }
 
@@ -381,6 +409,7 @@ fn appended_replace(
         return None;
     };
     let (needles, case_insensitive) = pattern_needles(pattern.trim());
+    let plain = (needles.clone(), case_insensitive);
     // An earlier step in the chain can write or recase the needle for an
     // input that does not hold it: `s.replace(/&/g, "&amp;")` writes the `;`
     // that an appended `.replace(/;/g, "")` removes (#17589). The activating
@@ -388,11 +417,11 @@ fn appended_replace(
     // cannot follow keeps the plain reading.
     // A sticky pattern matches only at its start offset, so the plain
     // reading is the most the reader can say about it.
-    let (needles, case_insensitive) = match needles {
+    let ((needles, case_insensitive), base) = match needles {
         Some(needles) if !sticky_regex(pattern.trim()) => {
             chain_activating_needles(new, masked, at, needles, case_insensitive)
         }
-        needles => (needles, case_insensitive),
+        needles => ((needles, case_insensitive), None),
     };
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ChainedReplace {
@@ -401,6 +430,8 @@ fn appended_replace(
         added: inserted.to_string(),
         needles,
         case_insensitive,
+        plain,
+        base,
     })
 }
 
@@ -591,10 +622,9 @@ pub(crate) fn ts_added_alternative_witnessed(
                             )
                         });
                 if let Some(arguments) = &arguments {
-                    if arguments
-                        .iter()
-                        .any(|argument| alternative.matches_argument(argument))
-                    {
+                    if arguments.iter().enumerate().any(|(position, argument)| {
+                        alternative.matches_argument(argument, position, &owner.params)
+                    }) {
                         return true;
                     }
                     if arguments
@@ -719,17 +749,31 @@ enum ChainStep {
 /// replacement that may write a needle, a longer needle after a replace, or
 /// pattern flags that disagree on a cased needle) returns the plain reading:
 /// the appended needles alone.
+///
+/// Also returns the name or member path the chain starts from, which the
+/// widened reading is about.
 fn chain_activating_needles(
     new: &[char],
     masked: &[char],
     at: usize,
     needles: Vec<String>,
     case_insensitive: bool,
+) -> ((Option<Vec<String>>, bool), Option<String>) {
+    match chain_steps(new, masked, at) {
+        Some((steps, base)) => (
+            widen_through_steps(steps, needles, case_insensitive),
+            Some(base),
+        ),
+        None => ((Some(needles), case_insensitive), None),
+    }
+}
+
+fn widen_through_steps(
+    steps: Vec<ChainStep>,
+    needles: Vec<String>,
+    case_insensitive: bool,
 ) -> (Option<Vec<String>>, bool) {
     let plain = (Some(needles.clone()), case_insensitive);
-    let Some(steps) = chain_steps(new, masked, at) else {
-        return plain;
-    };
     let (mut targets, mut folded) = (needles, case_insensitive);
     for step in steps {
         match step {
@@ -820,7 +864,7 @@ fn chain_activating_needles(
 /// The steps of the chain before the appended replace at `at`, nearest
 /// first, when the chain starts at a name or member path and every step is
 /// a replace, a trim or a case change with no arguments.
-fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<Vec<ChainStep>> {
+fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainStep>, String)> {
     let mut steps = Vec::new();
     let mut index = at;
     loop {
@@ -837,7 +881,7 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<Vec<ChainStep
             let base: String = new[start..end].iter().collect();
             let preceding = trim_end_index(masked, start);
             let whole = preceding == 0 || !matches!(masked[preceding - 1], ')' | ']' | '.' | '}');
-            return (identifier_path(&base) && whole).then_some(steps);
+            return (identifier_path(&base) && whole).then_some((steps, base));
         }
         let open = matching_open(masked, end - 1)?;
         let name_end = trim_end_index(masked, open);
@@ -887,8 +931,9 @@ fn sticky_regex(pattern: &str) -> bool {
 /// The case a name or member path followed only by
 /// [`PRESERVING_CHAIN_METHODS`] and case-changing calls leaves its value in:
 /// the last case change applied (`s.trim().toLowerCase()` is lower). `None`
-/// for any other expression or a chain without a case change.
-fn receiver_case_mode(expression: &str) -> Option<CaseMode> {
+/// for any other expression or a chain without a case change. Also returns
+/// the name or member path the chain starts from.
+fn receiver_case_mode(expression: &str) -> Option<(CaseMode, String)> {
     let mut rest = expression.trim();
     let mut mode = None;
     while let Some(stripped) = rest.strip_suffix("()") {
@@ -901,7 +946,8 @@ fn receiver_case_mode(expression: &str) -> Option<CaseMode> {
         }
         rest = receiver.trim_end();
     }
-    identifier_path(rest).then_some(mode).flatten()
+    let mode = mode?;
+    identifier_path(rest).then(|| (mode, rest.to_string()))
 }
 
 fn trim_end_index(chars: &[char], mut end: usize) -> usize {

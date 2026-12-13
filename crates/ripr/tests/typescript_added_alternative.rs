@@ -537,3 +537,55 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
         Err(misses.join("; "))
     }
 }
+
+/// #17589 review: the widened reading holds only for the argument bound to
+/// the chain's base parameter. In `f(s, t)` an `&` or a `B` in `t` never
+/// reaches `s`, so it activates nothing; the same text in `s` does.
+#[test]
+fn widened_needles_bind_to_the_chain_base_parameter() -> Result<(), String> {
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "second-a&b",
+            r#"s.replace(/&/g, ";")"#,
+            r#"s.replace(/&/g, ";").replace(/;/g, "")"#,
+            r#""plain", "a&b""#,
+            "weakly_exposed",
+        ),
+        (
+            "first-a&b",
+            r#"s.replace(/&/g, ";")"#,
+            r#"s.replace(/&/g, ";").replace(/;/g, "")"#,
+            r#""a&b", "plain""#,
+            "exposed",
+        ),
+        (
+            "second-B",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            r#""zzz", "B""#,
+            "weakly_exposed",
+        ),
+        (
+            "first-B",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            r#""B", "zzz""#,
+            "exposed",
+        ),
+    ];
+    let mut misses = Vec::new();
+    for (label, old, new, arguments, expected) in rows {
+        let owner = format!("export function f(s: string, t: string) {{\n  return {new};\n}}\n");
+        let old_line = format!("  return {old};");
+        let test = test_file("f", "", &format!("  expect(f({arguments})).toBe('?');\n"));
+        let found = owner_finding(label, &owner, (2, &old_line), "f", &test)?;
+        if found.class != *expected {
+            misses.push(format!("{label}: expected {expected}, got {}", found.class));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}

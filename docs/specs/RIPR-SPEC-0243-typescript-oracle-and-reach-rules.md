@@ -2218,7 +2218,13 @@ path, any other call, a sticky (`y`) pattern, a function or `$` replacement, a
 multi-character needle after an earlier replace or an unreadable earlier
 pattern stops the widening and keeps the plain reading (the appended needles
 alone), never the ladder verdict. Those cases under-credit a test whose input
-reaches the addition only through the earlier step. The rule never credits.
+reaches the addition only through the earlier step. The widened reading (a
+folded compare or needles added through the chain) holds only for the owner
+argument at the position of the parameter the search argument or chain starts
+from: in `f(s, t)` an `&` in `t` never reaches `s.replace(/&/g, ";")`, so it
+activates nothing. Other arguments and the test-file fallback keep the plain
+reading, and a base that is not a bare parameter name gets no widened credit.
+The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -4403,9 +4409,11 @@ keys); do not take the next number.
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
   written needle, a sticky pattern, a substring of a folded search value) stay
-  `weakly_exposed`, and seven
-  rows whose input changes the result through a step the rule cannot read
-  exactly are pinned as known under-credit at `weakly_exposed`. The `must_not_promote` cases
+  `weakly_exposed`, and seven rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`.
+  `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
+  texts in a second owner argument at `weakly_exposed` and in the chain's base
+  argument at `exposed`. The `must_not_promote` cases
   `typescript_vitest_replace_chain_written_unactivated` and
   `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
   controls
