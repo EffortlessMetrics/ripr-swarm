@@ -482,6 +482,7 @@ mod literal_patch;
 mod module_callees;
 mod same_class_callees;
 mod static_limits;
+mod string_transform;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -2940,6 +2941,8 @@ mod module_field_tests;
 #[cfg(test)]
 mod helper_assertions_tests;
 
+#[cfg(test)]
+mod string_transform_tests;
 #[cfg(test)]
 mod swallowing_wrapper_tests;
 

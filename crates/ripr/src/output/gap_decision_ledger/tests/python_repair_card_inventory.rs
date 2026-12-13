@@ -284,6 +284,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_sort_direction_no_exposed_credit", Direct, 1),
     ("python_src_layout_package_import", Direct, 1),
     ("python_src_layout_repair_gap", NoStrongOracle, 1),
+    (
+        "python_string_transform_far_input_no_exposed_credit",
+        Direct,
+        1,
+    ),
     ("python_strip_side_no_exposed_credit", Direct, 1),
     ("python_test_placement_verify", NoStrongOracle, 2),
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
