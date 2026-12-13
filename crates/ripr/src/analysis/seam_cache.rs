@@ -103,6 +103,9 @@ cache_layers! {
     // conventions, one content-keyed envelope per workspace file.
     PythonFileFacts => "python-file-facts",
     ModuleTreeScans => "repo-module-tree-scans",
+    // Per-file workspace macro-site scans with their recorded context
+    // questions (#11613): content-keyed, written once.
+    MacroSiteScans => "repo-macro-site-scans",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -173,6 +176,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     #[cfg(feature = "lang-python")]
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
+    dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -1722,6 +1726,10 @@ pub(crate) use build_retention::{
     BuildRetention, analyzer_version_from_entry_prefix, integer_schema_rank,
 };
 mod export;
+mod macro_site_scans;
+pub(crate) use macro_site_scans::{
+    PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
+};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
@@ -2408,6 +2416,23 @@ impl WorkspaceKeyContext<'_> {
                 )),
                 None => workspace_manifests_hash,
             };
+        // #17734: the bounded workspace listing answers negative questions
+        // (no other manifest owns a binary's macros, no Cargo target compiles
+        // a stray file, nothing else reaches an orphan) only while no symlink
+        // can hide an owner, and a link can appear, move or go with no
+        // manifest or Rust file changing. Fold each link and where it lands
+        // into the key. A workspace without symlinks keeps its key, and one
+        // without a Cargo manifest is not walked: only the Rust path asks.
+        let workspace_manifests_hash = match (!workspace_manifest_dir_prefixes(self.workspace_root)
+            .is_empty())
+        .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
+        .flatten()
+        {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:workspace-symlinks:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.

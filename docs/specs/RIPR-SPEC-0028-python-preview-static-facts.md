@@ -1123,6 +1123,16 @@ nested `def`/`class`/`lambda`, tuple unpack or augmented assignment, or if the
 body contains a `match`. A refused name stays unresolved, so the verdict is
 the weak one.
 
+A predicate that compares a local resolves through the local when the owner
+binds it exactly once, as a statement of the owner body above the predicate,
+to one parameter or to that parameter under `abs`, `float` and `int` in any
+nesting (`n = abs(float(value))`, #17746). The local must not share a
+parameter's name, the parameter must not be rebound, and the module must not
+bind a name the chain calls. The value is computed only where the literal's
+text makes it certain: a plain decimal integer for `int`, a plain decimal
+integer or `d.d` float for `float` and `abs`. Any other derivation or literal
+leaves the operand unresolved for every call, so the verdict is the weak one.
+
 The same input also resolves when the name is a scalar-literal constant of the
 test's own module (`THRESHOLD = 50` above the tests, #10707). The module must
 bind it exactly once at top level, with no `global` rebind, no attribute
@@ -1382,8 +1392,12 @@ When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 
 - `dynamic_dispatch` (e.g., `getattr(obj, name)(...)` or mapping lookups such as `dict[key]` followed by invocation)
-- `metaprogramming` (e.g., `class ...(metaclass=...)`, `type(...)`,
-  or `__getattr__` indirection)
+- `metaprogramming` (e.g., `class ...(metaclass=...)`, a class-creating
+  `type(name, bases, namespace)` call, or `__getattr__` indirection). A
+  one-argument `type(x)` only reads the class of `x` (`type(x).__name__`,
+  `type(x) is int`) and is not a limit; a `type(...)` call with any other
+  argument list, a starred argument, a call left open on the line, or a call
+  of its result (`type(x)(...)`) keeps the limit
 - `missing_import_graph` (the symbol is imported from a module the
   adapter cannot resolve syntactically, or the changed line uses dynamic import
   syntax such as `importlib.import_module(...)` / `__import__(...)`)
