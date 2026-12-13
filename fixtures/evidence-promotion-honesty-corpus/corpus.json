@@ -9255,7 +9255,7 @@
           "authority_boundary": "preview_advisory_only",
           "repair_kind": "AddBoundaryAssertion",
           "verify_command": "npx --no-install jest --coverage=false tests/discount.test.ts",
-          "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'npx --no-install jest --coverage=false tests/discount.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-2396aec1.json",
+          "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:2396aec1 --verify-command 'npx --no-install jest --coverage=false tests/discount.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A2396aec1.json'",
           "allowed_edit_surface": [
             "tests/discount.test.ts"
           ],

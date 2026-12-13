@@ -438,7 +438,12 @@ const MAX_RECEIPT_FILENAME_STEM_LEN: usize =
 const RECEIPT_FILENAME_HASH_HEX_LEN: usize = 64;
 
 pub(crate) fn receipt_default_path(canonical_gap_id: &str) -> PathBuf {
-    PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join(format!(
+    receipt_path_in(Path::new(RECEIPT_DEFAULT_DIRECTORY), canonical_gap_id)
+}
+
+/// The same bounded filename under a caller-selected receipt directory.
+pub(crate) fn receipt_path_in(directory: &Path, canonical_gap_id: &str) -> PathBuf {
+    directory.join(format!(
         "{}.json",
         bounded_receipt_file_stem(canonical_gap_id)
     ))

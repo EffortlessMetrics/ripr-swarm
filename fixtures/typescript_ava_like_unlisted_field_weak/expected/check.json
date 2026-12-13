@@ -145,7 +145,7 @@
           "Do not treat preview-language evidence as gate authority."
         ],
         "owner": "buildProfile",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:e289b930 --verify-command 'npx --no-install ava tests/profile.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-e289b930.json",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:e289b930 --verify-command 'npx --no-install ava tests/profile.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Ae289b930.json'",
         "repair_kind": "AddValueAssertion",
         "schema_version": "0.5",
         "source": "typescript_preview_projection",
