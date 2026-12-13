@@ -1256,12 +1256,15 @@ fn invoke_perl_lsp_producer(
                 )));
             }
             if tmp_path.is_file() {
-                std::fs::rename(tmp_path, &packet_path).map_err(|e| {
-                    staging.retained_failure(format!(
-                        "failed to finalize Perl facts packet `{}`: {e}",
-                        crate::output::path::human_path(&packet_path)
-                    ))
-                })?;
+                crate::atomic_file::replace_retry::rename_replacing(tmp_path, &packet_path)
+                    .map_err(|e| {
+                        let e =
+                            crate::atomic_file::replace_retry::with_holder_hint(&packet_path, e);
+                        staging.retained_failure(format!(
+                            "failed to finalize Perl facts packet `{}`: {e}",
+                            crate::output::path::human_path(&packet_path)
+                        ))
+                    })?;
                 // Publication already committed. A retained sidecar or a
                 // directory-cleanup error cannot turn that successful export
                 // into a producer failure after replacing the previous packet.

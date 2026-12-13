@@ -822,6 +822,44 @@ fn fifo_include_targets_do_not_block_the_run() -> Result<(), String> {
     Ok(())
 }
 
+/// #19017: `ripr init --mcp` read an existing `.mcp.json`,
+/// `.cursor/mcp.json` or `.codex/config.toml` behind only a symlink check, so
+/// a FIFO there blocked `open` forever. Each run must refuse it by name and
+/// write nothing.
+#[cfg(unix)]
+#[test]
+fn fifo_mcp_configs_are_refused_by_init() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-init-mcp")?;
+    let cases: [(&str, &[&str]); 3] = [
+        (".mcp.json", &["init", "--mcp", "--root", "."]),
+        (
+            ".cursor/mcp.json",
+            &["init", "--mcp", "--agents", "cursor", "--root", "."],
+        ),
+        (
+            ".codex/config.toml",
+            &["init", "--mcp", "--agents", "codex", "--root", "."],
+        ),
+    ];
+    for (index, (config, args)) in cases.into_iter().enumerate() {
+        let root = scratch.path.join(format!("r{index}"));
+        let fifo = root.join(config);
+        if let Some(parent) = fifo.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        plant_fifo(&fifo)?;
+        let ran = ripr(&root, args, &[])?;
+        assert_no_panic(&ran, &format!("init --mcp with a FIFO {config}"))?;
+        if ran.code == Some(0) || !ran.stderr.contains("is not a regular file") {
+            return Err(format!(
+                "expected a named refusal for a FIFO {config}\n{:?}\n{}",
+                ran.code, ran.stderr
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A tracked source file replaced by a FIFO in the working tree is never
 /// opened under `--committed`, and the run says it is incomplete rather than
 /// reporting a clean zero.
@@ -870,6 +908,32 @@ fn fifo_metadata_files_are_refused_instead_of_blocking() -> Result<(), String> {
     fifo("Cargo.toml")?;
     let ran = ripr(&root, &["check"], &[])?;
     assert_no_panic(&ran, "fifo Cargo.toml")
+}
+
+/// #19025: `ripr first-pr` read the checkout's `xtask/src/command.rs` and
+/// `target/ripr/reports/repo-exposure-latency.json`, and `ripr doctor` read
+/// `target/ripr/reports/start-here.json`, with plain opens, so a FIFO at any
+/// of them blocked the run forever. Each run must now finish.
+#[cfg(unix)]
+#[test]
+fn fifo_first_pr_and_start_here_inputs_do_not_block() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-first-pr")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let reports = root.join("target/ripr/reports");
+    fs::create_dir_all(root.join("xtask/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+    fs::create_dir_all(&reports).map_err(|e| format!("mkdir failed: {e}"))?;
+    plant_fifo(&root.join("xtask/src/command.rs"))?;
+    plant_fifo(&reports.join("repo-exposure-latency.json"))?;
+    let ran = ripr(&root, &["first-pr", "--root", "."], &[])?;
+    assert_no_panic(&ran, "first-pr with FIFO checkout inputs")?;
+
+    let _ = fs::remove_file(reports.join("start-here.json"));
+    fs::write(reports.join("start-here.md"), "# Start here\n")
+        .map_err(|e| format!("write start-here.md failed: {e}"))?;
+    plant_fifo(&reports.join("start-here.json"))?;
+    let ran = ripr(&root, &["doctor"], &[])?;
+    assert_no_panic(&ran, "doctor with a FIFO start-here.json")
 }
 
 #[test]
@@ -3286,6 +3350,117 @@ fn pilot_discloses_an_unreadable_unchanged_directory_instead_of_aborting() -> Re
         }
         Ok(())
     })
+}
+
+/// An unreadable Unix filename may be unrepresentable in a portable report.
+/// Both human summaries must still describe how to recover (#13624).
+#[cfg(unix)]
+#[test]
+fn pilot_guides_recovery_when_skipped_rust_paths_cannot_be_named() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("pilot-pathless-unreadable")?;
+    let root = &scratch.path;
+    let md = root.join("target/ripr/pilot/pilot-summary.md");
+    let json = root.join("target/ripr/pilot/pilot-summary.json");
+    let pilot = || ripr(root, &["pilot", "--root", ".", "--quiet"], &[]);
+    fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|e| e.to_string())?;
+    let empty = pilot()?;
+    assert_eq!(empty.code, Some(0), "{}", empty.stderr);
+    assert!(
+        fs::read_to_string(&md)
+            .map_err(|e| e.to_string())?
+            .contains("no Rust code found")
+    );
+
+    let assert_recovery = |mixed: bool, language: Option<&str>| -> Result<(), String> {
+        let ran = pilot()?;
+        assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(&json).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let limits = summary["inventory_evidence_limitations"]
+            .as_array()
+            .ok_or("missing inventory limitations")?;
+        assert!(
+            limits
+                .iter()
+                .any(|limit| limit["category"] == "language_scope_unsupported"
+                    && limit["scope"] == "pass_wide"
+                    && limit.get("path").is_none()),
+            "{summary}"
+        );
+        assert_eq!(
+            limits.iter().any(|limit| limit["path"] == "private.rs"),
+            mixed,
+            "{summary}"
+        );
+        assert_eq!(summary["top_actionable_seams"], serde_json::json!([]));
+        assert!(summary["next"]["repair_command"].is_null(), "{summary}");
+        let markdown = fs::read_to_string(&md).map_err(|e| e.to_string())?;
+        for text in [&ran.stdout, &markdown] {
+            assert!(
+                text.contains("its name could not be included")
+                    && text.contains(
+                        "Restore read access to the skipped workspace paths and rerun `ripr pilot`"
+                    ),
+                "{text}"
+            );
+            assert!(
+                !text.contains("named above") && !text.contains("no Rust code found"),
+                "{text}"
+            );
+            assert!(!text.contains("C:private.rs"), "{text}");
+            assert_eq!(text.contains("`private.rs`"), mixed, "{text}");
+            if let Some(language) = language {
+                assert!(text.contains(language), "{text}");
+            }
+        }
+        Ok(())
+    };
+    for name in ["C:private.rs", "private.rs"] {
+        let file = root.join(name);
+        fs::write(&file, BASE_LIB).map_err(|e| e.to_string())?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).map_err(|e| e.to_string())?;
+        match fs::File::open(&file) {
+            Ok(_) => {
+                eprintln!("permission control unavailable: this user can read a mode-000 file");
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        assert_recovery(name == "private.rs", None)?;
+    }
+    for (name, content, language) in [
+        ("App.java", "class App {}", "Java"),
+        ("app.ts", "export const x = 1;", "typescript"),
+    ] {
+        let file = root.join(name);
+        fs::write(&file, content).map_err(|e| e.to_string())?;
+        assert_recovery(true, Some(language))?;
+        fs::remove_file(file).map_err(|e| e.to_string())?;
+    }
+
+    for name in ["C:private.rs", "private.rs"] {
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    let restored = pilot()?;
+    assert_eq!(restored.code, Some(0), "{}", restored.stderr);
+    assert!(
+        !restored.stdout.contains("Restore read access"),
+        "{}",
+        restored.stdout
+    );
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(json).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    assert!(
+        summary.get("inventory_evidence_limitations").is_none(),
+        "{summary}"
+    );
+    Ok(())
 }
 
 /// A FIFO named `package.json` or `tsconfig.json` blocks `open` forever. The

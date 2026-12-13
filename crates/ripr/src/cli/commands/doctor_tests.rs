@@ -139,9 +139,85 @@ fn pytest_probe_follows_the_verify_route_interpreter() -> std::io::Result<()> {
     assert_eq!(status, output::doctor::DoctorStatus::Pass);
     assert_eq!(evidence, "pytest 9.1.1 (PATH `python -m pytest`)");
     assert_eq!(*calls.borrow(), ["python -m pytest"]);
+    // #17729: a PATH with no `python` at all names the missing command and
+    // the routes that work, not a `python -m pip` install that cannot run.
+    let mut never_launched = |tool: &str| {
+        (
+            output::doctor::DoctorStatus::Fail,
+            format!("{tool} not available"),
+        )
+    };
+    let (status, evidence) = python_pytest_runtime_probe(&none, &mut never_launched);
+    assert_eq!(status, output::doctor::DoctorStatus::Fail);
+    assert!(
+        evidence.starts_with("no `python` command on PATH, which the printed verify command runs")
+            && evidence.contains("`python3 -m venv .venv`")
+            && evidence.contains("with `python3` in place of `python`"),
+        "{evidence}"
+    );
+    // A `python` that launched but cannot import pytest keeps its evidence.
+    let mut import_failed = |_: &str| {
+        (
+            output::doctor::DoctorStatus::Fail,
+            "python -m pytest --version failed (exit status: 1): Traceback".to_string(),
+        )
+    };
+    let (_, evidence) = python_pytest_runtime_probe(&none, &mut import_failed);
+    assert!(
+        evidence.starts_with("python -m pytest --version failed"),
+        "{evidence}"
+    );
     let _ = std::fs::remove_dir_all(with);
     let _ = std::fs::remove_dir_all(without);
     let _ = std::fs::remove_dir_all(none);
+    Ok(())
+}
+
+// #17729: with no `python` on PATH the line carries its own routes once and
+// drops the generic `python -m pip install pytest` hint, at the same
+// advisory severity.
+#[cfg(all(not(windows), feature = "lang-python"))]
+#[test]
+fn missing_path_python_gives_one_route_message_with_unchanged_severity() -> Result<(), String> {
+    let root = unique_command_test_dir("pytest-no-path-python");
+    std::fs::create_dir_all(&root).map_err(|e| format!("mkdir: {e}"))?;
+    std::fs::write(root.join("pyproject.toml"), "[tool.pytest.ini_options]\n")
+        .map_err(|e| format!("write: {e}"))?;
+    let mut report = output::doctor::DoctorReport::new(&root.display().to_string());
+    let ok = add_language_runtime_probes(
+        &root,
+        &[LanguageId::Python],
+        &[LanguageId::Rust],
+        &mut report,
+        false,
+        |tool| {
+            if tool == PYTHON_PYTEST_PROBE {
+                (
+                    output::doctor::DoctorStatus::Fail,
+                    format!("{tool} not available"),
+                )
+            } else {
+                (output::doctor::DoctorStatus::Pass, "ok".to_string())
+            }
+        },
+    );
+    assert!(ok);
+    let probe = report
+        .runtime_probes
+        .iter()
+        .find(|p| p.tool == "pytest")
+        .ok_or_else(|| "missing pytest probe".to_string())?;
+    assert_eq!(probe.status, output::doctor::DoctorStatus::Fail);
+    assert!(!probe.required);
+    assert!(probe.hint.is_empty(), "{}", probe.hint);
+    let line = language_runtime_probe_display_line(probe);
+    assert!(
+        line.starts_with("- python verify-route runtime: no `python` command on PATH"),
+        "{line}"
+    );
+    assert!(!line.contains("python -m pip install pytest)"), "{line}");
+    assert!(!line.contains("optional;"), "{line}");
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
 
@@ -857,9 +933,17 @@ fn compact_discloses_ignored_perl_executable() {
     let compact = render_screen(&report, &environment, false, true);
     assert_fits_one_screen(&compact);
     let text = compact.join("\n");
+    let disclosure = "- ignoring [perl].executable `sh` from ripr.toml (not run)";
+    let recovery = "  set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it";
     assert!(
-        text.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "compact doctor must keep the opt-in refusal visible:\n{text}"
+        compact
+            .windows(2)
+            .any(|window| window[0] == disclosure && window[1] == recovery),
+        "the recovery route must belong to the configured-executable refusal:\n{text}"
+    );
+    assert!(
+        disclosure.len() <= 80 && recovery.len() <= 80,
+        "the shortest configured-executable refusal must not wrap on an 80-column terminal:\n{disclosure}\n{recovery}"
     );
     assert!(
         !text.contains("- Perl preview:"),
