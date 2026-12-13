@@ -61,6 +61,7 @@ fn a_package_json_beside_javascript_only_reads_as_javascript() -> Result<(), Str
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_scope_names_javascript_once_when_typescript_enables_it() -> Result<(), String> {
     let config = crate::config::parse_config_diagnostic(
@@ -106,6 +107,7 @@ fn first_pr_names_a_javascript_project() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 fn init_enabled(root: &std::path::Path) -> Result<Vec<LanguageId>, String> {
     let body = crate::config::generated_init_config_for_root(root);
     let parsed = crate::config::parse_config_diagnostic(&body)
