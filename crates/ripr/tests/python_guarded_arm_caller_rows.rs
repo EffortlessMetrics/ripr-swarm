@@ -112,3 +112,31 @@ fn no_caller_test_keeps_the_unentered_reading() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn skipped_strong_caller_test_keeps_the_unentered_reading() -> Result<(), String> {
+    let test = format!(
+        "import pytest\n{DIRECT_TEST}\n\n@pytest.mark.skip(reason=\"disabled\")\ndef test_parse_bad():\n    assert parse(\"x\") == -1\n"
+    );
+    let out = check("skipped", GUARD_SOURCE, GUARD_DIFF, &test)?;
+    if !out.contains(UNENTERED_ADVICE) || is_exposed(&out) {
+        return Err(format!(
+            "a skipped caller test sends no observed input, so the reading should stay:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_exact_assertion_beside_a_weak_caller_check_keeps_the_reading() -> Result<(), String> {
+    let test = format!(
+        "{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") is not None\n    assert len(\"abc\") == 3\n"
+    );
+    let out = check("mixed", GUARD_SOURCE, GUARD_DIFF, &test)?;
+    if !out.contains(UNENTERED_ADVICE) || is_exposed(&out) {
+        return Err(format!(
+            "the exact assertion does not observe `parse`, so the reading should stay:\n{out}"
+        ));
+    }
+    Ok(())
+}

@@ -220,6 +220,14 @@ earlier verdict rather than a repair instruction that may ask for an input the
 suite already has: a wrong actionable signal costs more than a missed
 advisory.
 
+Only a caller test that can run and whose strong assertion calls the caller
+itself counts. A test with a recognized execution control (a skip, a `skipif`
+or an empty table) may never run, so its input is not observed. An exact
+assertion about another function in the same test (`assert len("abc") == 3`
+beside `assert parse("x") is not None`) says nothing about the caller's
+inputs. A result bound first and compared later, or a method caller, is not
+matched, so such a test also leaves the reading in place.
+
 ## Literal match alternative edits (#15691)
 
 For an edit to the alternatives of a literal or-pattern on a bare parameter,

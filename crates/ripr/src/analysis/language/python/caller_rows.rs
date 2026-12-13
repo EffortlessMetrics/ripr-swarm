@@ -21,11 +21,20 @@
 use super::PythonOwner;
 use super::PythonTest;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
-use super::related_tests::helper_owner_call_candidates;
+use super::related_tests::{PythonRelationKind, contains_call_name, helper_owner_call_candidates};
 use crate::domain::OracleStrength;
 
 /// Whether some test whose selected assertion is strong reaches `owner`
 /// through a caller of it rather than by calling it.
+///
+/// Two review findings on #19443 bound what counts. A test with a
+/// recognized execution control (a skip, a `skipif`, an empty table) is
+/// left out: it may never run, so its input is not an observed one. And the
+/// strong assertion must call the caller itself (`assert parse("x") == 4`):
+/// an exact check of some other function in the same test says nothing
+/// about the inputs that reach the owner. A result bound first and compared
+/// later, or a method caller, is not matched, so such a test leaves the
+/// reading in place, as before this filter.
 pub(super) fn strong_test_reaches_owner_through_caller(
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -34,11 +43,28 @@ pub(super) fn strong_test_reaches_owner_through_caller(
 ) -> bool {
     helper_owner_call_candidates(owner, owners, all_tests)
         .iter()
+        .filter(|helper| helper.candidate.relation != PythonRelationKind::ActivationLimited)
         .any(|helper| {
-            select_relevant_assertion(&helper.candidate.test.assertions, Some(focus))
+            let caller = caller_call_name(&helper.caller);
+            let observing: Vec<_> = helper
+                .candidate
+                .test
+                .assertions
+                .iter()
+                .filter(|assertion| contains_call_name(&assertion.gate_text, caller))
+                .cloned()
+                .collect();
+            select_relevant_assertion(&observing, Some(focus))
                 .assertion()
                 .is_some_and(|assertion| {
                     assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 })
         })
+}
+
+/// The bare name a test calls the caller by: `parse` for `parse`,
+/// `pkg.core.parse (pkg/core.py)` or `core.parse`.
+fn caller_call_name(caller: &str) -> &str {
+    let qualified = caller.split_once(" (").map_or(caller, |(name, _)| name);
+    qualified.rsplit('.').next().unwrap_or(qualified)
 }
