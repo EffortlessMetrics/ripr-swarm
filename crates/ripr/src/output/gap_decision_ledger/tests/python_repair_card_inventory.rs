@@ -115,6 +115,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_coarse_residue", Orthogonal, 1),
     ("python_coarse_sign", Orthogonal, 1),
     ("python_coarse_text_length", Orthogonal, 1),
+    ("python_collapsing_wrapper_sorted_reorder", Orthogonal, 1),
     ("python_connective_swap_no_exposed_credit", Direct, 1),
     ("python_constant_arithmetic_no_exposed_credit", Direct, 1),
     (
