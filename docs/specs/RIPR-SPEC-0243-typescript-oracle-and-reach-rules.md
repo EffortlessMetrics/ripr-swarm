@@ -2720,7 +2720,8 @@ two fields on the changed line).
 
 A read that gives one answer for the old and the new returned literal is
 not a witness either (#17980). When the changed line is `return <literal>;`
-before and after (an ASCII quoted string without escapes, a finite decimal
+before and after, closing `;` included so that no later line continues the
+expression (an ASCII quoted string without escapes, a finite decimal
 number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
 and it is the only `return` of a function or arrow owner, written directly
 in the owner's body, a strong assertion whose subject is exactly one owner

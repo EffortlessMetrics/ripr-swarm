@@ -53,7 +53,7 @@ enum Projection {
 }
 
 /// The changed literal pair, when `new_line` and `old_line` are both
-/// `return <plain literal>;` with different literals and the owner is a
+/// `return <plain literal>;` (closing `;` included) with different literals and the owner is a
 /// function or arrow whose source holds exactly one `return`, directly in
 /// its body (not inside a block or an object member), no nested function or
 /// class, and no `async`, generator or `finally` form. `None` otherwise.
@@ -74,15 +74,23 @@ pub(crate) fn ts_changed_return_literal(
         return None;
     }
     let masked = ts_mask_literals_and_comments(owner.source_text.as_deref()?);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let words = |word: &str| {
         masked
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .split(|c: char| !is_word(c))
             .filter(|token| *token == word)
             .count()
     };
     let function_heads = words("function") + masked.matches("=>").count();
     // The `return` sits directly in the owner's body: one brace is open.
-    let before_return = masked.get(..masked.find("return")?)?;
+    // The keyword is found as a whole word, as it is counted, so a name
+    // such as `returnValue` is not taken for it.
+    let return_at = masked.match_indices("return").find_map(|(at, word)| {
+        let before = masked.get(..at)?.chars().next_back();
+        let after = masked.get(at + word.len()..)?.chars().next();
+        (!before.is_some_and(is_word) && !after.is_some_and(is_word)).then_some(at)
+    })?;
+    let before_return = masked.get(..return_at)?;
     let open_braces = before_return.matches('{').count();
     let closed_braces = before_return.matches('}').count();
     (words("return") == 1
@@ -128,7 +136,10 @@ impl TypeScriptChangedReturnLiteral {
 
 fn returned_literal(line: &str) -> Option<Literal> {
     let expression = line.trim().strip_prefix("return ")?.trim();
-    let expression = expression.strip_suffix(';').unwrap_or(expression).trim();
+    // The closing `;` shows that the literal is the whole returned
+    // expression: without it the next line may continue the expression
+    // (`return ["a", "b"]` followed by `.slice(1);`).
+    let expression = expression.strip_suffix(';')?.trim();
     if let Some(inner) = expression
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))

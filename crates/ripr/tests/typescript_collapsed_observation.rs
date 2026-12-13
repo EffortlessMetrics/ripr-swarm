@@ -54,6 +54,11 @@ fn whole_file_diff(old: &str, new: &str) -> Result<String, String> {
 
 impl Workspace {
     fn new(old: &str, new: &str, body: &str) -> Result<Self, String> {
+        Self::with_owners(&owner(old), &owner(new), body)
+    }
+
+    /// A workspace whose owner file changes from `owner_old` to `owner_new`.
+    fn with_owners(owner_old: &str, owner_new: &str, body: &str) -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let parent = std::env::temp_dir();
         fs::create_dir_all(&parent)
@@ -66,15 +71,13 @@ impl Workspace {
         fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
         let workspace = Self(root);
         let root = &workspace.0;
-        let owner_old = owner(old);
-        let owner_new = owner(new);
         write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
         write_file(
             root,
             "package.json",
             r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
         )?;
-        write_file(root, "src/m.ts", &owner_new)?;
+        write_file(root, "src/m.ts", owner_new)?;
         write_file(
             root,
             "test/m.test.ts",
@@ -82,11 +85,7 @@ impl Workspace {
                 "import {{ expect, it }} from 'vitest';\nimport {{ f }} from '../src/m';\nit('t', () => {{\n{body}\n}});\n"
             ),
         )?;
-        write_file(
-            root,
-            "change.diff",
-            &whole_file_diff(&owner_old, &owner_new)?,
-        )?;
+        write_file(root, "change.diff", &whole_file_diff(owner_old, owner_new)?)?;
         Ok(workspace)
     }
 
@@ -253,5 +252,70 @@ fn whole_value_and_uncomputed_projections_keep_their_credit() -> Result<(), Stri
             "{old} -> {new}: {body}"
         );
     }
+    Ok(())
+}
+
+fn class_for_owners(owner_old: &str, owner_new: &str, body: &str) -> Result<String, String> {
+    let workspace = Workspace::with_owners(owner_old, owner_new, body)?;
+    let finding = workspace.finding()?;
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("missing class: {finding}"))
+}
+
+#[test]
+fn a_name_that_starts_with_return_is_not_the_return_statement() -> Result<(), String> {
+    // A parameter named `returnValue` stands before the body opens. The sole
+    // `return` is still direct, so the equal `.length` is no witness.
+    let owner = |literal: &str| {
+        format!("export function f(returnValue: string): any {{\n  return {literal};\n}}\n")
+    };
+    assert_ne!(
+        class_for_owners(
+            &owner("\"user\""),
+            &owner("\"mate\""),
+            "  expect(f(\"bo\").length).toBe(4);"
+        )?,
+        "exposed"
+    );
+    // A local named `returnCode` stands directly in the body; the `return`
+    // is inside a block, which this rule does not compute.
+    let owner = |literal: &str| {
+        format!(
+            "export function f(name: string): any {{\n  const returnCode = 1;\n  if (name) {{\n    return {literal};\n  }}\n}}\n"
+        )
+    };
+    assert_eq!(
+        class_for_owners(
+            &owner("\"user\""),
+            &owner("\"mate\""),
+            "  expect(f(\"bo\").length).toBe(4);"
+        )?,
+        "exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_return_without_its_closing_semicolon_keeps_its_credit() -> Result<(), String> {
+    // The expression continues on the next line: `.slice(1)` makes the
+    // first element `"b"` before and `"c"` after, so `[0]` tells them apart.
+    let owner = |literal: &str| {
+        format!("export function f(name: string): any {{\n  return {literal}\n    .slice(1);\n}}\n")
+    };
+    assert_eq!(
+        class_for_owners(
+            &owner(ARRAY_OLD),
+            &owner(ARRAY_NEW),
+            "  expect(f(\"x\")[0]).toBe(\"b\");"
+        )?,
+        "exposed"
+    );
+    // The same literals closed by `;` are the whole returned value.
+    assert_eq!(
+        class_for(ARRAY_OLD, ARRAY_NEW, "  expect(f(\"x\")[0]).toBe(\"a\");")?,
+        "weakly_exposed"
+    );
     Ok(())
 }
