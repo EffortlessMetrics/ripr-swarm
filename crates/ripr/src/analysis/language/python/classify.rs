@@ -44,15 +44,15 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair, sink_alignment_and_rows,
+    AlignmentPrep, AlignmentSite, CreditedAssertion, SinkAlignment,
+    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
-    module_object_rebind_limit, static_limit_for_focused_change, unpinned_equality_dunder_limit,
-    unresolved_pytest_fixture_names,
+    module_object_rebind_limit, removed_decorator_limit, static_limit_for_focused_change,
+    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -194,6 +194,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
+    /// The changed line is a deleted decorator of the function owner it is
+    /// classified for (`deleted_lines::decorated_owner`, #18097).
+    pub(super) removed_decorator: bool,
 }
 
 /// An old declaration line (`def`, `async def`, `class` or a decorator) in
@@ -968,6 +971,13 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_selectors = super::method_result_local::changed_result_selectors(
+        owner_source,
+        owner,
+        line,
+        line_text,
+        old_line_text,
+    );
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -985,7 +995,10 @@ fn classify_change_for_owner_inner<'a>(
         &related,
         alignment_prep,
         guard_entered,
-        literal_pair.as_ref(),
+        AlignmentSite {
+            literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
+        },
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -1071,8 +1084,13 @@ fn classify_change_for_owner_inner<'a>(
     };
     // The bound result of a self-returning owner method, asserted exactly on
     // the changed field: the shape the unread-owner-result-field repair asks
-    // for, credited so that repair can close.
-    let owner_result_read = (module_value.is_empty() && !alignment.observes())
+    // for, credited so that repair can close. It also names a credit the
+    // bound-receiver branch already gave through a result local (#17650):
+    // this reader is the narrower owner of that shape.
+    let owner_result_read = (module_value.is_empty()
+        && (!alignment.observes()
+            || alignment.alignment_reason
+                == "strong_oracle_observes_owner_method_on_bound_receiver"))
         .then(|| {
             owner_source.and_then(|source| {
                 owner_result_field_read(owner, source, line, &family, &related, &related_candidates)
@@ -1177,8 +1195,10 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref()
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
-    let static_limit = static_limit_for_focused_change(
-        limit_text,
+    let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        .or_else(|| {
+            static_limit_for_focused_change(
+                limit_text,
         old_line_text,
         log_evidence.as_ref(),
         &focus,
@@ -1189,6 +1209,7 @@ fn classify_change_for_owner_inner<'a>(
         },
         &related_candidates,
     )
+        })
     .or_else(|| {
         super::range_activation::loop_context_limit(
             owner,
@@ -1718,6 +1739,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            .or_else(|| {
+                // #18850: the expected message is none the owner raises, and
+                // an argument call evaluated first can raise it instead.
+                matches!(family, ProbeFamily::Predicate)
+                    .then(|| {
+                        message_pin::argument_raise::python_argument_raise_gap(
+                            owner,
+                            owner_source,
+                            line,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                    .flatten()
+            })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
@@ -2469,7 +2505,10 @@ fn classify_change_for_owner_inner<'a>(
             &strength_only_related,
             alignment_prep,
             guard_entered,
-            literal_pair.as_ref(),
+            AlignmentSite {
+                literal_pair: literal_pair.as_ref(),
+                result_selectors: result_selectors.as_deref(),
+            },
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"
@@ -3091,6 +3130,7 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             guard_entered,
             literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

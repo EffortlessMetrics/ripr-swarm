@@ -13085,7 +13085,6 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
 -> Result<(), String> {
     for (subject, matcher) in [
         ("f()!.verbose", "toBe(true)"),
-        ("!f().verbose", "toBe(false)"),
         (
             "f() ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
@@ -13094,16 +13093,39 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
             "f()! ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
         ),
-        // A comparison and a ternary over an UNTOUCHED field: the base is
-        // compound, so the guard does not apply.
-        ("limit < f().timeout", "toBe(true)"),
+        // A ternary over an UNTOUCHED field: the base is compound, so the
+        // guard does not apply. (A comparison base reads weak: #18871.)
         ("cond ? f().timeout : 0", "toBe(30)"),
-        ("limit < f() > (bounds).minimum", "toBe(true)"),
     ] {
         let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
         assert!(
             matches!(class, ExposureClass::Exposed),
             "`{subject}` must stay exposed, got {class:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #18871 (RIPR-SPEC-0243 rule 9b): a negation or comparison compared with
+/// `true` / `false` is a boolean projection, which the shape-only rule no
+/// longer reads as an exact check. `!f().verbose` (the changed boolean field)
+/// reads `weakly_exposed` where it used to read `exposed`; the loss is the
+/// deliberate fail-closed direction because the owner-value type is not known
+/// where the oracle is graded. A comparison over an untouched field
+/// (`limit < f().timeout`) passes on both sides of the edit, so its former
+/// `exposed` reading was an over-credit.
+#[test]
+fn ts_fieldconstruction_boolean_projections_compared_with_a_boolean_are_demoted()
+-> Result<(), String> {
+    for (subject, matcher) in [
+        ("!f().verbose", "toBe(false)"),
+        ("limit < f().timeout", "toBe(true)"),
+        ("limit < f() > (bounds).minimum", "toBe(true)"),
+    ] {
+        let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
+        assert!(
+            matches!(class, ExposureClass::WeaklyExposed),
+            "`{subject}` compared with a boolean must read weakly_exposed, got {class:?}"
         );
     }
     Ok(())
@@ -23385,6 +23407,7 @@ mod barrel_import_forward_tests;
 mod boolean_pin_tests;
 mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
+mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
@@ -23400,6 +23423,7 @@ mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
+mod commonjs_entry_alias_tests;
 mod commonjs_export_tests;
 mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
@@ -23461,6 +23485,7 @@ mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
+mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
@@ -24459,4 +24484,147 @@ fn diff_needs_workspace_for_every_file_the_loop_would_analyze() {
         bridge.is_some_and(|file| needs(&[file], &[])),
         "a Bun bridge Rust file must keep the workspace walk"
     );
+}
+
+/// #17529: the verify route belongs to the package that can run the related
+/// test.
+///
+/// A package that names tooling of its own carries the route. A nested
+/// package with only a bare manifest does not take the route away from the
+/// package that collects its test. A package that stands alone and names no
+/// tooling keeps its own facts and names no command: the changed file's
+/// package is not its working directory.
+#[test]
+fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<(), String> {
+    for (label, package_json, config, expected_root, expected_command) in [
+        (
+            "sibling-bare",
+            r#"{"name":"b"}"#,
+            None,
+            Some("packages/b"),
+            None,
+        ),
+        (
+            "sibling-node-types",
+            r#"{"name":"b","devDependencies":{"@types/node":"^20.0.0"}}"#,
+            None,
+            Some("packages/b"),
+            None,
+        ),
+        (
+            "nested-bare",
+            r#"{"name":"child"}"#,
+            None,
+            Some("packages/a"),
+            Some("npx --no-install vitest run child/test/pricing.test.ts"),
+        ),
+        (
+            "nested-node-types",
+            r#"{"name":"child","devDependencies":{"@types/node":"^20.0.0"}}"#,
+            None,
+            Some("packages/a"),
+            Some("npx --no-install vitest run child/test/pricing.test.ts"),
+        ),
+        (
+            "nested-config",
+            r#"{"name":"child"}"#,
+            Some("vitest.config.ts"),
+            Some("packages/a/child"),
+            None,
+        ),
+        (
+            "nested-script",
+            r#"{"name":"child","scripts":{"test":"vitest"}}"#,
+            None,
+            Some("packages/a/child"),
+            Some("npx --no-install vitest run test/pricing.test.ts"),
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(
+            &root.join("package.json"),
+            r#"{"name":"workspace","private":true,"workspaces":["packages/*"]}"#,
+        )?;
+        ts_write_file(&root.join("package-lock.json"), "{}")?;
+        ts_write_file(
+            &root.join("packages/a/package.json"),
+            r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#,
+        )?;
+        ts_write_file(
+            &root.join("packages/a/src/pricing.ts"),
+            "export function applyDiscount(amount: number, threshold: number): number {\n  if (amount >= threshold) {\n    return amount - 10;\n  }\n  return amount;\n}\n",
+        )?;
+        let (test_dir, import_path) = if label.starts_with("sibling") {
+            (root.join("packages/b"), "../../a/src/pricing.ts")
+        } else {
+            (root.join("packages/a/child"), "../../src/pricing.ts")
+        };
+        ts_write_file(&test_dir.join("package.json"), package_json)?;
+        if let Some(config) = config {
+            ts_write_file(&test_dir.join(config), "export default {};\n")?;
+        }
+        ts_write_file(
+            &test_dir.join("test/pricing.test.ts"),
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ applyDiscount }} from '{import_path}';\nit('applies discount', () => {{\n  expect(applyDiscount(100, 50)).toBe(90);\n}});\n"
+            ),
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[ChangedFile {
+                path: PathBuf::from("packages/a/src/pricing.ts"),
+                added_lines: vec![crate::analysis::diff::ChangedLine {
+                    line: 2,
+                    new_side_line: 2,
+                    text: "  if (amount >= threshold) {".to_string(),
+                }],
+                removed_lines: Vec::new(),
+            }],
+        )?;
+        let finding = result
+            .findings
+            .iter()
+            .find(|finding| {
+                crate::domain::typescript_script_preview_related_test(finding)
+                    .is_some_and(|related| related.file.ends_with("test/pricing.test.ts"))
+            })
+            .ok_or_else(|| format!("{label}: expected a finding for the related test"))?;
+        let package_root = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("typescript_package_root: "));
+        let command = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+        if package_root != expected_root {
+            return Err(format!(
+                "{label}: package root must be {expected_root:?}, got {package_root:?}: {:?}",
+                finding.evidence
+            ));
+        }
+        if command != expected_command {
+            return Err(format!(
+                "{label}: command must be {expected_command:?}, got {command:?}: {:?}",
+                finding.evidence
+            ));
+        }
+        // A finding without a command keeps `verify_command` in the missing
+        // actionability list, so the gap stays visible instead of being
+        // reported as a resolved field.
+        let missing = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("missing_actionability_fields: "));
+        if expected_command.is_none()
+            && !missing.is_some_and(|fields| fields.contains("verify_command"))
+        {
+            return Err(format!(
+                "{label}: a finding without a command must keep verify_command missing: {missing:?}"
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
 }

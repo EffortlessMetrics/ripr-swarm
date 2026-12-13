@@ -148,6 +148,8 @@ pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
 };
 
+mod conditional_body;
+use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
 mod literal_payload;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -249,6 +251,12 @@ pub(in crate::analysis) struct ArmSelector {
     /// then confirms nothing, because the consumer can make the changed and
     /// original results equal (#12143).
     result_remapped: bool,
+    /// #17871: whether the diff changed only this arm's body, on the arm's
+    /// own line, in a part the selected arm does not evaluate on every run
+    /// (the untaken branch of `A => if strict { 10 } else { 21 }`). Selecting
+    /// the arm then shows the arm ran, not that the changed part did, so a
+    /// selection confirms nothing, exactly as for a remapped result.
+    body_change_conditional: bool,
     /// First path segments that name this workspace: `crate`, `self`,
     /// `super`, `Self`, the owner's impl type, and (once
     /// `with_workspace_packages` runs) each workspace package. A free
@@ -491,6 +499,15 @@ impl ArmSelector {
             },
             _ => None,
         };
+        let body_change_conditional = changed_from.is_none()
+            && probe.after.is_some()
+            && probe.before.as_deref().is_some_and(|before| {
+                owner
+                    .body
+                    .lines()
+                    .nth(probe.location.line.saturating_sub(owner.start_line))
+                    .is_some_and(|current| arm_body_change_is_conditional(current, before))
+            });
         let method = owner.item.has_self_param || owner_has_self_parameter(owner);
         let mut local_roots = ["crate", "self", "super", "Self"]
             .map(str::to_string)
@@ -648,6 +665,7 @@ impl ArmSelector {
             original_same_body,
             match_is_tail,
             result_remapped,
+            body_change_conditional,
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
@@ -880,8 +898,12 @@ impl ArmSelector {
 
     /// Whether the arm's value is consumed before it is the owner's return
     /// value (#12143): no assertion about the owner's result confirms it.
+    ///
+    /// Also when the diff changed a part of the arm's one-line body that the
+    /// selected arm may not evaluate (#17871): the input shows the arm ran,
+    /// not that the changed branch did.
     pub(in crate::analysis) fn result_remapped(&self) -> bool {
-        self.result_remapped
+        self.result_remapped || self.body_change_conditional
     }
 
     /// Whether the enclosing `match` is the owner body's tail expression, so
