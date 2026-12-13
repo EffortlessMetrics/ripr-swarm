@@ -1773,6 +1773,57 @@ collapse the changed value (`max`, `clamp`, `saturating_sub`, an `as u8`
 cast), as it can in a tail with no closure; this rule adds no new class of
 such calls.
 
+### Value-collapsing steps around a changed tail part (#17872)
+
+An exact pin reads a changed tail as observed because the tail's value comes
+through the changed part. A step that maps many inputs to one output breaks
+that reading:
+
+```rust
+pub fn increment(current: usize) -> usize {
+    from_usize(current + 1).max(Some(9)).unwrap()     // edit: current + 2
+}
+assert_eq!(increment(100), 9);
+```
+
+Both versions hand `max` a `None`, so the test passes on the code before and
+after the change.
+
+1. A collapsing step is a call to `max`, `min`, `clamp`, a `saturating_*`
+   method, `abs`, `unsigned_abs`, `signum`, `rem_euclid`, `len`, `count`,
+   `contains`, `starts_with`, `ends_with`, a comparison method (`eq`, `ne`,
+   `lt`, `le`, `gt`, `ge`, `cmp`, `partial_cmp`), any `is_*` predicate, the
+   function forms of the same names (`cmp::max(a, b)`), and the `%` operator.
+2. When the part of the tail that differs from its old text sits inside such
+   a step (as its receiver or an argument, at any depth), or the change adds
+   or removes the step itself, and the both-versions fold (#8659) does not
+   evaluate the owner, an `Any` return-path pin or an `unwrap_or` receiver
+   pin (#17345) is refused and the finding
+   keeps its observation gap. A tail that does not read as one expression is
+   searched whole for a collapsing call.
+3. Where the fold does evaluate both versions (`(current + 1).max(9)` on an
+   integer owner), it already separates a call at which the versions differ
+   from one at which they agree, and that reading stands unchanged. The same
+   holds when the fold reads both payloads of a shared constructor or
+   one-argument call peeled off both versions (`level(n)` to
+   `level(n.min(4))`, #17347).
+4. A rewrite of the whole tail (`name.len() >= 2` to `2 <= name.len()`, an
+   `if`/`else` to `(hi - lo).abs()`) has no changed part inside a step and
+   keeps its reading. An added or removed step (`lookup(key)` to
+   `lookup(key).min(4)`) is not a whole-tail rewrite.
+5. The rule applies to a changed return value. A changed `let` initializer
+   or condition is a different probe and keeps its reading.
+6. A change beside a collapsing step (`current.max(9) + 2`) is not inside it
+   and keeps its reading. A changed line with no paired old text is not
+   localized and keeps its reading.
+
+The rule can only withhold credit. Known limits: a pinned call that does
+separate the versions through a collapsing step the fold cannot evaluate
+(`from_usize(current.saturating_sub(1)).unwrap()` at `increment(5)`) is also
+left unconfirmed; a workspace function between the change and the tail is
+still read as passing its argument on (the limit stated above); `/`, shifts
+and `*` are not treated as collapsing.
+
 ### Same-named module-level functions (#6544)
 
 A bare call used to refuse the pin whenever any other module-level `fn` of
@@ -4704,3 +4755,62 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+## Through a same-file integer helper (#19142)
+
+`assert_eq!(inc(weight(4)), 13)` beside `fn inc(x: i32) -> i32 { x + 1 }`
+is red on the old `input * 2` and green on the new `input * 3`, but the owner
+pin reads a bare owner call, so the helper used to leave the finding
+`weakly_exposed` (`observation_unconfirmed`). The pin now reads one helper
+around the bare owner call under the same typed closed subset as the
+neither-version check (#12716), and only when every condition holds; each
+unmet condition keeps today's reading:
+
+1. The probe is a plain-tail integer owner called by its bare name and both
+   of its versions are read by the closed subset (`ClosedChange`).
+2. The assertion is the test's own `assert_eq!` (`debug_assert_eq!`,
+   `assert_ne!` and every other macro keep their reading), one operand is
+   exactly `helper(owner(<decimal literals>))` and the other a plain literal,
+   in either order. The wrapped call is the only mention of the helper name
+   and the only mention of the owner name in the whole test body (comments and
+   strings masked, whole words): a second assertion, a `let` or a discard that
+   names either keeps today's reading, because no other assertion is read
+   through the helper.
+3. `helper` is the only function of that name in the workspace; it is a free
+   plain `fn` with a body in the test's own file and inline module. Read from
+   the parsed syntax tree: not `unsafe`, `async`, `extern` or `default`
+   (`const fn` is allowed), no generics or `where`; one by-name parameter
+   whose type text equals the owner's declared return type on both owner
+   versions, and the helper's return type is that same bare integer, one of
+   `u8`..`u64`, `i8`..`i64`; every outer attribute on it, wherever it sits and
+   however many share a line, is `inline`, `must_use`, `allow`, `warn`, `deny`
+   or `doc` (a `cfg` or `cfg_attr` may hide another body); every enclosing
+   module carries no attribute other than `#[cfg(test)]` (a doc comment is
+   not an attribute). The file binds no integer type name
+   and glob-imports nothing but its parent (`type u32 = u8;` changes the
+   width); the shared same-file call identity settles the bare call on it; and
+   the test body mentions the name only as bare calls (no binding, closure,
+   nested `fn`, path or method).
+4. The closed subset reads the helper itself: one integer parameter, guards
+   and an integer tail, no call, loop, panic or method, and no overflow or
+   division by zero on either input.
+5. The helper maps the two versions' owner values to two different plain
+   integers, and the literal is one of them, so the assertion passes on one
+   version and fails on the other. The bare call is credited on either
+   version's value in the same way (`assert_eq!(weight(4), 8)` and `12` both
+   read `exposed`); the helper reading mirrors that and adds the difference
+   requirement, since a helper can collapse the versions (`x / 100`, `x % 4`,
+   a constant, `weight(0)` at an absorbing input).
+
+The literal is then restated as the owner-level value that produces it, and
+the bare-call identity, shadowing, import, expected-operand and
+self-comparison gates run on that restated pin. The bare path's
+cross-assertion neither-version check does not see a helper-wrapped assertion,
+which is why condition 2 requires the single mention instead. A helper the
+subset cannot read, a second assertion or `let` naming the helper or owner, a
+helper whose parameter or return type differs from the owner's return type, an
+`unsafe`/`async` helper, a helper with a `cfg` attribute, a second helper level
+(`inc(inc(weight(4)))`), a two-argument helper, `weight(4).inc()`,
+`assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
+glob and a helper another module imports by name all keep `weakly_exposed`.
+The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
