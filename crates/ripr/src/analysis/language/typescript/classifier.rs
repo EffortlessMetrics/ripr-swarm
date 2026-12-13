@@ -13287,6 +13287,34 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![edit.limitation(&context.owner.name)];
         return;
     }
+    // #19444: and for a comparison that opens a continuation line, where the
+    // line above shows it is still a whole operand (`return ready &&` above,
+    // `a > 60;` changed).
+    if matches!(
+        context.probe_shape.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    ) && let Some(edit) = context.old_line_text.and_then(|old| {
+        ts_continued_operand_comparison_edit_at(
+            context.line,
+            old,
+            context.line_text,
+            context.owner,
+            context.workspace_root,
+        )
+    }) && ts_comparison_witness(
+        &edit,
+        context.owner,
+        context.candidates,
+        context.all_tests,
+        context.alias_map,
+        context.workspace_root,
+    ) == ComparisonWitness::SameOutcome
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![edit.limitation(&context.owner.name)];
+        return;
+    }
     if matches!(context.probe_shape.family, ProbeFamily::ReturnValue)
         && let Some(change) = ts_neutral_operand_change(context.line_text)
         && context
