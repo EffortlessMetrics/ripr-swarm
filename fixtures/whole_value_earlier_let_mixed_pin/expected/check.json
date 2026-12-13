@@ -52,7 +52,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"unknown sink","line":9}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach version: builds_version"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Assertions exist, but oracle strength is unknown", "Changed syntax is not mapped to a high-confidence probe family", "No propagation model is available for this changed syntax", "Related tests appear to reach version: builds_version", "binding_return_relation: changed binding `k` initializer `1` -> `2` reaches the returned expression `Version { major, minor: k, patch, }` at line 10 as a struct field", "binding_return_non_claim: named analyzer limitation only; the binding value is not evaluated and no test is credited for the changed binding"],
       "missing": ["No strong discriminator was detected", "Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests"],
       "assertion_texts": {
         "23": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 3, patch: 3 });"

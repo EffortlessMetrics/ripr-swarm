@@ -720,13 +720,13 @@ fn an_old_value_pin_main_refused_stays_refused_whatever_the_siblings() -> Result
     Ok(())
 }
 
-/// Review of #19190 (round 9): the overturn credit's sibling proof. An old
-/// `let major = minor;` shadows the shorthand sibling `major,` (the old
-/// version returns major 2, so a pin of major 1 fails there), and an old
-/// literal opener other than the new one (`Raw {`) is not the value the test
-/// observes. Both stay refused; main's mixed reading refused them too.
+/// Review of #19190 (round 9): an old `let major = minor;` that shadows the
+/// shorthand sibling `major,` (the old version returns major 2, so a pin of
+/// major 1 fails there), and an old literal opener other than the new one
+/// (`Raw {`), which is not the value the test observes. Main's mixed reading
+/// refuses both pins, and both stay refused.
 #[test]
-fn the_sibling_proof_refuses_a_shadowing_let_and_a_changed_opener() -> Result<(), String> {
+fn a_shadowing_old_let_or_a_changed_opener_stays_refused() -> Result<(), String> {
     let shadowing = "diff --git a/src/lib.rs b/src/lib.rs
 index 1111111..2222222 100644
 --- a/src/lib.rs
@@ -771,15 +771,12 @@ index 1111111..2222222 100644
 }
 
 /// Review of #19190 (round 10): a statement literal before the returned one
-/// (`touch(Pair { major, patch });`) must not stand in for it in the sibling
-/// proof. The returned literal computes `major: major + 1` (2 for argument
-/// 1), so a pin of major 1 fails on both versions; main's mixed reading
-/// refused it, and so does the proof once it reads the literal holding the
-/// field. With a statement before the returned literal the proof makes no
-/// claim at all (the statement itself could panic on the call), so even the
-/// returned `major,` stays refused, as on main: a missed credit.
+/// (`touch(Pair { major, patch });`) must not stand in for it. The returned
+/// literal computes `major: major + 1` (2 for argument 1), so a pin of major
+/// 1 fails on both versions, and main's mixed reading refuses it. The
+/// returned `major,` also stays refused, as on main: a missed credit.
 #[test]
-fn the_sibling_proof_reads_the_literal_that_holds_the_field() -> Result<(), String> {
+fn a_statement_literal_before_the_returned_one_stays_refused() -> Result<(), String> {
     for (major_init, expected) in [
         ("major: major + 1,", ExposureClass::WeaklyExposed),
         ("major,", ExposureClass::WeaklyExposed),

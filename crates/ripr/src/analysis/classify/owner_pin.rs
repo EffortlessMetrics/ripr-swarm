@@ -5580,15 +5580,19 @@ struct WholeValueField {
     string_from_may_be_rebound: bool,
     /// #12394 item 5: the changed field's initializer before and after the
     /// diff, when both read as the closed integer subset. A pinned field value
-    /// that neither computes for the call fails on both versions.
+    /// that neither computes for the call fails on both versions. When the
+    /// diff changes the owner beyond the field line, #19190 replaces main's
+    /// mixed reading here with the exact one (or `None`), and keeps the mixed
+    /// one in [`Self::closed_mixed`].
     closed: Option<Box<super::owner_value::ClosedChange>>,
     /// What [`Self::closed`] was read from, kept so a diff that changes the
     /// owner beyond the field line can read the old version from the owner's
     /// old text instead (#19190).
     closed_input: Option<ClosedFieldInput>,
-    /// #19190: the diff changes the owner beyond the field line and shows no
-    /// exact old owner, so the closed reading (the gate's only refusal) cannot
-    /// be formed from one version. The pin is then not credited at all.
+    /// #19190: the diff changes the owner beyond the field line and the exact
+    /// old reading cannot be formed (the diff shows no exact old owner, or
+    /// the old field line is not whole there) while a reading of some version
+    /// would have been. The pin is then not credited at all.
     old_owner_unknown: bool,
     /// #19190: the diff's exact old owner, when [`Self::closed`] was read
     /// from it (not the mixed or sole-change reading), so an old version that
@@ -5604,7 +5608,9 @@ struct WholeValueField {
     closed_mixed: Option<Box<super::owner_value::ClosedChange>>,
 }
 
-/// The inputs of one [`super::owner_value::ClosedChange::read_field`].
+/// The inputs of the field's closed readings: main's mixed
+/// [`super::owner_value::ClosedChange::read_field`] and #19190's exact
+/// [`super::owner_value::ClosedChange::read_field_from_old_owner`].
 struct ClosedFieldInput {
     definition: String,
     name: String,
@@ -5615,12 +5621,11 @@ struct ClosedFieldInput {
 }
 
 impl ClosedFieldInput {
-    /// The field's two versions, the old one reading its earlier statements
-    /// from `old_definition`.
-    fn read(&self, old_definition: &str) -> Option<Box<super::owner_value::ClosedChange>> {
-        super::owner_value::ClosedChange::read_field_over(
+    /// The field's two versions, main's mixed reading: the old field line
+    /// reads its earlier statements from the new owner.
+    fn read(&self) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field(
             &self.definition,
-            old_definition,
             &self.name,
             self.changed_line,
             &self.before,
@@ -6697,9 +6702,7 @@ impl OwnerReturnPin {
                 field: field.to_string(),
                 field_ty: field_ty.to_string(),
             });
-        let closed = closed_input
-            .as_ref()
-            .and_then(|input| input.read(&input.definition));
+        let closed = closed_input.as_ref().and_then(ClosedFieldInput::read);
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses

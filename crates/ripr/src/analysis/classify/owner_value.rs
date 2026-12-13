@@ -596,7 +596,10 @@ impl ClosedChange {
     /// in one type. The initializer is the text after `field:` on the changed
     /// line (`before` for the old version); anything outside the closed subset
     /// answers `None` and keeps today's reading.
-    #[cfg(test)]
+    /// Main's (mixed) reading: the old field line `before` reads its earlier
+    /// statements from the new `definition`. When the diff also changes a
+    /// `let` above the field this mixes versions; #19190 keeps its refusal
+    /// and adds [`Self::read_field_from_old_owner`]'s exact reading.
     pub(super) fn read_field(
         definition: &str,
         name: &str,
@@ -605,42 +608,12 @@ impl ClosedChange {
         field: &str,
         field_ty: &str,
     ) -> Option<Self> {
-        Self::read_field_over(
-            definition,
-            definition,
-            name,
-            changed_line,
-            before,
-            field,
-            field_ty,
-        )
-    }
-
-    /// [`Self::read_field`] where the old version's earlier statements come
-    /// from `old_definition`, the owner with every changed line up to the
-    /// field line restored to its old text (#19190; nothing after that line
-    /// is read). Taking them from the new `definition` mixes
-    /// versions when the diff also changes a `let` above the field: the old
-    /// field line would read through the new binding. The two definitions
-    /// must have the same line count, so `changed_line` names one line in both.
-    pub(super) fn read_field_over(
-        definition: &str,
-        old_definition: &str,
-        name: &str,
-        changed_line: usize,
-        before: &str,
-        field: &str,
-        field_ty: &str,
-    ) -> Option<Self> {
-        if before.trim().is_empty()
-            || before.contains('\n')
-            || definition.lines().count() != old_definition.lines().count()
-        {
+        if before.trim().is_empty() || before.contains('\n') {
             return None;
         }
         Self::read_field_pair(
             definition,
-            old_definition,
+            definition,
             name,
             changed_line,
             (before, false),
@@ -649,8 +622,8 @@ impl ClosedChange {
         )
     }
 
-    /// [`Self::read_field_over`] for an `old_definition` rebuilt from the
-    /// diff (#19190). The old field line is the rebuilt owner's own line at
+    /// [`Self::read_field`] with the old version read from `old_definition`,
+    /// the owner's old text rebuilt from the diff (#19190). The old field line is the rebuilt owner's own line at
     /// `changed_line`, held like a source line to ending its initializer on
     /// that line: the probe's `before` arrives with its trailing comma
     /// stripped, so the first line of a wrapped old initializer (`minor: k`
@@ -744,7 +717,7 @@ impl ClosedChange {
     }
 
     /// #19190: whether the new version of the changed field line reads in the
-    /// closed subset, the half of [`Self::read_field_over`] that needs no old
+    /// closed subset, the half of [`Self::read_field`] that needs no old
     /// owner. A field whose new side reads could have had a closed reading,
     /// so a caller that cannot form the old side must not treat the missing
     /// reading as no refusal.

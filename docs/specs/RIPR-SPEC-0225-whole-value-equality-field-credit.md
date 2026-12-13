@@ -749,11 +749,10 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   over a renamed `let`), an old signature the call does not fit and an old
   version that panics on the call (also in a `let` the field does not
   name), and lines inserted after the field, directly under it, or deleted
-  above the signature keeping the exact reading; disabling any one of the
-  kept mixed refusal, the unshown refusal, the prefix limit, the
-  unpaired-removal check, the source-line old read and its refusal, the
-  field-block pairing, the above-signature exception or the exact
-  old-cannot-run refusal makes its own test fail),
+  above the signature keeping the exact reading; disabling the kept mixed
+  refusal makes five of them fail, and each other mechanism was shown to fail
+  its own test when disabled in the review round that added it, before the
+  mixed refusal was kept, which may now also cover some of those cases),
   `an_old_field_line_reads_through_the_old_let` in
   `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
   `fixtures/whole_value_earlier_let_mixed_pin`,
