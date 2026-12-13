@@ -430,31 +430,29 @@ fn nests_unlisted_invocation(tokens: &ast::TokenTree, allowed: &[&str]) -> bool 
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
         .collect();
-    significant.windows(3).any(|window| {
-        let [name, bang, open] = window else {
-            return false;
-        };
-        bang.kind() == SyntaxKind::BANG
-            && matches!(
-                open.kind(),
-                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+    let kind = |at: usize| significant.get(at).map(|token| token.kind());
+    significant.iter().enumerate().any(|(at, name)| {
+        // Only an identifier names a macro: `!(a && b)` after `(`, `,` or
+        // `&&` is logical negation, not an invocation.
+        if name.kind() != SyntaxKind::IDENT
+            || kind(at + 1) != Some(SyntaxKind::BANG)
+            || !matches!(
+                kind(at + 2),
+                Some(SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY)
             )
-            // Only an identifier names a macro: `!(a && b)` after `(`, `,` or
-            // `&&` is logical negation, not an invocation.
-            && name.kind() == SyntaxKind::IDENT
-            && !allowed.contains(&name.text())
-    }) || significant.windows(4).any(|window| {
-        // `a::b!(..)`: a qualified invocation is never an allowlisted one.
-        let [colon, ident, bang, open] = window else {
+        {
             return false;
-        };
-        matches!(colon.kind(), SyntaxKind::COLON | SyntaxKind::COLON2)
-            && ident.kind() == SyntaxKind::IDENT
-            && bang.kind() == SyntaxKind::BANG
-            && matches!(
-                open.kind(),
-                SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
-            )
+        }
+        // `a::b!(..)` is never an allowlisted invocation. A lone `:` is a
+        // field or type separator (`V { xs: vec![1] }`), not a path.
+        let qualified = at
+            .checked_sub(1)
+            .is_some_and(|before| kind(before) == Some(SyntaxKind::COLON2))
+            || at.checked_sub(2).is_some_and(|before| {
+                kind(before) == Some(SyntaxKind::COLON)
+                    && kind(before + 1) == Some(SyntaxKind::COLON)
+            });
+        qualified || !allowed.contains(&name.text())
     })
 }
 

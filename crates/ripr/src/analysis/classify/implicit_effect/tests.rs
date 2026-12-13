@@ -673,6 +673,7 @@ fn expansion_surface_scan_vetoes_unknown_forms() {
         "macro_rules! assert_eq { ($($t:tt)*) => {} }",
         "fn f() { assert!(m!()); }",
         "fn f() { assert!(other::m!()); }",
+        "fn f() { assert!(other::vec![1].is_empty()); }",
         "fn f() { assert_eq!(vec![m![]], vec![]); }",
         "#[macro_use] extern crate other;",
         "mod a { #[macro_use] mod m; }",
@@ -703,6 +704,7 @@ fn expansion_surface_scan_vetoes_unknown_forms() {
         "#[macro_use] mod m { macro_rules! twice { ($e:expr) => { $e; $e } } }",
         "fn f() { assert!(matches!(Some(1), Some(_))); assert_eq!(vec![1], vec![1]); }",
         "fn f() { assert!(a != b); }",
+        "fn f() { assert_eq!(V { xs: vec![1] }, V { xs: vec![1] }); }",
         "fn f() { assert!(!(a && b)); assert!(x && !(y)); assert_eq!(!(a), b); assert!(![a][0]); }",
     ] {
         assert!(bounded(&["struct Counter;", source]), "{source}");

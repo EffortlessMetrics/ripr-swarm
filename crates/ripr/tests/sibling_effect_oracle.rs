@@ -53,6 +53,17 @@ fn finding_with_files(
     family: &str,
     extra_files: &[(&str, &str)],
 ) -> Result<Value, String> {
+    finding_with_files_in(Mode::Draft, source, diff, expression, family, extra_files)
+}
+
+fn finding_with_files_in(
+    mode: Mode,
+    source: &str,
+    diff: &str,
+    expression: &str,
+    family: &str,
+    extra_files: &[(&str, &str)],
+) -> Result<Value, String> {
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-sibling-effect-{}-{}",
         std::process::id(),
@@ -81,7 +92,7 @@ fn finding_with_files(
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(patch),
-        mode: Mode::Draft,
+        mode,
         format: OutputFormat::Json,
         include_unchanged_tests: true,
         ..CheckInput::default()
@@ -344,6 +355,11 @@ fn an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit() -> Resu
             "fn f() { assert!(!(1 > 2)); let _ = format!(\"{}\", !(true)); }\n".to_string(),
             "exposed",
         ),
+        // A struct-field `:` is not a path separator.
+        (
+            "fn f() { assert_eq!(V { xs: vec![1] }, V { xs: vec![1] }); }\n".to_string(),
+            "exposed",
+        ),
         (
             format!("{twice}fn f() {{ twice!(1); }}\n"),
             "weakly_exposed",
@@ -370,6 +386,50 @@ fn an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit() -> Resu
         )?;
         assert_eq!(row["classification"], classification, "{module}: {row}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_unindexed_macro_use_module_keeps_its_assertion_unadmitted() -> Result<(), String> {
+    // Instant mode indexes the changed file and its module parents, not an
+    // unchanged `#[macro_use]` child, whose definitions could shadow
+    // `assert_eq!` unseen. Gap admission refuses the assertion there, so the
+    // #9407 surface admission cannot credit it (CodeRabbit on #19491).
+    let expression = "self.sink.set(1)";
+    let diff = changed_effect(ITERATOR_OBSERVER, expression);
+    let shadow = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
+    let root = ("src/lib.rs", "#[macro_use]\nmod macros;\nmod sensors;\n");
+    let files = [root, ("src/macros.rs", shadow)];
+    let instant = finding_with_files_in(
+        Mode::Instant,
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &files,
+    )?;
+    assert_eq!(instant["classification"], "static_unknown", "{instant}");
+    assert_eq!(
+        instant["related_tests"][1]["miss"], "assertion_admission_unproven",
+        "{instant}"
+    );
+    let draft = finding_with_files(
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &files,
+    )?;
+    assert_eq!(draft["classification"], "exposed", "{draft}");
+    let plain = finding_with_files_in(
+        Mode::Instant,
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &[("src/lib.rs", "mod sensors;\n")],
+    )?;
+    assert_eq!(plain["classification"], "exposed", "{plain}");
     Ok(())
 }
 
