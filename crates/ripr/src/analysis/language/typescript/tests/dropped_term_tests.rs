@@ -571,3 +571,123 @@ fn dropped_term_reads_a_renamed_default_import() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #17784: the finding for `return ch + str;` becoming `return ch + str + ch;`
+/// in a CommonJS `wrap(str, ch)`, under a Jest test that calls `call`.
+fn wrap_finding(label: &str, body: &str, call: &str, expected: &str) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    let added = "  return ch + str + ch;";
+    ts_write_file(
+        &root.join("index.js"),
+        &format!("module.exports = function wrap(str, ch) {{\n{body}{added}\n}};\n"),
+    )?;
+    ts_write_file(
+        &root.join("__tests__/wrap.test.js"),
+        &format!(
+            "const wrap = require('..');\n\ntest('wraps', () => {{\n  expect({call}).toBe({expected});\n}});\n"
+        ),
+    )?;
+    let line = 2 + body.lines().count();
+    let changed = ChangedFile {
+        path: PathBuf::from("index.js"),
+        added_lines: vec![crate::analysis::diff::ChangedLine {
+            line,
+            text: added.to_string(),
+            new_side_line: line,
+        }],
+        removed_lines: vec![crate::analysis::diff::ChangedLine {
+            line,
+            text: "  return ch + str;".to_string(),
+            new_side_line: line,
+        }],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == line)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+#[test]
+fn string_argument_witnesses_only_a_stable_non_numeric_literal() {
+    let params = ["str".to_string(), "ch".to_string()];
+    let witnessed = |term: &str, stable: [bool; 2], arguments: &[&str]| {
+        let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
+        ts_string_argument_witnesses_term(term, &params, &stable, &arguments)
+    };
+    for argument in ["'*'", "\"*\"", "`*`", "' - '", "'ab'"] {
+        assert!(
+            witnessed("ch", [true, true], &["'a'", argument]),
+            "{argument}"
+        );
+    }
+    assert!(witnessed(" ch ", [true, true], &["'a'", "'*'"]));
+    for argument in [
+        "''",
+        "' '",
+        "'0'",
+        "'a1'",
+        "'Infinity'",
+        "'-Infinity'",
+        "`${q}`",
+        "'a\\n'",
+        "'a' + 'b'",
+        "q",
+        "5",
+        "...rest",
+    ] {
+        assert!(
+            !witnessed("ch", [true, true], &["'a'", argument]),
+            "{argument}"
+        );
+    }
+    // The term must be the parameter itself, bound and never rebound.
+    assert!(!witnessed("ch.trim()", [true, true], &["'a'", "'*'"]));
+    assert!(!witnessed("other", [true, true], &["'a'", "'*'"]));
+    assert!(!witnessed("ch", [true, false], &["'a'", "'*'"]));
+    assert!(!witnessed("ch", [true, true], &["'a'"]));
+}
+
+#[test]
+fn added_string_term_keeps_credit_with_a_non_empty_string_argument() -> Result<(), String> {
+    // `wrap('a', '*')` returns `'*a'` before and `'*a*'` after.
+    let finding = wrap_finding("string-term-star", "", "wrap('a', '*')", "'*a'")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+
+    // `ch` is `''` for the only tested call: both versions return `'a'`.
+    let finding = wrap_finding("string-term-empty", "", "wrap('a', '')", "'a'")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("additive term `ch`")),
+        "{:?}",
+        finding.missing
+    );
+
+    // An argument the test does not spell as a literal stays unwitnessed.
+    let finding = wrap_finding("string-term-name", "", "wrap('a', mark)", "'*a'")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+
+    // The body rebinds `ch`, so the argument is not the term's value.
+    let finding = wrap_finding(
+        "string-term-rebound",
+        "  ch = '';\n",
+        "wrap('a', '*')",
+        "'a'",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
