@@ -57,6 +57,10 @@ pub(crate) struct PilotSummaryContext<'a> {
     /// stand-in. Empty for a healthy run, which keeps the summary
     /// byte-identical. Distinct from `current_change`'s own supplement pass.
     pub(crate) inventory_evidence_limitations: &'a [crate::analysis_outcome::AnalysisLimitation],
+    /// The `--base` the user gave pilot (#17423). Commands pilot prints for
+    /// a rerun or a follow-up check carry it, so they read the same range.
+    /// `None` when pilot chose the base itself.
+    pub(crate) requested_base: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
