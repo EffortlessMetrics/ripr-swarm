@@ -2623,3 +2623,54 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert_ne!(removed, ROUTED);
     assert!(!failed_group_stop_violations(&removed).is_empty());
 }
+
+/// #17438: only the H-only admission job may defer the `covered_by`
+/// enumeration. The queue's gates run, the shards and every other routed job
+/// keep the full `ci-policy`.
+#[test]
+fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+    const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
+    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    let [document] = workflow.as_slice() else {
+        return Err("expected one routed workflow".to_owned());
+    };
+    let admission = &document["jobs"]["admission-policy"];
+    let condition = admission["if"]
+        .as_str()
+        .ok_or("admission-policy condition")?;
+    let steps = admission["steps"]
+        .as_vec()
+        .ok_or("admission-policy steps")?;
+    let mut policy_steps = steps.iter().filter(|step| {
+        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
+    });
+    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
+    let checks = [
+        (
+            !WORKFLOW.contains(SWITCH),
+            "rust-gates.yml must never defer",
+        ),
+        (
+            !SHARDS.contains(SWITCH),
+            "rust-test-shards.yml must never defer",
+        ),
+        (
+            ROUTED.matches(SWITCH).count() == 1,
+            "exactly one routed binding",
+        ),
+        (
+            policy_steps.next().is_none()
+                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
+            "the unique H ci-policy step must receive the deferral",
+        ),
+        (
+            condition.contains("github.event_name == 'pull_request' &&")
+                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
+            "the job runs only for an H admission request",
+        ),
+    ];
+    match checks.iter().find(|(ok, _)| !ok) {
+        Some((_, why)) => Err((*why).to_string()),
+        None => Ok(()),
+    }
+}
