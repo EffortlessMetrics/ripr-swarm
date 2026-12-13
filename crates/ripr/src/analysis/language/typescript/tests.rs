@@ -12216,7 +12216,8 @@ fn ts_fieldconstruction_multi_value_change_untouched_field_through_plain_chain_d
 
 /// #14928 controls: the same plain-chain shapes that read EITHER changed
 /// field, or receive the whole object, keep `exposed`; a compound base
-/// (`??`, a comparison, a ternary) is not a projection and keeps its credit.
+/// (`??`, a ternary arm) is not a projection and keeps its credit. A
+/// comparison base reads weak (#18871, #18185).
 #[test]
 fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays_exposed()
 -> Result<(), String> {
