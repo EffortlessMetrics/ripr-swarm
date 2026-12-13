@@ -872,7 +872,9 @@ fn early_exit_conditions(
         if indent > block_indent {
             continue;
         }
-        let Some(condition) = trimmed
+        // A trailing comment on the header (`if n >= 90:  # top grade`) is
+        // not part of the condition.
+        let Some(condition) = super::arm_activation::strip_comment(trimmed)
             .strip_prefix("if ")
             .and_then(|rest| rest.trim_end().strip_suffix(':'))
         else {
@@ -1296,6 +1298,14 @@ pub(super) fn parameter_rebound_before(
             || header_target_rebinds(trimmed, name)
             || import_binds(trimmed, name)
             || inline_suite(trimmed).is_some_and(|suite| import_binds(suite, name))
+        {
+            return true;
+        }
+        // A `match` pattern that names the parameter may capture into it
+        // (`case (True, total):`). Which names a pattern binds is not read
+        // here, so any mention refuses.
+        if trimmed.starts_with("case ")
+            && super::module_constants::mentions_identifier(trimmed, name)
         {
             return true;
         }

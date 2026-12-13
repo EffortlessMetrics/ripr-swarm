@@ -356,3 +356,64 @@ fn a_nested_statement_inside_the_handler_reads_through_the_handler() -> Result<(
     assert_eq!(class, ExposureClass::WeaklyExposed);
     Ok(())
 }
+
+#[test]
+fn a_hash_inside_a_quoted_value_does_not_hide_later_keys() -> Result<(), String> {
+    // `"#"` is a value, not a comment: `"b"` is a key, so `look("b")` enters
+    // the `else` clause and keeps its credit.
+    for table in [
+        "TABLE = {\"a\": \"#\", \"b\": 2}",
+        "TABLE = {\n    \"a\": '#',  # first\n    \"b\": 2,\n}",
+    ] {
+        let owner = format!(
+            "{table}\n\n\ndef look(k):\n    try:\n        TABLE[k]\n    except KeyError:\n        return -1\n    else:\n        return 1\n"
+        );
+        let line = owner.lines().count();
+        let entered = classify_at(
+            &owner,
+            line,
+            "        return 0",
+            &test_of("look", "assert look(\"b\") == 1"),
+        )?;
+        assert_eq!(entered, ExposureClass::Exposed, "{table}");
+        let skipped = classify_at(
+            &owner,
+            line,
+            "        return 0",
+            &test_of("look", "assert look(\"c\") == -1"),
+        )?;
+        assert_eq!(skipped, ExposureClass::WeaklyExposed, "{table}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_match_capture_of_the_parameter_keeps_credit() -> Result<(), String> {
+    // `case (True, s):` rebinds `s` to `"x"`, so `int(s)` raises although
+    // the call passed `"4"`.
+    let owner = "def to_int(s, flag, other):\n    match (flag, other):\n        case (True, s):\n            pass\n    try:\n        r = int(s)\n    except ValueError:\n        r = -2\n    return r\n";
+    let class = classify_at(
+        owner,
+        8,
+        "        r = -1",
+        &test_of("to_int", "assert to_int(\"4\", True, \"x\") == -2"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn an_else_clause_behind_a_returning_body_keeps_the_existing_reading() -> Result<(), String> {
+    // The body returns or raises, so no input reaches the `else` clause.
+    // Naming "int(s) does not raise" as the missing input would be advice
+    // nobody can follow, so the rule gives no reading here.
+    let owner = "def to_int(s):\n    try:\n        return int(s)\n    except ValueError:\n        return -1\n    else:\n        return 2\n";
+    let class = classify_at(
+        owner,
+        7,
+        "        return 1",
+        &test_of("to_int", "assert to_int(\"4\") == 4"),
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
