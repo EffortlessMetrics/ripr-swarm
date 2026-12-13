@@ -124,3 +124,38 @@ fn the_note_stays_quiet_when_the_root_analyzes_python_or_root_is_explicit() -> R
     assert!(!stderr.contains(NOTE), "{stderr}");
     Ok(())
 }
+
+/// #17722 review: `--root` moves the analysis root but keeps `ripr.toml`
+/// discovery, so a package that inherits a Rust-only language list is not
+/// offered as `--root .`; the note names the language list instead.
+#[test]
+fn an_inherited_rust_only_language_list_is_named_instead_of_a_root() -> Result<(), String> {
+    let (_guard, root) = materialize(&[("ripr.toml", "[languages]\nenabled = [\"rust\"]\n")])?;
+    let stderr = check_stderr(&root.join("py/pkg"), &[])?;
+    assert!(stderr.contains(NOTE), "{stderr}");
+    assert!(!stderr.contains("Pass `--root"), "{stderr}");
+    assert!(stderr.contains("`[languages] enabled`"), "{stderr}");
+    Ok(())
+}
+
+/// #17722 review: a pnpm workspace whose members live outside the directories
+/// JavaScript detection reads is not offered; the package itself is.
+#[test]
+fn a_pnpm_workspace_detection_skips_offers_the_package_instead() -> Result<(), String> {
+    let (_guard, root) = materialize(&[
+        ("web/pnpm-workspace.yaml", "packages:\n  - 'clients/*'\n"),
+        (
+            "web/clients/shop/package.json",
+            "{\"name\": \"shop\", \"version\": \"0.1.0\"}\n",
+        ),
+        (
+            "web/clients/shop/src/cart.js",
+            "export function total(n) {\n  return n > 1;\n}\n",
+        ),
+    ])?;
+    let stderr = check_stderr(&root.join("web/clients/shop"), &[])?;
+    assert!(stderr.contains("(pnpm-workspace.yaml)"), "{stderr}");
+    assert!(stderr.contains("Pass `--root .` to analyze `"), "{stderr}");
+    assert!(!stderr.contains("--root ../.."), "{stderr}");
+    Ok(())
+}

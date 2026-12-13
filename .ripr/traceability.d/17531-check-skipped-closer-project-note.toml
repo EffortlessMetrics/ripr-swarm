@@ -5,9 +5,13 @@ id = "RIPR-SPEC-0255"
 tests = [
   "crates/ripr/tests/check_skipped_closer_project_note.rs::a_run_inside_a_python_package_below_a_rust_root_names_the_package",
   "crates/ripr/tests/check_skipped_closer_project_note.rs::the_note_stays_quiet_when_the_root_analyzes_python_or_root_is_explicit",
+  "crates/ripr/tests/check_skipped_closer_project_note.rs::an_inherited_rust_only_language_list_is_named_instead_of_a_root",
+  "crates/ripr/tests/check_skipped_closer_project_note.rs::a_pnpm_workspace_detection_skips_offers_the_package_instead",
   "crates/ripr/src/cli/commands/check_closer_project_tests.rs::a_python_package_below_a_rust_root_is_named_with_its_root_spelling",
   "crates/ripr/src/cli/commands/check_closer_project_tests.rs::the_outermost_script_project_below_the_root_is_named",
   "crates/ripr/src/cli/commands/check_closer_project_tests.rs::an_analyzed_language_or_a_run_at_the_root_stays_quiet",
+  "crates/ripr/src/cli/commands/check_closer_project_tests.rs::the_offered_root_is_the_outermost_project_that_would_analyze_it",
+  "crates/ripr/src/cli/commands/check_closer_project_tests.rs::no_offered_root_when_no_project_would_analyze_it",
 ]
 code = [
   "crates/ripr/src/cli/commands/check_closer_project.rs",

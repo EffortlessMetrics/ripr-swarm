@@ -1527,6 +1527,7 @@ fn check_inner(
             start,
             &analysis_root,
             config.languages().enabled(),
+            closer_project::analyzes_at,
         )
     {
         eprintln!("{}", terminal_safe(note));
