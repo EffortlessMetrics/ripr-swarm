@@ -6728,6 +6728,10 @@ fn crate_identifier(name: &str) -> String {
 /// `RelatedTestCandidateIndex`). Re-masking every related test file for
 /// every probe was about a third of the sampled stacks of a warm
 /// `ripr check` on this repository. The memo must not outlive the index it was filled from.
+/// A file, a name, and the invocation start of a generated owner of that
+/// name, which does not count as a rival definer (#9478).
+type MacroDefinedKey = (std::path::PathBuf, String, Option<u32>);
+
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct FileUseStatements {
     by_file: crate::analysis::sync_memo::SyncMemo<
@@ -6735,9 +6739,8 @@ pub(in crate::analysis) struct FileUseStatements {
     >,
     /// #7985: per file and name, whether a macro invocation may define an
     /// item of that name.
-    macro_defined: crate::analysis::sync_memo::SyncMemo<
-        std::collections::BTreeMap<(std::path::PathBuf, String), bool>,
-    >,
+    macro_defined:
+        crate::analysis::sync_memo::SyncMemo<std::collections::BTreeMap<MacroDefinedKey, bool>>,
     /// Each file's macro sites, parsed once however many names ask.
     macro_sites: crate::analysis::sync_memo::SyncMemo<
         std::collections::BTreeMap<
@@ -6756,9 +6759,10 @@ impl FileUseStatements {
         file: &std::path::Path,
         source: &str,
         callee: &str,
+        own_invocation: Option<u32>,
     ) -> bool {
         let file = file.to_path_buf();
-        let key = (file.clone(), callee.to_string());
+        let key = (file.clone(), callee.to_string(), own_invocation);
         if let Some(known) = self.macro_defined.borrow().get(&key) {
             return *known;
         }
@@ -6767,7 +6771,7 @@ impl FileUseStatements {
         let sites = self
             .macro_sites
             .get_or_build(&file, || super::macro_item_names::MacroSites::scan(source));
-        let defined = sites.may_define(callee);
+        let defined = sites.may_define_beside(callee, own_invocation);
         self.macro_defined.borrow_mut().insert(key, defined);
         defined
     }

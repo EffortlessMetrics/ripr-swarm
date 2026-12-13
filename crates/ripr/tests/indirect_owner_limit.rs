@@ -752,10 +752,20 @@ mod tests {
 }
 ";
 
+/// [`MACRO_OWNER`] with an assertion that does not pin the generated
+/// function's return.
+fn weak_macro_owner() -> Result<String, String> {
+    let lib = MACRO_OWNER.replace("assert_eq!(add_five(1), 6);", "assert!(add_five(1) > 0);");
+    if lib == MACRO_OWNER {
+        return Err("premise: the weak control changes the assertion".to_string());
+    }
+    Ok(lib)
+}
+
 #[test]
 fn an_owner_generated_by_an_item_macro_is_a_limit_not_a_gap() -> Result<(), String> {
     withheld(
-        MACRO_OWNER,
+        &weak_macro_owner()?,
         "def_add!(add_five, 5);",
         "def_add!(add_five, 2 + 3);",
         "item macro",
@@ -790,12 +800,36 @@ fn generated_owner_advice(lib: &str, before: &str, after: &str) -> Result<String
         .ok_or_else(|| "premise: a withheld finding carries advice".to_string())
 }
 
-/// #9478: an invocation whose same-file definition fits the bounded
-/// expansion names the generated function in its advice, and stays withheld.
+/// #9478 (RIPR-SPEC-0197 generated owners): a one-line edit of an
+/// invocation whose same-file definition fits the bounded expansion is read
+/// as the edit of the generated function's tail, and the exact assertion on
+/// its return credits it through the owner-return pin.
+#[test]
+fn an_expandable_owner_macro_edit_pinned_exactly_is_credited() -> Result<(), String> {
+    let findings = edited(
+        MACRO_OWNER,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+    )?;
+    if findings.is_empty()
+        || findings
+            .iter()
+            .any(|finding| finding.class != ExposureClass::Exposed)
+    {
+        return Err(format!(
+            "expected the invocation edit credited, got {:?}",
+            summary(&findings)
+        ));
+    }
+    Ok(())
+}
+
+/// #9478: without an assertion that pins the generated function's return,
+/// the expanded owner stays withheld and its advice says ripr read it.
 #[test]
 fn an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read() -> Result<(), String> {
     let advice = generated_owner_advice(
-        MACRO_OWNER,
+        &weak_macro_owner()?,
         "def_add!(add_five, 5);",
         "def_add!(add_five, 2 + 3);",
     )?;
@@ -834,6 +868,49 @@ fn an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice() -> 
                 "{label}: expected the unexpanded advice, got {advice}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// #9478: shapes where the generated-owner reading must not credit the
+/// invocation edit: the assertion does not pin the generated function's
+/// return, or the asserted call reaches another function.
+#[test]
+fn generated_owner_edits_without_a_discriminating_pin_are_not_credited() -> Result<(), String> {
+    let assertion = "assert_eq!(add_five(1), 6);";
+    let tests_open = "mod tests {\n    use super::*;\n";
+    let invocation = "def_add!(add_five, 5);";
+    let cases = [
+        (
+            "masked by a zero product",
+            MACRO_OWNER.replace(assertion, "assert_eq!(add_five(1) * 0, 0);"),
+        ),
+        (
+            "a test-module fn shadows the owner",
+            MACRO_OWNER.replace(
+                tests_open,
+                "mod tests {\n    use super::*;\n\n    fn add_five(x: u32) -> u32 {\n        x + 5\n    }\n",
+            ),
+        ),
+        (
+            "a test-module invocation generates a twin",
+            MACRO_OWNER.replace(
+                tests_open,
+                "mod tests {\n    use super::*;\n\n    def_add!(add_five, 5);\n",
+            ),
+        ),
+        (
+            "the test pins another generated owner",
+            MACRO_OWNER
+                .replace(invocation, "def_add!(add_five, 5);\ndef_add!(add_six, 6);")
+                .replace(assertion, "let _ = add_five(1);\n        assert_eq!(add_six(1), 7);"),
+        ),
+    ];
+    for (label, lib) in cases {
+        if lib == MACRO_OWNER {
+            return Err(format!("premise: the {label} control changes the source"));
+        }
+        not_credited(&lib, invocation, "def_add!(add_five, 2 + 3);", label)?;
     }
     Ok(())
 }
