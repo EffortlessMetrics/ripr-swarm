@@ -1,8 +1,0 @@
-[package]
-name = "owner_pin_unshown_old_owner_fixture"
-version = "0.1.0"
-edition = "2024"
-
-[lib]
-name = "owner_pin_unshown_old_owner_fixture"
-path = "src/lib.rs"

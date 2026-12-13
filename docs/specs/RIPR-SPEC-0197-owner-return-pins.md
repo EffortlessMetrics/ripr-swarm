@@ -3899,9 +3899,8 @@ assertions. This repair shares the existing callback without that larger migrati
 - The old owner of a bare-call pin (rule 7):
   `crates/ripr/tests/closed_reader_siblings.rs` (a pin neither real version
   returns, a pin of the old value, an owner the diff does not show whole, the
-  single-line control and the guard-return refusal) with the fixtures
-  `fixtures/owner_pin_guard_and_tail_mixed_pin` and
-  `fixtures/owner_pin_unshown_old_owner`.
+  single-line control and the guard-return refusal) with the fixture
+  `fixtures/owner_pin_guard_and_tail_mixed_pin`.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,

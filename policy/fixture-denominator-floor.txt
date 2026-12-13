@@ -1576,8 +1576,7 @@ golden fixtures/out_parameter_named_empty_no_promote/expected human.txt
 golden fixtures/out_parameter_unrelated_write_no_promote/expected human.txt
 golden fixtures/owner_name_collision_helper_keeps_credit/expected human-full.txt human.txt
 golden fixtures/owner_parameter_token_coincidence/expected human-full.txt human.txt
-golden fixtures/owner_pin_guard_and_tail_mixed_pin/expected human.txt
-golden fixtures/owner_pin_unshown_old_owner/expected human.txt
+golden fixtures/owner_pin_guard_and_tail_mixed_pin/expected human-full.txt human.txt
 golden fixtures/owner_pin_written_alias_not_a_pin/expected human.txt
 golden fixtures/owner_pin_written_expected_not_a_pin/expected human.txt
 golden fixtures/owner_return_pin_called_closure/expected human-full.txt human.txt
