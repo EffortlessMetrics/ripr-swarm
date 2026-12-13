@@ -121,6 +121,7 @@ finding produces no record; for Rust findings read `ripr check` and start
 `ripr repair` instead):
 
 ```bash
+mkdir -p target/ripr/reports
 ripr check --root . --format json > target/ripr/reports/check.json
 ripr reports gap-ledger \
   --check-output target/ripr/reports/check.json \
@@ -289,6 +290,7 @@ ledger, end in no-action; the reason says which.
 For a gap-ledger-backed task, create the focused agent packet:
 
 ```bash
+mkdir -p target/ripr/agent
 ripr agent packet \
   --root . \
   --gap-ledger target/ripr/reports/gap-decision-ledger.json \
