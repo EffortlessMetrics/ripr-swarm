@@ -152,7 +152,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ inputs.base-sha }}
+          ref: ${{ inputs.workflow-generation }}
           path: controller
           persist-credentials: false
       - name: Verify native caller subject using trusted base action

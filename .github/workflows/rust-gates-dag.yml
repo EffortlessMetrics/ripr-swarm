@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 20
     outputs:
       matrix: ${{ steps.allocate.outputs.matrix }}
+      generation: ${{ steps.authority.outputs.generation }}
     env:
       CARGO_BUILD_JOBS: '4'
       RIPR_DAG_SUBJECT: ${{ inputs.subject-json }}
@@ -50,6 +51,47 @@ jobs:
       - name: Start admission clock
         id: clock
         run: echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+      - name: Require independently pinned controller generation
+        id: authority
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT_GENERATION: ${{ inputs.workflow-generation }}
+          PLANNED_GENERATION: ${{ inputs.workflow-generation }}
+        shell: bash
+        run: &read_controller_generation |
+          set -euo pipefail
+          [ "$GITHUB_EVENT_NAME" = merge_group ]
+          [ "$GITHUB_REPOSITORY" = EffortlessMetrics/ripr-swarm ]
+          [ "$GITHUB_REPOSITORY_ID" = 1243918801 ]
+          root=.github/workflows/ripr-qualification.yml
+          case "$GITHUB_WORKFLOW_REF" in "$GITHUB_REPOSITORY/$root@"?*) ;; *) exit 1 ;; esac
+          [[ "$GITHUB_WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [ "$SUBJECT_GENERATION" = "$GITHUB_WORKFLOW_SHA" ]
+          [ "$PLANNED_GENERATION" = "$GITHUB_WORKFLOW_SHA" ]
+          # The event parent identifies composition. It can differ from the control origin.
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          native_base=$(jq -er --arg subject "$GITHUB_SHA" '
+            .merge_group | select(.base_ref == "refs/heads/main" and .head_sha == $subject) | .base_sha
+            | select(type == "string" and test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")
+          api="repos/$GITHUB_REPOSITORY"
+          generation=$(gh api --paginate "$api/rules/branches/main?per_page=100" |
+            jq -ser --arg root "$root" '
+              [.[][] | select(.type == "workflows" and .ruleset_source_type == "Organization"
+                              and .ruleset_source == "EffortlessMetrics")
+               | .parameters.workflows[] | select(.repository_id == 1243918801 and .path == $root)]
+              | if length == 1 then .[0].sha | select(type == "string" and test("^[0-9a-f]{40}$"))
+                else error("expected one effective organization workflow pin for RIPR main") end')
+          [ "$generation" = "$GITHUB_WORKFLOW_SHA" ]
+          # Pin ancestry to the observed main, including the identity of the merge base.
+          main=$(gh api "$api/git/ref/heads/main" --jq '.object.sha')
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
+          for tip in "$main" "$native_base"; do
+            gh api "$api/compare/$generation...$tip?per_page=1" |
+              jq -e --arg generation "$generation" '
+                (.status == "identical" or .status == "ahead") and .merge_base_commit.sha == $generation' >/dev/null
+          done
+          printf 'generation=%s\n' "$generation" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ inputs.subject-sha }}
@@ -57,7 +99,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ inputs.base-sha }}
+          ref: ${{ steps.authority.outputs.generation }}
           path: controller
           persist-credentials: false
       - uses: ./controller/.github/actions/verify-merge-group-subject
@@ -154,7 +196,7 @@ jobs:
       subject-tree: ${{ inputs.subject-tree }}
       subject-json: ${{ inputs.subject-json }}
       subject-identity: ${{ inputs.subject-identity }}
-      workflow-generation: ${{ inputs.workflow-generation }}
+      workflow-generation: ${{ needs.plan.outputs.generation }}
       request-id: ${{ inputs.request-id }}
       constituent-pr-number: ${{ inputs.constituent-pr-number }}
       constituent-pr-node-id: ${{ inputs.constituent-pr-node-id }}
@@ -173,6 +215,15 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           EXECUTION_RESULT: ${{ needs.execute.result }}
         run: test "$PLAN_RESULT" = success && test "$EXECUTION_RESULT" = success
+      - name: Require independently pinned controller generation
+        id: authority
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUBJECT_GENERATION: ${{ inputs.workflow-generation }}
+          PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}
+        shell: bash
+        run: *read_controller_generation
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ inputs.subject-sha }}
@@ -184,7 +235,7 @@ jobs:
         run: git diff --exit-code "$BASE" HEAD -- xtask tools/repo-policy .github .cargo .config policy Cargo.toml Cargo.lock rust-toolchain.toml
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ inputs.base-sha }}
+          ref: ${{ steps.authority.outputs.generation }}
           path: controller
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
