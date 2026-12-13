@@ -87,7 +87,8 @@ fn limit_test(body: &str) -> String {
 #[test]
 fn two_argument_round_matches_python_digit_semantics() {
     use super::module_value::{Scope, Value, evaluate};
-    use rustpython_parser::{Mod, Mode, parse};
+    use rustpython_parser::ast::Mod;
+    use rustpython_parser::{Mode, parse};
 
     fn run(text: &str) -> Option<Value> {
         let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
