@@ -474,6 +474,10 @@ fn given_a_deferred_helper_call_or_an_unconsumed_generator_then_the_test_stays_u
         "from pkg.core import total\n\n\ndef run(values):\n    return (total(n) for n in values)\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
         // The same generator bound to a local first.
         "from pkg.core import total\n\n\ndef run(values):\n    rows = (total(n) for n in values)\n    return rows\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
+        // A lazy builtin around the generator consumes nothing.
+        "from pkg.core import total\n\n\ndef run(values):\n    return iter(total(n) for n in values)\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
+        // The callback is one argument among others.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total(queue):\n    queue.submit(1, lambda: run(1))\n    assert queue is not None\n".to_string(),
         // The class helper, called only inside a callback.
         class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        callback = lambda: self.run_total(1)\n        self.assertIsNotNone(callback)\n"),
         // The class helper returns an unconsumed generator.
@@ -496,6 +500,11 @@ fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_stil
         "from pkg.core import total\n\n\ndef run(values):\n    return [total(n) for n in values]\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // A lambda on another line does not defer the call.
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    key = lambda n: n\n    assert run(key(1)) == 11\n".to_string(),
+        // A lambda whose group closed before the call, or that ended at a comma.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert sorted([1], key=lambda n: n) == [run(1) - 10]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert max(lambda: 0, run(1), key=id) is not None\n".to_string(),
+        // A generator group that is itself a call's argument.
+        "from pkg.core import total\n\n\ndef run(values):\n    return list((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // `for` spelled inside a string of the helper.
         "from pkg.core import total\n\n\ndef run(n):\n    label = (\"sum for n\")\n    return total(n)\n\n\ndef test_total():\n    assert run(1) == 11\n".to_string(),
         // The class helper with a consumed generator.
@@ -505,6 +514,31 @@ fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_stil
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
         assert_eq!(finding.related_tests.len(), 1, "{tests}");
         assert_shown_not_graded(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_call_in_a_lambda_handed_to_a_raises_checker_then_the_test_is_related_ungraded()
+-> Result<(), String> {
+    for tests in [
+        // A `raises` checker invokes the lambda it is handed.
+        "import pytest\nfrom pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    pytest.raises(TypeError, lambda: run(None))\n".to_string(),
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertRaises(TypeError, lambda: self.run_total(None))\n"),
+    ] {
+        let finding = finding_for(&tests)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+        assert_eq!(finding.related_tests.len(), 1, "{tests}");
+        let row = &finding.related_tests[0];
+        assert_eq!(row.oracle_strength, OracleStrength::Unknown, "{row:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line == "related_test_relation: helper_owner_call (test_total)"),
+            "{:?}",
+            finding.evidence
+        );
     }
     Ok(())
 }

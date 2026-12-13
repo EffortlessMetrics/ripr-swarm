@@ -315,27 +315,51 @@ fn calls_self_method(body: &str, name: &str) -> bool {
 }
 
 /// Whether `body` has a bare call site of `needle` (`name(` or
-/// `self.name(`) that a `lambda` earlier on its line does not defer
-/// (#19530): `queue.submit(lambda: run(1))` builds a callback the test may
-/// never invoke, so it is not a call of the helper.
+/// `self.name(`) that no `lambda` on its line defers (#19530):
+/// `queue.submit(lambda: run(1))` builds a callback the test may never
+/// invoke, so it is not a call of the helper.
 fn calls_outside_a_lambda(body: &str, needle: &str) -> bool {
     body.match_indices(needle).any(|(idx, _)| {
         is_bare_call_site(body, idx) && {
             let line_start = body[..idx].rfind('\n').map_or(0, |at| at + 1);
-            !has_word(&body[line_start..idx], "lambda")
+            !deferred_by_a_lambda(&body[line_start..idx])
         }
     })
 }
 
-/// Whether `text` holds `word` as a whole identifier.
-fn has_word(text: &str, word: &str) -> bool {
+/// Whether the call that follows `prefix` (its line up to the call) sits in
+/// the body of a `lambda` nothing on the line is known to invoke. A lambda
+/// whose group closed before the call (`(lambda n: n)(2); run(1)`,
+/// `sorted(xs, key=lambda x: x) == run(1)`) or whose body ended at a comma
+/// does not hold the call. A lambda handed to a `raises` or `warns` checker
+/// (`self.assertRaises(ValueError, lambda: run(1))`, `pytest.raises`,
+/// `assertWarns`) is invoked by it, so the call counts.
+fn deferred_by_a_lambda(prefix: &str) -> bool {
     let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
-    text.match_indices(word).any(|(idx, _)| {
-        !text[..idx].chars().next_back().is_some_and(is_ident)
-            && !text[idx + word.len()..]
-                .chars()
-                .next()
-                .is_some_and(is_ident)
+    prefix.match_indices("lambda").any(|(idx, word)| {
+        let after = &prefix[idx + word.len()..];
+        if prefix[..idx].chars().next_back().is_some_and(is_ident)
+            || after.chars().next().is_some_and(is_ident)
+        {
+            return false;
+        }
+        let checker = prefix[..idx].to_ascii_lowercase();
+        if checker.contains("raises") || checker.contains("warns") {
+            return false;
+        }
+        let mut depth = 0usize;
+        let mut in_body = false;
+        for ch in after.chars() {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' if depth == 0 => return false,
+                ')' | ']' | '}' => depth -= 1,
+                ':' if depth == 0 => in_body = true,
+                ',' if depth == 0 && in_body => return false,
+                _ => {}
+            }
+        }
+        true
     })
 }
 
@@ -344,7 +368,9 @@ fn has_word(text: &str, word: &str) -> bool {
 /// a `(` that is not a call's (`return (total(n) for n in values)`). Its
 /// element expression runs only when something iterates it, so a call there
 /// is not reached by calling the helper. A generator passed straight to a
-/// call (`sum(total(n) for n in values)`) is read as consumed, and list, set
+/// call (`sum(total(n) for n in values)`) is read as consumed unless the
+/// callee is a lazy builtin (`iter`, `map`, `filter`, `zip`, `enumerate`,
+/// `reversed`), and list, set
 /// and dict comprehensions run eagerly. A straight-line body has no `for`
 /// statement, so every code `for` is a comprehension's.
 fn holds_an_unconsumed_generator(body: &str) -> bool {
@@ -371,12 +397,29 @@ fn holds_an_unconsumed_generator(body: &str) -> bool {
                         .map_or(before.len(), |(start, _)| start);
                     let word = &before[word_start..];
                     // `return (`, `in (` and the like open a plain group.
+                    // A second `(` is a group that is itself an argument
+                    // (`list((total(n) for n in v))`). A lazy builtin
+                    // (`iter(...)`, `map(...)`) consumes nothing itself.
                     let is_callee = if word.is_empty() {
-                        before.ends_with([')', ']'])
+                        before.ends_with([')', ']', '('])
                     } else {
                         !matches!(
                             word,
-                            "return" | "in" | "and" | "or" | "not" | "if" | "else" | "is" | "await"
+                            "return"
+                                | "in"
+                                | "and"
+                                | "or"
+                                | "not"
+                                | "if"
+                                | "else"
+                                | "is"
+                                | "await"
+                                | "iter"
+                                | "map"
+                                | "filter"
+                                | "zip"
+                                | "enumerate"
+                                | "reversed"
                         )
                     };
                     return !is_callee;
