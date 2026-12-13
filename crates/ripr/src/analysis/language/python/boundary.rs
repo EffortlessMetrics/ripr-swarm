@@ -1004,8 +1004,10 @@ pub(super) fn python_row_boundary_omission(
         return false;
     }
     // Recursion or a call back into project code can reach the boundary with
-    // inputs the test never names: the owner may call only builtins.
+    // inputs the test never names: the owner may call only builtins, and no
+    // method of anything but its receiver or a literal (#19501).
     if owner.term_facts.calls_own_name()
+        || owner.term_facts.calls_opaque_attribute()
         || owner
             .module_callees
             .iter()

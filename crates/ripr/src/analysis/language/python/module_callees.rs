@@ -716,6 +716,38 @@ fn try_block(
     own_scope_expressions(finalbody, visit);
 }
 
+/// Whether the owner calls a method on something other than its receiver
+/// and literals, in its own scope or its parameter defaults (#19501):
+/// `registry.retry(cls, qty)`, `type(cls).retry(..)`, `meta.retry(..)` after
+/// `meta = type(cls)`, `self.store.retry(..)` or `super().retry(..)`. Such a
+/// call may run project code that calls the owner back with inputs no test
+/// names. `receiver.name(..)` is a same-class call (`same_class_callees`),
+/// and a method of a literal (`", ".join(..)`) is a builtin's; neither
+/// counts. Anything else counts, a module function (`math.floor`) included,
+/// since the owner's file can bind the name to anything.
+pub(super) fn calls_opaque_attribute(
+    body: &[Stmt],
+    arguments: &rustpython_parser::ast::Arguments,
+    receiver: Option<&str>,
+) -> bool {
+    let mut opaque = false;
+    let mut visit = |expr: &Expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Attribute(attribute) = call.func.as_ref()
+        {
+            let trusted = match attribute.value.as_ref() {
+                Expr::Name(name) => receiver == Some(name.id.as_str()),
+                Expr::Constant(_) => true,
+                _ => false,
+            };
+            opaque |= !trusted;
+        }
+    };
+    walk_arguments(arguments, &mut visit);
+    own_scope_expressions(body, &mut visit);
+    opaque
+}
+
 /// Whether `owner_text` calls `name` anywhere other than its own `def name(`
 /// header: `name(`, `self.name(` or `mod.name(`. Textual, so a mention in a
 /// string or comment also counts; the claim it guards fails closed.

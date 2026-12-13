@@ -2803,3 +2803,92 @@ fn python_miss_matrix_cases() -> Result<Vec<Finding>, String> {
 pub(crate) fn python_miss_matrix_findings() -> Result<Vec<Finding>, String> {
     python_miss_matrix_cases()
 }
+
+/// #19501: an owner that calls a method on anything but its receiver or a
+/// literal may be called back, through that call, with inputs no test
+/// names, so a strong off-boundary row does not get `missing_input`. The
+/// same owner without the call keeps it.
+#[test]
+fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
+    let row = "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n";
+    let owner_with = |call: &str| {
+        format!(
+            "import registry\n\n\ndef can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    {call}\n    return False\n"
+        )
+    };
+    let case = |source: &str| {
+        classify(
+            source,
+            &format!("from src.subject import can_reserve\n{row}"),
+            5,
+            "    if qty > on_hand:",
+            "    if qty >= on_hand:",
+        )
+    };
+    // Honest twins: a builtin, a literal's method, or nothing at all.
+    for call in ["len([qty])", "\", \".join([\"a\"])", "pass"] {
+        let finding = case(&owner_with(call))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
+        assert_eq!(
+            miss_of(&finding, "test_off_boundary"),
+            Some(RelatedTestMiss::MissingInput),
+            "{call}"
+        );
+    }
+    for call in [
+        "registry.retry(qty)",
+        "registry.store.retry(qty)",
+        "type(qty).retry(qty)",
+        "on_hand.retry(qty)",
+        "x = registry.retry(qty)",
+        "math.floor(qty)",
+    ] {
+        let finding = case(&owner_with(call))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
+        assert_eq!(miss_of(&finding, "test_off_boundary"), None, "{call}");
+    }
+    // A call in a parameter default runs when the module is defined, but
+    // the fact over-approximates and withholds there too.
+    let finding = case(
+        "import registry\n\n\ndef can_reserve(qty, on_hand=registry.limit()):\n    if qty >= on_hand:\n        return True\n    return False\n",
+    )?;
+    assert_eq!(miss_of(&finding, "test_off_boundary"), None);
+    Ok(())
+}
+
+/// #19501, the classmethod form Devin raised on #18676: `type(cls)` is the
+/// metaclass, so `meta.retry(cls, qty)` is no same-class call, and it may
+/// call `reserve` back with any quantity.
+#[test]
+fn a_classmethod_call_through_its_metaclass_withholds_missing_input() -> Result<(), String> {
+    let owner_with = |call: &str| {
+        format!(
+            "class Store:\n    @classmethod\n    def reserve(cls, qty):\n        if qty >= 10:\n            return True\n        {call}\n        return False\n"
+        )
+    };
+    let case = |source: &str| {
+        classify(
+            source,
+            "from src.subject import Store\n\n\ndef test_off_boundary():\n    assert Store.reserve(12) == True\n",
+            4,
+            "        if qty > 10:",
+            "        if qty >= 10:",
+        )
+    };
+    let control = case(&owner_with("pass"))?;
+    let control_miss = miss_of(&control, "test_off_boundary");
+    for call in [
+        "meta = type(cls)\n        meta.retry(cls, qty)",
+        "type(cls).retry(cls, qty)",
+        "registry.retry(cls, qty)",
+        "super().retry(qty)",
+    ] {
+        let finding = case(&owner_with(call))?;
+        assert_eq!(finding.class, control.class, "{call}");
+        assert_eq!(miss_of(&finding, "test_off_boundary"), None, "{call}");
+    }
+    // The control must actually carry the advice, or the rows above prove
+    // nothing.
+    assert_eq!(control_miss, Some(RelatedTestMiss::MissingInput));
+    Ok(())
+}

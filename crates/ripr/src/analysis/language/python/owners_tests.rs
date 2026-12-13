@@ -613,6 +613,11 @@ fn owner_from_function(
     .with_calls_own_name(super::module_callees::calls_own_name(
         &text_for_range(context.source, range),
         name,
+    ))
+    .with_calls_opaque_attribute(super::module_callees::calls_opaque_attribute(
+        body,
+        args,
+        super::same_class_callees::method_receiver_name(&parameters, &decorators),
     ));
     let same_class_callees = super::same_class_callees::same_class_callees_from_body(
         body,
