@@ -778,7 +778,34 @@ wrong credits.
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
      named type must be a struct, enum or union declared in the workspace,
-     and the test's file must not import it from outside the workspace,
+     and a multi-segment annotation (`let q: T`, `q: &T`, a test parameter)
+     is read by its last segment unless its qualifier is shown foreign
+     (#19560). With FIRST the first path segment (after every `&` layer with
+     its optional lifetime and `mut`, and an optional leading `::`; a raw
+     `r#` spelling of FIRST, a `mod` name or a binding denotes the same
+     name), the qualifier is shown foreign when FIRST
+     is `std`, `core` or `alloc` and the file neither binds nor declares
+     that name; when the test's file binds FIRST by a `use`
+     or `extern crate` whose path root (through `as` aliases and brace groups)
+     is itself shown foreign, and no `mod FIRST` declares it; or when nothing
+     in the file binds FIRST, it is not `crate`, `self`, `super`, `Self`, a
+     workspace crate name (package or `[lib]` name, hyphens folded to
+     underscores) or the root library name, and the file has no glob import
+     that could bring a module of that name into scope, so only the extern
+     prelude can supply it. A module or alias bound to the workspace
+     (`use mycrate::models;`, `use mycrate as mc;`), a `mod` declared in the
+     file, a possible glob, `crate`/`self`/`super` and a workspace crate name
+     are not shown foreign and keep the last-segment reading, so
+     `let q: std::path::Path` is not a call on a workspace `Path` that shares
+     its last segment while `let q: models::Path` after
+     `use mycrate::models;` is; a single-segment annotation is unchanged.
+     Two limits follow from reading only the file's own items: a glob does
+     not rebind `std`, `core` or `alloc`, so a workspace module of such a
+     name reached only through `use mycrate::*;` is read as the sysroot
+     crate; and a crate bound to itself (`extern crate alloc;`,
+     `use std::{self};`) is not shown foreign and keeps the last-segment
+     reading.
+     The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test

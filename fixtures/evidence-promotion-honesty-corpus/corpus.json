@@ -26938,6 +26938,20 @@
         {"type": "must_promote"},
         {"type": "expected_class", "class": "exposed"}
       ]
+    },
+    {
+      "id": "rust_qualified_foreign_annotation_receiver_is_not_the_workspace_type",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_qualified_foreign_annotation_receiver",
+      "vector": "qualified_foreign_type_annotation_last_segment_cannot_name_a_same_named_workspace_type",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
     }
   ]
 }
