@@ -19744,6 +19744,12 @@ fn named_or_slice(
     if !base.starts_with(|character: char| character.is_ascii_uppercase()) {
         return None;
     }
+    // #19560: a multi-segment annotation names the workspace type only
+    // through a qualifier that resolves to the workspace; `std::path::Path`
+    // is not the workspace's `Path` that shares its last segment.
+    if !annotation_qualifier_is_local(type_text, index) {
+        return None;
+    }
     // A test file that imports the name from outside the workspace, renames
     // another item to it, aliases it, or declares it in the test's own
     // module scope — in its own file (#6905) or in an out-of-line parent
@@ -19762,6 +19768,39 @@ fn named_or_slice(
         return None;
     }
     Some(ReceiverType::Named(base.to_string()))
+}
+
+/// #19560: whether a type annotation's path qualifier is established as the
+/// workspace's own. A single segment has no qualifier (the import and shadow
+/// gates of `named_or_slice` own it). A longer path is local only when its
+/// first segment is `crate`, `self` or `super`, or names one of the
+/// workspace's own crates (`RustIndex::workspace_member_crates`, the manifest
+/// names the same-name import gate treats as local, in both hyphen
+/// spellings). A leading `::`, `std`, `core`, `alloc`, an external crate and a
+/// module or alias name the index does not resolve are not established.
+fn annotation_qualifier_is_local(type_text: &str, index: &RustIndex) -> bool {
+    let path = type_text.split('<').next().unwrap_or(type_text).trim();
+    let path = path.trim_start_matches('&').trim_start();
+    let path = match path.strip_prefix('\'') {
+        Some(lifetime) => lifetime.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_'),
+        None => path,
+    }
+    .trim_start();
+    let path = path
+        .strip_prefix("mut")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(path, str::trim_start);
+    let Some((first, _)) = path.split_once("::") else {
+        return true;
+    };
+    let first = first.trim();
+    matches!(first, "crate" | "self" | "super")
+        || (is_plain_identifier(first)
+            && index
+                .workspace_member_crates()
+                .iter()
+                .any(|name| name == first || name.replace('-', "_") == first))
+        || index.root_library_name.as_deref() == Some(first)
 }
 
 /// #9638: the workspace type name a test's receiver expression is established to

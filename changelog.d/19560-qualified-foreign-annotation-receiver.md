@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test-body `let` or test parameter annotated with a qualified foreign type (`let q: std::path::Path`) no longer types its receiver as a workspace type that shares the last segment (`Path`), so the test is not related to that type's inherent method through a call on the standard library type. A `crate::`, `self::`, `super::` or own-crate qualifier (`mycrate::Path`, `mycrate::nested::Path`) and a single-segment annotation keep their reading (#19560).
