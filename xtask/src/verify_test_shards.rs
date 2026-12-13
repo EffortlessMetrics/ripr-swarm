@@ -947,7 +947,112 @@ fn check_retained_producer(
     let digest = format!("{:x}", Sha256::digest(units.as_bytes()));
     if parsed["compiler_artifacts_sha256"].as_str() != Some(digest.as_str()) {
         problems.push("packed producer: compiler artifact digest differs".into());
+        return;
     }
+    let Some(binaries) = read_named(dir, "binaries.json", MAX_BYTES, tag, problems) else {
+        return;
+    };
+    let digest = format!("{:x}", Sha256::digest(binaries.as_bytes()));
+    let files = &parsed["files"];
+    if files["target/nextest/ci/prepared/binaries.json"]["sha256"].as_str() != Some(&digest) {
+        problems.push("packed producer: binary inventory digest differs".into());
+        return;
+    }
+    if let Err(reason) = check_compiled_test_binaries(&units, &binaries, files) {
+        problems.push(format!("packed producer: {reason}"));
+    }
+}
+
+// Cargo can emit many dependency units without executables. Only test-mode
+// outputs establish the provenance of binaries selected by Nextest.
+fn check_compiled_test_binaries(
+    units: &str,
+    binaries: &str,
+    files: &serde_json::Value,
+) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Profile {
+        test: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Unit {
+        package_id: String,
+        profile: Profile,
+        executable: Option<String>,
+        #[serde(rename = "fresh")]
+        _fresh: bool,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    struct Binary {
+        binary_id: String,
+        package_id: String,
+        binary_path: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    struct Inventory {
+        rust_binaries: BTreeMap<String, Binary>,
+    }
+
+    struct TestOutputs;
+    impl<'de> serde::de::Visitor<'de> for TestOutputs {
+        type Value = BTreeSet<(String, String)>;
+
+        fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("an array of Cargo compiler artifacts")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut rows: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut outputs = BTreeSet::new();
+            while let Some(unit) = rows.next_element::<Unit>()? {
+                if unit.profile.test
+                    && let Some(path) = unit.executable
+                {
+                    outputs.insert((unit.package_id, path));
+                }
+            }
+            Ok(outputs)
+        }
+    }
+    // Keep only selected test-mode paths, not all dependency units and profiles.
+    let mut parser = serde_json::Deserializer::from_str(units);
+    let outputs = serde::Deserializer::deserialize_seq(&mut parser, TestOutputs)
+        .map_err(|e| format!("invalid compiler units: {e}"))?;
+    parser
+        .end()
+        .map_err(|e| format!("invalid compiler units: {e}"))?;
+    let inventory: Inventory =
+        serde_json::from_str(binaries).map_err(|e| format!("invalid binary inventory: {e}"))?;
+    if inventory.rust_binaries.is_empty() {
+        return Err("empty Nextest binary inventory".into());
+    }
+    for (id, binary) in inventory.rust_binaries {
+        if id.is_empty()
+            || binary.binary_id != id
+            || binary.package_id.is_empty()
+            || !binary.binary_path.starts_with('/')
+        {
+            return Err(format!("invalid Nextest binary identity: {id}"));
+        }
+        let hash = files[&binary.binary_path]["sha256"]
+            .as_str()
+            .unwrap_or_default();
+        if hash.len() != 64
+            || !hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(format!("missing prepared file digest for {id}"));
+        }
+        if !outputs.contains(&(binary.package_id, binary.binary_path)) {
+            return Err(format!("no matching Cargo test executable for {id}"));
+        }
+    }
+    Ok(())
 }
 
 fn native_argv(

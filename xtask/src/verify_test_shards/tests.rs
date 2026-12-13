@@ -1131,7 +1131,9 @@ fn packed_producer_requires_both_retained_files_from_this_subject() -> Result<()
         require_native_list_supervision: true,
         producer_id: Some("a".repeat(64)),
     };
-    let units = "[{\"fresh\":false}]";
+    let units = r#"[{"package_id":"pkg","executable":"/target/test","profile":{"test":true},"fresh":false}]"#;
+    let bins = r#"{"rust-binaries":{"suite":{"binary-id":"suite","package-id":"pkg","binary-path":"/target/test"}}}"#;
+    fs::write(root.join("binaries.json"), bins).map_err(|e| e.to_string())?;
     let units_file = root.join("compiler-artifacts.json");
     let manifest_file = root.join("producer.json");
     let sha = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
@@ -1139,6 +1141,10 @@ fn packed_producer_requires_both_retained_files_from_this_subject() -> Result<()
         "subject": {"repository": options.repository, "run": options.run_id,
                     "attempt": options.attempt, "checkout": options.sha},
         "compiler_artifacts_sha256": sha(units.as_bytes()),
+        "files": {
+            "target/nextest/ci/prepared/binaries.json": {"sha256":sha(bins.as_bytes())},
+            "/target/test": {"sha256":"d".repeat(64)},
+        },
     });
     let verify = |pin: &str| {
         let mut problems = Vec::new();
@@ -1150,6 +1156,31 @@ fn packed_producer_requires_both_retained_files_from_this_subject() -> Result<()
     let pin = sha(manifest.to_string().as_bytes());
     assert!(verify(&pin));
     assert!(!verify(&"e".repeat(64)));
+    // Recompute both pins: these refusals must come from the unit-to-binary
+    // relation, not a stale outer hash. Fully cached native units still count.
+    for (changed, accepted) in [
+        (units.replace(r#""fresh":false"#, r#""fresh":true"#), true),
+        ("[]".into(), false),
+        ("not json".into(), false),
+        (units.replace(r#""test":true"#, r#""test":false"#), false),
+        (units.replace(r#""pkg""#, r#""other""#), false),
+        (units.replace("/target/test", "/target/other"), false),
+    ] {
+        let mut bound = manifest.clone();
+        bound["compiler_artifacts_sha256"] = sha(changed.as_bytes()).into();
+        fs::write(&units_file, &changed).map_err(|e| e.to_string())?;
+        fs::write(&manifest_file, bound.to_string()).map_err(|e| e.to_string())?;
+        assert_eq!(
+            verify(&sha(bound.to_string().as_bytes())),
+            accepted,
+            "{changed}"
+        );
+    }
+    fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
+    fs::write(&units_file, units).map_err(|e| e.to_string())?;
+    fs::write(root.join("binaries.json"), "{}").map_err(|e| e.to_string())?;
+    assert!(!verify(&pin));
+    fs::write(root.join("binaries.json"), bins).map_err(|e| e.to_string())?;
     fs::write(&units_file, "[]").map_err(|e| e.to_string())?;
     assert!(!verify(&pin));
     fs::remove_file(&units_file).map_err(|e| e.to_string())?;
@@ -1159,4 +1190,33 @@ fn packed_producer_requires_both_retained_files_from_this_subject() -> Result<()
     fs::write(&manifest_file, manifest.to_string()).map_err(|e| e.to_string())?;
     assert!(!verify(&sha(manifest.to_string().as_bytes())));
     fs::remove_dir_all(root).map_err(|e| e.to_string())
+}
+
+#[test]
+fn every_nextest_binary_requires_its_own_compiled_test_output() -> Result<(), String> {
+    use serde_json::json;
+    let binary =
+        |id: &str, path: &str| json!({"binary-id":id, "package-id":"pkg", "binary-path":path});
+    let inventory = json!({"rust-binaries":{
+        "first":binary("first", "/target/a"), "second":binary("second", "/target/b")
+    }})
+    .to_string();
+    let files =
+        json!({"/target/a":{"sha256":"a".repeat(64)}, "/target/b":{"sha256":"b".repeat(64)}});
+    let first = json!({"package_id":"pkg", "profile":{"test":true}, "fresh":true, "executable":"/target/a"});
+    let second = json!({"package_id":"pkg", "profile":{"test":true}, "fresh":false, "executable":"/target/b"});
+    let both = json!([first, second]).to_string();
+    check_compiled_test_binaries(&both, &inventory, &files)?;
+    assert_eq!(
+        check_compiled_test_binaries(&json!([first]).to_string(), &inventory, &files),
+        Err("no matching Cargo test executable for second".into())
+    );
+    let mut missing_file = files.clone();
+    missing_file["/target/b"]["sha256"] = json!(null);
+    assert_eq!(
+        check_compiled_test_binaries(&both, &inventory, &missing_file),
+        Err("missing prepared file digest for second".into())
+    );
+    assert!(check_compiled_test_binaries(&both, r#"{"rust-binaries":{}}"#, &files).is_err());
+    Ok(())
 }

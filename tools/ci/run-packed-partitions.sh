@@ -40,7 +40,7 @@ export RIPR_PACKED_LIST_CONFIG="$RUNNER_TEMP/ripr-packed-list-config.toml"
 cp -- "$RIPR_PACKED_LIST_CONFIG" target/nextest/ci/nextest-list-tool-config.toml
 if [ "$partition" = 1 ]; then
   mkdir -p "$stage/nextest/ci/producer"
-  cp -- target/nextest/ci/prepared/{producer,compiler-artifacts}.json "$stage/nextest/ci/producer/"
+  cp -- target/nextest/ci/prepared/{producer,compiler-artifacts,binaries}.json "$stage/nextest/ci/producer/"
 fi
 partition_temp="$(mktemp -d "$RUNNER_TEMP/ripr-partition-$partition.XXXXXX")"
 # Only this invocation owns the directory returned by mktemp. Evidence is staged separately.

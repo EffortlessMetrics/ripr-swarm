@@ -165,7 +165,7 @@ esac
             for line in messages:
                 msg = json.loads(line)
                 if msg["reason"] == "compiler-artifact":
-                    units.append({k:msg[k] for k in ("package_id", "target", "features", "profile", "fresh")})
+                    units.append({k:msg[k] for k in ("package_id", "target", "features", "profile", "fresh", "executable")})
         # Feed the original compiler messages to main's dependency-seed and
         # guide-help capture; preserving only target names would lose filenames.
         with (Path(directory) / "artifacts").open("rb") as captured:

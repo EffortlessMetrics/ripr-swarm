@@ -398,7 +398,7 @@ esac
                     tool.chmod(0o755)
                 prepared = repo / "target/nextest/ci/prepared"
                 prepared.mkdir(parents=True)
-                for name in ("producer.json", "compiler-artifacts.json"):
+                for name in ("producer.json", "compiler-artifacts.json", "binaries.json"):
                     (prepared / name).write_text("{}")
                 (runner / "ripr-packed-list-config.toml").write_text("fixture")
                 (bin_dir / "cargo-nextest").symlink_to(bin_dir / "cargo")
@@ -419,6 +419,11 @@ esac
                     if shard == 2 and identity_failure:
                         continue
                     receipts = stage / f"shard-{shard}/nextest/ci"
+                    if shard == 1:
+                        for member in ("producer.json", "compiler-artifacts.json", "binaries.json"):
+                            self.assertEqual((receipts / "producer" / member).read_bytes(), (prepared / member).read_bytes())
+                    else:
+                        self.assertFalse((receipts / "producer").exists())
                     self.assertEqual((receipts / f"shard-{shard}.status").read_text(), f"{status}\n")
                     self.assertIn(f"nextest_exit={status}\n", (receipts / "run-context.txt").read_text())
                     self.assertEqual((receipts / "junit.xml").exists(), shard == 2 or case not in {"signal", "missing-junit"})
