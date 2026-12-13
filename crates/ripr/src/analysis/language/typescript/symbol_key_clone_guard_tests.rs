@@ -73,6 +73,8 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
     let ok = |source: &str| ts_module_symbol_const(source, "tag");
     assert!(ok("const tag = Symbol.for(\"a:b\");\n"));
     assert!(ok("export const tag = Symbol(\"a\");\n"));
+    assert!(ok("const tag = Symbol();\n"));
+    assert!(ok("const tag = Symbol.for( 'a b' );\n"));
     for refused in [
         "let tag = Symbol(\"a\");\n",
         "const tag = \"a\";\n",
@@ -85,6 +87,10 @@ fn module_symbol_const_requires_one_top_level_symbol_declaration() {
         "const tag = Symbol.for(\"a\").toString();\n",
         "const tag = Symbol(\"a\").description;\n",
         "const tag = Symbol(\"a\") || make();\n",
+        "function p() {}\nconst tag = Symbol.for(\"a\", p());\n",
+        "function p() {}\nconst tag = Symbol(p());\n",
+        "function p() {}\nconst tag = Symbol.for((\"a\", p(), \"x\"));\n",
+        "const tag = Symbol(name);\n",
         "const tag = Symbol;\n",
         "import {\n  Symbol,\n} from \"./keys\";\nconst tag = Symbol(\"a\");\n",
         "const { Symbol } = require(\"./keys\");\nconst tag = Symbol(\"a\");\n",
@@ -264,6 +270,8 @@ fn a_module_with_top_level_code_refuses() {
         "export default parse;\n",
         "class K { static { patch(); } }\n",
         "enum E { A = patch() }\n",
+        "const x = 1 in b;\n",
+        "const x = 1 instanceof B;\n",
         "const x = patch();\n",
         "const x = [patch()];\n",
         "const x = { a: patch() };\n",

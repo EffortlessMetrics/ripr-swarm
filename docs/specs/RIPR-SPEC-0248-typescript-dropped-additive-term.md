@@ -376,7 +376,9 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   CommonJS transform);
 - the owner's module declares `key` exactly once, at column zero, as `const key
   = Symbol(...)` or `Symbol.for(...)`, that call being the whole initializer
-  (`Symbol.for("a").toString()` is a string key), with no import or other
+  (`Symbol.for("a").toString()` is a string key) and its argument one string
+  literal or nothing (any other argument is code that runs when the module
+  loads), with no import or other
   binding of `key` and no other mention of `Symbol` in the module (a
   declaration, an import on any line, an assignment);
 - every oracle-bearing related test calls the owner directly or through an

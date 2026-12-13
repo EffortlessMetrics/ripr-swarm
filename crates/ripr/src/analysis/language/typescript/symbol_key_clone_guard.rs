@@ -224,7 +224,7 @@ fn is_inert_declaration(line: &str) -> bool {
                     && init.starts_with(|c: char| c.is_ascii_digit())
                     && init
                         .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
+                        .all(|c| c.is_ascii_digit() || c == '.' || c == '_');
                 // The mask keeps a regular expression's slashes when it reads the
                 // text lexically and blanks the closing one when the parser
                 // located the literal.
@@ -328,7 +328,13 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
             && initializer
                 .strip_prefix("Symbol.for")
                 .or_else(|| initializer.strip_prefix("Symbol"))
-                .is_some_and(is_one_call_argument_list)
+                .is_some_and(|arguments| {
+                    // One string or nothing: any other argument is code that
+                    // runs when the module loads (`Symbol.for("k", patch())`).
+                    let arguments: String =
+                        arguments.chars().filter(|c| !c.is_whitespace()).collect();
+                    matches!(arguments.as_str(), "()" | "(\"\")" | "('')")
+                })
     })
 }
 
@@ -675,27 +681,6 @@ pub(crate) fn ts_structured_clone_argument(observed: &str) -> Option<&str> {
         .strip_prefix('(')?
         .strip_suffix(')')?;
     paren_balanced(inner).then(|| inner.trim())
-}
-
-/// `true` when `text` is exactly one parenthesised argument list: it opens
-/// with `(` and that parenthesis closes at the last character.
-fn is_one_call_argument_list(text: &str) -> bool {
-    if !text.starts_with('(') {
-        return false;
-    }
-    let mut depth = 0usize;
-    for (at, ch) in text.char_indices() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => match depth.checked_sub(1) {
-                Some(0) => return at + ch.len_utf8() == text.len(),
-                Some(next) => depth = next,
-                None => return false,
-            },
-            _ => {}
-        }
-    }
-    false
 }
 
 fn paren_balanced(text: &str) -> bool {
