@@ -103,7 +103,12 @@ start-here.md and start-here.json), naming a single next step. A gap is
 changed behavior that no current test appears to check. By default first-pr runs no analysis: for a missing report
 it prints the command that creates it. Pass --run-chain to run those commands.
 
-Usage: ripr first-pr|start-here [--root <path>] [--base <rev>] [--head <rev>] [--check-output <path>] [--gap-ledger <path>] [--first-action <path>] [--review-comments <path>] [--agent-packet <path>] [--gate-decision <path>] [--receipts-dir <path>] [--output-dir <path>] [--check] [--run-chain]
+Usage: ripr first-pr|start-here [--root <path>] [--base <rev>] [--head <rev>]
+            [--check-output <path>] [--gap-ledger <path>]
+            [--first-action <path>] [--review-comments <path>]
+            [--agent-packet <path>] [--gate-decision <path>]
+            [--receipts-dir <path>] [--output-dir <path>] [--check]
+            [--run-chain]
 
 Options:
   --root <path>              Workspace root. Defaults to .

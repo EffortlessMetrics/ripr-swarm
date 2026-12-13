@@ -992,7 +992,11 @@ pub(super) struct TestImportContext<'a> {
     /// decorator may name (#10685).
     pub(super) module_values: &'a PythonModuleNames<'a>,
     pub(super) admission: &'a PythonAdmissionContext,
-    pub(super) standard_unittest_list: bool,
+    pub(super) standard_unittest_root: Option<&'static str>,
+    /// The stock TestCase root when no class statement can replace the bound
+    /// `assertAlmostEqual` (RIPR-SPEC-0238 rule 12). Wider than
+    /// `standard_unittest_root`, which also excludes hooks and helpers.
+    pub(super) almost_unittest_root: Option<&'static str>,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
@@ -1001,15 +1005,93 @@ pub(super) struct TestImportContext<'a> {
     pub(super) async_case: bool,
 }
 
+/// `@unittest.skip(...)`, `skipIf(...)` and `skipUnless(...)` decide whether
+/// the test runs (test activation reads that), not how its receiver binds,
+/// so they leave rule 12 intact. `expectedFailure` inverts the outcome and
+/// any other decorator may wrap the method, so both still withhold (#7567).
+fn receiver_neutral_skip(context: TestImportContext<'_>, decorator: &Expr) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    matches!(attribute.attr.as_str(), "skip" | "skipIf" | "skipUnless")
+        && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest")
+        && context.module_values.holds("unittest")
+        && context.definition.iter().any(|import| {
+            import.source_module.is_empty()
+                && import.imported == "unittest"
+                && import.alias == "unittest"
+        })
+}
+
+/// The spelling `cls` is a valid instance parameter. A classmethod or
+/// staticmethod cannot obtain TestCase's bound assertion through it or super().
+fn almost_receiver<'a>(
+    context: TestImportContext<'_>,
+    function: &'a ast::StmtFunctionDef,
+    source: &SourceText<'_>,
+) -> Option<&'a str> {
+    let root = context.almost_unittest_root?;
+    let text = source.get(std::ops::Range::<usize>::from(function.range))?;
+    if !context.module_values.holds(root)
+        || context.subclassed
+        || !function
+            .decorator_list
+            .iter()
+            .all(|decorator| receiver_neutral_skip(context, decorator))
+        || !text.contains("assertAlmostEqual")
+        || context.module_values.binds("super")
+    {
+        return None;
+    }
+    let mut positional = function.args.posonlyargs.iter().chain(&function.args.args);
+    let receiver = positional.next()?.def.arg.as_str();
+    if !matches!(receiver, "self" | "cls")
+        || positional.next().is_some()
+        || !function.args.kwonlyargs.is_empty()
+        || function.args.vararg.is_some()
+        || function.args.kwarg.is_some()
+    {
+        return None;
+    }
+    let bindings = super::module_constants::body_bound_names(&function.body)?;
+    if bindings
+        .iter()
+        .any(|name| name == receiver || name == "super")
+        || (text.contains(":=")
+            && [receiver, "super"]
+                .iter()
+                .any(|name| super::module_callees::own_scope_binds(&function.body, name)))
+        || super::module_constants::assigned_attribute_names(&function.body)
+            .iter()
+            .any(|name| {
+                matches!(
+                    name.as_str(),
+                    "assertAlmostEqual" | "fail" | "failureException" | "__class__"
+                )
+            })
+    {
+        return None;
+    }
+    Some(receiver)
+}
+
 /// Preserve each assertion's native byte position inside the exact test slice.
 fn test_assertions(
     statements: &[Stmt],
     source: &SourceText<'_>,
     test_range: TextRange,
     standard_unittest_list: bool,
+    almost_receiver: Option<&str>,
 ) -> Vec<super::PythonAssertion> {
-    let mut assertions =
-        collect_assertions_from_statements(statements, source, standard_unittest_list);
+    let mut assertions = collect_assertions_from_statements(
+        statements,
+        source,
+        standard_unittest_list,
+        almost_receiver,
+    );
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1128,11 +1210,12 @@ pub(super) fn collect_tests_from_statements(
                     &function.body,
                     source,
                     function.range,
-                    import_context.standard_unittest_list
+                    import_context.standard_unittest_root.is_some()
                         && super::oracles::unittest_list::eligible_method(
                             &function.args,
                             &function.decorator_list,
                         ),
+                    almost_receiver(import_context, function, source),
                 );
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
@@ -1203,6 +1286,15 @@ pub(super) fn collect_tests_from_statements(
                         .chain(super::test_activation::empty_parametrize_control(
                             &function.decorator_list,
                         ))
+                        .chain(
+                            (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
                         .chain(
                             (framework == PythonFramework::Pytest
                                 && super::parametrize::collection_error(
@@ -1284,7 +1376,8 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let mut assertions = test_assertions(&function.body, source, function.range, false);
+                let mut assertions =
+                    test_assertions(&function.body, source, function.range, false, None);
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.
@@ -1356,6 +1449,15 @@ pub(super) fn collect_tests_from_statements(
                         ))
                         .chain(
                             (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
+                        .chain(
+                            (framework == PythonFramework::Pytest
                                 && super::parametrize::collection_error(
                                     &function.decorator_list,
                                     parametrize_scope,
@@ -1414,11 +1516,27 @@ pub(super) fn collect_tests_from_statements(
                             definition: &definition_imports,
                             module_values: import_context.module_values,
                             admission,
-                            standard_unittest_list: class_context.is_none()
-                                && super::oracles::unittest_list::eligible_class(
+                            standard_unittest_root: if class_context.is_none() {
+                                super::oracles::unittest_list::eligible_class_root(
                                     class,
                                     &definition_imports,
-                                ),
+                                )
+                            } else {
+                                None
+                            },
+                            almost_unittest_root: if class_context.is_none() {
+                                source
+                                    .get(std::ops::Range::<usize>::from(class.range))
+                                    .and_then(|class_text| {
+                                        super::oracles::unittest_list::almost_class_root(
+                                            class,
+                                            &definition_imports,
+                                            class_text,
+                                        )
+                                    })
+                            } else {
+                                None
+                            },
                             subclassed: class_is_listed_as_base(statements, class_name),
                             async_case: names_isolated_async_case(class),
                         },
@@ -1449,7 +1567,8 @@ pub(super) fn collect_tests_from_statements(
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
                                 admission,
-                                standard_unittest_list: false,
+                                standard_unittest_root: None,
+                                almost_unittest_root: None,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,
@@ -2324,6 +2443,17 @@ fn blocks_pytest_collection(class: &ast::StmtClassDef) -> bool {
                 || name.ends_with(".dataclass")
                 || matches!(name.as_str(), "attr.s" | "attr.attrs" | "attrs.define" | "attrs.frozen" | "define" | "frozen")
         })
+    })
+}
+
+/// Whether a base spelled `name` names a unittest case base the way class
+/// collection reads it: bare, or through any module.
+pub(super) fn names_unittest_case_base(name: &str) -> bool {
+    UNITTEST_CASE_BASES.iter().any(|case| {
+        name == *case
+            || name
+                .strip_suffix(case)
+                .is_some_and(|module| module.ends_with('.'))
     })
 }
 

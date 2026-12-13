@@ -386,8 +386,10 @@ pub(crate) fn empty_macro_binding_ambiguities(
     .collect()
 }
 
-/// Where a file may rebind a trusted macro name, and how.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a file may rebind a trusted macro name, and how. Serialized only by
+/// the persisted per-file macro-site scan (`repo-macro-site-scans`), whose
+/// schema version must move with any change to this shape.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MacroBindingSite {
     /// 1-based line of the binding item; 0 when the file did not parse.
     pub(crate) line: usize,
@@ -412,7 +414,7 @@ pub(crate) struct MacroBindingSite {
     pub(crate) module_local: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MacroBindingKind {
     /// The file is not parser-clean, so any binding may hide in it.
     Unparsed,
@@ -5048,28 +5050,7 @@ fn owner_pin_assertions_with_matches(
             }
         }
         let macros = invoked_macro_names(function.syntax());
-        // Compute the conservative prefix boundary once per function, rather
-        // than rescanning its body for every candidate assertion/invocation.
-        // A nested helper or async block has its own return context.
-        // The earlier escape gate still refuses returns in any closure.
-        let first_return = body
-            .syntax()
-            .descendants()
-            .filter_map(ast::ReturnExpr::cast)
-            .filter(|expression| {
-                expression
-                    .syntax()
-                    .ancestors()
-                    .find(|node| {
-                        ast::Fn::can_cast(node.kind())
-                            || ast::BlockExpr::cast(node.clone())
-                                .is_some_and(|block| block.async_token().is_some())
-                    })
-                    .is_some_and(|owner| owner == *function.syntax())
-            })
-            .map(|expression| expression.syntax().text_range().start())
-            .chain(root_divergence_start(&function, &process_names))
-            .min();
+        let first_return = first_execution_exit(&body, &function, &process_names);
         let mut assertions = admitted_assertions(candidates, &function, first_return);
         // RIPR-SPEC-0231 harness-compared return: a clean `#[test_case(..
         // => literal)]` function has no assertion macro, so the oracle the
@@ -5120,6 +5101,70 @@ fn owner_pin_assertions_with_matches(
         .functions
         .retain(|key, _| identities.get(key) == Some(&1));
     result
+}
+
+/// The earliest return from this function or root statement that diverges.
+fn first_execution_exit(
+    body: &ast::BlockExpr,
+    function: &ast::Fn,
+    process_names: &StdProcessNames,
+) -> Option<TextSize> {
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .filter(|expression| {
+            expression
+                .syntax()
+                .ancestors()
+                .find(|node| {
+                    ast::Fn::can_cast(node.kind())
+                        || ast::BlockExpr::cast(node.clone())
+                            .is_some_and(|block| block.async_token().is_some())
+                })
+                .is_some_and(|owner| owner == *function.syntax())
+        })
+        .map(|expression| expression.syntax().text_range().start())
+        .chain(root_divergence_start(function, process_names))
+        .min()
+}
+
+/// Top-level macro initializers in a registered doc example whose invocation
+/// and operand can run, using the same control-flow boundary as assertions.
+pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let Some(function) = tree.syntax().children().find_map(ast::Fn::cast) else {
+        return Vec::new();
+    };
+    let Some(body) = function.body() else {
+        return Vec::new();
+    };
+    if node_has_macro_escape(body.syntax()) {
+        return Vec::new();
+    }
+    let Some(stmts) = body.stmt_list() else {
+        return Vec::new();
+    };
+    let first_exit =
+        first_execution_exit(&body, &function, &StdProcessNames::of_file(tree.syntax()));
+    stmts
+        .statements()
+        .filter_map(|stmt| {
+            let ast::Stmt::LetStmt(binding) = stmt else {
+                return None;
+            };
+            let ast::Expr::MacroExpr(expr) = binding.initializer()? else {
+                return None;
+            };
+            let call = expr.macro_call()?;
+            if eager_path(call.syntax().clone(), &function, false, first_exit).is_err() {
+                return None;
+            }
+            Some(call)
+        })
+        .collect()
 }
 
 /// Where a root statement of `function` never completes: a `loop` (or

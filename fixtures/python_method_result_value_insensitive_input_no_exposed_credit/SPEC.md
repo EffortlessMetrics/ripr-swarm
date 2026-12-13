@@ -19,6 +19,10 @@ The finding stays `weakly_exposed`: the owner-result branch has no input check f
 a changed value expression, so it credits only a changed predicate, whose
 input the boundary and arm-activation rules check (#18849).
 
+The finding carries one orthogonal Python repair card: its strong assertion
+observes the method's result, not the changed value expression, so the card
+stays out of agent packets.
+
 ```expected-classes
 probe:src_counter.py:python_preview:e713aaf1 -> weakly_exposed
 ```

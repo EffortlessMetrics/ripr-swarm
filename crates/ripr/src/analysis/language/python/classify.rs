@@ -51,8 +51,8 @@ use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
-    module_object_rebind_limit, static_limit_for_focused_change, unpinned_equality_dunder_limit,
-    unresolved_pytest_fixture_names,
+    module_object_rebind_limit, removed_decorator_limit, static_limit_for_focused_change,
+    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -194,6 +194,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
+    /// The changed line is a deleted decorator of the function owner it is
+    /// classified for (`deleted_lines::decorated_owner`, #18097).
+    pub(super) removed_decorator: bool,
 }
 
 /// An old declaration line (`def`, `async def`, `class` or a decorator) in
@@ -1196,8 +1199,10 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref()
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
-    let static_limit = static_limit_for_focused_change(
-        limit_text,
+    let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        .or_else(|| {
+            static_limit_for_focused_change(
+                limit_text,
         old_line_text,
         log_evidence.as_ref(),
         &focus,
@@ -1208,6 +1213,7 @@ fn classify_change_for_owner_inner<'a>(
         },
         &related_candidates,
     )
+        })
     .or_else(|| {
         super::range_activation::loop_context_limit(
             owner,
@@ -1737,6 +1743,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            .or_else(|| {
+                // #18850: the expected message is none the owner raises, and
+                // an argument call evaluated first can raise it instead.
+                matches!(family, ProbeFamily::Predicate)
+                    .then(|| {
+                        message_pin::argument_raise::python_argument_raise_gap(
+                            owner,
+                            owner_source,
+                            line,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                    .flatten()
+            })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
