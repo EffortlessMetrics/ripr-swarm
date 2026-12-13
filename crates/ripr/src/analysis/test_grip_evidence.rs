@@ -28,6 +28,9 @@ pub(crate) mod summary;
 mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
+mod oracle_summary_reading;
+pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
+use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
 mod value_contradiction;
 mod whole_body_match;
 
@@ -5924,19 +5927,19 @@ fn discriminate_evidence(
     let kind_matches = best_kind_matches.unwrap_or(false);
     let mut summary = if best_owner_value_masked {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` ({OWNER_VALUE_MASKED_SEAM_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
     } else if best_branch_withheld && kind_matches {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (kind matches; the call does not reach the seam's branch)",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` ({BRANCH_WITHHELD_NOTE})",
             seam.kind().as_str(),
             best.as_str()
         )
     } else {
         format!(
-            "Strongest oracle for seam kind `{}` is `{}` (kind-match {})",
+            "{STRONGEST_ORACLE_SUMMARY_PREFIX} `{}` is `{}` (kind-match {})",
             seam.kind().as_str(),
             best.as_str(),
             kind_matches
@@ -6440,7 +6443,8 @@ fn owner_value_is_masked(
     boolean_tail: bool,
     index: &RustIndex,
 ) -> bool {
-    let Some(owner) = owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner))
+    let Some(owner) =
+        owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner, index))
     else {
         return false;
     };
@@ -6463,21 +6467,21 @@ fn owner_value_is_masked(
 
 /// #17066: `seam` is a predicate of `owner`, a `bool` function whose whole
 /// body is one `if` / `else if` / `else` chain, every branch a statement-free
-/// block, and no call, method call, macro or assignment anywhere in the
-/// chain (`if qty > 10 { true } else { false }`,
+/// block, and no call, method call, macro, assignment or `let` anywhere in
+/// the chain (`if qty > 10 { true } else { false }`,
 /// `if qty > 10 { qty % 2 == 0 } else { false }`). The changed condition then
 /// only selects which side-effect-free branch value is returned, so the
 /// returned value is the one place a test can observe it, as for the
 /// unconditional boolean tail the boundary pin reads.
 ///
-/// Read from the owner's own syntax only; any statement, call or macro, a
-/// missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
+/// Read from the owner's own syntax only; any statement, call, macro or `let`,
+/// a missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
 /// `x: &mut T`: a channel besides the returned value), a seam that is not one
 /// of the chain's conditions, or, outside the changed condition, any
 /// expression that may panic ([`panic_free_chain_expr`]) answers `false`, and
 /// the seam keeps its existing oracle admission. The gate only lets the
 /// masked reading lower credit; it never raises it.
-fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
+fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &RustIndex) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     if seam.kind() != SeamKind::PredicateBoundary
         || owner.file != seam.file()
@@ -6537,6 +6541,19 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
     if effectful {
         return false;
     }
+    // #17711 review: a `let` binds a name inside the chain, and that binding
+    // can shadow a parameter or a module `const` the panic walk reads by
+    // name (`if let Some(LIMIT) = WRAP { LIMIT / 2 > 1 }`, a nested block's
+    // `{ let LIMIT = Loud; LIMIT == 1 }`). A block-local item (`const`,
+    // `static`, `use`, `fn`, ...) shadows the same way (#17757 review). The
+    // walk resolves no bindings, so a chain that holds any of them is refused.
+    if branch.syntax().descendants().any(|node| {
+        ast::LetExpr::can_cast(node.kind())
+            || ast::LetStmt::can_cast(node.kind())
+            || ast::Item::can_cast(node.kind())
+    }) {
+        return false;
+    }
     let value_block = |block: Option<ast::BlockExpr>| {
         block
             .and_then(|block| block.stmt_list())
@@ -6579,6 +6596,22 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
             .flatten()
         })
         .collect::<Vec<_>>();
+    // #17711: a file `const` / `static` of a primitive type is as typed as
+    // such a parameter, unless a parameter of the same name shadows it.
+    let param_names = params
+        .syntax()
+        .descendants()
+        .filter_map(ast::Name::cast)
+        .map(|name| name.text().to_string())
+        .collect::<Vec<_>>();
+    let mut primitive_params = primitive_params;
+    if let Some(facts) = index.files().get(&owner.file) {
+        primitive_params.extend(
+            primitive_file_constants(facts.data().source.as_ref(), &item)
+                .into_iter()
+                .filter(|name| !param_names.contains(name)),
+        );
+    }
     // #17066 review: a branch value or later condition that can panic
     // (`T[i]`, `100 / (q - 10)`, `q - 11`) is a second channel: the mutant
     // that selects it turns a masked test red. Outside the changed
@@ -6595,6 +6628,187 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
                 .any(|ancestor| &ancestor == changed.syntax())
         })
         .all(|expr| panic_free_chain_expr(&expr, &primitive_params))
+}
+
+/// #17711: the names the module that holds `owner` (an item parsed from the
+/// owner's own text) declares exactly once, as one of its own items, as a
+/// non-`mut` `const` or `static` of a [`primitive_type`]. Items of a nested
+/// `mod`, an `impl` or a function body are out of the owner's scope and do
+/// not count.
+///
+/// Fail-closed, giving no name: a file that does not parse cleanly; an owner
+/// that is not found exactly once or sits inside a function; a module with
+/// an item-position macro call (`k!();`, `include!(..)`), or with an item
+/// carrying an attribute that could emit items (an attribute macro or a
+/// derive other than the standard ones), since those items are not in the
+/// syntax; a glob `use` other than `use super::*;` in an inline module. A
+/// name a named `use` binds is dropped.
+fn primitive_file_constants(source: &str, owner: &ra_ap_syntax::ast::Fn) -> Vec<String> {
+    use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs, ast::HasName};
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let owner_text = owner.syntax().text().to_string();
+    let owner_text = owner_text.as_str();
+    let mut found = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            // The owner's stored text starts at its `fn` keyword.
+            let range = item.syntax().text_range();
+            let start = item
+                .fn_token()
+                .map_or(range.start(), |token| token.text_range().start());
+            source
+                .get(usize::from(start)..usize::from(range.end()))
+                .is_some_and(|text| text == owner_text)
+        });
+    let (Some(found), None) = (found.next(), found.next()) else {
+        return Vec::new();
+    };
+    // The module container: the file, or the item list of the inline `mod`
+    // that holds the owner (directly, or through the `impl` it is a method of).
+    let mut container: Option<SyntaxNode> = None;
+    for ancestor in found.syntax().ancestors().skip(1) {
+        if ast::SourceFile::can_cast(ancestor.kind())
+            || (ast::ItemList::can_cast(ancestor.kind())
+                && ancestor
+                    .parent()
+                    .is_some_and(|parent| ast::Module::can_cast(parent.kind())))
+        {
+            container = Some(ancestor);
+            break;
+        }
+        if ast::Fn::can_cast(ancestor.kind()) || ast::BlockExpr::can_cast(ancestor.kind()) {
+            return Vec::new();
+        }
+    }
+    let Some(container) = container else {
+        return Vec::new();
+    };
+    let items = container
+        .children()
+        .filter_map(ast::Item::cast)
+        .collect::<Vec<_>>();
+    const PLAIN_ATTRIBUTES: [&str; 14] = [
+        "doc",
+        "allow",
+        "warn",
+        "deny",
+        "forbid",
+        "expect",
+        "cfg",
+        "inline",
+        "must_use",
+        "repr",
+        "non_exhaustive",
+        "test",
+        "deprecated",
+        "derive",
+    ];
+    const STANDARD_DERIVES: [&str; 9] = [
+        "Debug",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Hash",
+        "Default",
+    ];
+    let expands = |item: &ast::Item| {
+        matches!(item, ast::Item::MacroCall(_))
+            || item.attrs().any(|attr| {
+                // `#[cfg(test)]` names `cfg`: the text up to its arguments.
+                let text = attr.syntax().text().to_string();
+                let path = text
+                    .trim_start_matches("#!")
+                    .trim_start_matches('#')
+                    .trim_start()
+                    .trim_start_matches('[')
+                    .split(['(', ']', '='])
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if !PLAIN_ATTRIBUTES.contains(&path.as_str()) {
+                    return true;
+                }
+                path == "derive"
+                    && attr
+                        .syntax()
+                        .descendants()
+                        .find_map(ast::TokenTree::cast)
+                        .is_none_or(|arguments| {
+                            arguments
+                                .syntax()
+                                .text()
+                                .to_string()
+                                .trim_matches(|ch| ch == '(' || ch == ')')
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                                .any(|name| !STANDARD_DERIVES.contains(&name))
+                        })
+            })
+    };
+    if items.iter().any(expands) {
+        return Vec::new();
+    }
+    let uses = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .collect::<Vec<_>>();
+    if uses.iter().any(|leaf| {
+        leaf.star_token().is_some() && !crate::analysis::classify::same_file_super_glob(leaf)
+    }) {
+        return Vec::new();
+    }
+    let imported = |name: &str| {
+        uses.iter().any(|leaf| {
+            leaf.use_tree_list().is_none()
+                && match leaf.rename() {
+                    Some(rename) => rename.name().is_some_and(|bound| bound.text() == name),
+                    None => leaf
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|bound| bound.text() == name),
+                }
+        })
+    };
+    let declared = items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Const(constant) => constant.name().map(|name| {
+                (
+                    name.text().to_string(),
+                    constant.ty().is_some_and(|ty| primitive_type(&ty)),
+                )
+            }),
+            ast::Item::Static(global) => global.name().map(|name| {
+                (
+                    name.text().to_string(),
+                    global.mut_token().is_none()
+                        && global.ty().is_some_and(|ty| primitive_type(&ty)),
+                )
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    declared
+        .iter()
+        .filter(|(name, primitive)| {
+            *primitive
+                && declared.iter().filter(|(other, _)| other == name).count() == 1
+                && !imported(name)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Whether `ty` is a primitive scalar or string slice (`u32`, `bool`,
@@ -6869,6 +7083,10 @@ fn guarded_result_oracle_matches_seam_variant(
         }
         // The shared identity owner (#6695): an `ok_or(Type::Variant)?`
         // seam compares pins the same way an `Err(Type::Variant)` one does.
+        // The owner error-type gate (#6915) is deliberately not applied
+        // here: pins are typed to the owner's error, so a From-converted
+        // variant can only fail to match, while a `None` would fall through
+        // to the Ok-payload arm below and could credit the error line.
         _ => match changed_error_variant(seam.expression()) {
             Some(seam_variant) => {
                 pins.iter().any(|pin| pin == &seam_variant)

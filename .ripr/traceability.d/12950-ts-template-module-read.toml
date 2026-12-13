@@ -1,0 +1,13 @@
+# TypeScript module string constant read through `${X}` / `+` (#12950).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_module_string_read.rs::a_template_interpolated_exported_constant_reads_weak_not_no_path",
+  "crates/ripr/tests/typescript_module_string_read.rs::a_private_constant_read_through_a_template_reads_weak",
+  "crates/ripr/tests/typescript_module_string_read.rs::a_plus_concatenated_constant_reads_weak_not_no_path",
+  "crates/ripr/tests/typescript_module_string_read.rs::a_full_value_assertion_is_never_worse_than_the_weak_one_and_not_unreached",
+  "crates/ripr/tests/typescript_module_string_read.rs::a_constant_read_only_by_an_uncalled_private_function_stays_unreached",
+  "crates/ripr/tests/typescript_module_string_read.rs::a_tagged_template_is_not_a_read",
+  "crates/ripr/tests/typescript_module_string_read.rs::an_exported_value_another_module_could_mutate_is_not_followed",
+  "crates/ripr/tests/typescript_module_string_read.rs::a_compound_assignment_or_update_is_not_a_read",
+]

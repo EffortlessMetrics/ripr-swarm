@@ -306,6 +306,10 @@ suite('Show Status command (#5319)', () => {
                 omitted: [{ reason: 'document_item_limit' }],
                 continuation_or_inspect_route: 'ripr/listActionableItems',
               },
+              top_limitation: {
+                limitation_category: 'canonical_static_limitation',
+                repair_route: 'inspect_full_evidence',
+              },
             };
           }
           throw new Error(`unexpected request ${method}`);
@@ -338,6 +342,20 @@ suite('Show Status command (#5319)', () => {
     await controller.showStatus();
     assert.ok(
       outputLines.some((line) => line.includes('50 selected, 1 omitted')),
+      outputLines.join('\n')
+    );
+    // #17414: the limit line names its next step inline, because Show Main
+    // Analysis Limit is hidden from the Command Palette (#17161).
+    assert.ok(
+      outputLines.some((line) => line.startsWith('ripr top limitation: Some findings hit a static analysis limit')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      outputLines.some((line) => line.includes('What to do: Hover the affected finding')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      !outputLines.some((line) => line.includes('Show Main Analysis Limit for what to do')),
       outputLines.join('\n')
     );
     await controller.stop();

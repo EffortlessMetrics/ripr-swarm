@@ -34,7 +34,7 @@ LLM, run mutation testing, change gate policy, or make CI blocking by default.
 The JSON and Markdown reports are always rewritten. History JSONL is written
 only when `--out-jsonl` is explicit; generated workflows never pass that flag.
 "#;
-pub(super) const PR_COMMENTS_HELP: &str = r#"Plan or publish bounded inline PR comments (off / plan / inline).
+pub(super) const PR_COMMENTS_HELP: &str = r#"Plan bounded inline PR comments and prepare their publish requests (off / plan / inline).
 
 Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH] [--existing-comments PATH] [--mode off|plan|inline] [--pull-request N] [--event-name NAME] [--head-repo OWNER/REPO] [--base-repo OWNER/REPO] [--token-available | --no-token] [--write-permission | --no-write-permission] [--max-inline-comments N] [--out PATH] [--out-md PATH]
 
