@@ -8544,10 +8544,10 @@ fn method_return_initializer_names_type(
             }
         }
     }
-    let (Some(receiver_type), None) = (
-        matched_types.iter().next().cloned(),
-        matched_types.iter().nth(1),
-    ) else {
+    if matched_types.len() != 1 {
+        return false;
+    }
+    let Some(receiver_type) = matched_types.into_iter().next() else {
         return false;
     };
     // The method rows above are only the written ones. A derive or macro

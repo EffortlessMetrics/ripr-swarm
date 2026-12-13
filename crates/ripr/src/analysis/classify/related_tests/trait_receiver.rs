@@ -295,8 +295,8 @@ fn method_return_receiver_covers_impl(
             continue;
         }
         if parameters.iter().any(|(parameter, _)| parameter == formal) {
-            if let Some((_, previous)) = bindings.iter().find(|(name, _)| *name == formal) {
-                if previous != &actual {
+            if let Some(&(_, previous)) = bindings.iter().find(|(name, _)| *name == formal) {
+                if previous != actual {
                     return false;
                 }
             } else {
