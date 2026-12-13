@@ -71,6 +71,7 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod assigned_field_return;
 mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
@@ -100,6 +101,7 @@ mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
 mod decorated_entries;
@@ -139,6 +141,7 @@ mod fixture_receivers;
 mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
+mod getter_query_guard;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
@@ -229,6 +232,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
 mod row_miss;
@@ -1218,7 +1222,8 @@ impl TypeScriptAdapter {
             &source_cache,
             &options.root,
             alias_map_ref,
-            is_test_file,
+            // #17705: a runner-included test is not a barrel either.
+            is_test,
             &export_facts_by_file,
         );
 
@@ -2247,7 +2252,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::IncreaseConfiguredLimit,
-                        "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.",
+                        crate::analysis_outcome::TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
                     )?,
                 )
                 .with_detail(format!(
