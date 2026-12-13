@@ -5117,7 +5117,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     for test in related_tests {
         if test_may_be_ignored(test)
             || test.attrs.iter().any(|attr| attr.contains("should_panic"))
-            || !arm_reading_test_names_owner(&context, index, owner, test, unique)
+            || !arm_reading_test_names_owner(&context, index, owner, test, unique, false)
         {
             continue;
         }
