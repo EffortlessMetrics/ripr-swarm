@@ -3236,7 +3236,10 @@ those names keeps the earlier macro-binding refusal, which names the macro
 and not a test defect; a local macro that can return keeps the hidden-expansion
 refusal. As a second guard this reading is skipped in a file that holds any
 `macro_rules!` or `macro` definition, a `macro_use` or `no_implicit_prelude`
-token, or an import that binds one of the read names. A string literal that
+token, or an import that binds one of the read names, and in a file that names
+`exit` or `abort` anywhere outside a string or comment (an alias such as
+`use std::process::exit as quit;` or a same-file helper that ends the process
+could leave the test early with a passing status). A string literal that
 spans lines is not compared. A function in another file that never returns
 without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
 is not visible to the scan; that shape still reads the always-failing refusal

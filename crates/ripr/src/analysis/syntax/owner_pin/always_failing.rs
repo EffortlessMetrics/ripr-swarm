@@ -30,6 +30,9 @@
 //! `macro_rules!`/`macro` definition, a `macro_use` or `no_implicit_prelude`
 //! token, or an import that binds one of the read macro names. A rebinding
 //! from another file is refused earlier by the shared binding authority.
+//! Nothing is read either in a file that names `exit` or `abort` anywhere
+//! outside a string or comment: an alias or a same-file helper could end the
+//! test early with a passing status.
 //!
 //! `debug_assert*` is not read: whether it runs depends on the build profile.
 use super::operand_tokens;
@@ -94,7 +97,10 @@ fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
             token.kind() == SyntaxKind::MACRO_KW
                 || matches!(
                     token.text().trim_start_matches("r#"),
-                    "macro_rules" | "macro_use" | "no_implicit_prelude"
+                    // `exit`/`abort` anywhere in the file: an alias
+                    // (`use std::process::exit as quit;`) or a helper that
+                    // ends the process can hide a passing early exit.
+                    "macro_rules" | "macro_use" | "no_implicit_prelude" | "exit" | "abort"
                 ) && !token.kind().is_trivia()
                     && !matches!(token.kind(), SyntaxKind::STRING | SyntaxKind::BYTE_STRING)
         }

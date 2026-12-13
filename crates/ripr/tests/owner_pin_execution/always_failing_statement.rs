@@ -222,6 +222,20 @@ const CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
         false,
     ),
     (
+        "aliased_process_exit_then_failing",
+        "use std::process::exit as quit;\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        quit(0);\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "helper_process_exit_then_failing",
+        "fn bye() { std::process::exit(0); }\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        bye();\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
         "should_panic_trailing_panic",
         "#[test]\n    #[should_panic]",
         "assert_eq!(weight(4), 12);\n        panic!(\"x\");",
