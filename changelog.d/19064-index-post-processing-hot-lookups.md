@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr check` on a Rust workspace spends less time in the two index post-processing passes that run for both the changed-package index and the full index: the check that every owner of a `#[cfg(kani)]` module is visible now searches the package's sources on all cores, and test-style normalization no longer orders its lookup tables by file path. Results are unchanged ([#19064](https://github.com/EffortlessMetrics/ripr-swarm/issues/19064)).

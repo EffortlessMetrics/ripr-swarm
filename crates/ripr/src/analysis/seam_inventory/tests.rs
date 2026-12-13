@@ -4065,6 +4065,36 @@ fn complete_scope_lookups_share_one_preparation_per_scope() -> Result<(), String
         ));
     }
 
+    // A nested scope joins the open one and leaves its preparation in place
+    // for the rest of the outer body. The corpus edit first makes every
+    // lookup below miss the earlier results.
+    write_file(
+        &root.join("tests/nested.rs"),
+        "use sharedprep::fees;\n\n#[test]\nfn nested() {\n    assert!(fees::waived(0));\n}\n",
+    )?;
+    let (nested, preparations) = diff_scoped_preparation_probe::observe(|| {
+        with_shared_complete_preparation(|| {
+            inventory_file_guidance_at_with_config(&root, &config, &lib)?;
+            with_shared_complete_preparation(|| {
+                inventory_file_guidance_at_with_config(&root, &config, &fees)
+            })?;
+            // A different identity than the nested lookup, so it misses the
+            // result store and must read the outer slot.
+            inventory_diff_scoped_seam_at_with_config(
+                &root,
+                &config,
+                std::slice::from_ref(&fees),
+                &first_fee_id,
+            )
+        })
+    });
+    nested?;
+    if preparations != 1 {
+        return Err(format!(
+            "a nested scope must keep the outer preparation, got {preparations}"
+        ));
+    }
+
     // A corpus edit inside the scope changes the workspace key: the next
     // lookup prepares again instead of reading the stale index.
     let (edited, preparations) = diff_scoped_preparation_probe::observe(|| {
@@ -9157,8 +9187,11 @@ pub fn check_b(x: i32) -> bool { x < 0 }
 
 #[test]
 fn built_in_inventory_default_is_the_product_cap_without_a_pilot_guard() {
-    // No lib test holds `PilotInventoryDefault`, so non-pilot callers keep
-    // the product default; an explicit value still wins and is configured.
+    // With no pilot guard held, non-pilot callers keep the product default;
+    // an explicit value still wins and is configured. Sibling lib tests do
+    // hold `PilotInventoryDefault` (the guard tests below), so read under the
+    // mutator lock: while it is free the cap is the restored base.
+    let _no_pilot_guard = hold_seam_limit_mutators();
     if std::env::var_os(REPO_EXPOSURE_SEAM_LIMIT_ENV).is_none() {
         assert_eq!(
             repo_exposure_seam_limit(),

@@ -1950,6 +1950,37 @@ fn mcp_repair_card_success_matches_the_cli_card() -> Result<(), String> {
             "card get_repair_card: the card is not repair_card.v1: {document}"
         ));
     }
+    // A ready card names the one MCP step that starts the repair; its own
+    // next action is a CLI command an MCP-only agent may not run.
+    if document.pointer("/card/readiness/repair_ready") != Some(&json!(true)) {
+        return Err(format!(
+            "card get_repair_card: B4 card must be ready: {document}"
+        ));
+    }
+    if document.pointer("/repair_route")
+        != Some(&json!({
+            "tool": "ripr_prepare_repair",
+            "arguments": { "canonical_id": canonical },
+        }))
+    {
+        return Err(format!(
+            "card get_repair_card: a ready card must route to ripr_prepare_repair: {document}"
+        ));
+    }
+    // Following the route starts the repair: the named tool, resolved from
+    // tools/list like every other call here, prepares a transaction.
+    let route_tool = tool_named(&tools, "ripr_prepare_repair")?;
+    let reply = session.call(
+        "card-route",
+        &route_tool,
+        json!({ "canonical_id": canonical }),
+    )?;
+    let prepared = tool_success(&reply, "card repair_route")?.clone();
+    if as_str(&prepared, "/attempt/state", "card repair_route")? != "awaiting_edit" {
+        return Err(format!(
+            "card repair_route: following the route must prepare a transaction: {prepared}"
+        ));
+    }
     let card_id =
         nonempty_str(&document, "/card/repair_card_id", "card get_repair_card")?.to_string();
     let seam_id =

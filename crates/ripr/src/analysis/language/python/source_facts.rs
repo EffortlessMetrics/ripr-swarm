@@ -820,7 +820,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             body: &imports,
             definition: &[],
             module_values: &module_values,
-            standard_unittest_list: false,
+            standard_unittest_root: None,
+            almost_unittest_root: None,
             subclassed: false,
             async_case: false,
             admission: &PythonAdmissionContext::of_module(
@@ -863,6 +864,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         source,
         &module.body,
         &imports,
+        &module_values,
         !snapshot.tests.is_empty()
             && super::owners_tests::module_case_ids_unresolved(
                 file,
@@ -874,6 +876,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                     class_opaque: false,
                 },
             ),
+        &mut snapshot.tests,
+    );
+    super::test_activation::apply_local_stub_decorators(
+        &module.body,
+        &module_values,
         &mut snapshot.tests,
     );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);

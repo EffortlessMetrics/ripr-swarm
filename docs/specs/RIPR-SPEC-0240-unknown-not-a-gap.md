@@ -141,6 +141,18 @@ read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same native-host condition the positive form is read too
+(#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
+native host as above, is not compiled, so it is treated as absent in two
+places. A `use .. as test` under such a gate, on the import or on a module
+around it, does not rebind `#[test]`
+(`#[cfg(all(target_family = "wasm", not(target_os = "wasi")))] use
+wasm_bindgen_test::wasm_bindgen_test as test;`). A macro call or macro
+definition under such a gate splices nothing into an integration test's crate
+root, so `krate::Ty::new()` there still names the library's type
+(`wasm_bindgen_test_configure!(run_in_browser);`). An inner `#![cfg(..)]`, a
+`cfg_attr`, `extern crate .. as test`, `include!` and every other gate keep
+their refusals, and no other reader of the file treats the item as absent.
 `cfg(false)` is read through the same shared evaluator, which does not yet
 evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
@@ -173,8 +185,10 @@ guarded-return refusal stands: its twin `trap-steps-early-return`
 (`if steps(2) < 1000 { return; }` before `assert_eq!(steps(2), 14)`, which
 also returns early for every wrong value below 1000) stays
 `reachable_unrevealed`. A guard that holds at `e` but at no wrong value
-(`== e`) lets every wrong value reach the assertion; it still reads as a
-gap and is a separate, pre-existing case (#7044). A call with a
+(`== e`) lets every wrong value reach the assertion, so it is the same
+analyzer limit (#7044): `AssertionRefusal::ValueGuard` with
+`fires_at_expected`, disclosed as returning only at the value the assertion
+expects rather than as sparing it. A call with a
 string or char literal argument stays out, since matching the guard's
 call ignores whitespace. Both cases' labeled mutants were run (runtime mutant
 kill truth in the verdict corpus). An unconditional `return;` before the
@@ -1175,8 +1189,9 @@ TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate
 source files (20,000 by default; routed extensions minus the generated-name
 family). Directories, assets and generated files do not consume that cap. A
 separate total-entry backstop of five times the cap (100,000 by default) still
-ends a walk over a huge non-source tree, and entries are visited in sorted-name
-order. Either bound sets the one `truncated` flag, so the disclosure names both
+ends a walk over a huge non-source tree. A diff visits directories on changed
+source paths first, then the immediate children of the containing directories
+below the workspace root. This can admit a nearby test before the cut. Either bound sets the one `truncated` flag, so the disclosure names both
 bounds rather than which tripped. When a bound trips, the test universe is partial, so a finding that would say no test
 reaches the change rests on tests the walk may never have read.
 
@@ -1405,6 +1420,11 @@ test is not read as an oracle.
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
   `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
   `[build] target` (an `include` of another file among them, #17877) do not.
+- `native_host_compiled_out_items.rs` pins the positive form (#17829): a
+  wasm-only `use .. as test` and a wasm-only item macro read `exposed` like
+  the file without them, while the same lines ungated, under `cfg(unix)`, a
+  feature, `target_os = "wasi"`, a negated wasm gate, a mixed `any(..)` or a
+  configured build target do not.
 - `default_feature_test_gate.rs` pins the default-feature rule (#8780): a
   file, function or `all(test, ..)` gate on a feature in the default closure
   reads `exposed` like the ungated control, while a non-default feature, a
