@@ -151,6 +151,8 @@ mod version;
 mod windows_advisory;
 mod windows_advisory_acl_evidence;
 mod windows_advisory_file_policy_evidence;
+#[cfg(test)]
+mod windows_advisory_fixture_denominator;
 mod windows_advisory_run;
 
 use command::{
@@ -23389,6 +23391,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Fixture workspaces may contain TypeScript / JavaScript / Python source as analyzed inputs for the Campaign 27 preview adapters (RIPR-SPEC-0027 / RIPR-SPEC-0028).",
+        );
+    }
+
+    if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
+        return Some(
+            "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
         );
     }
 

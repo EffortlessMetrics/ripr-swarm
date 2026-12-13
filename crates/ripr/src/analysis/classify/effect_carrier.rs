@@ -845,6 +845,11 @@ pub(in crate::analysis) struct EffectStateCarrier<'a> {
     /// (RIPR-SPEC-0094 Part D, unbounded receiver effect): a whole-object
     /// equality that only compares projections of a binding refuses.
     unbounded: bool,
+    /// The resolved callee the owner hands the receiver to; empty when the
+    /// carrier was not established from a strictly resolved callee, which
+    /// keeps the cloned-receipt handoff (#18000) closed for it.
+    callee_name: String,
+    derived_scalar_clone: OnceLock<bool>,
     /// Tokenized test bodies and their lazy initializer indexes, keyed by `(file, start_line, body hash)`.
     test_body_cache: TestBodyCache,
 }
@@ -1013,6 +1018,9 @@ impl<'a> EffectStateCarrier<'a> {
             reader_methods,
             effect_methods,
             index,
+            // The cloned-receipt handoff reads the callee's body under the
+            // strict owner checks above, so a relaxed carrier does not lend it.
+            if relaxed { String::new() } else { callee_name },
         ))
     }
 
@@ -1026,6 +1034,7 @@ impl<'a> EffectStateCarrier<'a> {
         reader_methods: BTreeSet<String>,
         effect_methods: &EffectMethods<'_>,
         index: &'a RustIndex,
+        callee_name: String,
     ) -> Self {
         let self_fields = methods
             .by_name
@@ -1073,6 +1082,8 @@ impl<'a> EffectStateCarrier<'a> {
             mutating_readers,
             owner_name: owner.name.clone(),
             unbounded: false,
+            callee_name,
+            derived_scalar_clone: OnceLock::new(),
             test_body_cache: RefCell::new(BTreeMap::new()),
         }
     }
@@ -1133,6 +1144,7 @@ impl<'a> EffectStateCarrier<'a> {
                 readers,
                 effect_methods,
                 index,
+                String::new(),
             ));
         }
         Some(Self {
@@ -1146,6 +1158,8 @@ impl<'a> EffectStateCarrier<'a> {
             mutating_readers: BTreeSet::new(),
             owner_name: owner.name.clone(),
             unbounded: true,
+            callee_name: String::new(),
+            derived_scalar_clone: OnceLock::new(),
             test_body_cache: RefCell::new(BTreeMap::new()),
         })
     }

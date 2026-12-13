@@ -45,9 +45,18 @@ pub(crate) use oxc_span::{GetSpan, SourceType};
 pub(crate) use relation_index::RelationIndex;
 pub(crate) use std::path::{Path, PathBuf};
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod spy;` in `mock_payload_guard.rs`, file `mock_payload_guard/spy.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod actionability;
 #[cfg(test)]
 mod actionability_proptest_tests;
+mod added_alternative_guard;
+#[cfg(test)]
+mod added_alternative_guard_tests;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -137,6 +146,7 @@ mod helper_inline_tests;
 mod hook_owner_guard;
 #[cfg(test)]
 mod identifier_write_scale_tests;
+mod ignored_emit;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -283,6 +293,7 @@ mod workspace_packages;
 // submodule's `use super::*;` resolves, and so that `tests.rs` which
 // uses `use super::*;` can access all items.
 pub(crate) use actionability::*;
+pub(crate) use added_alternative_guard::*;
 pub(crate) use admission::{
     RegistrationNames, TypeScriptAdmissionContext, TypeScriptAssertionAdmission,
 };
@@ -1338,6 +1349,11 @@ impl TypeScriptAdapter {
         // not reachable by TypeScript imports, so it keeps the workspace-wide
         // partial-extraction disclosure (#10436).
         let mut cross_language_consumed = false;
+        // #18053: changed test files, and whether any other accepted file
+        // changed (production, declaration, or excluded/generated). Only an
+        // all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = false;
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1363,6 +1379,7 @@ impl TypeScriptAdapter {
                     excluded_file_patterns,
                 )
             {
+                any_non_evidence_file |= TypeScriptAdapter.accepts_path(&changed.path);
                 continue;
             }
             changed_count += 1;
@@ -1374,8 +1391,10 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             // Declaration files are counted but never probed: they are
             // type-only and have no runtime behavior a test could observe.
             if is_typescript_declaration_file(&changed.path) {
@@ -2289,6 +2308,18 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "TypeScript/JavaScript",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),
             findings,
