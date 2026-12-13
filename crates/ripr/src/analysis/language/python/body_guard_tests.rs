@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 19] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 20] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -544,6 +544,14 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 19] = [
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
     ),
+    // Review round 3: a helper call before a nested exit is not a certain
+    // assertion, so the arm may leave without checking anything.
+    (
+        "mode",
+        "    if os.environ.get(\"CI\"):\n        if mode:\n            cleanup()\n            return\n        assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "os.environ.get(\"CI\")",
+    ),
 ];
 
 #[test]
@@ -666,6 +674,12 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         (
             "",
             "    if os.name == \"nt\":\n        if sys.maxsize > 2**32:\n            assert is_adult(18) is True\n            return\n        assert is_adult(19) is True\n    else:\n        assert is_adult(20) is True",
+        ),
+        // Review round 3: an arm that leaves through a nested `if` or
+        // `pytest.fail` keeps the other arm's writes.
+        (
+            "monkeypatch, a, b",
+            "    if a:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    elif b:\n        pytest.skip(\"no\")\n    else:\n        pytest.fail(\"no\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");

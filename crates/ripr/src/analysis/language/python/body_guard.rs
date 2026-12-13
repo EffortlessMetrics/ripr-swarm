@@ -614,12 +614,19 @@ fn statement_writes(statement: &Stmt, imports: &[super::PythonImport], out: &mut
     }
 }
 
-/// Whether an arm always leaves the test at its own level: a `return`, a
-/// skip or a `raise`.
+/// Whether an arm always leaves the test: a `return`, a skip, a `raise`, a
+/// `pytest.fail`, or a lone nested `if` whose every arm leaves (review round
+/// 3 on #19466).
 fn arm_leaves(statements: &[Stmt]) -> bool {
-    statements
-        .iter()
-        .any(|statement| exits_quietly(statement) || matches!(statement, Stmt::Raise(_)))
+    statements.iter().any(|statement| match statement {
+        Stmt::Raise(_) => true,
+        Stmt::Expr(expr) => {
+            exits_quietly(statement)
+                || matches!(expr.value.as_ref(), Expr::Call(call) if fails_test(call))
+        }
+        Stmt::If(node) => arm_leaves(&node.body) && arm_leaves(&node.orelse),
+        _ => exits_quietly(statement),
+    })
 }
 
 /// Whether a statement leaves the test quietly or holds one that may:
@@ -674,12 +681,15 @@ fn block_may_exit_quietly(statements: &[Stmt]) -> bool {
     false
 }
 
-/// A plain statement that asserts or fails the test where it stands.
+/// A plain statement that certainly asserts or fails the test where it
+/// stands. A helper call does not count here, as in `asserts_directly`: `if
+/// mode: cleanup(); return` may leave without checking anything (review
+/// round 3 on #19466).
 fn asserts_here(statement: &Stmt) -> bool {
     match statement {
         Stmt::Assert(_) => true,
         Stmt::Expr(expr) => {
-            matches!(expr.value.as_ref(), Expr::Call(call) if may_assert(call) || fails_test(call))
+            matches!(expr.value.as_ref(), Expr::Call(call) if is_known_assert_call(call) || fails_test(call))
         }
         Stmt::Raise(raise) => raise
             .exc
