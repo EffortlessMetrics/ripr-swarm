@@ -598,3 +598,58 @@ fn only_an_inert_in_root_symlink_keeps_the_fuzz_binary_confined() -> Result<(), 
     let _ = std::fs::remove_dir_all(outside);
     Ok(())
 }
+
+/// #5940, ripgrep's shape: `autotests = false`, one `[[test]] path =
+/// "tests/tests.rs"` crate, and an `rgtest!` wrapper in a module of it whose
+/// closure argument calls `assert_eq!`. That crate cannot be a dependency, so
+/// the wrapper cannot rebind the library's own unit-test assertion.
+#[test]
+fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<(), String> {
+    const RGTEST: &str = "macro_rules! rgtest {\n    ($name:ident, $fun:expr) => {\n        #[test]\n        fn $name() { $fun(1u8); }\n    };\n}\n";
+    const FEATURE: &str = "rgtest!(r1, |x: u8| { assert_eq!(x, x); });\n";
+    let unit = format!(
+        "{LIB}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn pins() {{ assert_eq!(super::answer(), 7); }}\n}}\n"
+    );
+    let package = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n";
+    let declared = format!(
+        "{package}autotests = false\n[[test]]\nname = 'integration'\npath = 'tests/tests.rs'\n"
+    );
+    let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
+    for (label, manifest, bridge, exposed) in [
+        ("declared [[test]] path", declared.as_str(), false, true),
+        ("autodiscovered test", package, false, true),
+        // Control: a sibling package mounts the test crate as its library,
+        // which can export what the wrapper expands to.
+        ("sibling library mounts it", bridged.as_str(), true, false),
+    ] {
+        let mut files = vec![
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", unit.as_str()),
+            ("tests/pin.rs", ""),
+            (
+                "tests/tests.rs",
+                "#[macro_use]\nmod macros;\nmod feature;\n",
+            ),
+            ("tests/macros.rs", RGTEST),
+            ("tests/feature.rs", FEATURE),
+        ];
+        if bridge {
+            files.push((
+                "bridge/Cargo.toml",
+                "[package]\nname = 'bridge'\nversion = '0.0.0'\n[lib]\npath = '../tests/tests.rs'\n",
+            ));
+        }
+        let finding = Subject::new(&files)?.finding()?;
+        let refused = finding
+            .to_string()
+            .contains("`rgtest!` at tests/feature.rs:1");
+        if exposed {
+            assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
+            assert!(!refused, "{label}: {finding}");
+        } else {
+            assert_ne!(finding["classification"], "exposed", "{label}: {finding}");
+            assert!(refused, "{label}: {finding}");
+        }
+    }
+    Ok(())
+}

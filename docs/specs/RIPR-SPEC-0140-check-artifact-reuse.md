@@ -189,7 +189,8 @@ The artifact embeds an input identity computed at check time:
   (`profiles.bun_ub`, `suppressions.path`), and loader container metadata
   are excluded; fields already recorded elsewhere in the identity
   (`analysis.mode`, `analysis.include_unchanged_tests`,
-  `languages.enabled`) are marked as captured, not hashed twice;
+  `analysis.base_ref` (via the diff source base), `languages.enabled`)
+  are marked as captured, not hashed twice;
 - `analyzer_version` (the writing binary's build identity: its version plus
   its commit, or a digest of its sources for a dirty or commit-less build,
   so another build of the same version is refused) and the envelope
@@ -383,9 +384,10 @@ even though the `check --json` render caps related tests at 8.
 - `crates/ripr/src/app/check_artifact/tests.rs::artifact_round_trip_preserves_full_fidelity_findings`
   — loaded findings equal the computed set exactly, including the fields
   the lossy JSON projection drops.
-- `crates/ripr/src/app/check_artifact/tests.rs::explain_from_artifact_is_byte_identical_to_fresh_explain`
-  and `context_from_artifact_is_byte_identical_to_fresh_context` — the
-  core reuse proof.
+- `crates/ripr/src/app/check_artifact/tests.rs::explain_from_artifact_preserves_detail_and_source_navigation`
+  checks that the explanation retains detail and navigation.
+- `crates/ripr/src/app/check_artifact/tests.rs::context_from_artifact_is_byte_identical_to_fresh_context`
+  compares the context output byte for byte.
 - `crates/ripr/src/app/check_artifact/tests.rs::context_from_artifact_honors_max_related_tests_beyond_json_render_cap`
   — uncapped related tests round-trip; render knob honored fresh.
 - `crates/ripr/src/app/check_artifact/tests.rs::load_fails_closed_on_mode_mismatch`,

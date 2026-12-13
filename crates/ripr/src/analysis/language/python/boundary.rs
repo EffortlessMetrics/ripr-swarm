@@ -65,6 +65,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod guarded_rebinding;
+
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
 pub(super) struct PythonOwnerCallValues {
@@ -318,10 +320,18 @@ pub(super) fn python_boundary_evidence(
     let mut derived_locals: Vec<String> = Vec::new();
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
         for operand in [left, right] {
-            if static_operand(operand, &constants).is_none()
-                && let Some(parameter) = len_local_parameter(source, owner, operand, line_text)
+            if static_operand(operand, &constants).is_some() {
+                continue;
+            }
+            if let Some(parameter) = len_local_parameter(source, owner, operand, line_text)
                 && derive_len_local(&mut rows, operand, &parameter)
             {
+                derived_locals.push(operand.clone());
+            } else if let Some((parameter, steps)) =
+                derived_numeric_local::parameter(source, owner, operand, line_text)
+                && derived_numeric_local::derive(&mut rows, operand, &parameter, &steps)
+            {
+                // #17746: `n = abs(float(value))` or a plain `n = value`.
                 derived_locals.push(operand.clone());
             }
         }
@@ -393,6 +403,7 @@ pub(super) fn python_boundary_evidence(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
+                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -887,7 +898,13 @@ fn len_local_parameter(
             .iter()
             .any(|parameter| parameter.name == argument)
         && !name_rebound_in_owner(owner_source, owner, argument);
-    if !parameter_ok {
+    // A physical line can hide a second binding in an inline suite, e.g.
+    // `if (lambda q: q)(gnu): n = 5` (#19113). Confirm both names against
+    // the parsed body before assigning the literal's length to the local.
+    if !parameter_ok
+        || owner.term_facts.body_binding_count(local) != Some(1)
+        || owner.term_facts.body_binding_count(argument) != Some(0)
+    {
         return None;
     }
     let changed_index = owner_source
@@ -2940,6 +2957,8 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     let colon = close + text[close..].find(':')?;
     text.get(colon + 1..)
 }
+
+mod derived_numeric_local;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
