@@ -34,10 +34,21 @@ pub(super) fn other_throw_sites(
         let mut end = statement_end(&masked, start);
         // A line break ends a statement only when the next line cannot
         // continue it: `throw 'invalid '` followed by `+ kind` is one throw.
+        let mut joined = false;
         while let Some(resume) = continuation_start(&masked, end) {
             end = statement_end(&masked, resume);
+            joined = true;
         }
         let text = owner_source.get(start..end)?;
+        // The tokenizer stops at a `//`, so a comment before a joined line
+        // would hide the continuation (`throw 'invalid ' // note` then
+        // `+ kind`). Such a site is kept as a bare `throw`, which may carry
+        // any message.
+        let text = if joined && (text.contains("//") || text.contains("/*")) {
+            "throw"
+        } else {
+            text
+        };
         // A statement holds the changed line when one of the source lines
         // it touches is that line.
         let line_start = owner_source[..start].rfind('\n').map_or(0, |at| at + 1);

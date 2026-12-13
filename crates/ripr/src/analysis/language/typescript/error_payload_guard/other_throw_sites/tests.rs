@@ -159,6 +159,24 @@ fn a_line_that_continues_the_expression_belongs_to_the_site() {
             .iter()
             .any(|site| site_may_carry(site, "old"))
     );
+    // A comment before the joined line must not hide the continuation.
+    for tail in ["// note\n    + kind", "/* note */\n    + kind"] {
+        let commented = format!(
+            "function f (a, kind) {{\n  if (a) throw 'invalid ' {tail}\n  throw new Error('new')\n}}"
+        );
+        let sites =
+            other_throw_sites(&commented, &[], "throw new Error('new')").unwrap_or_default();
+        assert_eq!(sites, vec!["throw".to_string()], "{tail}");
+        assert!(site_may_carry(&sites[0], "invalid media"), "{tail}");
+    }
+    // A commented throw with no continuation is still read.
+    let plain = "function f (a) {\n  if (a) throw new Error('fallback') // note\n  throw new Error('new')\n}";
+    assert!(
+        !other_throw_sites(plain, &[], "throw new Error('new')")
+            .unwrap_or_default()
+            .iter()
+            .any(|site| site_may_carry(site, "old"))
+    );
     // One line and a semicolon-terminated or plain next statement.
     assert_eq!(sites("log(a)"), vec!["throw 'invalid '".to_string()]);
     assert!(
