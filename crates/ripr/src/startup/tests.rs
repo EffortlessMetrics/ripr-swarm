@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "startup"))]
 use super::{collect_args, routed_mcp_args};
 
 fn args(values: &[&str]) -> Vec<String> {
