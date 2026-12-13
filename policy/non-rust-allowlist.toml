@@ -1767,3 +1767,21 @@ surface = "ci"
 classification = "test"
 reason = "#13514: Exercise the production composition verifier against real positive and substituted Git objects."
 covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = "tools/ci/qualification-verifier/Cargo.lock"
+kind = "rust_lockfile"
+owner = "ci/shard-verifier"
+surface = "ci"
+classification = "metadata"
+reason = "#13514: the trusted verifier builds the exact accepted JUnit adjudicator from its own pinned non-product dependencies."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
+
+[[allow]]
+glob = "tools/ci/qualification-verifier/Cargo.toml"
+kind = "rust_manifest"
+owner = "ci/shard-verifier"
+surface = "ci"
+classification = "config"
+reason = "#13514: the trusted verifier builds the exact accepted JUnit adjudicator from its own pinned non-product dependencies."
+covered_by = ["cargo xtask check-file-policy", "cargo test -p repo-policy --test product_gate_dag_cli"]
