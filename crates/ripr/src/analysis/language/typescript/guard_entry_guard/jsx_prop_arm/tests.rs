@@ -281,14 +281,19 @@ fn an_element_read_for_its_type_is_refused() {
         None,
         "a receiver not bound by userEvent.setup()"
     );
-    // A user-event `type(...)` call reads on.
     assert_eq!(
-        values("() => { render(<Btn />); userEvent.type(box, 'x'); }"),
-        Some(vec![Lit::Undef])
+        values(
+            "() => { const { userEvent } = { userEvent: <Btn /> as any }; render(userEvent.type({ loading: true })); }"
+        ),
+        None,
+        "a destructured userEvent holding an element"
     );
+    // Any `type` word is refused, a user-event call included: the text
+    // cannot tell its receiver's binding.
     assert_eq!(
         values("() => { const user = userEvent.setup(); render(<Btn />); user.type(box, 'x'); }"),
-        Some(vec![Lit::Undef])
+        None,
+        "a user-event call"
     );
 }
 
