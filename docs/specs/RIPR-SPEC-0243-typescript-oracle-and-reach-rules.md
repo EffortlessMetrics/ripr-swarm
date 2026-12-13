@@ -209,6 +209,14 @@ A top-level immutable result of a named Vitest/Playwright `test` import's
 has no other uses that could replace or expose its mutable extension method.
 Arbitrary factory results and mutable bindings are not treated as runners.
 
+Method signatures in interfaces and type literals are erased (#19312).
+Their names supply neither execution nor observation evidence. For example,
+`expect(0 as unknown as { f(n: number): number }).toBe(0)` cannot observe
+the result of a separate `f(1)`. The same applies to the initializer of a
+local used as the received value. A parameter in such a signature cannot
+pass a test local to a function. An actual call, write or escape still
+counts, even when its type annotation contains a method signature.
+
 A plain `const` function value with no reference outside its declaration
 does not execute its body. Relation discovery masks that initializer in a
 separate reach view, including heuristic fallbacks and supported named
@@ -1017,6 +1025,17 @@ passes on the old code reaches it and fails on the edit. Both cases need the cha
 
 ### Reach
 
+For direct calls in a test, reach and observation use the runtime identifier
+of the callee (#19168). Parentheses, `as`, `satisfies`, non-null assertions
+and angle-bracket type assertions around that identifier leave the call
+unchanged. For example, `expect((f as T)(1)).toBe(3)` observes the same
+result as `expect(f(1)).toBe(3)`. Binding, shadowing and independent
+observation checks still apply. This rule does not select a callee from
+a conditional, sequence, assignment or member access. Passing `f` as an
+argument or casting it without a call gives no direct call of `f`.
+File checks match the original registration. Rounding checks read arguments
+from the execution view after that match (RIPR-SPEC-0248 rule 2).
+
 Setup-derived receiver identity requires a known hook callable at the registration
 call. Parsed assignment, update, destructuring and loop targets affect subsequent
 registrations of that binding, including properties of known global roots.
@@ -1353,7 +1372,12 @@ Candidates come from the first non-empty tier:
    it is no closure edge), a call-built
    constant passed or referenced as a value (`parse(input, Grammar)`), the
    callbacks of such a constant (`const Rule = match(re, (s) => upper(s))`)
-   and the combinator that built it (`match`). A name the referencing code
+   and the combinator that built it (`match`). An unshadowed reference to a
+   private module `const` initialized by binary `*`, `/`, `%`, `**` or `-` is
+   eligible for the same indirect reach (#11137). Those operators yield a
+   number or bigint when they complete. This rule excludes addition, which
+   can also concatenate strings, and makes no claim about the result of
+   evaluating the initializer. A name the referencing code
    binds anywhere (parameter, local, inner function, nested callback
    parameter, catch binding), a name the module ever assigns or updates, and
    a reference in a type position add no edge. An owner reached from an
@@ -4028,6 +4052,11 @@ keys); do not take the next number.
   infection `no`. The adapter test `isolated_throw_message_after_a_nonzero_return`
   pairs this case with a zero input checking the message and a zero input
   checking only that an error is thrown.
+  A first statement such as `if (b === 0) throw new Error("zero");`
+  can also exclude a changed literal message (#11034). Every related call
+  must supply numeric literals at all parameter positions and a nonzero
+  value at the position for `b`. The condition still runs. Changing the
+  condition itself withdraws this inference.
   The `guard_entry_guard.rs` unit tests (`reads_then_else_if_and_else_arms`,
   `comments_before_if_do_not_shift_the_condition_text`,
   `mock_module_loaders_and_call_result_chains_are_unreadable`,
