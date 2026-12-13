@@ -2745,16 +2745,24 @@ of the owner's module that calls the owner can reach the changed line with
 another input: `months(1)` returns `default_months()`, which returns
 `months(137)`.
 
-Those rules therefore do not apply when the text of the owner's module spells
-the owner's name followed by `(` anywhere but its `def`. The check is
-textual, so a mention in a docstring or a comment also counts, and the finding
-keeps the verdict the other rules give.
+Those rules therefore do not apply when the code of the owner's module calls
+the owner anywhere but its `def` header, read from the module's tokens: a bare
+`owner(` call (recursion included), any `recv.owner(` call for a method owner,
+and for a function owner a `mod.owner(` call whose receiver chain starts at a
+name one of the module's imports binds. The finding then keeps the verdict the
+other rules give. A method call on another receiver (`"a-b".count("-")`,
+`sep.count(x)`, `self.count()`) is not the module function and does not stop
+the rules for a function owner named `count`; neither does a mention in a
+comment or string literal. An f-string replacement field that names the owner
+does.
 
 Limit: a function of another module that the owner calls and that calls the
-owner back is not seen.
+owner back is not seen, nor is a call through a module fetched at run time
+(`sys.modules[__name__].owner(...)`).
 
 Tests:
-`constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`.
+`constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`,
+`constant_arithmetic_tests.rs::a_same_named_method_of_another_receiver_keeps_the_demotion`.
 
 ## Route Factory and Router Inclusion Amendment (#14144, #14145)
 

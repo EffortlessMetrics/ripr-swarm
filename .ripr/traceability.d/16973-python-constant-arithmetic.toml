@@ -13,6 +13,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::an_owner_call_the_owner_module_runs_at_import_keeps_the_exposed_verdict",
   "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_line_some_calls_skip_names_no_input",
   "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_same_named_method_of_another_receiver_keeps_the_demotion",
 ]
 fixtures = [
   "fixtures/python_constant_arithmetic_no_exposed_credit",

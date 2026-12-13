@@ -33,7 +33,6 @@ use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
 use super::call_variant::{PythonCallVariantEvidence, spellings};
-use super::module_callees::calls_own_name;
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
@@ -322,15 +321,14 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 ///   function of the run (`outside_test_names`).
 /// - No test anywhere in the run calls a source caller of the owner, same
 ///   module or one cross-module hop (`helper_owner_call_candidates`).
-///
-/// - The owner's module spells the owner's name followed by `(` nowhere but
-///   its `def` (`calls_own_name` over the module text), so no function of
-///   that module re-enters the owner with an input the rows do not show
-///   (#19538).
+/// - No code of the owner's module calls the owner outside its `def`
+///   (`module_reenters_owner`), so no function of that module re-enters the
+///   owner with an input the rows do not show (#19538).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
-/// helper defined in a test-support module beyond those hops, and a function
-/// of another module that the owner calls and that calls the owner back.
+/// helper defined in a test-support module beyond those hops, a function of
+/// another module that the owner calls and that calls the owner back, and a
+/// call through a dynamically fetched module (`sys.modules[__name__]`).
 pub(super) fn owner_paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -357,9 +355,11 @@ pub(super) fn owner_paths_enumerated(
     // changed line with an input no test row spells: `months(1)` returning
     // `default_months()`, which returns `months(137)` (#19538). The test
     // calls only the owner, so the caller scans below see no other path.
-    // Textual over the module, so a mention in a docstring or comment also
-    // counts; the gate fails closed.
-    if owner_source.is_some_and(|source| calls_own_name(source, &owner.name)) {
+    let method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    if owner_source.is_some_and(|source| module_reenters_owner(source, &owner.name, method)) {
         return false;
     }
     // Code outside the test functions runs too: a module-level
@@ -418,10 +418,6 @@ pub(super) fn owner_paths_enumerated(
     };
     // A method owner's rows read `obj.<owner>(...)` on any receiver; a
     // function's rows read only the spellings `owner_module_callees` gives.
-    let method = matches!(
-        owner.owner_kind,
-        Some(OwnerKind::Method | OwnerKind::ClassMethod)
-    );
     let plain = |test: &PythonTest| {
         let callees = owner_module_callees(test, owner);
         imports_closed(test, &callees)
@@ -552,6 +548,88 @@ fn fstring_names(text: &str) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// Whether code of the owner's module may call the owner (#19538): a call
+/// spelled `owner(` anywhere but the `def owner(` header, recursion
+/// included; for a method owner any `recv.owner(`; for a function owner a
+/// `mod.owner(` whose receiver chain starts at a name an import of the module
+/// binds (the module imported by name, `import src.lib`). Another receiver
+/// (`"a-b".count("-")`, `sep.count(x)`, `self.count()`, `xs[0].count()`)
+/// calls another object's method, which is not the module function. An
+/// f-string replacement field naming the owner, or source the lexer refuses,
+/// counts. Comments and string literals do not.
+fn module_reenters_owner(source: &str, owner: &str, method: bool) -> bool {
+    let mut tokens = Vec::new();
+    for result in lex(source, Mode::Module) {
+        let Ok((tok, _)) = result else {
+            return true;
+        };
+        if let Tok::String { value, kind, .. } = &tok
+            && kind.is_any_fstring()
+            && value.contains('{')
+            && value.contains(owner)
+        {
+            return true;
+        }
+        if !matches!(tok, Tok::Indent | Tok::Dedent) {
+            tokens.push(tok);
+        }
+    }
+    let imported = import_bound_names(&tokens);
+    let is = |index: Option<usize>, want: &Tok| index.and_then(|i| tokens.get(i)) == Some(want);
+    tokens.iter().enumerate().any(|(i, tok)| {
+        let Tok::Name { name } = tok else {
+            return false;
+        };
+        let before = i.checked_sub(1);
+        if name.as_str() != owner || !is(Some(i + 1), &Tok::Lpar) || is(before, &Tok::Def) {
+            return false;
+        }
+        if !is(before, &Tok::Dot) || method {
+            return true;
+        }
+        // Walk the receiver chain back to its root: `src.lib.months(`.
+        let mut at = i;
+        while is(at.checked_sub(1), &Tok::Dot) {
+            let Some(prior) = at.checked_sub(2) else {
+                return false;
+            };
+            if !matches!(tokens.get(prior), Some(Tok::Name { .. })) {
+                // A literal, call or subscript receiver.
+                return false;
+            }
+            at = prior;
+        }
+        matches!(tokens.get(at), Some(Tok::Name { name: root }) if imported.contains(&root.as_str()))
+    })
+}
+
+/// Names the module's `import` statements bind, at any depth: the `as` name,
+/// else the first name of each item (`import src.lib` binds `src`,
+/// `from src import lib` binds `lib`).
+fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
+    let mut names = Vec::new();
+    for (i, tok) in tokens.iter().enumerate() {
+        if *tok != Tok::Import {
+            continue;
+        }
+        let end = tokens[i..]
+            .iter()
+            .position(|t| matches!(t, Tok::Newline | Tok::Semi | Tok::EndOfFile))
+            .map_or(tokens.len(), |offset| i + offset);
+        for item in tokens[i + 1..end].split(|t| *t == Tok::Comma) {
+            let alias = item
+                .iter()
+                .position(|t| *t == Tok::As)
+                .and_then(|at| item.get(at + 1));
+            let bound = alias.or_else(|| item.iter().find(|t| matches!(t, Tok::Name { .. })));
+            if let Some(Tok::Name { name }) = bound {
+                names.push(name.as_str());
+            }
+        }
+    }
+    names
 }
 
 /// Whether a test's text names the owner, under its own name or a bare

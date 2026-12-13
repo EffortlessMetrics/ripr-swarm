@@ -381,6 +381,46 @@ fn a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict() -> Re
     Ok(())
 }
 
+/// A method of another object that shares the owner's name is not the
+/// module function (#19538 review): `"a-b".count("-")`, `text.count(sep)`,
+/// `[1][0].count(1)`, a comment and a docstring mention leave the owner
+/// `count` unreached, so `count(0)`, 0 under both versions, still reads
+/// `weakly_exposed`. A bare call, a call through the module's own import and
+/// a call inside an f-string field each keep `exposed`.
+#[test]
+fn a_same_named_method_of_another_receiver_keeps_the_demotion() -> Result<(), String> {
+    const OWNER: &str = "def count(groups):\n    return groups * 2\n";
+    const TEST: &str =
+        "from src.lib import count\n\n\ndef test_count():\n    assert count(0) == 0\n";
+    let classify = |siblings: &str| {
+        classify_edit(
+            &format!("{OWNER}{siblings}"),
+            2,
+            "    return groups * 3",
+            TEST,
+        )
+    };
+    let unrelated = classify(
+        "\n\ndef separators():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    return \"a-b\".count(\"-\")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n",
+    )?;
+    assert_eq!(
+        unrelated.class,
+        ExposureClass::WeaklyExposed,
+        "{:?}",
+        unrelated.activation.missing_discriminators
+    );
+    for reentry in [
+        "\n\ndef total():\n    return count(4)\n",
+        "\n\nimport src.lib\n\n\ndef total():\n    return src.lib.count(4)\n",
+        "\n\nfrom src import lib as here\n\n\ndef total():\n    return here.count(4)\n",
+        "\n\ndef label():\n    return f\"{count(4)} groups\"\n",
+    ] {
+        let finding = classify(reentry)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{reentry}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_line_some_calls_skip_names_no_input() -> Result<(), String> {
     // Under a guard, or after an early return, the expressions can differ
