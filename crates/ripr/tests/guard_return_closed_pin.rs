@@ -626,3 +626,43 @@ fn a_call_beside_the_signed_minimum_keeps_its_pin() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #19591 review: one version panics on `i32::MIN` by `-1` and the other
+/// returns a value. A test without `should_panic` fails on the panic, so a
+/// pin of a value the returning version does not compute fails on both
+/// versions; main withheld it only because it read `MIN % -1` as `0`. The
+/// pin of the returned value still credits.
+#[test]
+fn a_call_one_version_panics_on_credits_only_the_returned_value() -> Result<(), String> {
+    for (after, new, old, returned) in [
+        (
+            "pub fn rem(a: i32, b: i32) -> i32 {
+    a % (b - 1)
+}",
+            "    a % (b - 1)",
+            "    a % b",
+            "0",
+        ),
+        (
+            "pub fn rem(a: i32, b: i32) -> i32 {
+    a / (b - 1)
+}",
+            "    a / (b - 1)",
+            "    a / b",
+            "1073741824",
+        ),
+    ] {
+        assert_ne!(
+            arithmetic_class(after, new, old, "assert_eq!(rem(-2147483648, -1), 7);")?,
+            ExposureClass::Exposed,
+            "{new}"
+        );
+        let assertions = format!("assert_eq!(rem(-2147483648, -1), {returned});");
+        assert_eq!(
+            arithmetic_class(after, new, old, &assertions)?,
+            ExposureClass::Exposed,
+            "{new}: {assertions}"
+        );
+    }
+    Ok(())
+}

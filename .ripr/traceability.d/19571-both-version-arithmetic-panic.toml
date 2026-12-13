@@ -6,4 +6,5 @@ tests = [
   "crates/ripr/src/analysis/classify/owner_value/tests.rs::both_versions_stopping_on_one_arithmetic_panic_are_unpinned",
   "crates/ripr/tests/guard_return_closed_pin.rs::a_call_both_versions_panic_on_credits_no_pin",
   "crates/ripr/tests/guard_return_closed_pin.rs::a_call_beside_the_signed_minimum_keeps_its_pin",
+  "crates/ripr/tests/guard_return_closed_pin.rs::a_call_one_version_panics_on_credits_only_the_returned_value",
 ]

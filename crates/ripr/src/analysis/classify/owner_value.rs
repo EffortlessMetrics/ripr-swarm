@@ -890,13 +890,17 @@ impl ClosedChange {
     }
 
     /// Whether `expected` is a value neither version provably returns for
-    /// `call`: each returns something else, or both stop on the same
-    /// arithmetic panic (#19571). `false` is "no evidence", or a version
-    /// agrees with the pin.
+    /// `call`: each returns something else or stops on an arithmetic panic
+    /// (#19571), so the pin fails on both. Callers admit only tests without
+    /// `should_panic`, where any panic fails the test. `false` is "no
+    /// evidence", or a version agrees with the pin.
     pub(super) fn provably_unpinned(&self, name: &str, call: &str, expected: &str) -> bool {
-        (self.after.provably_differs(name, call, expected)
-            && self.before.provably_differs(name, call, expected))
-            || call_arguments(call, name).is_some_and(|arguments| self.panic_alike(&arguments))
+        let misses = |owner: &ClosedOwner| {
+            owner.provably_differs(name, call, expected)
+                || call_arguments(call, name)
+                    .is_some_and(|arguments| owner.arithmetic_panic(&arguments).is_some())
+        };
+        misses(&self.after) && misses(&self.before)
     }
 }
 

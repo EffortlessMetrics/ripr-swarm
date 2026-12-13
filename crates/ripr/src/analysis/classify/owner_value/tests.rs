@@ -355,20 +355,69 @@ fn both_versions_stopping_on_one_arithmetic_panic_are_unpinned() {
             && !change.provably_unpinned("r", "r(5, 0)", "9")
     }));
 
-    // Two different panics, or a panic on one version only, are not one
-    // outcome: a `should_panic(expected = ..)` or the pin can tell them apart.
+    // A pin admitted here sits in a test without `should_panic`, so any
+    // panic fails it: two different panics, or a panic on one version and a
+    // value other than the pin on the other, fail the pin on both versions.
+    // The pin of the value the returning version computes still credits.
     let kinds = read(
         "fn r(a: i32, b: i32) -> i32 {\n    a / b\n}\n",
         1,
         "    a % b",
     );
-    assert!(kinds.is_some_and(|change| !change.provably_unpinned("r", "r(5, 0)", "9")));
+    assert!(kinds.is_some_and(|change| change.provably_unpinned("r", "r(5, 0)", "9")));
     let one_side = read(
         "fn r(a: i32, b: i32) -> i32 {\n    a / b\n}\n",
         1,
         "    a / (b + 1)",
     );
-    assert!(one_side.is_some_and(|change| !change.provably_unpinned("r", "r(5, 0)", "9")));
+    assert!(
+        one_side
+            .as_ref()
+            .is_some_and(|change| change.provably_unpinned("r", "r(5, 0)", "9"))
+    );
+    assert!(one_side.is_some_and(|change| !change.provably_unpinned("r", "r(5, 0)", "5")));
+    // #19591 review: the same for the signed minimum by `-1`. Main read the
+    // old remainder as `0` and withheld a pin of `7`; the panic keeps that.
+    for (definition, old) in [
+        (
+            "fn r(a: i32, b: i32) -> i32 {\n    a % (b - 1)\n}\n",
+            "    a % b",
+        ),
+        (
+            "fn r(a: i32, b: i32) -> i32 {\n    a / (b - 1)\n}\n",
+            "    a / b",
+        ),
+    ] {
+        let mixed = read(definition, 1, old);
+        assert!(mixed.is_some(), "{old}");
+        let Some(mixed) = mixed else { return };
+        assert!(
+            mixed.provably_unpinned("r", "r(-2147483648, -1)", "7"),
+            "{old}"
+        );
+    }
+    let rem_mixed = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a % (b - 1)\n}\n",
+        1,
+        "    a % b",
+    );
+    // `MIN % -2` is `0` after the change.
+    assert!(rem_mixed.is_some_and(|change| !change.provably_unpinned(
+        "r",
+        "r(-2147483648, -1)",
+        "0"
+    )));
+    let div_mixed = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a / (b - 1)\n}\n",
+        1,
+        "    a / b",
+    );
+    // `MIN / -2` is `1073741824` after the change.
+    assert!(div_mixed.is_some_and(|change| !change.provably_unpinned(
+        "r",
+        "r(-2147483648, -1)",
+        "1073741824"
+    )));
 
     // An overflow that panics only with overflow checks on is not read as a
     // panic. A pointer-sized owner's 32-bit minimum is not its minimum on a

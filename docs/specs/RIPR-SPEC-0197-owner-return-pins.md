@@ -2052,10 +2052,14 @@ change.
    When both versions stop on the same one of those four panics for the
    call's arguments, with `&&` and `||` skipping their right side as Rust
    does, the test has one outcome on either version and the pin does not
-   credit, whatever literal it names. Two different panics, a panic on one
-   version only, an overflow that panics only with overflow checks on, and
-   the 32-bit minimum of an `isize` owner (not that type's minimum on a
-   64-bit target) keep their current result.
+   credit, whatever literal it names. An admitted pin sits in a test
+   without `should_panic`, where any panic fails it, so a version that stops
+   on one of those panics also counts as not returning the pin: a pin that
+   neither version returns does not credit when one version panics, or both
+   panic differently (#19591 review). The pin of the value the returning
+   version computes still credits. An overflow that panics only with
+   overflow checks on, and the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keep their current result.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.
