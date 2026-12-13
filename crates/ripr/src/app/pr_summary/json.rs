@@ -196,9 +196,21 @@ fn derive_gaps(gap_ledger_value: Option<&Value>, baseline_value: Option<&Value>)
         let before_actionable = value_path(baseline_value, &["gaps", "total_actionable"])
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let after_actionable = match &total_actionable {
-            U64OrNotAvailable::Value(n) => *n,
-            U64OrNotAvailable::NotAvailable => 0,
+        // #16512: an unavailable current count (no ledger, or one refused for
+        // its schema version) is not zero; it would report every baseline gap
+        // as resolved.
+        let U64OrNotAvailable::Value(after_actionable) = total_actionable else {
+            return GapCounts {
+                total_actionable,
+                total_static_limitation,
+                new_actionable: NullableU64::Null,
+                resolved: NullableU64::Null,
+                regressed: NullableU64::Null,
+                gap_delta_note: Some(
+                    "no current actionable count; pass a gap ledger this ripr can read for delta counts"
+                        .to_string(),
+                ),
+            };
         };
         let new_a = after_actionable.saturating_sub(before_actionable);
         let resolved_a = before_actionable.saturating_sub(after_actionable);

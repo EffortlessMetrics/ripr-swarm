@@ -1440,4 +1440,39 @@ fn library_builder_projects_nothing_from_an_unsupported_ledger_version() {
         ),
         "an unsupported 0.2 ledger projects no receipt count"
     );
+    // A baseline does not turn the refused count into zero: no gap is
+    // reported resolved or new against a count that was never read.
+    let baseline = serde_json::json!({"gaps": {"total_actionable": 7}});
+    let with_baseline = build_pr_evidence_summary(
+        None,
+        Some(&ledger("0.2")),
+        None,
+        None,
+        Some(&baseline),
+        None,
+    );
+    assert!(
+        matches!(with_baseline.gaps.resolved, NullableU64::Null),
+        "no resolved count against an unread current ledger"
+    );
+    assert!(
+        matches!(with_baseline.gaps.new_actionable, NullableU64::Null),
+        "no new count against an unread current ledger"
+    );
+    assert!(
+        with_baseline.gaps.gap_delta_note.is_some(),
+        "the missing comparison input is named"
+    );
+    let compared = build_pr_evidence_summary(
+        None,
+        Some(&ledger("0.1")),
+        None,
+        None,
+        Some(&baseline),
+        None,
+    );
+    assert!(
+        matches!(compared.gaps.resolved, NullableU64::Value(0)),
+        "a readable ledger still compares against the baseline"
+    );
 }
