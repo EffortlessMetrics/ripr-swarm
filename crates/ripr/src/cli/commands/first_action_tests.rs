@@ -87,6 +87,7 @@ fn first_action_cli_writes_gap_record_report() -> Result<(), String> {
     std::fs::write(
         &gap_ledger,
         r#"{
+  "schema_version": "0.1",
   "kind": "gap_decision_ledger",
   "records": [
     {

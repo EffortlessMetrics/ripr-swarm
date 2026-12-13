@@ -254,9 +254,16 @@ fn first_action_does_not_select_from_an_unsupported_ledger() -> TestResult {
     let fixture = Fixture::new("first-action-ledger-schema")?;
     let root = fixture.0.display().to_string();
     let mut outcomes = Vec::new();
-    for version in ["0.1", "0.2"] {
+    for version in ["0.1", "0.2", "missing"] {
         let ledger = fixture.0.join(format!("ledger-{version}.json"));
-        std::fs::write(&ledger, repairable_ledger(version).to_string())?;
+        let mut document = repairable_ledger(version);
+        if version == "missing" {
+            // A stamped ledger kind with no schema_version is refused too.
+            if let Some(object) = document.as_object_mut() {
+                object.remove("schema_version");
+            }
+        }
+        std::fs::write(&ledger, document.to_string())?;
         let out = fixture.0.join(format!("first-action-{version}.json"));
         let output = fixture.cli(&[
             "first-action",
@@ -273,20 +280,21 @@ fn first_action_does_not_select_from_an_unsupported_ledger() -> TestResult {
     assert_success(supported_output);
     assert_eq!(supported["selected"]["source"], "gap_ledger", "{supported}");
 
-    let (_, future) = &outcomes[1];
-    assert_ne!(
-        future["selected"]["source"], "gap_ledger",
-        "an unsupported ledger must not select a first action: {future}"
-    );
-    assert_ne!(future["status"], "actionable", "{future}");
-    assert!(
-        future.to_string().contains("[unsupported_schema]"),
-        "the report must carry the schema refusal warning: {future}"
-    );
-    assert!(
-        !future.to_string().contains("AddBoundaryAssertion"),
-        "no field may be projected from the refused ledger: {future}"
-    );
+    for (_, future) in &outcomes[1..] {
+        assert_ne!(
+            future["selected"]["source"], "gap_ledger",
+            "an unsupported ledger must not select a first action: {future}"
+        );
+        assert_ne!(future["status"], "actionable", "{future}");
+        assert!(
+            future.to_string().contains("[unsupported_schema]"),
+            "the report must carry the schema refusal warning: {future}"
+        );
+        assert!(
+            !future.to_string().contains("AddBoundaryAssertion"),
+            "no field may be projected from the refused ledger: {future}"
+        );
+    }
     Ok(())
 }
 
