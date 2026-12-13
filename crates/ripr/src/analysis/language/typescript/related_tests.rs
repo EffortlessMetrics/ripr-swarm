@@ -7393,21 +7393,32 @@ pub(crate) fn default_object_second_binding(
         && !import.namespace
         && (test.imports_in_file.iter().any(|other| {
             !std::ptr::eq(other, import)
-                && (import_source_matches_owner(
-                    other,
-                    &test.file,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                ) || unresolved_binding_may_be_owner_module(
-                    other,
-                    &test.file,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                ))
+                && import_source_matches_owner(other, &test.file, owner, alias_map, workspace_root)
         }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
-            || barrel_reaches_owner_module(import, test, owner))
+            || barrel_reaches_owner_module(import, test, owner)
+            || unplaced_second_binding(import, test, owner, alias_map, workspace_root))
+}
+
+/// Another binding in the test file whose source the resolver cannot place
+/// but that may be the owner's module (#13750): rule 5 withholds for it as it
+/// does for a binding that names the module.
+fn unplaced_second_binding(
+    import: &TypeScriptImport,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    test.imports_in_file.iter().any(|other| {
+        !std::ptr::eq(other, import)
+            && unresolved_binding_may_be_owner_module(
+                other,
+                &test.file,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+    })
 }
 
 /// A second binding whose specifier the resolver cannot place may still be

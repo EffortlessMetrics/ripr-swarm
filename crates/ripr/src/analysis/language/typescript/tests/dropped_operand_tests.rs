@@ -195,7 +195,6 @@ fn type_only_syntax_erase_keeps_runtime_operators_and_unknown_types() {
     }
 }
 
-
 #[test]
 fn collapsed_condition_reads_condition_positions_in_both_directions() {
     for (old, new, found) in [
