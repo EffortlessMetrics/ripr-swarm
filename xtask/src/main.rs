@@ -151,6 +151,8 @@ mod version;
 mod windows_advisory;
 mod windows_advisory_acl_evidence;
 mod windows_advisory_file_policy_evidence;
+#[cfg(test)]
+mod windows_advisory_fixture_denominator;
 mod windows_advisory_run;
 
 use command::{
@@ -352,7 +354,7 @@ use policy::{
     check_release_targets, check_static_language, check_text_encoding, check_user_text,
     check_workflows, qualify_python_wheelhouse,
 };
-use public_api_surface::public_api_surface;
+use public_api_surface::{parse_public_api_allowlist, public_api_surface, public_api_violations};
 #[cfg(test)]
 use repo_readiness::{PrReadyStep, pr_ready_next_action};
 use repo_readiness::{
@@ -14883,7 +14885,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
@@ -14945,6 +14950,9 @@ fn check_architecture() -> Result<(), String> {
 
     // #15193: ratchet against new inline test modules in the published crates.
     violations.extend(policy::inline_test_modules::violations(&files)?);
+
+    // #17707: lib test module files carry their RIPR_LIB_TEST_AREAS gate.
+    violations.extend(policy::lib_test_areas::violations(&files)?);
 
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
@@ -15739,41 +15747,27 @@ mod repair_packet_authority_guard_tests {
 }
 
 fn check_public_api() -> Result<(), String> {
-    let allowed = read_public_api_allowlist("policy/public_api.txt")?;
+    let text = read_text_lossy(Path::new("policy/public_api.txt"))?;
     let actual = public_api_surface(Path::new("crates/ripr/src/lib.rs"), "ripr")?;
-    let allowed_set = allowed.iter().cloned().collect::<BTreeSet<_>>();
-    let actual_set = actual.iter().cloned().collect::<BTreeSet<_>>();
-    let mut violations = Vec::new();
-
-    for line in &actual {
-        if !allowed_set.contains(line) {
-            violations.push(format!(
-                "public API export is not allowlisted: {line}\n  update policy/public_api.txt only when this is an intentional public contract"
-            ));
-        }
-    }
-    for line in &allowed {
-        if !actual_set.contains(line) {
-            violations.push(format!(
-                "public API allowlist entry is no longer reachable from the ripr crate root: {line}"
-            ));
-        }
-    }
+    let violations = match parse_public_api_allowlist(&text) {
+        Ok(allowed) => public_api_violations(&allowed, &actual),
+        Err(violations) => violations,
+    };
 
     finish_policy_report(
         PolicyReportSpec {
             report_file: "public-api.md",
             check: "check-public-api",
-            why_it_matters: "The crate is the published product surface, so accidental public exports create compatibility expectations. This gate records every module-level `pub` item reachable from the crate root through `pub mod`, including items declared outside lib.rs (#3052). A `#[macro_export]` macro is recorded as `pub macro ripr::<name>` even when its declaring module is private, because Rust exports it at the crate root regardless of that module's visibility. It does not cover public struct fields, enum variants, trait items, or associated functions in `impl` blocks, and it does not resolve names: a `pub use` is recorded as the name it binds, and a glob re-export is recorded as a glob because a syntax walk cannot expand it.",
+            why_it_matters: "The crate is the published product surface, so accidental public exports create compatibility expectations. Every entry in policy/public_api.txt carries an explicit `# stable` (endorsed under docs/SEMVER.md) or `# unstable` (recorded, not endorsed) classification, and a public item without one fails here. This gate records every module-level `pub` item reachable from the crate root through `pub mod`, including items declared outside lib.rs (#3052). A `#[macro_export]` macro is recorded as `pub macro ripr::<name>` even when its declaring module is private, because Rust exports it at the crate root regardless of that module's visibility. It does not cover public struct fields, enum variants, trait items, or associated functions in `impl` blocks, and it does not resolve names: a `pub use` is recorded as the name it binds, and a glob re-export is recorded as a glob because a syntax walk cannot expand it.",
             fix_kind: FixKind::ReviewerDecisionRequired,
             recommended_fixes: &[
                 "Keep new implementation modules and items private unless they are part of the crate contract.",
-                "If the public export is intentional, update policy/public_api.txt and explain the contract in the PR.",
+                "If the public export is intentional, add it to policy/public_api.txt with an explicit ` # unstable` (recorded, not endorsed) or ` # stable` (endorsed; needs a maintainer decision recorded in docs/SEMVER.md) classification and explain the contract in the PR.",
                 "Prefer output DTOs and app APIs over exposing internal analyzer structures directly.",
                 "Avoid `pub use path::*`: the gate cannot expand a glob, so it records the glob itself.",
             ],
             rerun_command: "cargo xtask check-public-api",
-            exception_template: Some("pub const ripr::example::EXAMPLE"),
+            exception_template: Some("pub const ripr::example::EXAMPLE # unstable"),
         },
         &violations,
     )
@@ -15792,19 +15786,6 @@ fn workspace_members() -> Result<Vec<String>, String> {
         return parse_inline_array(raw_array);
     }
     Ok(Vec::new())
-}
-
-fn read_public_api_allowlist(path: &str) -> Result<Vec<String>, String> {
-    let mut entries = Vec::new();
-    let text = read_text_lossy(Path::new(path))?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        entries.push(trimmed.to_string());
-    }
-    Ok(entries)
 }
 
 fn read_pipe_records(path: &str, field_count: usize) -> Result<Vec<Vec<String>>, String> {
@@ -19194,7 +19175,7 @@ fn check_supply_chain() -> Result<(), String> {
         "- advisories, licenses, bans, and source registries are checked by `cargo-deny`.\n",
     );
     body.push_str(
-        "- duplicate dependency findings are warnings in `deny.toml` during baseline setup.\n\n",
+        "- a crate at two versions fails `bans` unless it is in the `deny.toml` skip baseline.\n\n",
     );
     body.push_str("Output:\n\n```text\n");
     if stdout.is_empty() && stderr.is_empty() {
@@ -23410,6 +23391,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Fixture workspaces may contain TypeScript / JavaScript / Python source as analyzed inputs for the Campaign 27 preview adapters (RIPR-SPEC-0027 / RIPR-SPEC-0028).",
+        );
+    }
+
+    if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
+        return Some(
+            "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
         );
     }
 
