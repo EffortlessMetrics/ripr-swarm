@@ -286,6 +286,67 @@ fn compare_literal_values_refuses_an_inexact_integer_against_a_float() {
     );
 }
 
+/// #19502: a `with` item that is not the last, a parenthesized `with` item,
+/// a `case` capture and an `async for` target bind the parameter before the
+/// guard; the assignment reading misses each, and the guard then trusted the
+/// call-site value.
+#[test]
+fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
+    let guard = "    if x > 3:\n        return 1\n    return 0\n";
+    for header in [
+        "    with first() as x, second():\n        pass\n",
+        "    with (\n        first() as x,\n        second(),\n    ):\n        pass\n",
+        "    match (\"text\",):\n        case (x,):\n            pass\n",
+        "    match [1, 2]:\n        case [_, *x]:\n            pass\n",
+        "    match {\"k\": 1}:\n        case {\"k\": x}:\n            pass\n",
+        "    match 1:\n        case int() as x if x:\n            pass\n",
+        "    async for x in rows():\n        pass\n",
+        "    async for _, x in rows():\n        pass\n",
+    ] {
+        let source = format!("def kind(x):\n{header}{guard}");
+        let guard_line = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("if x > 3"))
+            .ok_or("fixture has a guard")?;
+        assert!(
+            parameter_rebound_before(&source, 1, guard_line, "x"),
+            "{header}"
+        );
+        // The gate's own reading: the row's `5` no longer excludes the arm.
+        let row = test_row(&[("x", "5")]);
+        assert_eq!(
+            condition_holds("x > 3", guard_line, &row, &[], &source, 1),
+            None,
+            "{header}"
+        );
+    }
+    // Headers that bind another name, or only read this one, bind nothing.
+    for header in [
+        "    with first() as y, second(x):\n        pass\n",
+        "    with first(x) as taxes:\n        pass\n",
+        "    match 1:\n        case y.x:\n            pass\n",
+        "    async for y in rows(x):\n        pass\n",
+        "    has = x\n",
+    ] {
+        let source = format!("def kind(x):\n{header}{guard}");
+        let guard_line = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("if x > 3"))
+            .ok_or("fixture has a guard")?;
+        assert!(
+            !parameter_rebound_before(&source, 1, guard_line, "x"),
+            "{header}"
+        );
+        let row = test_row(&[("x", "5")]);
+        assert_eq!(
+            condition_holds("x > 3", guard_line, &row, &[], &source, 1),
+            Some(true),
+            "{header}"
+        );
+    }
+    Ok(())
+}
+
 /// #13769: an NFKC spelling binds the parameter without containing its text,
 /// so the refusing scans read a non-ASCII character in code as a rebinding;
 /// the same letters in a string, docstring or comment are not code.

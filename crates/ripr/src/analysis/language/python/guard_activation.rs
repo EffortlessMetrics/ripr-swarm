@@ -1274,7 +1274,51 @@ pub(super) fn parameter_rebound_before(
         if line_rebinds_parameter(trimmed, name) {
             return true;
         }
-        if for_target_rebinds(trimmed, name) {
+        if for_target_rebinds(trimmed, name) || header_target_rebinds(trimmed, name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a statement header on `trimmed` may bind `name` in a way the
+/// assignment reading misses (#19502): an `as name` target that is not the
+/// last thing before the colon (`with a() as name, b():`, a parenthesized
+/// `with` item on its own line, `case [_, _] as name if ..:`), a capture in
+/// a `case` pattern (`case (name,):`, `case {"k": name}:`, `case [*name]:`),
+/// and an `async for` target. Only for a reader whose every use of a
+/// rebinding is a refusal: any bare mention of the name on a `case` line
+/// counts, which also takes a value the pattern's guard reads for a capture.
+fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
+    if let Some(rest) = trimmed.strip_prefix("async ")
+        && for_target_rebinds(rest.trim_start(), name)
+    {
+        return true;
+    }
+    let case_line = trimmed.starts_with("case ") || trimmed.starts_with("case(");
+    let bytes = trimmed.as_bytes();
+    let mut search = 0;
+    while let Some(offset) = trimmed[search..].find(name) {
+        let start = search + offset;
+        let end = start + name.len();
+        search = end;
+        if start > 0 && (is_identifier_byte(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        if bytes.get(end).is_some_and(|byte| is_identifier_byte(*byte)) {
+            continue;
+        }
+        if case_line {
+            return true;
+        }
+        let before = trimmed[..start].trim_end();
+        if before.len() != trimmed[..start].len()
+            && before.strip_suffix("as").is_some_and(|head| {
+                head.as_bytes()
+                    .last()
+                    .is_none_or(|byte| !is_identifier_byte(*byte))
+            })
+        {
             return true;
         }
     }
