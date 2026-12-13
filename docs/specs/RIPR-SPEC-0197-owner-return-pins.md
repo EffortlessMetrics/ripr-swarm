@@ -2364,7 +2364,8 @@ and only per pinned call:
 2. The pinned call evaluates every operand on some run. ripr reads each
    argument on each run: a plain literal, a column of a constant-row `for`
    table in the test (RIPR-SPEC-0186) whose loop body holds the call (or of a
-   constant-row `[..].iter().for_each(|row| ..)` table, example 10), or, for an assertion borrowed from a
+   constant-row `[..].iter().for_each(|row| ..)` table, or of the literal
+   call rows of a bound closure, example 10), or, for an assertion borrowed from a
    check helper (rule 7), the helper's parameter at each of the test's
    eager calls. On at least one run every operand but the last must take
    the value that does not short-circuit (`true` for `&&`, `false` for
@@ -3869,8 +3870,19 @@ assertions. This repair shares the existing callback without that larger migrati
     non-empty literal array. The same closure after `filter`, `take` or
     `skip`, over an empty array, over a non-literal iterable or a row
     computed by a call, or holding a nested closure, `return`, `?`, `break`
-    or `continue` (also inside an assertion macro) stays below `exposed`. A closure bound with `let` and called with literal rows is not
-    read yet and stays below `exposed`.
+    or `continue` (also inside an assertion macro) stays below `exposed`.
+    A closure bound once with `let check = |q: u32, e: bool| assert_eq!(over(q), e);`
+    and called only as top-level statements with one scalar literal per
+    parameter (`check(10, true); check(9, false);`) reads the same, as each
+    call is a row of a table over the closure's parameters, like the helper
+    `fn` called that way. The closure stays below `exposed` when it is never
+    called; when a call sits in an `if`, `match` or loop, after an earlier
+    return, or has a non-literal argument or the wrong argument count; when
+    its name is used other than as a call (passed away, aliased, returned,
+    rebound or shadowed) or it is bound `mut`; when it captures a local
+    binding, takes a pattern parameter, holds a nested closure, a `return`,
+    `?`, `break`, `continue` or a process exit (also inside an assertion
+    macro); and when the rows do not reach the changed boundary.
 
 ## Test Mapping
 
