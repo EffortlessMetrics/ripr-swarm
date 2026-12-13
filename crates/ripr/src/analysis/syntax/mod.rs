@@ -15,6 +15,7 @@ mod module_ancestors;
 mod module_tree;
 mod mut_parameter;
 mod name_scope;
+pub(crate) mod native_host_items;
 mod nesting;
 mod owner_pin;
 mod parent_module_cfg_gate;
