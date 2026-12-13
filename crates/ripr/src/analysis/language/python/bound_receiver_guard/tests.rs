@@ -262,6 +262,7 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
         "bump"
     )?);
     assert!(replaces("    mocker.patch.object(c, 'bump')", "bump")?);
+    assert!(replaces("    object.__setattr__(c, 'bump', f)", "bump")?);
     Ok(())
 }
 
@@ -755,6 +756,16 @@ fn bot_review_over_withholds_keep_their_credit() -> Result<(), String> {
         "        return amount\n",
     );
     assert!(withholds_at(&source, store)?);
+    // Review round 10: a store inside the `finally` does not reach that
+    // `finally` again, and a raise an inner `try` catches does not reach the
+    // outer handler.
+    for extra in [
+        "        try:\n            pass\n        finally:\n            if amount:\n                self.total += amount * 3\n                return amount\n            return self.total\n",
+        "        try:\n            try:\n                self.total += amount * 3\n                raise ValueError()\n            except Exception:\n                return 0\n        except Exception:\n            return self.total\n",
+    ] {
+        let source = ledger_with(extra, "        return amount\n");
+        assert!(withholds_at(&source, store)?, "{extra}");
+    }
     // Devin 4: a returned string that mentions a store is not a store.
     let source = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        return \"\"\"\nself.total = 2\n\"\"\"\n";
     assert!(!withholds_at(source, "self.total = 2")?);

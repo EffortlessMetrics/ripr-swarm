@@ -359,11 +359,20 @@ fn store_path(
                 .filter_map(|ast::ExceptHandler::ExceptHandler(h)| suite_lines(&h.body, line_of))
                 .collect();
             let mut inner = reachable.clone();
-            inner.finally.extend(suite_lines(finalbody, line_of));
-            let in_body = suite_lines(body, line_of)
-                .is_some_and(|(start, end)| (start..=end).contains(&changed_line));
-            if in_body {
-                inner.handlers.extend(handler_lines.iter().copied());
+            let holds = |suite: &[Stmt]| {
+                suite_lines(suite, line_of)
+                    .is_some_and(|(start, end)| (start..=end).contains(&changed_line))
+            };
+            // A store inside the `finally` does not reach that `finally` again.
+            if !holds(finalbody) {
+                inner.finally.extend(suite_lines(finalbody, line_of));
+            }
+            if holds(body) {
+                // A raise reaches the innermost `try` with handlers; an outer
+                // `try`'s handlers only when this one has none.
+                if !handler_lines.is_empty() {
+                    inner.handlers.clone_from(&handler_lines);
+                }
                 let runs = store_path(body, changed_line, line_of, &inner, path);
                 if !runs {
                     path.dead_handlers.extend(handler_lines);
@@ -881,11 +890,11 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
 }
 
 /// Whether text names a patching API as a whole identifier (`setattr`,
-/// `patch`, `monkeypatch`, as in `mocker.patch.object`), so `dispatch` does
-/// not.
+/// `__setattr__`, `patch`, `monkeypatch`, as in `mocker.patch.object`), so
+/// `dispatch` does not.
 fn names_patch_api(text: &str) -> bool {
     text.split(|ch: char| !is_python_identifier_char(ch))
-        .any(|word| matches!(word, "setattr" | "patch" | "monkeypatch"))
+        .any(|word| matches!(word, "setattr" | "__setattr__" | "patch" | "monkeypatch"))
 }
 
 /// Whether the target tree holds `<anything>.<method>` as an assigned name.
