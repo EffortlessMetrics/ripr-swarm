@@ -2,8 +2,6 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #17571 (review of #18212).
-
 ## Given
 
 The same component edit as `typescript_rtl_screen_query_changed_text`

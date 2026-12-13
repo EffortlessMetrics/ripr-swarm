@@ -1848,7 +1848,9 @@ the old source, the new source and a mutant of the changed line):
   with `expect(` at the top level of the test callback (no block, braceless
   control keyword, `&&`/`?`, or earlier top-level `return`/`throw`). A bare
   query destructured from `render(...)` is only ever called, and a template
-  substitution naming `screen` or `render` withholds (CodeRabbit on #18729).
+  substitution naming `screen` or `render`, or holding a `/` (a comment or
+  regex can hide a brace), withholds, as does a `/` before the assertion
+  that is not a JSX tag (CodeRabbit on #18729).
 
 A regex or function matcher, `{ exact: false }`, `queryBy*`
 (whose meaning depends on a negation the assertion record does not carry),
@@ -3570,8 +3572,9 @@ keys); do not take the next number.
   `typescript_rtl_screen_query_sibling_component`,
   `typescript_rtl_screen_query_helper_arm`,
   `typescript_rtl_screen_query_prop_write`,
-  `typescript_rtl_screen_query_character_reference` and
-  `typescript_rtl_screen_query_joined_text` (each `weakly_exposed`,
+  `typescript_rtl_screen_query_character_reference`,
+  `typescript_rtl_screen_query_owner_shapes` and
+  `typescript_rtl_screen_query_skipped_or_replaced_query` (each `weakly_exposed`,
   honesty corpus `must_not_promote`).
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or

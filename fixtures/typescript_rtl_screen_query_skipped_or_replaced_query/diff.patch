@@ -3,6 +3,6 @@ diff --git a/src/Badge.tsx b/src/Badge.tsx
 +++ b/src/Badge.tsx
 @@ -1,3 +1,3 @@
  export function Badge({ n }: { n: number }) {
--  return <><span>9+{" items"}</span><span>9{"+"}</span></>;
-+  return <><span>10+{" items"}</span><span>9{"+"}</span></>;
+-  return <span>{n > 9 ? "9+" : String(n)}</span>;
++  return <span>{n > 9 ? "10+" : String(n)}</span>;
  }

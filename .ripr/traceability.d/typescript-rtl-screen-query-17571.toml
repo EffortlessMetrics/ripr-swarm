@@ -40,5 +40,6 @@ fixtures = [
   "fixtures/typescript_rtl_screen_query_helper_arm",
   "fixtures/typescript_rtl_screen_query_prop_write",
   "fixtures/typescript_rtl_screen_query_character_reference",
-  "fixtures/typescript_rtl_screen_query_joined_text",
+  "fixtures/typescript_rtl_screen_query_owner_shapes",
+  "fixtures/typescript_rtl_screen_query_skipped_or_replaced_query",
 ]

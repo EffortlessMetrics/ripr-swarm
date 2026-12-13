@@ -1,0 +1,786 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/typescript_rtl_screen_query_owner_shapes/input",
+  "config_path": "<cwd>/fixtures/typescript_rtl_screen_query_owner_shapes/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":5,"findings":5,"exposed":0,"weakly_exposed":5,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"typescript","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:48d84ea994c8821b","base_revision":null,"input_identity":"sha256:6da347e81cfc484c78b84468aeb5ba8456d99521d3c88604d14a98048916949e","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":10,"candidate_line_count":5,"probe_count":5,"finding_count":5},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_Badges.tsx:typescript_preview:071a213f",
+      "canonical_gap_id": "gap:typescript:typescript_preview:071a213f",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_Badges.tsx:typescript_preview:071a213f",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/Badges.tsx",
+        "line": 3,
+        "expression": "  return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>;",
+        "owner": "typescript:src/Badges.tsx::Undef"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `Undef`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `Undef`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 1)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>`.", "local flow reaches returned value: return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>; (line 3)", "related test src/Badges.test.tsx:7 undef caps uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)", "missing discriminator return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>: changed TypeScript returned-value at line 3 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>;","line":3}
+      ],
+      "evidence": ["owner: Undef", "missing_discriminator: return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>", "typescript_limitation: typescript_custom_matcher_unresolved", "typescript_limitation_sample: typescript_custom_matcher_unresolved at src/Badges.test.tsx:9", "typescript_limitation_why: typescript_custom_matcher_unresolved — the test uses an unrecognised matcher `.toBeInTheDocument(...)`; the adapter cannot classify its oracle strength without knowing the matcher's semantics", "typescript_limitation_repair_route: typescript_custom_matcher_unresolved → analysis/typescript-custom-matcher-resolution", "typescript_oracle_observed: screen.getByText(\"9+\")", "typescript_oracle_confidence: unknown", "typescript_oracle_evidence_ref: src/Badges.test.tsx:9", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/Badges.tsx;line=3;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:071a213f;owner=Undef", "test_assertion_admission: assertion_like_present_but_unresolved (undef caps)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/Badges.test.tsx"],
+      "missing": ["Related test reaches `Undef` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>",
+            "reason": "changed TypeScript returned-value at line 3 lacks a concrete preview discriminator",
+            "flow_sink": {"kind":"return_value","text":"return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>;","line":3}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>",
+          "reason": "changed TypeScript returned-value at line 3 lacks a concrete preview discriminator",
+          "flow_sink": {"kind":"return_value","text":"return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>;","line":3}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "undef caps",
+          "file": "src/Badges.test.tsx",
+          "line": 7,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "expect(...).toBeInTheDocument(...)",
+          "relation_reason": "import_path_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "return_value changed at src/Badges.tsx:3: `return <span>{undefined ? 9 + \"+\" : \"10+\"}</span>;`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is advisory and is not a repair packet."
+        ],
+        "missing_discriminator": "return value == <span>{undefined ? 9 + \"+\" : \"10+\"}</span>",
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
+        "owner": "Undef",
+        "owner_kind": "component",
+        "probe_family": "return_value",
+        "related_test": {
+          "file": "src/Badges.test.tsx",
+          "line": 7,
+          "name": "undef caps"
+        },
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
+        "verify": {
+          "command": "npx --no-install vitest run src/Badges.test.tsx"
+        },
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "preview_actionability": {
+        "actionability_category": "incomplete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/Badges.tsx",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 3,
+            "owner": "Undef",
+            "raw": "file=src/Badges.tsx;line=3;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:071a213f;owner=Undef",
+            "sample": null,
+            "source_id": "probe:src_Badges.tsx:typescript_preview:071a213f"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "unlock_condition": null,
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "TypeScript preview advisory: render `<Undef />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: render `<Undef />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "component",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_Badges.tsx:typescript_preview:fde02653",
+      "canonical_gap_id": "gap:typescript:typescript_preview:fde02653",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_Badges.tsx:typescript_preview:fde02653",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/Badges.tsx",
+        "line": 9,
+        "expression": "  return <span>{n > 9 ? \"10+\" : String(n)}</span>;",
+        "owner": "typescript:src/Badges.tsx::Early"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `Early`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{n > 9 ? \"10+\" : String(n)}</span>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `Early`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 1)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{n > 9 ? \"10+\" : String(n)}</span>`.", "local flow reaches returned value: return <span>{n > 9 ? \"10+\" : String(n)}</span>; (line 9)", "related test src/Badges.test.tsx:12 early caps uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)", "missing discriminator return value == <span>{n > 9 ? \"10+\" : String(n)}</span>: changed TypeScript returned-value at line 9 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return <span>{n > 9 ? \"10+\" : String(n)}</span>;","line":9}
+      ],
+      "evidence": ["owner: Early", "missing_discriminator: return value == <span>{n > 9 ? \"10+\" : String(n)}</span>", "typescript_limitation: typescript_custom_matcher_unresolved", "typescript_limitation_sample: typescript_custom_matcher_unresolved at src/Badges.test.tsx:14", "typescript_limitation_why: typescript_custom_matcher_unresolved — the test uses an unrecognised matcher `.toBeInTheDocument(...)`; the adapter cannot classify its oracle strength without knowing the matcher's semantics", "typescript_limitation_repair_route: typescript_custom_matcher_unresolved → analysis/typescript-custom-matcher-resolution", "typescript_oracle_observed: screen.getByText(\"9+\")", "typescript_oracle_confidence: unknown", "typescript_oracle_evidence_ref: src/Badges.test.tsx:14", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/Badges.tsx;line=9;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:fde02653;owner=Early", "test_assertion_admission: assertion_like_present_but_unresolved (early caps)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/Badges.test.tsx"],
+      "missing": ["Related test reaches `Early` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <span>{n > 9 ? \"10+\" : String(n)}</span>",
+            "reason": "changed TypeScript returned-value at line 9 lacks a concrete preview discriminator",
+            "flow_sink": {"kind":"return_value","text":"return <span>{n > 9 ? \"10+\" : String(n)}</span>;","line":9}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <span>{n > 9 ? \"10+\" : String(n)}</span>",
+          "reason": "changed TypeScript returned-value at line 9 lacks a concrete preview discriminator",
+          "flow_sink": {"kind":"return_value","text":"return <span>{n > 9 ? \"10+\" : String(n)}</span>;","line":9}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "early caps",
+          "file": "src/Badges.test.tsx",
+          "line": 12,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "expect(...).toBeInTheDocument(...)",
+          "relation_reason": "import_path_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "return_value changed at src/Badges.tsx:9: `return <span>{n > 9 ? \"10+\" : String(n)}</span>;`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is advisory and is not a repair packet."
+        ],
+        "missing_discriminator": "return value == <span>{n > 9 ? \"10+\" : String(n)}</span>",
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
+        "owner": "Early",
+        "owner_kind": "component",
+        "probe_family": "return_value",
+        "related_test": {
+          "file": "src/Badges.test.tsx",
+          "line": 12,
+          "name": "early caps"
+        },
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
+        "verify": {
+          "command": "npx --no-install vitest run src/Badges.test.tsx"
+        },
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "preview_actionability": {
+        "actionability_category": "incomplete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/Badges.tsx",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 9,
+            "owner": "Early",
+            "raw": "file=src/Badges.tsx;line=9;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:fde02653;owner=Early",
+            "sample": null,
+            "source_id": "probe:src_Badges.tsx:typescript_preview:fde02653"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "unlock_condition": null,
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "TypeScript preview advisory: render `<Early />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: render `<Early />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "component",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_Badges.tsx:typescript_preview:ce08e0f7",
+      "canonical_gap_id": "gap:typescript:typescript_preview:ce08e0f7",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_Badges.tsx:typescript_preview:ce08e0f7",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/Badges.tsx",
+        "line": 13,
+        "expression": "  return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>;",
+        "owner": "typescript:src/Badges.tsx::Code"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `Code`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `Code`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 1)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>`.", "local flow reaches returned value: return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>; (line 13)", "related test src/Badges.test.tsx:17 code caps uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)", "missing discriminator return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>: changed TypeScript returned-value at line 13 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>;","line":13}
+      ],
+      "evidence": ["owner: Code", "missing_discriminator: return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>", "typescript_limitation: typescript_custom_matcher_unresolved", "typescript_limitation_sample: typescript_custom_matcher_unresolved at src/Badges.test.tsx:19", "typescript_limitation_why: typescript_custom_matcher_unresolved — the test uses an unrecognised matcher `.toBeInTheDocument(...)`; the adapter cannot classify its oracle strength without knowing the matcher's semantics", "typescript_limitation_repair_route: typescript_custom_matcher_unresolved → analysis/typescript-custom-matcher-resolution", "typescript_oracle_observed: screen.getByText(\"9+\")", "typescript_oracle_confidence: unknown", "typescript_oracle_evidence_ref: src/Badges.test.tsx:19", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/Badges.tsx;line=13;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:ce08e0f7;owner=Code", "test_assertion_admission: assertion_like_present_but_unresolved (code caps)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/Badges.test.tsx"],
+      "missing": ["Related test reaches `Code` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>",
+            "reason": "changed TypeScript returned-value at line 13 lacks a concrete preview discriminator",
+            "flow_sink": {"kind":"return_value","text":"return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>;","line":13}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>",
+          "reason": "changed TypeScript returned-value at line 13 lacks a concrete preview discriminator",
+          "flow_sink": {"kind":"return_value","text":"return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>;","line":13}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "code caps",
+          "file": "src/Badges.test.tsx",
+          "line": 17,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "expect(...).toBeInTheDocument(...)",
+          "relation_reason": "import_path_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "return_value changed at src/Badges.tsx:13: `return <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>;`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is advisory and is not a repair packet."
+        ],
+        "missing_discriminator": "return value == <span>{n === \"10\" ? 9 + \"+\" : \"10+\"}</span>",
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
+        "owner": "Code",
+        "owner_kind": "component",
+        "probe_family": "return_value",
+        "related_test": {
+          "file": "src/Badges.test.tsx",
+          "line": 17,
+          "name": "code caps"
+        },
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
+        "verify": {
+          "command": "npx --no-install vitest run src/Badges.test.tsx"
+        },
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "preview_actionability": {
+        "actionability_category": "incomplete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/Badges.tsx",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 13,
+            "owner": "Code",
+            "raw": "file=src/Badges.tsx;line=13;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:ce08e0f7;owner=Code",
+            "sample": null,
+            "source_id": "probe:src_Badges.tsx:typescript_preview:ce08e0f7"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "unlock_condition": null,
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "TypeScript preview advisory: render `<Code />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: render `<Code />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "component",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_Badges.tsx:typescript_preview:4cd2b5d2",
+      "canonical_gap_id": "gap:typescript:typescript_preview:4cd2b5d2",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_Badges.tsx:typescript_preview:4cd2b5d2",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/Badges.tsx",
+        "line": 17,
+        "expression": "  return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;",
+        "owner": "typescript:src/Badges.tsx::Join"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `Join`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `Join`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 1)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>`.", "local flow reaches returned value: return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>; (line 17)", "related test src/Badges.test.tsx:22 join caps uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)", "missing discriminator return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>: changed TypeScript returned-value at line 17 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;","line":17}
+      ],
+      "evidence": ["owner: Join", "missing_discriminator: return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>", "typescript_limitation: typescript_custom_matcher_unresolved", "typescript_limitation_sample: typescript_custom_matcher_unresolved at src/Badges.test.tsx:24", "typescript_limitation_why: typescript_custom_matcher_unresolved — the test uses an unrecognised matcher `.toBeInTheDocument(...)`; the adapter cannot classify its oracle strength without knowing the matcher's semantics", "typescript_limitation_repair_route: typescript_custom_matcher_unresolved → analysis/typescript-custom-matcher-resolution", "typescript_oracle_observed: screen.getByText(\"9+\")", "typescript_oracle_confidence: unknown", "typescript_oracle_evidence_ref: src/Badges.test.tsx:24", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/Badges.tsx;line=17;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:4cd2b5d2;owner=Join", "test_assertion_admission: assertion_like_present_but_unresolved (join caps)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/Badges.test.tsx"],
+      "missing": ["Related test reaches `Join` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>",
+            "reason": "changed TypeScript returned-value at line 17 lacks a concrete preview discriminator",
+            "flow_sink": {"kind":"return_value","text":"return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;","line":17}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>",
+          "reason": "changed TypeScript returned-value at line 17 lacks a concrete preview discriminator",
+          "flow_sink": {"kind":"return_value","text":"return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;","line":17}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "join caps",
+          "file": "src/Badges.test.tsx",
+          "line": 22,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "expect(...).toBeInTheDocument(...)",
+          "relation_reason": "import_path_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "return_value changed at src/Badges.tsx:17: `return <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>;`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is advisory and is not a repair packet."
+        ],
+        "missing_discriminator": "return value == <><span>10+{\" items\"}</span><span>9{\"+\"}</span></>",
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
+        "owner": "Join",
+        "owner_kind": "component",
+        "probe_family": "return_value",
+        "related_test": {
+          "file": "src/Badges.test.tsx",
+          "line": 22,
+          "name": "join caps"
+        },
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
+        "verify": {
+          "command": "npx --no-install vitest run src/Badges.test.tsx"
+        },
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "preview_actionability": {
+        "actionability_category": "incomplete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/Badges.tsx",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 17,
+            "owner": "Join",
+            "raw": "file=src/Badges.tsx;line=17;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:4cd2b5d2;owner=Join",
+            "sample": null,
+            "source_id": "probe:src_Badges.tsx:typescript_preview:4cd2b5d2"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "unlock_condition": null,
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "TypeScript preview advisory: render `<Join />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: render `<Join />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"10+\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "component",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_Badges.tsx:typescript_preview:f61434fa",
+      "canonical_gap_id": "gap:typescript:typescript_preview:f61434fa",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_Badges.tsx:typescript_preview:f61434fa",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/Badges.tsx",
+        "line": 21,
+        "expression": "  return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>;",
+        "owner": "typescript:src/Badges.tsx::Named"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `Named`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `Named`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 1)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>`.", "local flow reaches returned value: return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>; (line 21)", "related test src/Badges.test.tsx:27 named button uses an unclassified oracle, not graded against this probe: expect(...).toBeInTheDocument(...)", "missing discriminator return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>: changed TypeScript returned-value at line 21 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>;","line":21}
+      ],
+      "evidence": ["owner: Named", "missing_discriminator: return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>", "typescript_limitation: typescript_custom_matcher_unresolved", "typescript_limitation_sample: typescript_custom_matcher_unresolved at src/Badges.test.tsx:29", "typescript_limitation_why: typescript_custom_matcher_unresolved — the test uses an unrecognised matcher `.toBeInTheDocument(...)`; the adapter cannot classify its oracle strength without knowing the matcher's semantics", "typescript_limitation_repair_route: typescript_custom_matcher_unresolved → analysis/typescript-custom-matcher-resolution", "typescript_oracle_observed: screen.getByRole(\"button\", { name: \"Save now\" })", "typescript_oracle_confidence: unknown", "typescript_oracle_evidence_ref: src/Badges.test.tsx:29", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/Badges.tsx;line=21;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:f61434fa;owner=Named", "test_assertion_admission: assertion_like_present_but_unresolved (named button)", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/Badges.test.tsx"],
+      "missing": ["Related test reaches `Named` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>",
+            "reason": "changed TypeScript returned-value at line 21 lacks a concrete preview discriminator",
+            "flow_sink": {"kind":"return_value","text":"return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>;","line":21}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>",
+          "reason": "changed TypeScript returned-value at line 21 lacks a concrete preview discriminator",
+          "flow_sink": {"kind":"return_value","text":"return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>;","line":21}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "named button",
+          "file": "src/Badges.test.tsx",
+          "line": 27,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "expect(...).toBeInTheDocument(...)",
+          "relation_reason": "import_path_affinity",
+          "relation_confidence": "medium"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "return_value changed at src/Badges.tsx:21: `return <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>;`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is advisory and is not a repair packet."
+        ],
+        "missing_discriminator": "return value == <><span id=\"verb\">Save</span><span id=\"when\">now</span><button aria-labelledby=\"verb when\">Continue</button></>",
+        "oracle_kind": "unknown",
+        "oracle_strength": "unknown",
+        "owner": "Named",
+        "owner_kind": "component",
+        "probe_family": "return_value",
+        "related_test": {
+          "file": "src/Badges.test.tsx",
+          "line": 27,
+          "name": "named button"
+        },
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Add an exact return-value assertion for the changed output.",
+        "verify": {
+          "command": "npx --no-install vitest run src/Badges.test.tsx"
+        },
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "preview_actionability": {
+        "actionability_category": "incomplete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/Badges.tsx",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 21,
+            "owner": "Named",
+            "raw": "file=src/Badges.tsx;line=21;kind=typescript_preview_probe;source_id=probe:src_Badges.tsx:typescript_preview:f61434fa;owner=Named",
+            "sample": null,
+            "source_id": "probe:src_Badges.tsx:typescript_preview:f61434fa"
+          }
+        ],
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "unlock_condition": null,
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "TypeScript preview advisory: render `<Named />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"Continue\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: render `<Named />` with props that produce the changed output and assert its text with an exact string query, such as `expect(screen.getByText(\"Continue\")).toBeInTheDocument()` (a regex or `toHaveTextContent` also matches other text); no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "component",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "typescript",
+      "file_count": 1,
+      "sample_paths": ["src/Badges.tsx"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/Badges.tsx","digest":"sha256:cdd6cfc91a80ec2b6e7ac9047de72c3150eb33e0daab6d97c1364bbd99e14571"}]}
+}

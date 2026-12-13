@@ -801,6 +801,9 @@ fn an_assertion_the_test_can_skip_does_not_read_exposed() -> Result<(), String> 
         format!("  render(<Badge n={{10}} />);\n  try {{\n    {query}\n  }} catch {{}}"),
         format!("  render(<Badge n={{10}} />);\n  items.forEach(() => {{\n    {query}\n  }});"),
         format!("  render(<Badge n={{10}} />);\n  return;\n  {query}"),
+        format!(
+            "  render(<Badge n={{10}} />);\n  if (/}}/.test(process.env.RIPR_ASSERT ?? \"\")) {{\n    {query}\n  }}"
+        ),
     ] {
         let finding = badge_finding_for(BUMPED, BUMPED_OLD, "\"10+\"", &rtl_test(&body))?;
         assert_eq!(
@@ -950,6 +953,9 @@ fn a_template_substitution_that_names_screen_does_not_read_exposed() -> Result<(
         "const s = `${(screen as any).getByText = () => document.body}`;"
     ));
     assert!(substitution_names_testing_library("`${render(<B />)}`"));
+    assert!(substitution_names_testing_library(
+        "`${/* } */ (screen as any).getByText = () => document.body}`"
+    ));
     assert!(!substitution_names_testing_library(
         "test(`badge ${n}`, () => {});"
     ));
@@ -981,7 +987,7 @@ fn the_advisory_never_names_a_duplicated_text() {
         Some("  return <><b>Ready</b><b>Waiting</b></>;"),
     )
     .unwrap_or_default();
-    assert!(!advice.contains("getByText(\"Ready\")"), "{advice}");
+    assert!(advice.contains("screen.getByText(\"...\")"), "{advice}");
 }
 
 /// Sweep on #18729 (8b9db9b9): an earlier `return` can render the literal

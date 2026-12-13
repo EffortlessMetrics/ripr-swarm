@@ -262,17 +262,12 @@ pub(crate) fn ts_component_text_recommendation(
     }
     let new_texts = rendered_texts(line_text).unwrap_or_default();
     let old_texts = old_line_text.and_then(rendered_texts).unwrap_or_default();
-    // Name a text the edit wholly adds or removes and whose side renders
-    // it once: `getByText` throws when two elements match (CodeRabbit on
-    // #18729).
+    // Name a text the edit adds and renders once: a removed text is not on
+    // screen after the edit, and `getByText` throws on two matches
+    // (CodeRabbit on #18729). Anything else gets the generic advice.
     let changed = new_texts
         .iter()
-        .find(|text| count_of(&new_texts, text) == 1 && count_of(&old_texts, text) == 0)
-        .or_else(|| {
-            old_texts
-                .iter()
-                .find(|text| count_of(&old_texts, text) == 1 && count_of(&new_texts, text) == 0)
-        });
+        .find(|text| count_of(&new_texts, text) == 1 && count_of(&old_texts, text) == 0);
     let name = &owner.name;
     Some(match changed {
         Some(text) => format!(
@@ -381,7 +376,11 @@ fn substitution_names_testing_library(source: &str) -> bool {
     source.match_indices("${").any(|(idx, _)| {
         let end = container_close(source, idx + 1).unwrap_or(source.len());
         let expression = &source[idx + 2..end];
-        names_word(expression, "screen") || names_word(expression, "render")
+        // A comment or regex can hide a `}` from the brace match
+        // (`${/* } */ screen.x = f}`), so any `/` withholds.
+        expression.contains('/')
+            || names_word(expression, "screen")
+            || names_word(expression, "render")
     })
 }
 
@@ -466,6 +465,15 @@ fn assertion_runs_unconditionally(test: &TypeScriptTest, line: usize) -> bool {
         return false;
     }
     let before = strip_block_comments(&lines[..offset].join("\n"));
+    // A regex literal (`/}/.test(x)`) can hold braces the counter would
+    // read as blocks; only the `/` of a JSX tag (`</b>`, `/>`) is known.
+    let bytes = before.as_bytes();
+    let regex_like = bytes.iter().enumerate().any(|(idx, &byte)| {
+        byte == b'/' && !(idx > 0 && bytes[idx - 1] == b'<') && bytes.get(idx + 1) != Some(&b'>')
+    });
+    if regex_like {
+        return false;
+    }
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     let (mut parens, mut braces) = (0isize, 0isize);
     let mut top_level_exit = false;

@@ -2,8 +2,6 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #17571 (CodeRabbit on #18729).
-
 ## Given
 
 A React component halves its prop with `n >>= 1` before returning

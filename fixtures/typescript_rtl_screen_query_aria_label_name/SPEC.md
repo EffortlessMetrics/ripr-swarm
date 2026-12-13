@@ -2,8 +2,6 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #17571 (review of #18212).
-
 ## Given
 
 A React component's button changes from `<button>Save</button>` to

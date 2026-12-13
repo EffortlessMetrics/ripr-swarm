@@ -2,8 +2,6 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #17571 (CodeRabbit on #18729).
-
 ## Given
 
 A React component's button keeps `aria-label="Save&#32;now"` while its

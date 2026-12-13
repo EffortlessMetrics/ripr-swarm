@@ -6,19 +6,9 @@
   "vector": "decoded_character_reference_keeps_the_accessible_name",
   "probe_family": "return_value",
   "assertions": [
-    {
-      "type": "must_not_report_clean"
-    },
-    {
-      "type": "expected_finding_count",
-      "count": 1
-    },
-    {
-      "type": "must_not_promote"
-    },
-    {
-      "type": "expected_class",
-      "class": "weakly_exposed"
-    }
+    { "type": "must_not_report_clean" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "must_not_promote" },
+    { "type": "expected_class", "class": "weakly_exposed" }
   ]
 }

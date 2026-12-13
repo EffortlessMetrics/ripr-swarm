@@ -6,19 +6,9 @@
   "vector": "prop_written_before_return_does_not_decide_the_arm",
   "probe_family": "return_value",
   "assertions": [
-    {
-      "type": "must_not_report_clean"
-    },
-    {
-      "type": "expected_finding_count",
-      "count": 1
-    },
-    {
-      "type": "must_not_promote"
-    },
-    {
-      "type": "expected_class",
-      "class": "weakly_exposed"
-    }
+    { "type": "must_not_report_clean" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "must_not_promote" },
+    { "type": "expected_class", "class": "weakly_exposed" }
   ]
 }

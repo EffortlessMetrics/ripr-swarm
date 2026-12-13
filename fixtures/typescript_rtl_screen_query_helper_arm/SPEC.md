@@ -2,8 +2,6 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #17571 (review 6280290294 of #18729).
-
 ## Given
 
 The component's first arm changes from `"9+"` to `"10+"`; the other arm calls

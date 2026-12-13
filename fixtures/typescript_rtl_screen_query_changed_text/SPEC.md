@@ -2,8 +2,6 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #17571.
-
 ## Given
 
 A React component returns `<span>{n > 9 ? "9+" : String(n)}</span>` and the
