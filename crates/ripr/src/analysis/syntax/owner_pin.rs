@@ -8449,6 +8449,27 @@ fn closure_call_rows(
         .map(|bound| bound.text().trim_start_matches("r#").to_string())
         .collect();
     let body = closure.body()?;
+    // A binding inside the body may shadow a parameter, `{ let q = 3;
+    // assert_eq!(over(q), e) }`, so the cells passed for `q` would never
+    // reach the owner. The parser does not see bindings inside macro
+    // arguments, so a binding keyword or pattern token there refuses too.
+    if body
+        .syntax()
+        .descendants()
+        .any(|node| ast::AnyHasName::can_cast(node.kind()))
+        || body
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                matches!(
+                    token.text(),
+                    "let" | "for" | "fn" | "=>" | "|" | "match" | "static" | "const"
+                )
+            })
+    {
+        return None;
+    }
     if body
         .syntax()
         .descendants_with_tokens()

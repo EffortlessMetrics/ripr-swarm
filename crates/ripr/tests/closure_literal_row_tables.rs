@@ -405,3 +405,28 @@ fn a_bound_closure_reads_like_the_for_table_and_the_helper_fn_on_any_rows() -> R
     }
     Ok(())
 }
+
+/// A binding in the closure body that shadows a parameter means the passed
+/// cells never reach the owner: `{ let q = 3; assert_eq!(over(q), e) }`
+/// calls only `over(3)`, which both `>` and `>=` answer the same way, so
+/// neither family is credited.
+#[test]
+fn a_bound_closure_that_rebinds_a_parameter_is_not_exposed() -> Result<(), String> {
+    for closure in [
+        "|q: u32, e: bool| { let q = 3; assert_eq!(over(q), e) }",
+        "|q: u32, e: bool| { let q = q + 100; assert_eq!(over(q), e) }",
+        "|q: u32, e: bool| assert_eq!({ let q = 3; over(q) }, e)",
+    ] {
+        let body = format!(
+            "        let check = {closure};\n        check(10, true);\n        check(9, false);"
+        );
+        let (predicate, return_value) = TempRepo::create(&source("", &body))?.classes()?;
+        assert_ne!(predicate, ExposureClass::Exposed, "{closure}: predicate");
+        assert_ne!(
+            return_value,
+            ExposureClass::Exposed,
+            "{closure}: return_value"
+        );
+    }
+    Ok(())
+}

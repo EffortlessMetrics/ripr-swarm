@@ -118,6 +118,24 @@ fn a_closure_that_is_not_a_plain_non_capturing_non_exiting_binding_is_refused() 
             "let check = |q: u32, e: bool| assert_eq!(over(q), e);\nrun(check);",
             "check(10, true);",
         ),
+        // A body binding that shadows a parameter: the cells never reach
+        // the owner.
+        (
+            "let check = |q: u32, e: bool| { let q = 3; assert_eq!(over(q), e) };",
+            "check(10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| { let q = q + 100; assert_eq!(over(q), e) };",
+            "check(10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| { let e = true; assert_eq!(over(q), e) };",
+            "check(10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| assert_eq!({ let q = 3; over(q) }, e);",
+            "check(10, true);",
+        ),
     ] {
         let body = format!("{definition}\n{calls}");
         assert_eq!(rows(&body)?, None, "{body}");

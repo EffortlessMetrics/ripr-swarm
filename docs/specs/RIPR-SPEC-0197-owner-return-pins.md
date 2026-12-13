@@ -3882,7 +3882,10 @@ assertions. This repair shares the existing callback without that larger migrati
     rebound or shadowed) or it is bound `mut`; when it captures a local
     binding, takes a pattern parameter, declares a return type (`|q| -> bool {..}`),
     is bound with a type annotation or attribute, is called as a tail
-    expression without `;`, holds a nested closure, a `return`,
+    expression without `;`, holds any binding of its own (a `let`, `for`,
+    `match` arm, item or nested closure, which may shadow a parameter, as in
+    `{ let q = 3; assert_eq!(over(q), e) }`; also inside an assertion macro),
+    holds a nested closure, a `return`,
     `?`, `break`, `continue` or a process exit (also inside an assertion
     macro); and when the rows do not reach the changed boundary.
 
