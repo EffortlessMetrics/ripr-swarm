@@ -7614,7 +7614,16 @@ fn assertion_compared_operand_resolves(
     }
     let names_method =
         |call: &ast::MethodCallExpr| call.name_ref().is_some_and(|name| name.text() == method);
-    arguments.into_iter().take(operands).any(|argument| {
+    let compared: Vec<String> = arguments.into_iter().take(operands).collect();
+    compared.iter().enumerate().any(|(position, argument)| {
+        // The other compared operand must not carry a value of the same
+        // method: `assert_eq!(m.f(1), Type::new().f(1))` moves both sides
+        // with the change and pins nothing.
+        if compared.iter().enumerate().any(|(other, text)| {
+            other != position && operand_may_carry_method_value(text, method, call.syntax(), 0)
+        }) {
+            return false;
+        }
         let text = format!("fn ripr_receiver_operand() {{ let _ = {argument}; }}");
         let Some(parse) = index.and_then(|index| index.source_syntax.parse_fragment(&text)) else {
             return false;
@@ -7662,6 +7671,37 @@ fn assertion_compared_operand_resolves(
             }
             _ => false,
         }
+    })
+}
+
+/// Whether an operand's text spells `method`, or names a local whose visible
+/// `let` initializer does (followed through four bindings). A text reading
+/// that only refuses: a spelling in a nested macro or a comment refuses too.
+fn operand_may_carry_method_value(
+    operand: &str,
+    method: &str,
+    anchor: &SyntaxNode,
+    depth: usize,
+) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let mut words = masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty());
+    if depth > 4 {
+        return true;
+    }
+    words.any(|word| {
+        word == method
+            || instantiation_sibling::visible_let(word, anchor).is_some_and(|binding| {
+                binding.initializer().is_none_or(|value| {
+                    operand_may_carry_method_value(
+                        &value.syntax().text().to_string(),
+                        method,
+                        binding.syntax(),
+                        depth + 1,
+                    )
+                })
+            })
     })
 }
 
