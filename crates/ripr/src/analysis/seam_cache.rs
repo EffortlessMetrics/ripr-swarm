@@ -103,6 +103,9 @@ cache_layers! {
     // conventions, one content-keyed envelope per workspace file.
     PythonFileFacts => "python-file-facts",
     ModuleTreeScans => "repo-module-tree-scans",
+    // Per-file workspace macro-site scans with their recorded context
+    // questions (#11613): content-keyed, written once.
+    MacroSiteScans => "repo-macro-site-scans",
     ScopedClassifiedSeams => "repo-scoped-classified-seams",
     // Test-only producer: `RepoSeamCountCache` is constructed only under
     // `#[cfg(test)]`. It stays registered so `cache clear` still removes
@@ -173,6 +176,7 @@ pub(crate) fn production_entry_dirs(base: &Path) -> Vec<(PathBuf, bool)> {
     #[cfg(feature = "lang-python")]
     dirs.push(PythonFileFactStore::at_base(base).entry_dir());
     dirs.push(RepoModuleTreeScanCache::at_base(base).entry_dir());
+    dirs.push(RepoMacroSiteScanCache::at_base(base).entry_dir());
     dirs.push(RepoScopedInventoryCache::at_base(base).entry_dir());
     dirs
 }
@@ -884,7 +888,10 @@ pub(crate) struct CachedSeamLimitInfo {
 /// is claimed in flight (#17103).
 /// `1.248`: a changed binding returned as one tuple element is evaluated
 /// against exact tuple pins (#17430); 1.244 to 1.247 are claimed in flight.
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
+/// `1.253`: an exported assertion wrapper imported inside the inline test
+/// module that calls it names the macro-wrapped limit (#12886); 1.249 to
+/// 1.252 are claimed in flight.
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1158,7 +1165,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.248";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1434,7 +1442,8 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
 /// `0.243`: same seam-column arm reading as full `1.241` (#16945).
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.250";
+/// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only
@@ -1681,7 +1690,10 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.71`: stored test assertions admit single-bracket and spaced expect-test
 /// comparisons only with their parsed macro receiver, outside closures (#7878);
 /// `1.70` facts keep the old snapshot oracle kinds.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.71";
+/// `1.72`: the sole argument call of an `Err(..)` construction carries an
+/// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
+/// give one only to payloads whose text contains `Error::`.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -1714,6 +1726,10 @@ pub(crate) use build_retention::{
     BuildRetention, analyzer_version_from_entry_prefix, integer_schema_rank,
 };
 mod export;
+mod macro_site_scans;
+pub(crate) use macro_site_scans::{
+    PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
+};
 pub(crate) mod path_dependencies;
 mod scoped_inventory;
 #[cfg(test)]
@@ -2400,6 +2416,23 @@ impl WorkspaceKeyContext<'_> {
                 )),
                 None => workspace_manifests_hash,
             };
+        // #17734: the bounded workspace listing answers negative questions
+        // (no other manifest owns a binary's macros, no Cargo target compiles
+        // a stray file, nothing else reaches an orphan) only while no symlink
+        // can hide an owner, and a link can appear, move or go with no
+        // manifest or Rust file changing. Fold each link and where it lands
+        // into the key. A workspace without symlinks keeps its key, and one
+        // without a Cargo manifest is not walked: only the Rust path asks.
+        let workspace_manifests_hash = match (!workspace_manifest_dir_prefixes(self.workspace_root)
+            .is_empty())
+        .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
+        .flatten()
+        {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:workspace-symlinks:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // The registered-harness premise is producer-owned Cargo metadata.
         // Raw configuration, including malformed bytes and absence, changes
         // that premise independently of Rust sources, HEAD and ripr.toml.
