@@ -322,6 +322,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         ["verify", path] => verify(path).map(|_| ()),
+        ["record-native-preflight", path, output, facts] => {
+            let plan = verify(path)?;
+            let facts: serde_json::Value = read(facts)?;
+            let seconds = facts["elapsed_seconds"].as_u64().ok_or("invalid native job duration")?;
+            let result = record(plan.clone(), Branch::Preflight, &facts, seconds)?;
+            super::reconcile_branch(&plan, &result)?;
+            write(output, &result)
+        }
         ["record", path, branch, output, start] => {
             let plan = verify(path)?;
             let steps = serde_json::from_str(&env("RIPR_DAG_STEPS")?).map_err(|e| e.to_string())?;
@@ -348,7 +356,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("{}", serde_json::json!({"version":1,"status":"passed","subject":plan.subject,"obligations":plan.rows.len(),"branches":results.len(),"summed_branch_seconds":occupancy,"longest_branch_seconds":longest,"claim":"branch durations include local setup; admission, finalization, queue delays and complete hosted latency require separate run timing"}));
             Ok(())
         }
-        _ => Err("usage: cargo xtask product-gate-dag project [--check] | plan <file> | verify <file> | allocate <plan> <preflight-receipt> | record <plan> <branch> <output> <start-epoch> | finalize <plan> <result-directory>".into()),
+        _ => Err("usage: cargo xtask product-gate-dag project [--check] | plan <file> | verify <file> | allocate <plan> <preflight-receipt> | record <plan> <branch> <output> <start-epoch> | record-native-preflight <plan> <output> <native-facts> | finalize <plan> <result-directory>".into()),
     }
 }
 

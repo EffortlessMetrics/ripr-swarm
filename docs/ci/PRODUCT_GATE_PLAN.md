@@ -126,11 +126,13 @@ observed Rust/Cargo and configuration digest; authoritative producer blob; and
 canonical rows `{id, branch, step, command, predecessors}`.
 `allocate <plan> <preflight-receipt>` emits the closed eight-branch matrix only
 after reobserving the plan and validating both exact successful preflight rows.
-The admission job projects the unchanged formatting and lightweight policy
-commands from the authoritative workflow. It records and retains their receipt;
-the expensive matrix depends on that entire job succeeding. Missing, stale,
+The planner admits G before a separate GitHub-hosted preflight job executes
+the projected formatting and policy commands. The allocator reads the two
+completed steps from GitHub's paginated jobs endpoint for this run and attempt.
+It records the observed outcomes and job duration with `record-native-preflight`.
+Product execution depends on successful allocation. Missing, stale,
 duplicate, skipped, cancelled or failed preflight cannot allocate work.
-Admission also retains the original `target/ripr/reports/policy-preflight.json`
+The candidate job also retains the original `target/ripr/reports/policy-preflight.json`
 as a separate `rust-dag-policy-preflight-<run>-<attempt>` artifact before
 allocation. Tests downloads that exact run/attempt artifact after cache/setup,
 then invokes the trusted controller's existing `verify-preflight` before
@@ -155,13 +157,14 @@ a canonical filename. Missing,
 stale, duplicate, extra, cancelled, skipped, failed and substituted results
 refuse. The native matrix result must also succeed.
 
-The caller and finalizer compile the controller from the trusted base checkout
-into private build state. They do not compile candidate build scripts to decide
-admission. Before candidate proof, the route blocks controller/workflow/policy,
-Cargo configuration and toolchain transitions instead of trusting the changed
-head to exempt itself. The same immutable plan is independently reobserved at
-each branch and finalization. This remains a trusted workflow receipt boundary,
-not authentication of arbitrary user-provided result JSON.
+The planner resolves C from an independently enforced immutable workflow rule,
+verifies the native composition and builds the controller from C in private state.
+Candidate preflight executes on a separate GitHub-hosted job with read-only contents
+and supplies no job outputs to trusted roles. The allocator alone also needs
+`actions: read` for service-recorded step outcomes. A fresh allocator and finalizer
+revalidate C, G and the attempt, restore the plan and executable by immutable
+artifact ID, and verify the planner's binary digest before execution. Repeating
+only a downstream job on a later attempt refuses the earlier planner handoff.
 
 ### Inventory integration and timing limits
 
@@ -173,8 +176,8 @@ prevent the policy/test consumers from running after producer failure. Formattin
 and the product-independent policy preflight finish in admission before any
 expensive branch allocates. Admission includes checkout, pinned toolchain and
 trusted controller compilation; policy preflight compiles the small policy crate,
-not the product. This adds serial cheap-check latency without another job or
-controller setup, while preventing wasted parallel work after cheap failure.
+not the product. Preflight and allocation each incur a separate hosted job. Allocation restores
+the planner’s controller executable.
 Hosted setup and full critical-path timing remain unqualified. The complete
 policy composition still precedes test execution; no selected policy or test is
 removed. This is inactive ordering only: the installed gates-first route remains
@@ -213,8 +216,8 @@ Admission/controller compilation, each branch's setup/compilation and execution,
 artifact transfer, finalization and queue delays remain separate costs. Branch
 receipts report elapsed time including setup; the finalizer reports both summed
 branch seconds (occupancy) and the longest branch, neither of which is complete
-request latency. Trusted-controller compilation is presently repeated in each
-job and can be expensive; it is not hidden as free planning. The workflow's
+request latency. The product branches still build their controllers. Planner, candidate,
+allocation, branch and finalizer job times all count toward aggregate occupancy. The workflow's
 20-minute job deadlines do not establish a 20-minute complete route. No hosted
 trial is authorized while the route is known to exceed the cap.
 
@@ -472,9 +475,8 @@ only matched native complete-lane measurements can establish runtime savings.
 The canonical owner and its unchanged portfolio tests live in `repo-policy`.
 `cargo policy product-gate-dag` and the compatibility `cargo xtask
 product-gate-dag` command invoke the same implementation. The inactive workflow
-compiles `repo-policy` from the exact trusted base before admission, each branch
-and finalization; this excludes product and parser compilation from the controller
-bootstrap. Required product compilation and all gate commands remain selected.
+builds `repo-policy` from C in the planner and leaf jobs. Allocation and
+finalization consume the planner’s checked executable. Required product compilation and all gate commands remain selected.
 The base must first contain this controller through independently qualified
 protected landing; the staged route cannot self-qualify that policy change.
 

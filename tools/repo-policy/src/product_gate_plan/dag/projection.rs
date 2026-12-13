@@ -334,7 +334,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ inputs.base-sha }}
+          ref: ${{ inputs.workflow-generation }}
           path: controller
           persist-credentials: false
       - name: Verify native caller subject using trusted base action
@@ -357,7 +357,7 @@ jobs:
       # after its last local action and before any product-policy traversal.
       - name: Isolate trusted controller and DAG artifacts
         env:
-          BASE: ${{ inputs.base-sha }}
+          BASE: ${{ inputs.workflow-generation }}
         run: |
           set -euo pipefail
           case "${RUNNER_TEMP:-}" in /*) ;; *) echo "::error::RUNNER_TEMP must be absolute"; exit 1 ;; esac
@@ -466,8 +466,8 @@ mod tests {
     fn expensive_matrix_is_only_exposed_after_admission_preflight() {
         let caller = include_str!("../../../../../.github/workflows/rust-gates-dag.yml");
         assert!(caller.contains("matrix: ${{ steps.allocate.outputs.matrix }}"));
-        assert!(caller.contains("  execute:\n    needs: plan\n    strategy:"));
-        assert!(caller.contains("matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}"));
+        assert!(caller.contains("  execute:\n    needs: [plan, allocate]\n    strategy:"));
+        assert!(caller.contains("matrix: ${{ fromJSON(needs.allocate.outputs.matrix) }}"));
         for step in ["Formatting preflight", "Agent skill contracts"] {
             assert_eq!(
                 caller.matches(&format!("      - name: {step}\n")).count(),

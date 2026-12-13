@@ -593,6 +593,14 @@ fn native_workflow_keeps_controller_and_plan_outside_product_inventory() -> Resu
         ("RIPR_DAG_STEPS", &preflight_steps),
         ("GITHUB_OUTPUT", output_file.to_str().ok_or("output path")?),
     ]);
+    let mut native: serde_json::Value =
+        serde_json::from_str(&preflight_steps).map_err(|e| e.to_string())?;
+    native["elapsed_seconds"] = serde_json::json!(17);
+    fs::write(
+        PathBuf::from(state).join("native-preflight.json"),
+        native.to_string(),
+    )
+    .map_err(|e| e.to_string())?;
     success(fixture.shell(
         &required_step_run(caller, "Record cheap preflight outcomes")?,
         &environment,
@@ -702,9 +710,18 @@ fn native_workflow_refuses_unsafe_isolation_roots_and_controller_identity() -> R
         isolation
     );
     let (_, result_job) = caller.split_once("  result:\n").ok_or("result job")?;
+    assert!(step_run(result_job, "Isolate trusted controller and DAG artifacts")?.is_none());
+    let private_state = required_step_run(
+        result_job,
+        "Create private consumer state outside product checkout",
+    )?;
+    let allocator = caller.split_once("  allocate:").ok_or("allocator")?.1;
     assert_eq!(
-        required_step_run(result_job, "Isolate trusted controller and DAG artifacts")?,
-        isolation
+        required_step_run(
+            allocator,
+            "Create private consumer state outside product checkout"
+        )?,
+        private_state
     );
     for case in [
         "missing-temp",
@@ -791,6 +808,145 @@ fn native_workflow_refuses_unsafe_isolation_roots_and_controller_identity() -> R
             "{case} allocated private state"
         );
         fs::remove_dir_all(owner).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_preflight_evidence_and_trusted_restore_fail_closed() -> Result<(), String> {
+    let workflow = include_str!("../../../.github/workflows/rust-gates-dag.yml");
+    let fixture = Fixture::new()?;
+    let dir = fixture.root.to_str().ok_or("fixture path")?;
+    let facts = required_step_run(workflow, "Read native preflight outcomes from this attempt")?;
+    let api = "api --paginate repos/EffortlessMetrics/ripr-swarm/actions/runs/42/attempts/1/jobs?per_page=100";
+    let script = format!(
+        "gh() {{ test \"$*\" = \"$EXPECTED_API\" || return 17; cat \"$RIPR_DAG_STATE/pages.json\"; return \"$FETCH_EXIT\"; }}\n{facts}"
+    );
+    let sha = fixture.subject["merge"].as_str().ok_or("subject")?;
+    let job = serde_json::json!({
+        "name":"CI / RIPR candidate preflight","id":7,"run_id":42,"run_attempt":1,"head_sha":sha,
+        "status":"completed","conclusion":"success",
+        "started_at":"2026-12-13T13:00:00Z","completed_at":"2026-12-13T13:00:17Z",
+        "steps":[{"name":"Formatting preflight","number":2,"status":"completed","conclusion":"success"},
+                 {"name":"Agent skill contracts","number":3,"status":"completed","conclusion":"success"}]
+    });
+    for case in [
+        "complete",
+        "missing",
+        "duplicate",
+        "stale",
+        "foreign",
+        "cancelled",
+        "skip",
+        "partial",
+        "transport",
+    ] {
+        let mut selected = job.clone();
+        match case {
+            "stale" => selected["run_attempt"] = 2.into(),
+            "foreign" => selected["head_sha"] = "f".repeat(40).into(),
+            "cancelled" => selected["conclusion"] = "cancelled".into(),
+            "skip" => selected["steps"][1]["conclusion"] = "skipped".into(),
+            _ => {}
+        }
+        let mut jobs = vec![selected];
+        if case == "missing" {
+            jobs.clear();
+        }
+        if case == "duplicate" {
+            let mut duplicate = job.clone();
+            duplicate["id"] = 8.into();
+            jobs.push(duplicate);
+        }
+        let count = jobs.len() + 1 + usize::from(case == "partial");
+        let page1 = serde_json::json!({"total_count":count,"jobs":[{"id":1,"name":"Unrelated"}]});
+        let page2 = serde_json::json!({"total_count":count,"jobs":jobs});
+        fs::write(fixture.root.join("pages.json"), format!("{page1}\n{page2}"))
+            .map_err(|e| e.to_string())?;
+        let observed = fixture.shell(
+            &script,
+            &[
+                ("RIPR_DAG_STATE", dir),
+                ("EXPECTED_API", api),
+                ("GITHUB_SHA", sha),
+                ("FETCH_EXIT", if case == "transport" { "1" } else { "0" }),
+            ],
+        )?;
+        assert_eq!(
+            observed.status.success(),
+            case == "complete",
+            "{case}: {}",
+            String::from_utf8_lossy(&observed.stderr)
+        );
+        if case == "complete" {
+            let data =
+                fs::read(fixture.root.join("native-preflight.json")).map_err(|e| e.to_string())?;
+            let value: serde_json::Value =
+                serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+            assert_eq!(
+                value,
+                serde_json::json!({"formatting":{"outcome":"success"},"agent_skills":{"outcome":"success"},"elapsed_seconds":17})
+            );
+        }
+    }
+    let binary = fixture.root.join("controller-target/debug/repo-policy");
+    fs::create_dir_all(binary.parent().ok_or("binary parent")?).map_err(|e| e.to_string())?;
+    fs::write(&binary, b"approved bytes").map_err(|e| e.to_string())?;
+    use sha2::{Digest, Sha256};
+    let expected = format!("{:x}", Sha256::digest(b"approved bytes"));
+    let restore = required_step_run(workflow, "Verify exact trusted producer before execution")?;
+    let vars = [("EXPECTED", expected.as_str()), ("RIPR_DAG_STATE", dir)];
+    success(fixture.shell(&restore, &vars)?)?;
+    fs::remove_file(&binary).map_err(|e| e.to_string())?;
+    fs::write(&binary, b"different bytes").map_err(|e| e.to_string())?;
+    assert!(!fixture.shell(&restore, &vars)?.status.success());
+    fs::remove_dir_all(fixture.root.parent().ok_or("fixture owner")?).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[test]
+fn only_isolated_candidate_job_runs_canonical_preflight() -> Result<(), String> {
+    let workflow = include_str!("../../../.github/workflows/rust-gates-dag.yml");
+    let (plan, others) = workflow
+        .split_once("\n  preflight:\n")
+        .ok_or("missing candidate job")?;
+    let (preflight, others) = others
+        .split_once("\n  allocate:\n")
+        .ok_or("missing allocator")?;
+    let (allocate, others) = others
+        .split_once("\n  execute:\n")
+        .ok_or("missing product jobs")?;
+    let (_, result) = others
+        .split_once("\n  result:\n")
+        .ok_or("missing finalizer")?;
+    for check in ["cargo fmt --check", "cargo policy preflight"] {
+        assert_eq!(preflight.matches(check).count(), 1);
+        for trusted in [plan, allocate, result] {
+            assert!(!trusted.contains(check));
+        }
+    }
+    for job in [plan, preflight, allocate, result] {
+        assert!(job.contains("runs-on: ubuntu-latest"));
+    }
+    assert!(preflight.contains("\n    needs: plan\n"));
+    for forbidden in [
+        "outputs:",
+        "actions: read",
+        "GH_TOKEN:",
+        "controller-target",
+        "uses: actions/download-artifact",
+    ] {
+        assert!(!preflight.contains(forbidden), "{forbidden}");
+    }
+    assert!(allocate.contains("needs: [plan, preflight]"));
+    assert!(allocate.contains("actions: read"));
+    assert!(!plan.contains("actions: read") && !result.contains("actions: read"));
+    for trusted in [allocate, result] {
+        assert!(trusted.contains("artifact-ids: ${{ needs.plan.outputs.controller-id }}"));
+        assert!(trusted.contains("PLANNED_GENERATION: ${{ needs.plan.outputs.generation }}"));
+        assert!(trusted.contains("PRODUCER_ATTEMPT: ${{ needs.plan.outputs.attempt }}"));
+        assert!(!trusted.contains("cargo build"));
     }
     Ok(())
 }
