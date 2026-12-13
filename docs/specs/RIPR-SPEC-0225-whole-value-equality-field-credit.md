@@ -619,8 +619,10 @@ rejected alternative. Any can be reversed later without touching the rest.
     the exact one would credit it, the credit also needs every other field
     of the old literal to be a shorthand parameter pinned to the call's
     argument, no old `let` binding a sibling's name, every non-`let` prefix
-    line (signature and literal opener) equal to the new one, and no owner
-    line after the field changed (review rounds 8 and 9); otherwise the pin
+    line (signature and literal opener) equal to the new one, the literal
+    checked being the one that holds the field with no statement before it
+    (round 10), and no owner line after the field changed (review rounds 8
+    to 10); otherwise the pin
     stays refused (review round 8: a sibling pinned wrongly, or computed by
     an expression that panics on the call, fails the test on both versions).
     This deliberately
@@ -763,7 +765,7 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (seventeen
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (eighteen
   public-path tests: old-value credit, refused unpinned values, the
   equal-valued rewrite's class, unshown old owners including an old-only
   `let` and a pure deletion above the field, a wrapped old initializer (also

@@ -1037,11 +1037,25 @@ fn shorthand_siblings_match(
     if !lines[opener].trim_end().ends_with('{') {
         return false;
     }
+    // Review round 10: the literal checked must be the one holding the
+    // field: the changed line lies between the opener and its closing line,
+    // with no other brace, so a statement literal before the returned one
+    // (`touch(Pair {` .. `});`) is not mistaken for it. With every non-`let`
+    // prefix line equal to the new owner's and no line after the field
+    // changed, that literal is the new owner's returned one.
     let mut shorthand: Vec<&str> = Vec::new();
     let mut closed = false;
+    let mut holds_field = false;
     for (at, text) in lines.iter().enumerate().skip(opener + 1) {
         let text = text.trim();
-        if at == changed_line || text.is_empty() {
+        if at == changed_line {
+            if text.contains(['{', '}', ';']) {
+                return false;
+            }
+            holds_field = true;
+            continue;
+        }
+        if text.is_empty() {
             continue;
         }
         if text.starts_with('}') {
@@ -1055,6 +1069,7 @@ fn shorthand_siblings_match(
         shorthand.push(bare);
     }
     closed
+        && holds_field
         && shorthand.len() == siblings.len()
         && siblings.iter().all(|(field, pinned)| {
             let Some(position) = parameters.iter().position(|parameter| parameter == field) else {

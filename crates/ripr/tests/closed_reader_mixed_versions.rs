@@ -761,3 +761,87 @@ index 1111111..2222222 100644
     );
     Ok(())
 }
+
+/// Review of #19190 (round 10): a statement literal before the returned one
+/// (`touch(Pair { major, patch });`) must not stand in for it in the sibling
+/// proof. The returned literal computes `major: major + 1` (2 for argument
+/// 1), so a pin of major 1 fails on both versions; main's mixed reading
+/// refused it, and so does the proof once it reads the literal holding the
+/// field. With a statement before the returned literal the proof makes no
+/// claim at all (the statement itself could panic on the call), so even the
+/// returned `major,` stays refused, as on main: a missed credit.
+#[test]
+fn the_sibling_proof_reads_the_literal_that_holds_the_field() -> Result<(), String> {
+    for (major_init, expected) in [
+        ("major: major + 1,", ExposureClass::WeaklyExposed),
+        ("major,", ExposureClass::WeaklyExposed),
+    ] {
+        let lib = format!(
+            "#[derive(Debug, PartialEq)]
+pub struct Version {{
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}}
+
+pub struct Pair {{
+    pub major: u64,
+    pub patch: u64,
+}}
+
+fn touch(_: Pair) {{}}
+
+pub fn version(major: u64, minor: u64, patch: u64) -> Version {{
+    let k = 5;
+    touch(Pair {{
+        major,
+        patch,
+    }});
+    Version {{
+        {major_init}
+        minor: k,
+        patch,
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn builds_version() {{
+        {}
+    }}
+}}
+",
+            pin(2)
+        );
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -15,12 +15,12 @@ fn touch(_: Pair) {{}}
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {{
+-    let k = 1;
++    let k = 5;
+     touch(Pair {{
+         major,
+         patch,
+     }});
+     Version {{
+         {major_init}
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }}
+"
+        );
+        assert_eq!(
+            class_of(&lib, &patch, 23, "minor: k")?,
+            expected,
+            "major {major_init}"
+        );
+    }
+    Ok(())
+}
