@@ -523,6 +523,81 @@ fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Res
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -> Result<(), String>
+{
+    let source = fixture_root("snapshot-submodule-source")?;
+    write(&source.0, "pkg/src/lib.ts", "export const price = 1;")?;
+    commit_all(&source.0, "child")?;
+    let repo = fixture_root("snapshot-superproject")?;
+    let source_path = source.0.to_str().ok_or("non-UTF-8 fixture path")?;
+    git(
+        &repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source_path,
+            "apps/child",
+        ],
+    )?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    write(&repo.0, ".gitignore", "apps/unit-vitest.config.ts\n")?;
+    commit_all(&repo.0, "parent")?;
+    let child = repo.0.join("apps/child");
+    let check = |expected: bool| -> Result<(), String> {
+        for root in [&child, &child.join("pkg")] {
+            let overlay = probe(root, DEADLINE)?;
+            let changed = overlay.is_some_and(|o| o.snapshot_inputs_differ_in(root, Path::new("")));
+            assert_eq!(changed, expected, "root {}", root.display());
+        }
+        Ok(())
+    };
+    check(false)?;
+    write(
+        &repo.0,
+        "apps/sibling/jest.config.js",
+        "module.exports = {};",
+    )?;
+    check(false)?;
+    write(&repo.0, "jest.config.cjs", "module.exports = {};")?;
+    check(true)?;
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check(true)?;
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    write(&repo.0, "apps/unit-vitest.config.ts", "export default {};")?;
+    check(true)?;
+    std::fs::remove_file(repo.0.join("apps/unit-vitest.config.ts")).map_err(|e| e.to_string())?;
+    check(false)?;
+    git(
+        &child,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "unrecorded child",
+        ],
+    )?;
+    check(true)?;
+    git(&repo.0, &["add", "apps/child"])?;
+    check(true)?;
+    commit_all(&repo.0, "update tracked child")?;
+    check(false)
+}
+
 #[test]
 fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
     let repo = fixture_root("nested")?;
