@@ -16,6 +16,14 @@
 //!   `conftest.py` files on the way to the test; pytest-django sets Django
 //!   up itself.
 //!
+//! #18643: a settings write, `settings.configure(` call or `django.setup()`
+//! call counts only where loading the file runs it
+//! (`import_scan::ImportFacts::django_settings`). A function nothing calls
+//! on import, a method, and an `if __name__ == "__main__":` suite configure
+//! nothing for an imported test module, `__init__.py` or `conftest.py`; a
+//! `conftest.py` hook (`pytest_configure`) does, and so does the guard of
+//! the `manage.py` the route runs as a script.
+//!
 //! When the test imports `django` and none of that is present, the route
 //! confidence drops to `low` and a
 //! `suggested_verify_django_settings: unconfigured` line says why. A project
@@ -92,7 +100,10 @@ pub(super) fn route_through_manage_py(
     // Naming settings alone leaves the app registry unloaded (#17837), which
     // `manage.py test` does load.
     if settings_configured(project, test_file.parent(), Runner::Unittest, &test_facts)
-        || !imports_django(&project.join("manage.py")).is_some_and(|facts| facts.django_settings)
+        // `python manage.py` runs the file as the script, so its
+        // `__main__` guard counts here and nowhere else (#18643).
+        || !imports_django(&project.join("manage.py"))
+            .is_some_and(|facts| facts.django_settings_as_script)
     {
         return;
     }
@@ -218,7 +229,9 @@ fn settings_configured(
             test_facts.django_settings
                 || pytest_config_names_settings(&dirs)
                 || dirs.iter().any(|dir| {
-                    scan_file(&dir.join("conftest.py")).is_some_and(|facts| facts.django_settings)
+                    // pytest also calls a conftest's `pytest_*` hooks (#18643).
+                    scan_file(&dir.join("conftest.py"))
+                        .is_some_and(|facts| facts.django_settings_as_conftest)
                 })
         }
     }
