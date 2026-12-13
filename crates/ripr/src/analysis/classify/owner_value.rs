@@ -924,6 +924,7 @@ impl ClosedChange {
     /// are shorthand parameters pinned to the call's arguments.
     pub(super) fn old_siblings_are_call_arguments(
         &self,
+        new_definition: &str,
         old_definition: &str,
         name: &str,
         changed_line: usize,
@@ -932,6 +933,7 @@ impl ClosedChange {
     ) -> bool {
         call_arguments(call, name).is_some_and(|arguments| {
             shorthand_siblings_match(
+                new_definition,
                 old_definition,
                 name,
                 changed_line,
@@ -980,7 +982,14 @@ impl ClosedChange {
 /// of them pinned to the call's argument for that parameter. Anything else
 /// (a computed sibling, an unknown or non-literal pin, a missing field) is
 /// no proof.
+///
+/// Review round 9: the old owner's prefix may differ from the new one only in
+/// its `let` lines (every other line, signature and literal opener included,
+/// is the new line at the same index, so the old literal is the one the test
+/// observes), and no old `let` may bind a sibling's name (a shorthand
+/// `major,` then reads the binding, not the parameter).
 fn shorthand_siblings_match(
+    new_definition: &str,
     old_definition: &str,
     name: &str,
     changed_line: usize,
@@ -989,7 +998,9 @@ fn shorthand_siblings_match(
     siblings: &[(String, String)],
 ) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(old_definition);
+    let new_masked = crate::analysis::extract::mask_comments_and_strings(new_definition);
     let lines: Vec<&str> = masked.lines().collect();
+    let new_lines: Vec<&str> = new_masked.lines().collect();
     let Some(item) = masked.find(&format!("fn {name}")) else {
         return false;
     };
@@ -997,6 +1008,25 @@ fn shorthand_siblings_match(
     let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
         return false;
     };
+    let mut bound: Vec<&str> = Vec::new();
+    for at in 0..changed_line {
+        let text = lines.get(at).map_or("", |line| line.trim());
+        if let Some(binding) = text.strip_prefix("let ") {
+            let name = binding
+                .split_once('=')
+                .map_or(binding, |(name, _)| name)
+                .trim();
+            bound.push(name.strip_prefix("mut ").unwrap_or(name).trim());
+        } else if lines.get(at) != new_lines.get(at) {
+            return false;
+        }
+    }
+    if siblings
+        .iter()
+        .any(|(field, _)| bound.contains(&field.as_str()))
+    {
+        return false;
+    }
     // The literal opens on the first line after the `let`s.
     let Some(opener) = (open_line + 1..changed_line).find(|at| {
         let text = lines[*at].trim();

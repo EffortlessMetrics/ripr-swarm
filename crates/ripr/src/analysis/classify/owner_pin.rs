@@ -11891,8 +11891,6 @@ fn returns_other_variant(exit: &ast::ReturnExpr, wrapper: &str) -> bool {
 }
 
 impl WholeValueField {
-    /// The source text a literal `expected` gives the field (`3` for
-    /// `Ok(Config { retries: 3 })`), when [`Self::admits`] reads it.
     /// #19190 review round 8: whether the exact old reading lets through a
     /// pin that main's mixed reading refused, without proof that the rest
     /// of the old literal agrees with the pin. The exact reading checks only
@@ -11922,6 +11920,7 @@ impl WholeValueField {
         !(self.suffix_unchanged
             && self.pinned_sibling_texts(expected).is_some_and(|siblings| {
                 closed.old_siblings_are_call_arguments(
+                    &input.definition,
                     old_owner,
                     name,
                     input.changed_line,
@@ -11966,6 +11965,8 @@ impl WholeValueField {
         Some(siblings)
     }
 
+    /// The source text a literal `expected` gives the field (`3` for
+    /// `Ok(Config { retries: 3 })`), when [`Self::admits`] reads it.
     fn pinned_field_text(&self, expected: &str) -> Option<String> {
         let parse = parse_clean_source_file(&format!("fn ripr_expected() {{ ({expected}); }}"))?;
         let mut value = parse

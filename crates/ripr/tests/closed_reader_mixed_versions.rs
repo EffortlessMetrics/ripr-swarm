@@ -711,3 +711,53 @@ fn an_old_value_credit_needs_the_rest_of_the_old_literal_to_agree() -> Result<()
     assert_eq!(class_round_8("major,", &pin(2))?, ExposureClass::Exposed);
     Ok(())
 }
+
+/// Review of #19190 (round 9): the overturn credit's sibling proof. An old
+/// `let major = minor;` shadows the shorthand sibling `major,` (the old
+/// version returns major 2, so a pin of major 1 fails there), and an old
+/// literal opener other than the new one (`Raw {`) is not the value the test
+/// observes. Both stay refused; main's mixed reading refused them too.
+#[test]
+fn the_sibling_proof_refuses_a_shadowing_let_and_a_changed_opener() -> Result<(), String> {
+    let shadowing = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let major = minor;
++    let k = 5;
+     Version {
+         major,
+-        minor: major,
++        minor: k,
+         patch,
+     }
+";
+    let lib = source("let k = 5;", "k", &pin(2));
+    assert_eq!(
+        class_of(&lib, shadowing, 12, "minor: k")?,
+        ExposureClass::WeaklyExposed
+    );
+    let opener = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let k = 1;
+-    Raw {
++    let k = 5;
++    Version {
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }
+";
+    assert_eq!(
+        class_of(&lib, opener, 12, "minor: k")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
