@@ -845,3 +845,46 @@ index 1111111..2222222 100644
     }
     Ok(())
 }
+
+/// Review of #19190 (round 11): an unchanged old `let` outside the closed
+/// subset (`major.checked_sub(5).unwrap()`) panics for `version(1, 2, 3)`,
+/// so a pin of the exact old field value 2 still fails on the old version
+/// (and on the new, 5). Main's mixed reading refused it; the overturn credit
+/// now needs every old `let` to provably run, so it stays refused. With the
+/// `let` in the subset and running (`major + 5`) the honest credit holds.
+#[test]
+fn an_old_value_credit_needs_every_old_let_to_run() -> Result<(), String> {
+    for (unchanged, expected) in [
+        (
+            "let j = major.checked_sub(5).unwrap();",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("let j = major + 5;", ExposureClass::Exposed),
+    ] {
+        let lib = source(&format!("{unchanged}\n    let k = 5;"), "k", &pin(2));
+        let patch = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,8 @@ pub struct Version {{
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {{
+     {unchanged}
+-    let k = 1;
++    let k = 5;
+     Version {{
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }}
+"
+        );
+        assert_eq!(
+            class_of(&lib, &patch, 13, "minor: k")?,
+            expected,
+            "{unchanged}"
+        );
+    }
+    Ok(())
+}

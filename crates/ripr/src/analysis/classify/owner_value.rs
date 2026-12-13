@@ -928,19 +928,21 @@ impl ClosedChange {
         old_definition: &str,
         name: &str,
         changed_line: usize,
+        field_ty: &str,
         call: &str,
         siblings: &[(String, String)],
     ) -> bool {
         call_arguments(call, name).is_some_and(|arguments| {
-            shorthand_siblings_match(
-                new_definition,
-                old_definition,
-                name,
-                changed_line,
-                &self.before.parameters,
-                &arguments,
-                siblings,
-            )
+            prefix_lets_all_run(old_definition, name, changed_line, field_ty, &arguments)
+                && shorthand_siblings_match(
+                    new_definition,
+                    old_definition,
+                    name,
+                    changed_line,
+                    &self.before.parameters,
+                    &arguments,
+                    siblings,
+                )
         })
     }
 
@@ -1089,8 +1091,7 @@ fn shorthand_siblings_match(
 /// in `definition` reads in the closed subset (as the field type, with the
 /// earlier `let`s substituted) and evaluates to nothing for `arguments`: the
 /// owner then panics (overflow, division by zero) before the field is built.
-/// A `let` outside the subset, or any other statement, ends the scan with no
-/// claim.
+/// A `let` outside the subset makes no claim here.
 fn prefix_let_fails(
     definition: &str,
     name: &str,
@@ -1098,19 +1099,45 @@ fn prefix_let_fails(
     field_ty: &str,
     arguments: &[i128],
 ) -> bool {
+    prefix_let_runs(definition, name, changed_line, field_ty, arguments)
+        .is_some_and(|runs| runs.contains(&Some(false)))
+}
+
+/// #19190 review round 11: whether every straight-line `let` above
+/// `changed_line` provably runs for `arguments`: it reads in the closed
+/// subset and evaluates. A `let` outside the subset (`major.checked_sub(5)
+/// .unwrap()`, `check(major)?`) could panic or return early, so it is no
+/// proof; nor is a literal-only `let` other than one small integer, which
+/// Rust types as `i32` rather than the field's type.
+fn prefix_lets_all_run(
+    definition: &str,
+    name: &str,
+    changed_line: usize,
+    field_ty: &str,
+    arguments: &[i128],
+) -> bool {
+    prefix_let_runs(definition, name, changed_line, field_ty, arguments)
+        .is_some_and(|runs| runs.iter().all(|run| *run == Some(true)))
+}
+
+/// For each straight-line `let` above `changed_line` (up to the first other
+/// statement), `Some(runs)` when it reads in the closed subset and
+/// `None` when it does not; `None` overall when the owner is not read.
+fn prefix_let_runs(
+    definition: &str,
+    name: &str,
+    changed_line: usize,
+    field_ty: &str,
+    arguments: &[i128],
+) -> Option<Vec<Option<bool>>> {
     let masked = crate::analysis::extract::mask_comments_and_strings(definition);
-    let Some(item) = masked.find(&format!("fn {name}")) else {
-        return false;
-    };
-    let Some(signature_end) = masked[item..].find(')').map(|at| at + item) else {
-        return false;
-    };
+    let item = masked.find(&format!("fn {name}"))?;
+    let signature_end = masked[item..].find(')').map(|at| at + item)?;
     let lines: Vec<&str> = masked.lines().collect();
     let signature_line = masked[..item].matches('\n').count();
-    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
-        return false;
-    };
+    let open_line = (signature_line..lines.len()).find(|at| lines[*at].contains('{'))?;
     let mut bindings: Vec<(String, String)> = Vec::new();
+    let mut runs = Vec::new();
     for text in lines.get(open_line + 1..changed_line).unwrap_or_default() {
         let text = text.trim();
         if text.is_empty() {
@@ -1121,23 +1148,31 @@ fn prefix_let_fails(
             .and_then(|binding| binding.split_once('='))
             .and_then(|(bound, expr)| Some((bound.trim(), expr.trim().strip_suffix(';')?.trim())))
         else {
-            return false;
+            break;
         };
         if !is_identifier(bound) || expr.is_empty() || expr.contains(['=', '{', ';']) {
-            return false;
+            runs.push(None);
+            break;
         }
+        let literal_only = !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '_');
+        let small_literal = expr
+            .parse::<i128>()
+            .is_ok_and(|value| (0..=i128::from(i32::MAX)).contains(&value));
         let expr = substitute(expr, &bindings);
         let source = format!(
             "{} ) -> {field_ty} {{ {expr} }}",
             masked[item..signature_end].trim_end()
         );
-        if ClosedOwner::read(&source, name).is_some_and(|owner| owner.run(arguments).is_none()) {
-            return true;
-        }
+        let run = ClosedOwner::read(&source, name).map(|owner| owner.run(arguments).is_some());
+        runs.push(if literal_only && !small_literal && run == Some(true) {
+            None
+        } else {
+            run
+        });
         bindings.retain(|(known, _)| known != bound);
         bindings.push((bound.to_string(), expr));
     }
-    false
+    Some(runs)
 }
 
 /// The owner `fn name(<its parameters>) -> field_ty { <initializer of field on

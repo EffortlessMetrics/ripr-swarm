@@ -11924,6 +11924,7 @@ impl WholeValueField {
                     old_owner,
                     name,
                     input.changed_line,
+                    &input.field_ty,
                     call,
                     &siblings,
                 )
