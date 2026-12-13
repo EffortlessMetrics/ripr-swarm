@@ -2759,7 +2759,9 @@ A replacement field that spells `owner(` does.
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
 (`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`)
-or through a variable bound to the module (`lib = src.lib`). The owner passed
+or through a variable bound to the module (`lib = src.lib`), and a bare call
+under an alias the module imports for its own owner (`from src.lib import
+owner as other`) is not read either. The owner passed
 as a value (`map(owner, xs)`) is not read as a call here.
 
 Tests:
