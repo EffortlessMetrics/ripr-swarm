@@ -58,10 +58,24 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks. No Rust, docs-gate or extension product jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then the gates' repository policy preflight (`xtask ci-policy`) on the admitted PR preview. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
+
+**H policy preflight (#17438).** A policy finding is PR-local and
+deterministic, but before this job it was first found in the queue. There,
+every deeper composition that contained the PR failed the same way while GitHub
+held the failed entry behind a still-running front. From 2026-12-07 22:00Z to
+2026-12-08 22:00Z, 17 of 66 failed or cancelled merge-group runs stopped in
+`Repository policy preflight`, and 12 of those were one PR's `check-file-policy`
+finding ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
+The H request therefore runs the same `cargo run -p xtask -- ci-policy` on the
+admitted preview (`github.sha`, whose second parent must be the admitted head)
+in the separate `Repository policy preflight for the admitted head` job. It
+costs one hosted job of about 11 minutes per request. The Result requires it to
+succeed on H and to be skipped on every qualification. G still runs the full
+gates, so this job proves nothing about G and authorizes nothing.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
@@ -211,6 +225,30 @@ Enqueue authorizes automatic landing if proof succeeds; it is not a neutral
 request for tests. All expected source changes and material review dispositions
 belong before it. The owner still handles ejection, new findings and final
 readback. No resident polling worker is needed while native CI owns the wait.
+
+### Focused tests before enqueue
+
+The `ripr` lib test does not build in a 15 GB cloud session container, so a
+change that touches it can otherwise reach the merge queue with its unit tests
+never run. A failing test there ejects the entry and rebuilds every entry behind
+it. Before the final review and enqueue, run the tests the change touches on a
+GitHub-hosted runner with the manual `Focused Tests` workflow
+(`focused-tests.yml`) on the pushed branch:
+
+```bash
+gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-tests.yml/dispatches \
+  -f ref=<branch> -f 'inputs[packages]=ripr' -f 'inputs[filter]=test(/lsp::/)'
+```
+
+`packages` is a space-separated list of workspace packages (default `ripr`), and
+`filter` is a nextest filterset (default `all()`). A filter that matches no test
+fails rather than passing. Read the run with
+`actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
+`head_sha` is the head you will enqueue. The branch must contain the workflow
+file, so a branch cut before it landed merges main first. This run is
+development evidence only: it is not qualification, not a required check and not
+merge authority, and the queue's `Ripr Rust Small Result` stays the proof of
+record.
 
 Keep H (reviewed head), P (historical PR synthetic merge), G (native queue
 composition) and M (actual landed commit/tree) distinct. A green P does not prove

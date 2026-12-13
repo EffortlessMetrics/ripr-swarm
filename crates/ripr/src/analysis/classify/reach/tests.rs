@@ -89,6 +89,34 @@ fn test_module_caller_and_ambiguous_caller_name_are_not_links() -> Result<(), St
     Ok(())
 }
 
+fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
+    let mut counts: HashMap<&'a str, usize> = HashMap::new();
+    for name in names {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    counts
+}
+
+#[test]
+fn one_identifier_walk_keeps_named_and_free_occurrences_in_order() {
+    let source = "fn café() { café(); m::café(); x.café(); T::café(); } // café in prose";
+    IDENTIFIER_WALKS.with(|walks| walks.set(0));
+    let packed = scan_source_namings(source);
+    assert_eq!(IDENTIFIER_WALKS.with(|walks| walks.get()), 1);
+    assert_eq!(
+        packed.iter().collect::<Vec<_>>(),
+        [
+            ("T", 1, 1),
+            ("café", 5, 2),
+            ("fn", 1, 1),
+            ("in", 1, 0),
+            ("m", 1, 1),
+            ("prose", 1, 0),
+            ("x", 1, 1),
+        ]
+    );
+}
+
 #[test]
 fn given_free_and_method_names_when_packed_then_every_name_keeps_both_counts() {
     let source =

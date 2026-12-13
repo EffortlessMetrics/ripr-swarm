@@ -1236,9 +1236,9 @@ fn run_agent_verify(options: AgentVerifyOptions) -> Result<(), AgentVerifyError>
 
 /// Deliberate named refusals from `render_agent_verify`; exit mapping reads
 /// this type, not message prefixes (#12102). The no-movement refusal is
-/// classified from the producer's typed `AgentVerifyMovementError` (#14021),
-/// so a reworded rendering can no longer flip its class; drift and gap-binding
-/// stay prose-keyed (#12102) until their producers carry types too.
+/// classified from the producer's typed `AgentVerifyMovementError`, input drift
+/// from `ComparablePairError` and gap-binding from `GapClosureError` (#14021),
+/// so a reworded rendering can no longer flip any refusal class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum AgentVerifyRefusalKind {
     InputDrift,
@@ -1292,14 +1292,18 @@ impl From<AgentVerifyError> for String {
 const AGENT_VERIFY_INPUT_DRIFT_ERROR: &str =
     "agent verify artifacts are incomparable: analysis input identities differ";
 
-pub(super) fn classify_incomparable_pair_error(error: String) -> AgentVerifyError {
-    if error == "analysis input identities differ" {
-        AgentVerifyError::Refusal {
+pub(super) fn classify_incomparable_pair_error(
+    error: crate::agent::artifact::ComparablePairError,
+) -> AgentVerifyError {
+    use crate::agent::artifact::ComparablePairError;
+    match error {
+        ComparablePairError::InputDrift => AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::InputDrift,
             message: AGENT_VERIFY_INPUT_DRIFT_ERROR.to_string(),
-        }
-    } else {
-        AgentVerifyError::Operational(format!("agent verify artifacts are incomparable: {error}"))
+        },
+        ComparablePairError::Other(reason) => AgentVerifyError::Operational(format!(
+            "agent verify artifacts are incomparable: {reason}"
+        )),
     }
 }
 
@@ -1322,14 +1326,16 @@ pub(super) fn classify_verify_movement_error(
     }
 }
 
-pub(super) fn classify_gap_binding_error(error: String) -> AgentVerifyError {
-    if error.starts_with(crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX) {
-        AgentVerifyError::Refusal {
+pub(super) fn classify_gap_binding_error(
+    error: crate::agent::artifact::GapClosureError,
+) -> AgentVerifyError {
+    use crate::agent::artifact::GapClosureError;
+    match error {
+        GapClosureError::Binding(message) => AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::GapBinding,
-            message: error,
-        }
-    } else {
-        AgentVerifyError::Operational(error)
+            message,
+        },
+        GapClosureError::Operational(message) => AgentVerifyError::Operational(message),
     }
 }
 
@@ -4629,8 +4635,7 @@ fn run_agent_repair_phase(
                     );
                 }
 
-                let restart = open_attempt_restart(&status_report, attempt.attempt_id.as_str())
-                    .map(str::to_owned);
+                let restart = open_attempt_end(&status_report, attempt.attempt_id.as_str(), &root);
                 Ok((status_rendered, restart))
             };
             let (status_rendered, restart) = match after_tail(&mut *refusal) {
@@ -4696,7 +4701,13 @@ fn run_agent_repair_phase(
             summary_lines.extend(repair_after_summary_lines(
                 &receipt_path,
                 reported_run.as_ref(),
-                restart.as_deref(),
+                restart.as_ref(),
+            ));
+            // #17731: repeat the packet's test command under the next step.
+            summary_lines.extend(super::agent_finish_verify_command::finish_line(
+                &root,
+                &receipt_path,
+                reported_run.is_some(),
             ));
             // The movement summary goes to stdout when stdout is the human
             // channel, and to stderr as narration beside the `--json`
@@ -4878,17 +4889,48 @@ fn publish_agent_snapshot(
     })
 }
 
-/// Use the same admitted restart as status, scoped to the attempt that just finished.
-fn open_attempt_restart<'a>(
-    report: &'a app::agent_status::AgentStatusReport,
+/// An attempt that just finished with its gap still open (#17339): the
+/// attempt is terminal, so the next step is either the restart status admits
+/// or, when the shared repair gate withholds it, the by-hand route.
+#[derive(Debug)]
+pub(super) struct OpenAttemptEnd {
+    /// The admitted restart; `None` when the repair gate withholds a start.
+    restart: Option<String>,
+    /// The shell-quoted root the by-hand recheck names.
+    root_arg: String,
+    /// The shell-quoted recorded diff base of a gap-bound attempt, which the
+    /// by-hand recheck names when known instead of a placeholder.
+    base_arg: Option<String>,
+}
+
+/// Read status's disposition for the attempt that just finished: `Some` only
+/// when status reads its gap as open, with the same admitted restart status
+/// prints (or none when the gate withholds it). An open attempt with neither
+/// a restart nor a gate-withheld start is not read as withheld.
+fn open_attempt_end(
+    report: &app::agent_status::AgentStatusReport,
     attempt_id: &str,
-) -> Option<&'a str> {
-    report
+    root: &Path,
+) -> Option<OpenAttemptEnd> {
+    let attempt = report
         .repair_attempts
         .iter()
-        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?
-        .command
-        .as_deref()
+        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?;
+    let restart = if attempt.start_withheld {
+        None
+    } else {
+        Some(attempt.command.clone()?)
+    };
+    Some(OpenAttemptEnd {
+        restart,
+        root_arg: crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &root.to_string_lossy(),
+        )),
+        base_arg: attempt
+            .gap_base
+            .as_deref()
+            .map(crate::agent::loop_commands::shell_arg),
+    })
 }
 
 /// Narration for the repair after phase: the receipt's summary, or a line
@@ -4897,10 +4939,10 @@ fn open_attempt_restart<'a>(
 fn repair_after_summary_lines(
     receipt_path: &Path,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
-    restart: Option<&str>,
+    ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
     match std::fs::read_to_string(receipt_path) {
-        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, restart),
+        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
             crate::output::path::human_path(receipt_path)
@@ -5905,7 +5947,12 @@ fn recovered_focused_after_output(
     summary.extend(repair_after_summary_lines(
         &receipt_path,
         reported_run.as_ref(),
-        open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
+        open_attempt_end(&status, manifest.repair_attempt_id.as_str(), root).as_ref(),
+    ));
+    summary.extend(super::agent_finish_verify_command::finish_line(
+        root,
+        &receipt_path,
+        reported_run.is_some(),
     ));
     let document = if json {
         let envelope = serde_json::json!({"schema_version": REPAIR_AFTER_RESULT_SCHEMA_VERSION,
@@ -6066,7 +6113,7 @@ fn short_head(head: &str) -> &str {
 fn repair_receipt_summary_lines(
     receipt: &str,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
-    restart: Option<&str>,
+    ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(receipt) else {
         return Vec::new();
@@ -6119,7 +6166,9 @@ fn repair_receipt_summary_lines(
     // `advisory` receipt recommends including it in review, and any other
     // status states that it is not review evidence and how to recover. A
     // receipt without a status is not vouched for, so nothing is forwarded.
-    if let Some(restart) = restart
+    // The attempt is terminal, so the receipt's own `rerun agent verify`
+    // (the advanced verify flow's step) cannot run from here (#17339).
+    if let Some(ended) = ended
         && text("/status") == Some(crate::output::agent_receipt::AGENT_RECEIPT_STATUS_ADVISORY)
         && text("/provenance/movement") == Some("unchanged")
         && let Some(target) = text("/test_changed")
@@ -6128,12 +6177,28 @@ fn repair_receipt_summary_lines(
             lines.push(crate::terminal_text::single_line(note));
         }
         let target = crate::terminal_text::single_line(target);
-        lines.push(format!(
-            "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
-        ));
-        lines.push(format!("restart: {restart}"));
-        if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
-            lines.push(format!("restart (PowerShell): {variant}"));
+        match ended.restart.as_deref() {
+            Some(restart) => {
+                lines.push(format!(
+                    "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
+                ));
+                lines.push(format!("restart: {restart}"));
+                if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
+                    lines.push(format!("restart (PowerShell): {variant}"));
+                }
+            }
+            // The shared repair gate withholds a new attempt, so neither a
+            // restart nor another `ripr continue` is offered; the gap stays
+            // open and the remaining work is by hand.
+            None => lines.push(format!(
+                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root {} --base {}` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
+                ended.root_arg,
+                ended
+                    .base_arg
+                    .as_deref()
+                    .unwrap_or("<commit before your source change>"),
+                ended.root_arg
+            )),
         }
     } else if text("/status").is_some()
         && let Some(action) = text("/summary/next_action/recommended_action")

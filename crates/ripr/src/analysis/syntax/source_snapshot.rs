@@ -13,6 +13,7 @@ use super::{
     ra::LineIndex,
 };
 use crate::analysis::facts::MacroGeneratedOrigin;
+use crate::analysis::facts::cfg_predicates::attribute_build_availability;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, AstPtr, Parse, SourceFile, SyntaxKind, TextRange,
@@ -539,8 +540,10 @@ impl SourceSnapshot {
     /// Whether `function` is a directly callable inherent associated fn of
     /// `ty`: its parent is the item list of an inherent `impl` that sits at
     /// module level (not inside a block or const), neither it nor its impl or
-    /// enclosing modules carries a `cfg` other than `cfg(test)` (availability is
-    /// unestablished), and no generic parameter of the fn or the impl is spelled
+    /// enclosing modules carries a `cfg` other than `cfg(test)`, or a `cfg_attr`
+    /// that may introduce one (availability is unestablished; a `cfg_attr`
+    /// introducing only ordinary attributes removes nothing), and no generic
+    /// parameter of the fn or the impl is spelled
     /// `ty` (that name would then be a type variable, not the owner). `None`
     /// when the declaration is ambiguous or the file does not parse.
     pub(crate) fn inherent_factory_declaration_is_authoritative(
@@ -576,8 +579,18 @@ impl SourceSnapshot {
                     .filter(|token| !token.kind().is_trivia())
                     .map(|token| unraw(token.text()))
                     .collect();
-                (text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr("))
-                    && text != "#[cfg(test)]"
+                if text.starts_with("#[cfg_attr(") {
+                    // `cfg_attr` never removes the item by itself: only a
+                    // `cfg` it introduces can. The cfg authority answers
+                    // whether the item stays in both the test build and the
+                    // plain build that integration tests link (#17827).
+                    // Anything it cannot read stays unestablished.
+                    let source = attr.syntax().text().to_string();
+                    return [true, false]
+                        .into_iter()
+                        .any(|test| attribute_build_availability(&source, test) != Some(true));
+                }
+                text.starts_with("#[cfg(") && text != "#[cfg(test)]"
             })
         };
         let Some(list) = item.syntax().parent().and_then(ast::AssocItemList::cast) else {

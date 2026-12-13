@@ -17,6 +17,9 @@ REPOSITORY = "EffortlessMetrics/ripr-swarm"
 API = "https://api.github.com/repos/" + REPOSITORY
 SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
 BOUNDARIES = {
+    ".github/workflows/routed-rust.yml": (
+        "Doc/spec gates (full precommit table)",
+    ),
     ".github/workflows/rust-gates.yml": (
         "Verify admitted integration before proof",
         "Repository policy preflight",

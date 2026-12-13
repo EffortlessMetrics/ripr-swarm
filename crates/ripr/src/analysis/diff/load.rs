@@ -5,6 +5,8 @@ use crate::core_error::CoreError;
 use crate::domain::LanguageId;
 
 mod base_advice;
+mod outside_git;
+pub(crate) use outside_git::root_is_outside_git;
 mod binary_rendering;
 #[cfg(test)]
 mod contract_tests;
@@ -102,6 +104,17 @@ fn decode_utf16_diff_text(source: &str, bytes: &[u8]) -> Option<Result<String, S
         [0xFE, 0xFF, payload @ ..] => (payload, false),
         _ => return None,
     };
+    if payload.is_empty() {
+        // A mark with no text after it decodes to an empty diff, which the
+        // run would report as "nothing was in scope (analysis complete)": a
+        // misleading-clean result for a file that holds no diff at all
+        // (#17739). A zero-byte file stays the explicit empty diff.
+        return Some(Err(format!(
+            "failed to read {source}: the input is only a UTF-16 byte-order mark with no \
+             diff text after it, so nothing can be analyzed; regenerate the diff as UTF-8 \
+             with `git diff --output=<file> ...` and pass that file"
+        )));
+    }
     let (pairs, trailing) = payload.as_chunks::<2>();
     let units = pairs.iter().map(|pair| {
         if little_endian {
@@ -1757,24 +1770,60 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
             .unwrap_or_default()
     };
     let current = git_lines(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let others = git_lines(&[
+    let refs = git_lines(&[
         "for-each-ref",
-        "--format=%(refname)",
+        "--format=%(refname) %(symref)",
         "refs/heads",
         "refs/remotes",
-    ])
-    .into_iter()
-    // Full ref names, shortened here: `%(refname:short)` abbreviates any
-    // remote's `HEAD` pointer to the bare remote name, which is no branch.
-    .filter(|name| !name.ends_with("/HEAD"))
-    .filter_map(|name| {
+    ]);
+    let short_branch = |name: &str| {
         name.strip_prefix("refs/heads/")
             .or_else(|| name.strip_prefix("refs/remotes/"))
             .map(str::to_string)
-    })
-    // The current branch cannot be its own base.
-    .filter(|name| !current.contains(name))
-    .collect::<Vec<_>>();
+    };
+    // A remote's `HEAD` names that remote's default branch (`upstream/HEAD`
+    // -> `upstream/main` when the clone's remote is not called `origin`).
+    let remote_defaults = refs
+        .iter()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| name.ends_with("/HEAD"))
+        .filter_map(|(_, target)| short_branch(target))
+        .collect::<Vec<_>>();
+    // A conventional default branch: a local `main`/`master`, or a remote's
+    // `main`/`master` (the branch after the remote name). A name that only
+    // ends in `/main`, such as a local `feature/main`, is not one.
+    let is_default_named = |refname: &str| {
+        let branch = refname.strip_prefix("refs/heads/").or_else(|| {
+            refname
+                .strip_prefix("refs/remotes/")
+                .and_then(|rest| rest.split_once('/'))
+                .map(|(_, branch)| branch)
+        });
+        matches!(branch, Some("main" | "master"))
+    };
+    let mut others = refs
+        .iter()
+        .map(|line| line.split_once(' ').map_or(line.as_str(), |(name, _)| name))
+        // Full ref names, shortened here: `%(refname:short)` abbreviates any
+        // remote's `HEAD` pointer to the bare remote name, which is no branch.
+        .filter(|name| !name.ends_with("/HEAD"))
+        .filter_map(|refname| short_branch(refname).map(|name| (name, is_default_named(refname))))
+        // The current branch cannot be its own base.
+        .filter(|(name, _)| !current.contains(name))
+        .collect::<Vec<_>>();
+    // Offer the likeliest base first: a remote's default branch, then a
+    // `main`/`master`, then the rest in ref order. Alphabetical order alone
+    // made `upstream/base` the example ahead of `upstream/main`.
+    others.sort_by_key(|(name, default_named)| {
+        if remote_defaults.contains(name) {
+            0
+        } else if *default_named {
+            1
+        } else {
+            2
+        }
+    });
+    let others = others.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
     // `base...HEAD` needs a merge base, so only a branch that shares history
     // with HEAD is offered as a working `--base`. The probe is bounded; past
     // the cap, "no branch shares history" would be unproven, so it stays

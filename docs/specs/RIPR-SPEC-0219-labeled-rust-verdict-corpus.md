@@ -498,8 +498,11 @@ A case may carry an optional `expected_oracle`:
 `kind` is one of ripr's `oracle_kind` values (`exact_value`,
 `exact_error_variant`, `whole_object_equality`, `snapshot`,
 `relational_check`, `broad_error`, `smoke_only`, `mock_expectation`,
-`guarded_result_match`, `unknown`); `strength` is `strong`, `medium`,
-`weak` or `smoke`; `test` names the related test as ripr reports it (a
+`guarded_result_match`, `unknown`). The usual strengths are `strong`, `medium`,
+`weak` and `smoke`. A spec that gives a related test no recognizable
+assertion may adopt the pair `unknown` / `unknown`, as in RIPR-SPEC-0243
+example 7. An absent related test still scores `unobserved`.
+The `test` field names the related test as ripr reports it (a
 `module::` path prefix is accepted) and may be omitted only when the
 subject has one asserting test, in which case every related test counts;
 `spec` is the `RIPR-SPEC-NNNN#K` example that states the value. `validate`

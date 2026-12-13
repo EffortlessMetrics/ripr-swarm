@@ -3659,10 +3659,11 @@ fn wrapped_signature_change(
 
 /// #8999: a new function whose signature wraps over several physical
 /// lines (params, return type, body-opening brace) seeds no probe on those
-/// lines, exactly like the one-line form; the `where` clause and its bound
-/// keep their declaration probes (bound contract) and the body its own.
+/// lines, exactly like the one-line form. #17431: base source holds no
+/// function of that name, so its `where` clause and bound are not a changed
+/// bound either; the body keeps its own probe.
 #[test]
-fn probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound() {
+fn probes_for_file_skips_wrapped_signature_and_bound_lines_of_new_function() {
     let (index, changed) = wrapped_signature_change(&(1..=13).collect::<Vec<_>>(), &[]);
 
     let probes = probes_for_file(Path::new("workspace"), &changed, &index);
@@ -3671,6 +3672,22 @@ fn probes_for_file_skips_wrapped_signature_lines_of_new_function_but_keeps_bound
         probes.iter().any(|probe| probe.location.line == 8),
         "premise: the body predicate is probed: {probes:?}"
     );
+    let signature = probes
+        .iter()
+        .filter(|probe| probe.location.line <= 7)
+        .map(|probe| (probe.location.line, probe.expression.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(signature, Vec::new(), "{probes:?}");
+}
+
+/// #17431 control: the same bound lines added to a function that exists at
+/// base keep their declaration probes (bound contract, #8999).
+#[test]
+fn probes_for_file_keeps_bound_added_to_existing_wrapped_function() {
+    let (index, changed) = wrapped_signature_change(&[5, 6], &[]);
+
+    let probes = probes_for_file(Path::new("workspace"), &changed, &index);
+
     let signature = probes
         .iter()
         .filter(|probe| probe.location.line <= 7)
@@ -3745,25 +3762,76 @@ fn all_added_probes(source: &str) -> Vec<Probe> {
 }
 
 /// #8999 review: a bound that shares a line with parameters or the body
-/// opener is not grouped away from a new wrapped function.
+/// opener is not grouped away from a wrapped function that exists at base.
+/// #17431: in a function base source does not hold, the same lines seed no
+/// probe, since nothing in its header changed from an earlier version.
 #[test]
-fn probes_for_file_keeps_bound_sharing_a_header_line_in_new_wrapped_function() {
+fn probes_for_file_keeps_bound_sharing_a_header_line_only_in_existing_function() {
     let generic = all_added_probes("fn f<T: Clone>(\n    a: T,\n) -> T {\n    a.clone()\n}\n");
     assert!(
-        generic.iter().any(|probe| probe.location.line == 1),
-        "inline generic bound lost: {generic:?}"
+        generic.iter().all(|probe| probe.location.line > 3),
+        "new function header probed: {generic:?}"
     );
     let opener =
         all_added_probes("fn f<T>(\n    a: T,\n) -> T\nwhere T: Clone {\n    a.clone()\n}\n");
     assert!(
-        opener.iter().any(|probe| probe.location.line == 4),
-        "where bound sharing the body opener lost: {opener:?}"
+        opener.iter().all(|probe| probe.location.line > 4),
+        "new function header probed: {opener:?}"
     );
-    // Control: the plain parameter and return lines are still grouped away.
+    // Control: the same bound lines changed in a function that exists at
+    // base keep their probes.
+    let existing = added_lines_probes(
+        "fn f<T: Clone>(\n    a: T,\n) -> T {\n    a.clone()\n}\n",
+        &[1],
+        &[(1, "fn f<T>(")],
+    );
     assert!(
-        generic.iter().all(|probe| probe.location.line != 2),
-        "{generic:?}"
+        existing.iter().any(|probe| probe.location.line == 1),
+        "inline generic bound lost: {existing:?}"
     );
+    let existing = added_lines_probes(
+        "fn f<T>(\n    a: T,\n) -> T\nwhere T: Clone {\n    a.clone()\n}\n",
+        &[4],
+        &[(4, "where T: Copy {")],
+    );
+    assert!(
+        existing.iter().any(|probe| probe.location.line == 4),
+        "where bound sharing the body opener lost: {existing:?}"
+    );
+}
+
+fn added_lines_probes(source: &str, lines: &[usize], removed: &[(usize, &str)]) -> Vec<Probe> {
+    let path = PathBuf::from("src/lib.rs");
+    let mut index = RustIndex::default();
+    index.insert_file_only(
+        path.clone(),
+        crate::analysis::rust_index::summarize_file(path.clone(), source.to_string()),
+    );
+    let text = source.lines().collect::<Vec<_>>();
+    let added_lines = lines
+        .iter()
+        .filter_map(|&line| {
+            Some(ChangedLine {
+                line,
+                new_side_line: line,
+                text: (*text.get(line - 1)?).to_string(),
+            })
+        })
+        .collect();
+    let removed_lines = removed
+        .iter()
+        .map(|&(line, text)| ChangedLine {
+            line,
+            new_side_line: line,
+            text: text.to_string(),
+        })
+        .collect();
+    let changed = ChangedFile {
+        path,
+        added_lines,
+        removed_lines,
+    };
+    probes_for_file(Path::new("workspace"), &changed, &index)
 }
 
 /// #8999 negative: grouping stops at the signature. A changed body line
@@ -4043,6 +4111,70 @@ fn atomic_ordering_swap_is_static_unknown_and_value_argument_change_is_not() {
         cmp.contains(&ProbeFamily::CallDeletion),
         "cmp::Ordering is not an atomic ordering: {cmp:?}"
     );
+}
+
+/// #9080: a returned atomic operation whose only edit is an ordering argument
+/// seeds no value family, while a returned `Ordering` value keeps its value
+/// family. Driven through a parsed index: without one the lexical classifier
+/// reads the returned call as `call_deletion`, which the statement rule already
+/// demoted, so the `return_value` path this fixes would not be reached.
+#[test]
+fn returned_atomic_ordering_swap_is_static_unknown_and_a_returned_ordering_value_is_not()
+-> Result<(), String> {
+    let families = |candidate: &str, old: &str, new: &str| -> Result<Vec<ProbeFamily>, String> {
+        let path = PathBuf::from("src/lib.rs");
+        let mut index = RustIndex::default();
+        index.insert_file_only(
+            path.clone(),
+            crate::analysis::rust_index::summarize_file(path.clone(), candidate.to_string()),
+        );
+        let diff = format!(
+            "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n use std::sync::atomic::{{AtomicUsize, Ordering}};\n pub fn f(v: &AtomicUsize) -> R {{\n-{old}\n+{new}\n }}\n"
+        );
+        let changed = crate::analysis::diff::parse_unified_diff(&diff)
+            .into_iter()
+            .next()
+            .ok_or_else(|| "diff fixture yields no changed file".to_string())?;
+        Ok(probes_for_file(Path::new("workspace"), &changed, &index)
+            .into_iter()
+            .map(|probe| probe.family)
+            .collect())
+    };
+    let source = |line: &str, ret: &str| {
+        format!(
+            "use std::sync::atomic::{{AtomicUsize, Ordering}};\npub fn f(v: &AtomicUsize) -> {ret} {{\n{line}\n}}\n"
+        )
+    };
+    let swapped = "    v.compare_exchange(0, 1, Ordering::Release, Ordering::Acquire).is_ok()";
+    let returned = families(
+        &source(swapped, "R"),
+        "    v.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()",
+        swapped,
+    )?;
+    assert!(
+        !returned.is_empty() && returned.iter().all(|f| *f == ProbeFamily::StaticUnknown),
+        "a returned ordering-only swap seeds no value family: {returned:?}"
+    );
+    let changed_value = "    v.compare_exchange(1, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()";
+    let value = families(
+        &source(changed_value, "R"),
+        "    v.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok()",
+        changed_value,
+    )?;
+    assert!(
+        value.contains(&ProbeFamily::ReturnValue),
+        "premise: the same returned call with a value edit is a return_value probe: {value:?}"
+    );
+    let ordering_value = families(
+        &source("    Ordering::Acquire", "R"),
+        "    Ordering::Release",
+        "    Ordering::Acquire",
+    )?;
+    assert!(
+        ordering_value.contains(&ProbeFamily::ReturnValue),
+        "a returned Ordering is a value an exact assertion sees: {ordering_value:?}"
+    );
+    Ok(())
 }
 
 #[test]

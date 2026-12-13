@@ -71,7 +71,7 @@ loop, so you can paste it by hand into any agent instruction file.
 ripr reads your diff and says which changed lines no test appears to check. It never runs
 tests or mutants; "exposed" is static evidence only. It does not edit files.
 
-Before you start: save the source change in the worktree; do not commit it just for this loop.
+Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
 Only edit tests; never change production code to make a gap go away. Resolve the intended base
 to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
 to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
@@ -101,7 +101,7 @@ STOP and report instead of looping when:
 - verify is refused with no gap row: only `limits=` remain (analyzer limits); report them and any `stop=` advice as unproven;
 - the same gap remains after 3 exact-assert tests (maybe an equivalent change, e.g. `>` vs `>=` with equal results); or `ripr check` exits 2 or 3.
 
-Optional guided repair (Rust seams ripr can bind to one test file; it needs committed production code, so commit that change first — tests stay editable):
+Optional guided repair (Rust seams ripr can bind to one test file; commit the production change first, as above — tests stay editable):
   `ripr repair <seam-id-or-probe-id> --root .` -> edit only the named test file -> `ripr continue`
   If it refuses (exit 2 or 3), fall back to steps 3-5. `ripr status --root .` resumes an attempt.
 
@@ -128,7 +128,8 @@ refresh. The server does not watch the worktree.
 The CLI loop avoids the MCP startup cost. Fetching the default MCP tool list
 adds about 12 KB to a session.
 
-Register the server if your agent prefers tools. `ripr` must be on `PATH`.
+Register the server if your agent prefers tools. `ripr` must be on `PATH`, or
+run through `npx` (see below).
 
 | Agent | Register |
 | --- | --- |
@@ -149,6 +150,10 @@ Cursor and Claude Code share one entry shape:
   }
 }
 ```
+
+If ripr is a project npm dev dependency rather than on `PATH`, set
+`"command": "npx"` and `"args": ["--no-install", "ripr", "mcp", "--stdio"]`
+instead; `ripr init --mcp` always writes `"command": "ripr"`.
 
 The slim `tools/list` is the default, and the `env` line keeps older ripr builds slim too (results are unchanged). If your host validates results against `outputSchema`, set the value to `full`.
 

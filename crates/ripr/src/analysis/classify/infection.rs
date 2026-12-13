@@ -707,6 +707,10 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #17347: the declared discriminants of the owner's fieldless self
+    /// enum, when the owner casts its receiver and they are established.
+    pub(in crate::analysis) receiver_discriminants:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -970,6 +974,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         slice_counter_boundary,
         unary_tail,
         literal_condition,
+        receiver_discriminants,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1333,11 +1338,12 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_macros_rebound
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_to_every_assertion(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver_discriminants(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
+                        receiver_discriminants,
                     )
                 })
             {

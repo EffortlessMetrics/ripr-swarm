@@ -39,3 +39,23 @@ fn withheld_unparsable_source_disables_crate_root_routing() {
         b"\xff not utf8"
     ));
 }
+
+#[test]
+fn composition_admission_agrees_with_the_parser_on_a_global_path_attribute() {
+    use crate::analysis::facts::ModulePathTarget;
+    use crate::analysis::syntax::module_path_targets;
+
+    for source in [
+        "#[::path = \"lib.rs\"] mod borrowed;",
+        "#[::r#path = \"lib.rs\"] mod borrowed;",
+    ] {
+        assert!(composes_modules(source.as_bytes()));
+        assert_eq!(
+            module_path_targets(source),
+            Some(vec![ModulePathTarget::Literal("lib.rs".to_owned())])
+        );
+    }
+    assert!(!composes_modules(
+        b"#[vendor::path = \"lib.rs\"] mod borrowed;"
+    ));
+}

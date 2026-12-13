@@ -52,6 +52,91 @@ fn observed_values_are_ranked_toward_related_tests_capped_and_disclosed() -> Res
     Ok(())
 }
 
+fn related_row(name: &str, line: usize) -> crate::domain::RelatedTest {
+    crate::domain::RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/test_slug.py"),
+        line,
+        oracle: None,
+        oracle_kind: crate::domain::OracleKind::Unknown,
+        oracle_strength: crate::domain::OracleStrength::Unknown,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+/// A heavily tested Python owner lists every candidate test with several
+/// per-test evidence lines; the document keeps the first `MAX_RELATED_TESTS`
+/// rows, drops only the per-test lines of omitted rows, and discloses both.
+#[test]
+fn related_tests_and_their_per_test_evidence_are_capped_and_disclosed() -> Result<(), String> {
+    let mut finding = finding()?;
+    let total = MAX_RELATED_TESTS + 5;
+    finding.related_tests = (0..total)
+        .map(|index| related_row(&format!("test_{index}"), 10 + index))
+        .collect();
+    // A retained and an omitted row share one name (two unittest classes
+    // with the same method): that name's lines stay.
+    finding.related_tests[total - 1].name = "test_0".to_string();
+    finding.related_tests_matched_total = Some(total);
+    let mut evidence = vec!["owner: slugify".to_string()];
+    for index in 0..total - 1 {
+        evidence.push(format!("test_framework: unittest (test_{index})"));
+        evidence.push(format!("related_test_relation: direct (test_{index})"));
+    }
+    evidence.push("test_framework: unittest (test_0)".to_string());
+    // Not a per-test line of an omitted row: a parenthesized aside.
+    evidence.push("changed default (see test_9 docs)".to_string());
+    finding.evidence = evidence;
+    let readiness = RepairReadiness::from_finding(&finding, Path::new("/repo"));
+    let core = gap_evidence_core(&finding, "gap:test:1", Path::new("/repo"), &readiness)?;
+    let rows = core["related_tests"]
+        .as_array()
+        .ok_or("related_tests lost")?;
+    let lines: Vec<&str> = core["evidence"]
+        .as_array()
+        .ok_or("evidence lost")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    // Omitted rows: test_8..test_11 (test_12 is renamed test_0).
+    let omitted_names = total - 1 - MAX_RELATED_TESTS;
+    if rows.len() != MAX_RELATED_TESTS
+        || rows[0]["name"] != "test_0"
+        || core["related_tests_total"] != total
+        || core["evidence_omitted"] != 2 * omitted_names
+        || lines
+            .iter()
+            .any(|line| line.ends_with("(test_8)") || line.ends_with("(test_11)"))
+        || !lines.contains(&"related_test_relation: direct (test_7)")
+        || lines
+            .iter()
+            .filter(|line| line.ends_with("(test_0)"))
+            .count()
+            != 3
+        || !lines.contains(&"owner: slugify")
+        || !lines.contains(&"changed default (see test_9 docs)")
+    {
+        return Err(format!(
+            "related tests/evidence not bounded as specified: {core}"
+        ));
+    }
+    // Negative: a finding within the cap keeps every line and omits none.
+    let small = test_finding()?;
+    let readiness = RepairReadiness::from_finding(&small, Path::new("/repo"));
+    let core = gap_evidence_core(&small, "gap:test:1", Path::new("/repo"), &readiness)?;
+    if core["evidence_omitted"] != 0
+        || core["evidence"] != serde_json::json!(small.evidence)
+        || core["related_tests"].as_array().map(Vec::len) != Some(1)
+    {
+        return Err(format!("a small finding must pass through whole: {core}"));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-rust")]
 #[test]
 fn limited_journey_mcp_preserves_shared_guidance_and_refusal() -> Result<(), String> {

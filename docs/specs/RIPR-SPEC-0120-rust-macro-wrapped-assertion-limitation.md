@@ -142,6 +142,12 @@ shows no assertion, a duplicate, imported or cfg-gated definition, a macro
 from another file or crate, and a call in a closure, branch or `use`-bearing
 test keep this limit.
 
+A `macro_rules!` defined as a statement of the test function's own body is read
+by the same rules, but its textual scope is that function body only (#17763): a
+call after the definition in the same body is credited as above, while a sibling
+test that calls the same name, a second definition in scope at once, and a name
+that is also defined at module level or as a `macro` item credit nothing.
+
 ### Exactly expandable same-file macro (#10650)
 
 A definition gated by exactly `#[cfg(test)]` is read as in scope: a `#[test]`

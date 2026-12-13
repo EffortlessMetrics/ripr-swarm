@@ -94,6 +94,46 @@ fn docs_only_diff_is_not_reported_clean_on_stdout() -> TestResult {
         !github.contains("No static exposure findings found"),
         "{github}"
     );
+    // #17736: missed-txt must not print zero bytes, the clean-run shape.
+    let missed = run("missed-txt")?;
+    assert_eq!(
+        missed,
+        "# ripr: nothing analyzed: No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n",
+        "{missed}"
+    );
+    Ok(())
+}
+
+/// #17736: an empty `--diff` has no analysis scope. missed-txt says so in a
+/// comment line instead of printing zero bytes, the fully analyzed clean shape.
+#[test]
+fn empty_diff_missed_txt_is_not_zero_bytes() -> TestResult {
+    let root = unique_external_workspace("diff-empty-missed-txt")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::create_dir_all(&root)?;
+    let diff = root.join("empty.diff");
+    fs::write(&diff, "")?;
+    let diff = diff.to_string_lossy().into_owned();
+    let run = |format: &str| -> TestResult<String> {
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(&root),
+            &["check", "--diff", &diff, "--format", format, "--quiet"],
+        )?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    // Pin the stimulus: the producer reports no analysis scope.
+    let json: serde_json::Value = serde_json::from_str(&run("json")?)?;
+    assert_eq!(
+        json["analysis_outcome"]["outcome"]["kind"], "no_scope",
+        "{json}"
+    );
+    let missed = run("missed-txt")?;
+    assert_eq!(
+        missed,
+        "# ripr: nothing analyzed: Nothing was in scope, so zero findings is not a clean result. Check that the diff is a valid unified diff or pass --base REV.\n",
+        "{missed}"
+    );
     Ok(())
 }
 

@@ -90,6 +90,7 @@ pub(crate) use nesting::{
     parse_clean_source_file_memoized, rust_nesting_refusal, string_literal_continuation_lines,
 };
 pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
+pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;

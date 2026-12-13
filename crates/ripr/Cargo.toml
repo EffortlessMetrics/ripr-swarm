@@ -43,6 +43,7 @@ include = [
   "!src/analysis/classification_properties.rs",
   "!src/analysis/classify/activation/method_hop_rows.rs",
   "!src/analysis/classify/activation/rebinding_scan.rs",
+  "!src/analysis/classify/activation/receiver_boundary.rs",
   "!src/analysis/classify/reveal/cap_contract.rs",
   "!src/analysis/classify/stop_reason_contract.rs",
   "!src/analysis/language/python/may_reach.rs",
@@ -116,6 +117,11 @@ fs2 = "0.4"
 # Cargo's canonical safe resolver includes OS-home fallback and treats empty
 # CARGO_HOME as fallback; configuration identity must use the same premise (#7573).
 home = "=0.5.12"
+# #17862: the `ripr` binary's global allocator (set in `src/main.rs` only).
+# glibc malloc held ~0.5-0.8 GB of freed memory in per-thread arenas on large
+# repositories; mimalloc cut that peak RSS and wall time. `v2` because v3 held
+# more memory on small repositories. MIT; builds its C source with `cc`.
+mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
 # Block-aware code ranges let comment prose preserve Markdown formatting while
 # neutralizing HTML/mentions outside actual code. No HTML renderer or CLI needed.
 pulldown-cmark = { version = "0.13.6", default-features = false }

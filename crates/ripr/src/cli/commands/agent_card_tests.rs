@@ -514,6 +514,43 @@ fn plain_brief_not_ready_uses_plain_words_and_stays_capped() -> Result<(), Strin
     Ok(())
 }
 
+/// #17731: a limit is a full sentence, so the brief joins two of them
+/// without leaving `.;` between them, and the done-when line names the
+/// result `ripr check` prints after the repair (the change stays listed).
+#[test]
+fn plain_brief_joins_sentence_limits_and_names_the_check_result() -> Result<(), String> {
+    let mut card = prose_test_card();
+    card.limitations = vec![
+        "No exact assertion location.".to_string(),
+        "No runtime proof. ".to_string(),
+    ];
+    let brief = |card: &RepairCardV1| {
+        agent_card_plain_lines(
+            card,
+            "ripr agent packet --seam-id seam:demo --json",
+            None,
+            None,
+            None,
+        )
+    };
+    let lines = brief(&card);
+    let limits = "  Limits: No exact assertion location; No runtime proof";
+    if !lines.iter().any(|line| line == limits) {
+        return Err(format!("limits line wrong:\n{}", lines.join("\n")));
+    }
+    card.limitations.push("A third limit.".to_string());
+    let lines = brief(&card);
+    let capped = format!("{limits}; and 1 more (see --verbose)");
+    if !lines.contains(&capped) {
+        return Err(format!("capped limits line wrong:\n{}", lines.join("\n")));
+    }
+    let done = "  Done when: the new test passes and `ripr check` reports no test gap for it.";
+    if !lines.iter().any(|line| line == done) {
+        return Err(format!("done-when line wrong:\n{}", lines.join("\n")));
+    }
+    Ok(())
+}
+
 /// After a fresh start the card leaves out a fact only when the start
 /// summary printed that exact text; a differing changed behavior or a
 /// card-only assertion stays on the card.
