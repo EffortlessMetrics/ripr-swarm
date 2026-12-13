@@ -321,16 +321,19 @@ pub(super) fn python_boundary_evidence(
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
     // file calling it back) can meet the boundary with an argument no test
-    // spells, so the miss is unknown, not a gap (#19548). A call read on the
-    // boundary still credits, and an unread test input still fails closed.
+    // spells, so the miss is unknown, not a gap (#19548). Only the miss that
+    // names an input to add is withdrawn: a call read on the boundary still
+    // credits, and a predicate or a test input the reader could not place
+    // (no input named) still fails closed.
     if evidence.activation == BoundaryActivation::Missing
+        && evidence.discriminator.is_some()
         && owner.term_facts.runs_beyond_test_calls()
     {
         evidence.activation = BoundaryActivation::Unresolved;
         evidence.discriminator = None;
         evidence.reason = format!(
-            "`{}` runs again inside a test call (it calls itself, or a function of its file calls it back), so the arguments the tests pass are not every value the changed condition `{}` sees",
-            owner.name,
+            "`{}` may run again inside a test call (it calls itself, or a function of its file calls it back), so the arguments the tests pass may not be every value the changed condition `{}` sees",
+            owner.qualified_name,
             predicate_condition(line_text)
         );
     }
@@ -2145,10 +2148,10 @@ pub(super) fn strong_owner_call_rows_with_gaps(
     (rows, gaps || owner.term_facts.runs_beyond_test_calls())
 }
 
-/// The rows and gaps of the test calls alone, for a rule that credits on one
-/// witnessing row and never claims the rows are every input
-/// (`match_alternatives.rs`, `range_activation.rs`): a call back into the
-/// owner takes no witness away.
+/// The rows and gaps of the test calls alone, for a reading that credits on
+/// one witnessing row (`match_alternatives.rs`, `range_activation.rs`, the
+/// entered-guard credit of `guard_activation.rs`): a call back into the owner
+/// takes no witness away.
 pub(super) fn strong_owner_call_rows_as_written(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],

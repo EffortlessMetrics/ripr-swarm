@@ -4,7 +4,8 @@ id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap",
   "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::a_caller_that_closes_no_cycle_leaves_the_gap",
-  "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::rules_that_wait_for_a_witness_keep_withholding",
+  "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::the_range_rule_keeps_its_unknown",
   "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::the_boundary_reason_names_the_second_run",
   "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::a_walk_past_its_budget_counts_as_a_call_back",
+  "crates/ripr/src/analysis/language/python/owner_reentry_tests.rs::only_a_call_on_the_owner_itself_is_its_own_call",
 ]

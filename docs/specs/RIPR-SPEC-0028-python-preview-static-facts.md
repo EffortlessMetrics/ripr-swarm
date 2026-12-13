@@ -2700,7 +2700,7 @@ The activation rules read the strong related test calls as the inputs the
 changed line sees: the predicate boundary, a guarded arm, a `match` arm, a
 conditional-expression arm, a nested call under a parent guard, membership
 members, a single-operand test swap, an `and`/`or` swap, a removed term and a
-local closure argument. That reading holds only while every run of the owner
+local closure argument, changed `match` alternatives. That reading holds only while every run of the owner
 starts at a test call. An owner that runs again inside one test call sees an
 argument no test spells:
 
@@ -2721,42 +2721,60 @@ def fallback():
 the same case: `count(5)` over `1 + count(n + 1)` meets every value up to the
 stop condition.
 
-Two facts mark such an owner. The owner's own text calls its name (the stored
-`calls_own_name` fact), or a function of the same file that the owner reaches
-mentions the owner (`owner_reentry.rs`). The reach is textual: an edge is a
-whole-word mention of a function's name, or of a class or enclosing function
-in its qualified name, anywhere in the mentioning function's lines, comments
-and strings included. The walk visits at most 64 functions and answers "yes"
-past that. A function that only calls the owner, with no way back from the
-owner to it, is not a cycle and changes nothing.
+Two textual readings of the owner's file mark such an owner
+(`owner_reentry.rs`); both stay inside that file.
+
+- The owner calls itself: its lines spell its name followed by `(`, bare or
+  after `self.`, `cls.` or its class name. `super().name(` and a call on
+  another receiver (`self._items.get(`) are other functions.
+- A function of the file that the owner reaches mentions the owner. An edge is
+  a whole-word mention of a function's name on the mentioning function's
+  lines, comments and strings included. A mention of a class reaches only
+  `__init__`, `__new__` and `__post_init__`. The name a `def` or `class`
+  header declares is not a mention, so two functions that share a name do not
+  reach each other. The walk visits at most 64 functions and answers "yes"
+  past that.
+
+A function that only calls the owner, with no way back from the owner to it,
+is not a cycle and changes nothing. The mark is found per classification and
+is not stored with the file's facts.
 
 For a marked owner:
 
 - the shared reader of strong test calls reports a gap, so each rule that
   needs every strong input declines and the finding keeps the verdict the
   other rules give;
-- the predicate boundary rule reports the miss as unresolved, with the reason
-  that the owner runs again inside a test call, and names no test to add. A
-  call read on the boundary still credits, and a test input the reader could
-  not see still fails closed;
+- the predicate boundary rule reports a miss that names an input to add as
+  unresolved instead, with the reason that the owner may run again inside a
+  test call, and names no input. A call read on the boundary still credits. A
+  miss that names no input (a predicate the rule cannot read, a test call it
+  could not place) still fails closed;
 - the membership rule, which otherwise tolerates an unread test call and says
   so, declines;
-- the nested-call rule declines when the enclosing function is marked.
+- the changed `match` alternatives rule declines when no test call witnesses
+  the edit;
+- the nested-call rule declines when the enclosing function is marked;
+- a removed line is classified with the mark read from the new file.
 
-The changed range header rule (#12948) and the changed `match` alternatives
-rule credit on one witnessing test call and withhold without it. They read the
-test calls as written and keep withholding: a call back into the owner is not
-a witness they can read.
+Readings that credit on one witnessing test call read the test calls as
+written, since a second run takes no witness away: the `match` alternatives
+witness, the entered-guard credit, and the changed range header rule (#12948),
+which reports an unknown and keeps doing so.
 
-Limits: a cycle through another module, and one through a lambda or an alias
-bound at module scope, are not seen.
+Limits, all of which leave the earlier reading in place: a cycle through
+another module; a lambda or an alias bound at module scope, on the instance or
+on the class; the owner handed on as a value (`apply(fee, 100)`); a method
+Python calls for an operator or a builtin (`self + x`, `len(self)`); recursion
+through another object (`self.left.depth()`); a decorator that calls the
+function again.
 
 Tests:
 `owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,
 `owner_reentry_tests.rs::a_caller_that_closes_no_cycle_leaves_the_gap`,
-`owner_reentry_tests.rs::rules_that_wait_for_a_witness_keep_withholding`,
-`owner_reentry_tests.rs::the_boundary_reason_names_the_second_run` and
-`owner_reentry_tests.rs::a_walk_past_its_budget_counts_as_a_call_back`.
+`owner_reentry_tests.rs::the_range_rule_keeps_its_unknown`,
+`owner_reentry_tests.rs::the_boundary_reason_names_the_second_run`,
+`owner_reentry_tests.rs::a_walk_past_its_budget_counts_as_a_call_back` and
+`owner_reentry_tests.rs::only_a_call_on_the_owner_itself_is_its_own_call`.
 
 ## Nested Route-Client Fixture Amendment (#14141)
 

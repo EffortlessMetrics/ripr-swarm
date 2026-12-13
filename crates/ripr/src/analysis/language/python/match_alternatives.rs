@@ -530,6 +530,11 @@ pub(super) fn missing(
     if any_change && missing.is_none() {
         return None;
     }
+    // No test call witnesses the edit, but the owner can run again inside
+    // one with a value no test spells (#19548): nothing to ask a test for.
+    if owner.term_facts.runs_beyond_test_calls() {
+        return None;
+    }
     let discriminator = missing
         .filter(|a| {
             old.reaches(&a.value)

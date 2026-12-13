@@ -157,10 +157,13 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
                 )
             })
             .flatten();
+        // The classification below gets no source, so the owner that runs
+        // again inside a call is marked here from the new file (#19548).
+        let run_again = super::owner_reentry::marked_if_run_again(owner, owners, new_source);
         let site = ChangeSite {
             file: &changed.path,
             line: removed.new_side_line,
-            owner,
+            owner: run_again.as_ref().unwrap_or(owner),
             old_guard,
             deleted_membership: old_side
                 .source

@@ -360,8 +360,14 @@ pub(super) fn python_guard_entered_by_every_call(
         return false;
     }
     let constants = unrebound_constants(owner, related_candidates);
-    let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+    // A credit on rows that enter the guard: a second run of the owner
+    // takes none of those rows away (#19548).
+    let (rows, gaps) = super::boundary::strong_owner_call_rows_as_written(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+    );
     if rows.is_empty() || gaps {
         return false;
     }

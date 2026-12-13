@@ -7,6 +7,7 @@
 //! withdrawn.
 
 use super::classify::classify_change_with_source;
+use super::owner_reentry::calls_owner;
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{ExposureClass, Finding};
 use std::path::Path;
@@ -44,18 +45,18 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
         "def fee(n):\n    if n > 100:\n        return n * 2\n    if n == 0:\n        return fallback()\n    return 1\n\n\ndef fallback():\n    return {BACK}\n",
         3,
         "        return n * 3",
-        "from src.lib import fee\n\n\ndef test_fee():\n    assert fee(0) == 7\n    assert fee(5) == 1\n",
+        "from src.lib import fee\n\n\ndef test_fee():\n    assert fee(0) == 1000\n    assert fee(5) == 1\n",
         "fee(500)",
-        "7",
+        "1000",
     ),
     (
         "match_arm",
         "def kind(value):\n    match value:\n        case 0:\n            return fallback()\n        case int():\n            return \"int\"\n        case _:\n            return \"other\"\n\n\ndef fallback():\n    return {BACK}\n",
         8,
         "            return \"misc\"",
-        "from src.lib import kind\n\n\ndef test_kind():\n    assert kind(0) == \"zero\"\n    assert kind(5) == \"int\"\n",
+        "from src.lib import kind\n\n\ndef test_kind():\n    assert kind(0) == \"other\"\n    assert kind(5) == \"int\"\n",
         "kind(\"x\")",
-        "\"zero\"",
+        "\"other\"",
     ),
     (
         "conditional_expression",
@@ -104,12 +105,12 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
     ),
     (
         "closure_argument",
-        "def get_objects(user=None, alt=False):\n    events = []\n    if alt:\n        return fallback()\n\n    def permitted(model_name):\n        return user is None or user.has_perm(model_name)\n\n    if permitted(\"medication\"):\n        events.append(\"medication\")\n    return events\n\n\ndef fallback():\n    return {BACK}\n",
-        9,
+        "class Viewer:\n    def has_perm(self, model_name):\n        return model_name == \"medication\"\n\n\ndef get_objects(user=None, alt=False):\n    events = []\n    if alt:\n        return fallback()\n\n    def permitted(model_name):\n        return user is None or user.has_perm(model_name)\n\n    if permitted(\"medication\"):\n        events.append(\"medication\")\n    return events\n\n\ndef fallback():\n    return {BACK}\n",
+        14,
         "    if permitted(\"note\"):",
-        "from src.lib import get_objects\n\n\ndef test_events():\n    assert get_objects() == [\"medication\"]\n    assert get_objects(None, True) == []\n",
+        "from src.lib import get_objects\n\n\ndef test_events():\n    assert get_objects() == [\"medication\"]\n    assert get_objects(None, True) == [\"medication\"]\n",
         "get_objects(Viewer())",
-        "[]",
+        "[\"medication\"]",
     ),
     (
         "nested_result",
@@ -167,12 +168,12 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
     ),
     (
         "truthiness_direct_recursion",
-        "def pick(x, d):\n    if x is None:\n        return d\n    return {BACK}\n",
+        "def pick(x, d):\n    if x is None:\n        return d\n    if x > 3:\n        return {BACK}\n    return x\n",
         2,
         "    if not x:",
-        "from src.lib import pick\n\n\ndef test_pick():\n    assert pick(None, 3) == 3\n    assert pick(5, 3) == 3\n",
+        "from src.lib import pick\n\n\ndef test_pick():\n    assert pick(None, 3) == 3\n    assert pick(5, 3) == 0\n",
         "pick(x - 5, d)",
-        "x",
+        "x - 5",
     ),
     (
         "plain_caller_no_cycle",
@@ -201,14 +202,56 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
         "Meter().other() - 1",
         "2",
     ),
+    (
+        "same_name_in_another_class_no_cycle",
+        "class Circle:\n    def fee(self, n):\n        if n > 100:\n            return 2\n        return 1\n\n\nclass Square:\n    def fee(self, n):\n        return {BACK}\n",
+        3,
+        "        if n >= 100:",
+        "from src.lib import Circle\n\n\ndef test_fee():\n    assert Circle().fee(5) == 1\n    assert Circle().fee(500) == 2\n",
+        "n + 1",
+        "0",
+    ),
+    (
+        "super_and_other_receiver_no_cycle",
+        "class Base:\n    def get(self, n):\n        return n\n\n\nclass Cache(Base):\n    def __init__(self):\n        self._d = {}\n\n    def get(self, n):\n        if n > 100:\n            return {BACK}\n        return self._d.get(n, 1)\n",
+        11,
+        "        if n >= 100:",
+        "from src.lib import Cache\n\n\ndef test_get():\n    assert Cache().get(5) == 1\n    assert Cache().get(500) == 500\n",
+        "super().get(n)",
+        "n",
+    ),
+    (
+        "builds_own_class_with_a_sibling_caller_no_cycle",
+        "class Money:\n    def __init__(self, cents):\n        self.cents = cents\n\n    def scale(self, n):\n        if n > 100:\n            return Money(0)\n        return {BACK}\n\n    def double(self):\n        return self.scale(2)\n",
+        6,
+        "        if n >= 100:",
+        "from src.lib import Money\n\n\ndef test_scale():\n    assert Money(1).scale(5).cents == 5\n    assert Money(1).scale(500).cents == 0\n",
+        "Money(self.cents * n)",
+        "Money(n)",
+    ),
+    (
+        "constructor_cycle",
+        "class Money:\n    def __init__(self, cents):\n        self.cents = {BACK}\n\n    def scale(self, n):\n        if n > 100:\n            return 0\n        if n == 7:\n            return Money(1).cents\n        return n\n",
+        6,
+        "        if n >= 100:",
+        "from src.lib import Money\n\n\ndef test_scale():\n    assert Money(1).scale(5) == 5\n    assert Money(1).scale(500) == 0\n",
+        "cents if cents else self.scale(100)",
+        "cents",
+    ),
 ];
 
-/// The rules that withhold until one test call witnesses the edit keep
-/// withholding: a call back into the owner is not a witness they can read.
-const WITHHELD_EITHER_WAY: &[&str] = &["range", "match_alternatives"];
+/// The changed range header rule reports an unknown, not a gap, and keeps
+/// doing so: a call back into the owner is not a witness it can read.
+const WITHHELD_EITHER_WAY: &[&str] = &["range"];
 
 /// Shapes with no cycle through the owner: the gap stands.
-const NO_CYCLE: &[&str] = &["plain_caller_no_cycle", "method_names_own_class_no_cycle"];
+const NO_CYCLE: &[&str] = &[
+    "plain_caller_no_cycle",
+    "method_names_own_class_no_cycle",
+    "same_name_in_another_class_no_cycle",
+    "super_and_other_receiver_no_cycle",
+    "builds_own_class_with_a_sibling_caller_no_cycle",
+];
 
 fn classes(rule: &str) -> Result<(ExposureClass, ExposureClass), String> {
     let (_, source, line, new_line, tests, back, inert) = CASES
@@ -233,7 +276,7 @@ fn a_call_back_into_the_owner_withdraws_the_missing_input_gap() -> Result<(), St
         assert_eq!(reentered, ExposureClass::Exposed, "{rule} re-entered");
         withdrawn += 1;
     }
-    assert_eq!(withdrawn, 14);
+    assert_eq!(withdrawn, 16);
     Ok(())
 }
 
@@ -250,14 +293,10 @@ fn a_caller_that_closes_no_cycle_leaves_the_gap() -> Result<(), String> {
 }
 
 #[test]
-fn rules_that_wait_for_a_witness_keep_withholding() -> Result<(), String> {
+fn the_range_rule_keeps_its_unknown() -> Result<(), String> {
     assert_eq!(
         classes("range")?,
         (ExposureClass::StaticUnknown, ExposureClass::StaticUnknown)
-    );
-    assert_eq!(
-        classes("match_alternatives")?,
-        (ExposureClass::WeaklyExposed, ExposureClass::WeaklyExposed)
     );
     Ok(())
 }
@@ -269,23 +308,30 @@ fn the_boundary_reason_names_the_second_run() -> Result<(), String> {
         .find(|case| case.0 == "boundary")
         .ok_or("no boundary case")?;
     let finding = classify_edit(&source.replace("{BACK}", back), *line, new_line, tests)?;
-    let text = format!("{finding:?}");
-    assert!(text.contains("runs again inside a test call"), "{text}");
-    assert!(!text.contains("Add a test"), "{text}");
+    assert!(
+        finding.evidence.iter().any(|entry| {
+            entry.starts_with(
+                "boundary_activation_unresolved: `fee` may run again inside a test call",
+            )
+        }),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(finding.activation.missing_discriminators.is_empty());
     Ok(())
 }
 
 #[test]
 fn a_walk_past_its_budget_counts_as_a_call_back() -> Result<(), String> {
-    // `fee` reaches `step0`, each step the next; only the last mentions
-    // `fee`. Past the budget the walk stops reading and withdraws the gap.
-    let chain = |steps: usize| {
+    // `fee` reaches `step0`, each step the next, and the last returns a
+    // number. `lonely` calls `fee` but nothing reaches it.
+    let chain = |steps: usize, last: &str| {
         let mut source = String::from(
-            "def fee(n):\n    if n == 0:\n        return step0()\n    if n > 100:\n        return 2\n    return 1\n",
+            "def fee(n):\n    if n == 0:\n        return step0()\n    if n > 100:\n        return 2\n    return 1\n\n\ndef lonely():\n    return fee(100)\n",
         );
         for step in 0..steps {
             let next = if step + 1 == steps {
-                "fee(100)".to_string()
+                last.to_string()
             } else {
                 format!("step{}()", step + 1)
             };
@@ -294,14 +340,46 @@ fn a_walk_past_its_budget_counts_as_a_call_back() -> Result<(), String> {
         source
     };
     let tests = "from src.lib import fee\n\n\ndef test_fee():\n    assert fee(0) == 2\n    assert fee(5) == 1\n    assert fee(500) == 2\n";
-    for steps in [3, 80] {
-        let finding = classify_edit(&chain(steps), 4, "    if n >= 100:", tests)?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{steps} steps");
-    }
-    // The same long chain with no way back keeps the gap: the first pass
-    // finds no function that mentions `fee` and never starts the walk.
-    let open = chain(80).replace("fee(100)", "2");
-    let finding = classify_edit(&open, 4, "    if n >= 100:", tests)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let class = |source: &str| {
+        classify_edit(source, 4, "    if n >= 100:", tests).map(|finding| finding.class)
+    };
+    // A short chain that comes back is a cycle; one that does not is none,
+    // whatever `lonely` does.
+    assert_eq!(class(&chain(3, "fee(100)"))?, ExposureClass::Exposed);
+    assert_eq!(class(&chain(3, "2"))?, ExposureClass::WeaklyExposed);
+    // Past the budget the walk stops reading and withdraws the gap, though
+    // this chain never comes back.
+    assert_eq!(class(&chain(80, "2"))?, ExposureClass::Exposed);
     Ok(())
+}
+
+#[test]
+fn only_a_call_on_the_owner_itself_is_its_own_call() {
+    for (line, class, expected) in [
+        ("    return 1 + count(n + 1)", None, true),
+        ("        return self.update(n - 1)", Some("Cache"), true),
+        ("        return cls.build (n)", Some("Cache"), true),
+        ("        return Cache.update(self, 1)", Some("Cache"), true),
+        ("def count(n):", None, false),
+        ("    async def update(self, n):", Some("Cache"), false),
+        ("        return super().update(n)", Some("Cache"), false),
+        ("        return self._d.update(n)", Some("Cache"), false),
+        (
+            "        return self.inner.self.update(n)",
+            Some("Cache"),
+            false,
+        ),
+        ("        return recount(n)", None, false),
+        ("        return count_all(n)", None, false),
+        ("        total = count", None, false),
+    ] {
+        let name = if line.contains("build") {
+            "build"
+        } else if line.contains("update") {
+            "update"
+        } else {
+            "count"
+        };
+        assert_eq!(calls_owner(line, name, class), expected, "{line}");
+    }
 }

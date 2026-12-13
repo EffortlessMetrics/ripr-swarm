@@ -65,9 +65,7 @@ pub(super) fn python_nested_result_gap(
     })?;
     // The enclosing function's test calls stand for every run of the nested
     // one only while nothing calls the enclosing function again (#19548).
-    if parent.term_facts.calls_own_name()
-        || super::owner_reentry::reentered_through_its_file(parent, owners, Some(source))
-    {
+    if super::owner_reentry::runs_again_in_its_file(parent, owners, Some(source)) {
         return None;
     }
     let Mod::Module(module) = parse_module_result(&owner.file, source).ok()? else {
