@@ -1405,35 +1405,6 @@ fn push_gap_repair_ready_actions(
             }
         }
     }
-    if let Some(project) = context.project_verify {
-        for (shell, title, action_name) in [
-            (
-                "powershell",
-                "Verify from Python project: copy PowerShell command",
-                "copy_project_pytest_powershell",
-            ),
-            (
-                "bash",
-                "Verify from Python project: copy Git Bash command",
-                "copy_project_pytest_bash",
-            ),
-        ] {
-            if let Some(command) = string_at(project, &["shells", shell]) {
-                let mut target =
-                    gap_command_target(params, context.diagnostic, "gap_project_verify", command);
-                target["project_verify"] = project.clone();
-                target["shell"] = Value::String(shell.to_owned());
-                actions.push(copy_agent_loop_command_action(
-                    title,
-                    COPY_AGENT_VERIFY_COMMAND,
-                    action_name,
-                    target,
-                    context.diagnostic,
-                    Some(context.snapshot),
-                ));
-            }
-        }
-    }
     if verify_command.is_some() {
         match first_safe_receipt_command(context.snapshot.root.as_path(), context.data) {
             Some(command) => actions.push(copy_agent_loop_command_action(
@@ -1466,6 +1437,46 @@ fn push_gap_repair_ready_actions(
     }
 }
 
+/// #17657: the project-scoped pytest forms are advisory copy commands, not
+/// repair actions. Python gap records always carry the preview static limit,
+/// which withholds repair-ready actions, so these are offered beside that gate.
+/// The editor reconstructs each form from `project_verify` before copying.
+fn push_project_pytest_actions(
+    actions: &mut CodeActionResponse,
+    params: &CodeActionParams,
+    context: &GapActionContext<'_>,
+) {
+    if let Some(project) = context.project_verify {
+        for (shell, title, action_name) in [
+            (
+                "powershell",
+                "Verify from Python project: copy PowerShell command",
+                "copy_project_pytest_powershell",
+            ),
+            (
+                "bash",
+                "Verify from Python project: copy Git Bash command",
+                "copy_project_pytest_bash",
+            ),
+        ] {
+            if let Some(command) = string_at(project, &["shells", shell]) {
+                let mut target =
+                    gap_command_target(params, context.diagnostic, "gap_project_verify", command);
+                target["project_verify"] = project.clone();
+                target["shell"] = Value::String(shell.to_owned());
+                actions.push(copy_agent_loop_command_action(
+                    title,
+                    COPY_AGENT_VERIFY_COMMAND,
+                    action_name,
+                    target,
+                    context.diagnostic,
+                    Some(context.snapshot),
+                ));
+            }
+        }
+    }
+}
+
 fn push_gap_actions(
     actions: &mut CodeActionResponse,
     params: &CodeActionParams,
@@ -1476,6 +1487,7 @@ fn push_gap_actions(
     let instruction_blocks_repair =
         fix_instruction_authority::blocks_repair_ready_actions(&instruction_summary);
     if !gap_cross_language_target_unresolved(context.data) {
+        push_project_pytest_actions(actions, params, &context);
         if instruction_blocks_repair {
             if client_features.code_action_disabled
                 && let Some(reason) =
