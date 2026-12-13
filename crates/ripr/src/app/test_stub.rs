@@ -2007,7 +2007,12 @@ pub(crate) fn write_test_stub(
         TestStubPlacement::NewIntegrationFile { .. } => {
             target
                 .create_new(stub.text.as_bytes())
-                .map_err(|error| format!("failed to create {}: {error}", relative.display()))?;
+                .map_err(|error| {
+                    format!(
+                        "failed to create {}: {error}; if the file now exists, rerun `ripr agent stub` to append to it",
+                        relative.display()
+                    )
+                })?;
         }
     }
     Ok(relative.to_path_buf())

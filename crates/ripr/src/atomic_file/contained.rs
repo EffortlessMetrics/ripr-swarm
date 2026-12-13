@@ -45,7 +45,7 @@ impl ContainedFile {
         super::ensure_path_within_root(root, &path, what)?;
         let name = path.file_name().map(ToOwned::to_owned).ok_or_else(|| {
             format!(
-                "refusing to write {what}: {} has no file name",
+                "refusing to write {what}: {} has no file name; pass a file path",
                 relative.display()
             )
         })?;
