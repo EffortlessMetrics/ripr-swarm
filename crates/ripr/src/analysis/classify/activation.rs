@@ -1563,14 +1563,20 @@ fn equality_guard_operand<'a>(
 /// hold only strong assertions, a conservative proxy that keeps a weakly
 /// asserted call (`idiom-result-empty-guard`) from being read as pinning the
 /// guard. Rows on one side only, other literals and any unreadable row keep
-/// the unknown reading. Rows reach this through the same call-value reader as
-/// every other boundary input, so a literal table loop counts row by row.
+/// the unknown reading. Rows shown to expect one value (#19477) are
+/// withheld: every row on the guard's literal and every row off it has an
+/// `assert_eq!` expected operand that is a literal, and they are one value
+/// however spelled; an expected value that is no literal, or cannot be
+/// located, is not shown equal and keeps the credit. Rows reach this through
+/// the same call-value reader as every other boundary input, so a literal
+/// table loop counts row by row.
 ///
 /// A remainder guard, `text.len() % K == R` or `!= R` (#12771), is admitted
 /// on the same terms: some row's remainder is `R` and some row's is not, so
 /// the rows separate the guard from its negation and from either constant.
 /// Another modulus or remainder (`% 4 == 0` against rows of length 2 and 3)
-/// is a neighbour these rows do not separate, and is not claimed.
+/// is a neighbour these rows do not separate, and is not claimed. The
+/// same-value withholding applies to it alike.
 fn admits_closed_form(
     owner: &FunctionSummary,
     probe: &Probe,
@@ -1656,8 +1662,12 @@ fn admits_closed_form(
     if !call_values.iter().all(|row| asserted(row)) {
         return false;
     }
+    let expected = row_expected_operands(owner, related_tests, call_values);
     let (mut on_literal, mut off_literal) = (false, false);
-    for row in call_values {
+    // The expected operand of every row on the guard's literal and of every
+    // row off it.
+    let (mut on_expected, mut off_expected) = (Vec::new(), Vec::new());
+    for (position, row) in call_values.iter().enumerate() {
         let inputs: super::value_transfer::ExactInputs = row
             .iter()
             .map(|cell| (cell.parameter.clone(), cell.value.clone()))
@@ -1667,13 +1677,277 @@ fn admits_closed_form(
         let Some(exact) = exact_operand_for_row(&resolved, row, &inputs, index, true) else {
             return false;
         };
+        let operand = expected.get(position).cloned().flatten();
         match exact.value.trim().parse::<u64>() {
-            Ok(value) if value == literal => on_literal = true,
-            Ok(_) => off_literal = true,
+            Ok(value) if value == literal => {
+                on_literal = true;
+                on_expected.push(operand);
+            }
+            Ok(_) => {
+                off_literal = true;
+                off_expected.push(operand);
+            }
             Err(_) => return false,
         }
     }
-    on_literal && off_literal
+    // Rows that agree on both sides of the guard (`initial("")` and
+    // `initial("?a")` both `'?'`) pass the guard negated, forced either way or
+    // left alone, so the credit is withheld when every row on the guard's
+    // literal is shown to expect what every row off it expects (#19477); a
+    // remainder guard (#12771) is read alike. An expected value that cannot
+    // be located, or that is not shown equal, keeps the credit.
+    on_literal
+        && off_literal
+        && !on_expected.iter().all(|on_value| {
+            off_expected.iter().all(|off_value| {
+                matches!(
+                    (on_value, off_value),
+                    (Some(left), Some(right)) if left.shown_equal_to(right)
+                )
+            })
+        })
+}
+
+/// What one input row's strong `assert_eq!` expects: its operand read as a
+/// literal with one certain value, or nothing when it is anything else.
+#[derive(Clone, Debug)]
+struct ExpectedOperand {
+    literal: Option<ExpectedLiteral>,
+}
+
+impl ExpectedOperand {
+    fn read(text: &str) -> Self {
+        Self {
+            literal: ExpectedLiteral::parse(text),
+        }
+    }
+
+    /// Whether the two expected operands are shown to be one value: both are
+    /// literals and they normalise to the same value however spelled. A
+    /// path, a constant, a local or a call is never shown equal, even when
+    /// both rows spell it alike: one spelling can hold two values (a `let`
+    /// in a loop body, a constant of one name in two tests, a `&mut` alias).
+    fn shown_equal_to(&self, other: &Self) -> bool {
+        matches!((&self.literal, &other.literal), (Some(left), Some(right)) if left == right)
+    }
+}
+
+/// A literal with one certain value, however it is spelled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExpectedLiteral {
+    Char(char),
+    Text(String),
+    Integer(i128),
+    Bool(bool),
+}
+
+impl ExpectedLiteral {
+    /// Reads `text` as a char or string literal (escapes decoded; an
+    /// unhashed raw string read verbatim; a bare quote inside, a hashed raw
+    /// string and a line continuation are not read), an integer literal in any radix (an integer type
+    /// suffix is dropped), or `true`/`false`, in balanced parentheses or
+    /// not. Anything else, including floats, is `None`: it shows no value.
+    fn parse(text: &str) -> Option<Self> {
+        let mut text = text.trim();
+        while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            if !parentheses_balanced(inner) {
+                break;
+            }
+            text = inner.trim();
+        }
+        match text {
+            "true" => return Some(Self::Bool(true)),
+            "false" => return Some(Self::Bool(false)),
+            _ => {}
+        }
+        if let Some(inner) = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+            let decoded = decode_literal_escapes(inner)?;
+            let mut chars = decoded.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(ch), None) => Some(Self::Char(ch)),
+                _ => None,
+            };
+        }
+        if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+            return decode_literal_escapes(inner).map(Self::Text);
+        }
+        if let Some(raw) = text.strip_prefix('r') {
+            let hashes = raw.chars().take_while(|ch| *ch == '#').count();
+            let fence = "#".repeat(hashes);
+            let body = raw[hashes..]
+                .strip_prefix('"')?
+                .strip_suffix('"')?
+                .strip_suffix(fence.as_str())?;
+            return (!body.contains('"')).then(|| Self::Text(body.to_string()));
+        }
+        let unsuffixed = [
+            "usize", "isize", "u128", "i128", "u16", "u32", "u64", "i16", "i32", "i64", "u8", "i8",
+        ]
+        .iter()
+        .find_map(|suffix| text.strip_suffix(suffix))
+        .map(|rest| rest.trim_end_matches('_'))
+        .unwrap_or(text);
+        unsuffixed
+            .trim_start_matches('-')
+            .starts_with(|ch: char| ch.is_ascii_digit())
+            .then(|| integer_literal_value(unsuffixed))
+            .flatten()
+            .map(Self::Integer)
+    }
+}
+
+/// Whether the parentheses of `text` pair up without closing early.
+fn parentheses_balanced(text: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let mut depth = 0_usize;
+    for ch in masked.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// The value of the inside of a char or string literal: the simple escapes,
+/// `\xNN` and `\u{..}` decoded. `None` for a bare quote, a line-continuing
+/// backslash or an escape it does not know.
+fn decode_literal_escapes(inner: &str) -> Option<String> {
+    let mut decoded = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' | '\'' => return None,
+            '\\' => match chars.next()? {
+                'n' => decoded.push('\n'),
+                'r' => decoded.push('\r'),
+                't' => decoded.push('\t'),
+                '0' => decoded.push('\0'),
+                '\\' => decoded.push('\\'),
+                '\'' => decoded.push('\''),
+                '"' => decoded.push('"'),
+                'x' => {
+                    let digits: String = chars.by_ref().take(2).collect();
+                    let value = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                    decoded.push(char::from(value));
+                }
+                'u' => {
+                    if chars.next()? != '{' {
+                        return None;
+                    }
+                    let digits: String = chars.by_ref().take_while(|ch| *ch != '}').collect();
+                    decoded.push(char::from_u32(
+                        u32::from_str_radix(&digits.replace('_', ""), 16).ok()?,
+                    )?);
+                }
+                _ => return None,
+            },
+            other => decoded.push(other),
+        }
+    }
+    Some(decoded)
+}
+
+/// The two top-level operands of a `assert_eq!(left, right, ..)` text, split
+/// on commas outside every string, char literal and bracket.
+fn assert_eq_operands(text: &str) -> Option<(String, String)> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let open = masked.find("!(")? + 1;
+    let mut depth = 0_usize;
+    let mut commas = Vec::new();
+    for (at, byte) in masked.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    commas.push(at);
+                    break;
+                }
+            }
+            b',' if depth == 1 => commas.push(at),
+            _ => {}
+        }
+    }
+    let [first, second, ..] = commas.as_slice() else {
+        return None;
+    };
+    let left = text.get(open + 1..*first)?.trim();
+    let right = text.get(first + 1..*second)?.trim();
+    // Generic arguments and closure parameters carry commas of their own.
+    let unsplittable = |operand: &str| operand.contains("::<") || operand.contains('|');
+    (!left.is_empty() && !right.is_empty() && !unsplittable(left) && !unsplittable(right))
+        .then(|| (left.to_string(), right.to_string()))
+}
+
+/// What each input row's strong `assert_eq!` expects, aligned with `rows`;
+/// `None` where the expected side cannot be located. A direct call reads the
+/// operand beside the call. A constant-table loop row reads the expected
+/// column's cell at the row's position, only when the rows of that call line
+/// number as many as the column's cells; otherwise the operand text stands.
+fn row_expected_operands(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    rows: &[Vec<ParameterValue>],
+) -> Vec<Option<ExpectedOperand>> {
+    let site = |row: &[ParameterValue]| row.first().map(|cell| (cell.file.clone(), cell.line));
+    let mut ordinals: std::collections::BTreeMap<(Option<std::path::PathBuf>, usize), usize> =
+        std::collections::BTreeMap::new();
+    rows.iter()
+        .map(|row| {
+            let key = site(row)?;
+            let in_site = rows
+                .iter()
+                .filter(|other| site(other).as_ref() == Some(&key))
+                .count();
+            let ordinal = *ordinals
+                .entry(key.clone())
+                .and_modify(|n| *n += 1)
+                .or_insert(0);
+            let (file, line) = key;
+            let test = related_tests.iter().find(|test| {
+                file.as_deref().is_none_or(|file| test.file == file)
+                    && test
+                        .assertions
+                        .iter()
+                        .any(|assertion| assertion.line == line)
+            })?;
+            let mut on_line = test
+                .assertions
+                .iter()
+                .filter(|assertion| assertion.line == line);
+            let assertion = on_line.next()?;
+            if on_line.next().is_some() || !matches!(assertion.strength, OracleStrength::Strong) {
+                return None;
+            }
+            let text = assertion.text.trim();
+            let text = text.strip_prefix("debug_").unwrap_or(text);
+            if !text.starts_with("assert_eq!") {
+                return None;
+            }
+            let (left, right) = assert_eq_operands(text)?;
+            let call = format!("{}(", owner.name);
+            let expected = match (left.contains(&call), right.contains(&call)) {
+                (true, false) => right,
+                (false, true) => left,
+                _ => return None,
+            };
+            let name = crate::analysis::syntax::dereferenced_identifier(&expected);
+            if is_plain_identifier(name)
+                && in_site >= 2
+                && let Some(column) =
+                    crate::analysis::syntax::constant_table_column(&test.body, name)
+                && column.len() == in_site
+            {
+                return Some(ExpectedOperand::read(column.get(ordinal)?));
+            }
+            Some(ExpectedOperand::read(&expected))
+        })
+        .collect()
 }
 
 /// The same-file constants a local's initializer names, as name and plain
