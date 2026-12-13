@@ -31,6 +31,12 @@ fn cases(count: usize, abstentions: usize) -> Population {
                 definition_sha256: "a".repeat(64),
                 numerator: u64::from(i < abstentions),
                 denominator: 1,
+                origin: None,
+                truth: None,
+                outcome: None,
+                abstention_expected: None,
+                classification_cluster: None,
+                stop_reasons: None,
             })
             .collect(),
     }
@@ -277,6 +283,214 @@ fn additions_removals_and_changed_definitions_are_separate() -> Result<(), Strin
     Ok(())
 }
 
+fn with_dimensions(mut population: Population) -> Population {
+    for (i, case) in population.cases.iter_mut().enumerate() {
+        case.origin = Some(if i % 2 == 0 { "upstream" } else { "authored" }.to_string());
+        case.classification_cluster = Some(if case.numerator == 1 {
+            vec!["no_static_path".to_string()]
+        } else {
+            Vec::new()
+        });
+        case.truth = Some("discriminated".to_string());
+        case.outcome = Some(
+            if case.numerator == 1 {
+                "abstained"
+            } else {
+                "ideal"
+            }
+            .to_string(),
+        );
+        case.abstention_expected = Some(false);
+        case.stop_reasons = Some(if case.numerator == 1 {
+            vec!["static_probe_unknown".to_string()]
+        } else {
+            Vec::new()
+        });
+    }
+    population
+}
+
+#[test]
+fn slice_segments_keep_fixed_cohorts_separate_from_added_cases() -> Result<(), String> {
+    let baseline = with_dimensions(cases(4, 2));
+    let mut current = with_dimensions(cases(4, 2));
+    current.cases.push(Contribution {
+        case_id: "case-added".to_string(),
+        definition_sha256: "a".repeat(64),
+        numerator: 1,
+        denominator: 1,
+        origin: Some("authored".to_string()),
+        truth: Some("discriminated".to_string()),
+        outcome: Some("abstained".to_string()),
+        abstention_expected: Some(false),
+        classification_cluster: Some(vec!["no_static_path".to_string()]),
+        stop_reasons: Some(vec!["static_probe_unknown".to_string()]),
+    });
+    let report = report(baseline, current)?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["common"]["baseline"]["numerator"], 2);
+    assert_eq!(comparison["common"]["current"]["numerator"], 2);
+    assert_eq!(comparison["added"]["numerator"], 1);
+    let segments = &comparison["segments"];
+    assert_eq!(
+        segments["origin"]["authored"]["common"]["baseline"]["numerator"],
+        1
+    );
+    assert_eq!(
+        segments["origin"]["authored"]["common"]["current"]["numerator"],
+        1
+    );
+    assert_eq!(segments["origin"]["authored"]["added"]["numerator"], 1);
+    assert_eq!(segments["origin"]["authored"]["added"]["denominator"], 1);
+    assert_eq!(
+        segments["stop_reason_cluster"]["static_probe_unknown"]["common"]["baseline"]["numerator"],
+        2
+    );
+    assert_eq!(
+        segments["stop_reason_cluster"]["no_stop_reasons"]["common"]["baseline"]["numerator"],
+        0
+    );
+    assert_eq!(
+        segments["origin_stop_reason_cluster"]["upstream:static_probe_unknown"]["common"]["baseline"]
+            ["numerator"],
+        1
+    );
+    let markdown = render_markdown(&report);
+    assert!(markdown.contains("origin authored: common 1/2 → 1/2; added 1/1; removed 0/0"));
+    assert!(markdown.contains(
+        "stop_reason_cluster static_probe_unknown: common 2/2 → 2/2; added 1/1; removed 0/0"
+    ));
+    Ok(())
+}
+
+#[test]
+fn fixed_cohort_slice_stays_anchored_when_a_case_leaves_its_stop_cluster() -> Result<(), String> {
+    let baseline = with_dimensions(cases(2, 2));
+    let mut current = with_dimensions(cases(2, 2));
+    current.cases[0].numerator = 0;
+    current.cases[0].outcome = Some("ideal".to_string());
+    current.cases[0].classification_cluster = Some(Vec::new());
+    current.cases[0].stop_reasons = Some(Vec::new());
+
+    let report = report(baseline, current)?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["common"]["baseline"]["numerator"], 2);
+    assert_eq!(comparison["common"]["current"]["numerator"], 1);
+    let cohort = &comparison["segments"]["stop_reason_cluster"]["static_probe_unknown"]["common"];
+    assert_eq!(cohort["baseline"]["numerator"], 2);
+    assert_eq!(cohort["baseline"]["denominator"], 2);
+    assert_eq!(cohort["current"]["numerator"], 1);
+    assert_eq!(
+        cohort["current"]["denominator"], 2,
+        "the improved case must remain in its baseline fixed-cohort slice"
+    );
+    assert!(
+        comparison["segments"]["stop_reason_cluster"]
+            .get("no_stop_reasons")
+            .is_none(),
+        "current cluster movement must not become a second fixed-cohort slice"
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_empty_slice_tuples_are_not_missing_metadata() -> Result<(), String> {
+    let population = with_dimensions(cases(2, 1));
+    let encoded = serde_json::to_value(&population).map_err(|err| err.to_string())?;
+    assert_eq!(
+        encoded["cases"][0]["stop_reasons"],
+        json!(["static_probe_unknown"])
+    );
+    assert_eq!(encoded["cases"][1]["stop_reasons"], json!([]));
+    assert_eq!(encoded["cases"][1]["classification_cluster"], json!([]));
+    let decoded: Population = serde_json::from_value(encoded).map_err(|err| err.to_string())?;
+    assert_eq!(decoded.totals()?, (1, 2));
+    Ok(())
+}
+
+#[test]
+fn legacy_undimensioned_populations_compare_without_fabricated_slices() -> Result<(), String> {
+    let report = report(cases(4, 1), cases(4, 2))?;
+    let comparison = &report["metrics"][0]["baseline"];
+    assert_eq!(comparison["comparable"], true);
+    assert!(comparison.get("segments").is_none());
+    assert!(
+        comparison["segments_unavailable"]
+            .as_str()
+            .ok_or("missing slice unavailability reason")?
+            .contains("no origin or stop-reason comparison is fabricated")
+    );
+    Ok(())
+}
+
+#[test]
+fn incomplete_slice_dimensions_are_rejected() {
+    let mut population = cases(1, 0);
+    population.cases[0].classification_cluster = Some(vec!["no_static_path".to_string()]);
+    let err = population
+        .totals()
+        .expect_err("partial dimensions must fail");
+    assert!(err.contains("incomplete slice dimensions"), "{err}");
+
+    for missing in 0..6 {
+        let mut population = with_dimensions(cases(1, 0));
+        match missing {
+            0 => population.cases[0].origin = None,
+            1 => population.cases[0].truth = None,
+            2 => population.cases[0].outcome = None,
+            3 => population.cases[0].abstention_expected = None,
+            4 => population.cases[0].classification_cluster = None,
+            _ => population.cases[0].stop_reasons = None,
+        }
+        let err = population
+            .totals()
+            .expect_err("every missing metadata field must fail");
+        assert!(err.contains("incomplete slice dimensions"), "{err}");
+    }
+}
+
+#[test]
+fn malformed_slice_dimensions_are_rejected() {
+    for reasons in [
+        vec!["transitive_reach_unresolved", "static_probe_unknown"],
+        vec!["static_probe_unknown", "static_probe_unknown"],
+        vec!["not a machine token"],
+        vec!["static_probe_unkn0wn"],
+    ] {
+        let mut population = with_dimensions(cases(1, 0));
+        population.cases[0].stop_reasons =
+            Some(reasons.iter().map(|reason| (*reason).to_string()).collect());
+        let err = population
+            .totals()
+            .expect_err("malformed dimensions must fail");
+        assert!(err.contains("invalid slice dimension"), "{err}");
+    }
+
+    let mut population = with_dimensions(cases(1, 0));
+    population.cases[0].classification_cluster = Some(vec!["static_unkn0wn".to_string()]);
+    let err = population
+        .totals()
+        .expect_err("an unknown classification must fail");
+    assert!(err.contains("invalid slice dimension"), "{err}");
+
+    for (field, value) in [
+        ("origin", "copy-pasted"),
+        ("truth", "mostly discriminated"),
+        ("outcome", "fine"),
+    ] {
+        let mut population = with_dimensions(cases(1, 0));
+        match field {
+            "origin" => population.cases[0].origin = Some(value.to_string()),
+            "truth" => population.cases[0].truth = Some(value.to_string()),
+            _ => population.cases[0].outcome = Some(value.to_string()),
+        }
+        let err = population
+            .totals()
+            .expect_err("a noncanonical scalar dimension must fail");
+        assert!(err.contains("invalid slice dimension"), "{err}");
+    }
+}
+
 #[test]
 fn missing_duplicate_and_incomparable_evidence_block_the_gate() -> Result<(), String> {
     let mut duplicate = cases(4, 1);
@@ -372,6 +586,7 @@ struct PerlRowCounts {
     false_exposed: u64,
     false_silent: u64,
     producer_abstained: u64,
+    producer_missed_credit: u64,
     abstained_all: u64,
 }
 
@@ -400,6 +615,11 @@ impl PerlRowCounts {
             false_exposed: producer_outcome("false_exposed"),
             false_silent: producer_outcome("false_silent"),
             producer_abstained: producer_outcome("abstained"),
+            producer_missed_credit: count(&|row| {
+                is_producer(row)
+                    && field(row, "truth") == "discriminated"
+                    && field(row, "outcome") == "abstained"
+            }),
             abstained_all: count(&|row| field(row, "outcome") == "abstained"),
         })
     }
@@ -438,6 +658,11 @@ fn perl_projection_keeps_producer_and_edited_contributions_separate() -> Result<
             "abstention_rate",
             (counts.producer_abstained, counts.producer),
             counts.producer,
+        ),
+        (
+            "missed_credit_rate",
+            (counts.producer_missed_credit, counts.discriminated),
+            counts.discriminated,
         ),
     ] {
         let selected = records.population(&format!("by_packet_provenance.producer.{rate}"))?;
@@ -652,7 +877,7 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
     config
         .metric
         .retain(|metric| metric.id.starts_with("trust.perl_verdict_corpus_"));
-    assert_eq!(config.metric.len(), 5);
+    assert_eq!(config.metric.len(), 6);
     for metric in &mut config.metric {
         metric.source = metric.source.replacen(
             "verdict-corpus:fixtures/",
@@ -687,6 +912,11 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
         ("false_exposed", counts.false_exposed, counts.not_fully),
         ("false_silent", counts.false_silent, counts.not_fully),
         ("abstention", counts.producer_abstained, counts.producer),
+        (
+            "missed_credit",
+            counts.producer_missed_credit,
+            counts.discriminated,
+        ),
     ] {
         let id = format!("trust.perl_verdict_corpus_{metric}");
         let row = current["metrics"]
@@ -733,7 +963,7 @@ fn perl_scoreboard_measures_without_blessing_an_absent_baseline() -> Result<(), 
         compared["gate"]["failed_comparisons"]
             .as_array()
             .map(Vec::len),
-        Some(5)
+        Some(6)
     );
     let failure = gate_failure_message(&compared);
     assert!(failure.contains("trust.perl_verdict_corpus_abstention"));
@@ -1719,6 +1949,97 @@ fn operational_baseline_refreshes_only_the_five_rust_rates_with_provenance() -> 
         assert_eq!(population.rate, "avoidable_abstention_rate");
         let (numerator, denominator) = population.totals()?;
         assert!(numerator > 0 && numerator < denominator);
+    }
+    // Seeded with the durable abstention/missed-credit measurement rows
+    // (#9619). They are additive corpus-owned rows: verify each exact rate,
+    // cohort population, value and status, then remove them before the
+    // immutable witness equality check.
+    let measurement_rows = [
+        (
+            "trust.verdict_corpus_upstream_avoidable_abstention",
+            "verdict-corpus:fixtures/rust-verdict-corpus#by_origin.upstream.avoidable_abstention_rate",
+            "by_origin.upstream.avoidable_abstention_rate",
+            28,
+            41,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_missed_credit",
+            "verdict-corpus:fixtures/rust-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            163,
+            449,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_typescript_abstention",
+            "verdict-corpus:fixtures/typescript-verdict-corpus#abstention_rate",
+            "abstention_rate",
+            49,
+            379,
+            "meets_target",
+        ),
+        (
+            "trust.verdict_corpus_typescript_missed_credit",
+            "verdict-corpus:fixtures/typescript-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            17,
+            214,
+            "below_target",
+        ),
+        (
+            "trust.verdict_corpus_python_abstention",
+            "verdict-corpus:fixtures/python-verdict-corpus#abstention_rate",
+            "abstention_rate",
+            73,
+            415,
+            "meets_target",
+        ),
+        (
+            "trust.verdict_corpus_python_missed_credit",
+            "verdict-corpus:fixtures/python-verdict-corpus#missed_credit_rate",
+            "missed_credit_rate",
+            11,
+            190,
+            "below_target",
+        ),
+        (
+            "trust.perl_verdict_corpus_missed_credit",
+            "verdict-corpus:fixtures/perl-verdict-corpus#by_packet_provenance.producer.missed_credit_rate",
+            "by_packet_provenance.producer.missed_credit_rate",
+            27,
+            30,
+            "below_target",
+        ),
+    ];
+    for (id, source, rate, numerator, denominator, status) in measurement_rows {
+        let metrics = live["metrics"].as_array_mut().ok_or("metrics missing")?;
+        let at = metrics
+            .iter()
+            .position(|metric| metric["id"] == id)
+            .ok_or("measurement metric missing")?;
+        let metric = metrics.remove(at);
+        assert_eq!(metric["source"], source, "{id} source");
+        assert_eq!(metric["status"], status, "{id} status");
+        assert_eq!(
+            metric["value"].as_f64(),
+            Some(round(numerator as f64 / denominator as f64)),
+            "{id} value"
+        );
+        let samples = metric["samples"].as_array().ok_or("samples missing")?;
+        assert_eq!(samples.len(), 1, "{id} samples");
+        let population: Population = serde_json::from_value(samples[0]["population"].clone())
+            .map_err(|err| err.to_string())?;
+        assert_eq!(population.rate, rate, "{id} rate");
+        assert_eq!(
+            population.totals()?,
+            (numerator, denominator),
+            "{id} totals"
+        );
+        assert!(
+            population.cases.iter().all(Contribution::has_dimensions),
+            "{id} missing complete slice dimensions"
+        );
     }
     // #16641 restored the hosted workload identity of the measured corpus rows
     // after the witness snapshot. Admit those fields against the configured
