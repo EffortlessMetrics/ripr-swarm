@@ -39,7 +39,18 @@ fn check(class: &str, test: &str) -> Result<Value, Box<dyn Error>> {
     )?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
-        .args(["check", "--diff", "change.diff", "--format", "json"])
+        // The scratch directory sits under the workspace `target/` (cargo
+        // `[env] TMPDIR`), so name the root instead of letting the upward
+        // workspace lookup select this repository.
+        .args([
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "json",
+        ])
         .output()?;
     assert!(
         output.status.success(),
