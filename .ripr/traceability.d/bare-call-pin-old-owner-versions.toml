@@ -1,0 +1,19 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/closed_reader_siblings.rs",
+  "fixtures/owner_pin_guard_and_tail_mixed_pin",
+  "fixtures/owner_pin_unshown_old_owner",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_value.rs",
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classifier.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/owner_pin_guard_and_tail_mixed_pin",
+  "fixtures/owner_pin_unshown_old_owner",
+]
