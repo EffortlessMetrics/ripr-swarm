@@ -708,14 +708,20 @@ identity gates when the candidate is built (#5523):
 2. Unknown: `owner_name_call_unanchored`, `heuristic_only` (proximity or
    name evidence, no owner-name call), and `unresolved_alias_or_reexport` (an
    import or `require` specifier the resolver cannot place).
-3. Affirmative mismatch: `rejected_local_shadow`,
+3. Affirmative mismatch: `rejected_local_shadow` (a declaration of the owner
+   name in the test body or in an enclosing `describe` scope, #6940),
    `rejected_unrelated_import_or_destructure`, `rejected_owner_module_mock`
    and `rejected_spy_fabrication`. An affirmative mismatch wins over an
    unresolved binding in the same test.
 
 `candidate_observes_owner_call` is a projection of the disposition, not a
-second gate run. The disposition is not serialized, promotes no relation, and
-changes no rank, confidence, class, stage, actionability or rendered output.
+second gate run. The disposition is not serialized and promotes no relation.
+Its only effect is that projection: a rejected disposition stops counting the
+test's assertion as owner-call oracle evidence. That can lower the class (for
+example `exposed` to `weakly_exposed`) and the actionability derived from it,
+but it never raises credit or promotes a relation. Since #6940 this covers an
+enclosing `describe`-scope shadow, so that test's assertion is no longer read
+as an oracle for the changed owner.
 
 ### Predicate-boundary activation (TypeScript)
 
@@ -911,3 +917,14 @@ change to the witness rules (such as the owner-call spellings in state 2,
 - `trust.self_contradictions` (dx-scoreboard rule R3): target 0.
 - Share of gap findings whose listed tests carry a reason: 141 of 195 on the
   fast tier at this slice.
+
+## Abstaining headline for an exposed finding (#17145)
+
+When an exposed finding's headline abstains because no single row is
+identified as the observer, the report must not say that no discriminating
+test was identified, because the exposed class comes from related-test
+evidence. It states that the exposed verdict rests on related-test evidence
+but that the retained rows do not say which test observes the change, or that
+the retained rows are only name or file matches. Findings of any other class keep the
+`No discriminating test identified` wording. Class and JSON fields are
+unchanged.
