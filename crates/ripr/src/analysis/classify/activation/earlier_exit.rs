@@ -22,7 +22,9 @@
 //! are declared `bool` or a primitive integer, bound once, never `mut`, and
 //! fed a plain decimal or bool literal that fits the declared type. A `?`, a
 //! method call, a receiver field, a computed argument or any other shape is
-//! not read, and the row keeps today's reading.
+//! not read, and the row keeps today's reading. An owner whose body names
+//! itself (recursion, directly or through a macro) is not read either: the
+//! branch a call leaves by can call the owner again with other arguments.
 
 use super::ParameterValue;
 use crate::analysis::facts::FunctionSummary;
@@ -117,6 +119,9 @@ impl EarlierExit {
             return None;
         }
         let body = function.body()?;
+        if names_itself(&function, &body) {
+            return None;
+        }
         let comparisons: Vec<SyntaxNode> = body
             .syntax()
             .descendants()
@@ -473,6 +478,22 @@ fn always_returns(block: &ast::BlockExpr) -> bool {
 /// by-value binding declared `bool` or a primitive integer, whose name the
 /// body binds nowhere else and passes to no macro. `None` when a parameter
 /// has no readable pattern at all.
+/// Whether the owner's body names the owner itself, as a call, a method call,
+/// a path or a token inside a macro. A recursive owner can re-enter with other
+/// arguments, so leaving the outer call's branch does not keep the call away
+/// from the comparison: `wide_r(input, 1)` takes the `else` of
+/// `if depth == 0`, and that branch calls `wide_r(input, 0)`, which compares.
+fn names_itself(function: &ast::Fn, body: &ast::BlockExpr) -> bool {
+    let Some(name) = function.name() else {
+        return true;
+    };
+    let name = name.text().to_string();
+    body.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+}
+
 fn readable_parameters(function: &ast::Fn, body: &ast::BlockExpr) -> Option<Vec<(String, String)>> {
     let bound_in_body = |name: &str| {
         body.syntax()

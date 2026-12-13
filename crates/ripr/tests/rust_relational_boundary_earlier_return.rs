@@ -164,6 +164,8 @@ const FEE_SLICE: &str = "pub fn fee(a: u32, v: &[u32]) -> u32 {\n    if v.is_emp
 const DISCOUNT_REBOUND: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    let price = price + 1;\n    if price == 1 {\n        return 0;\n    }\n    if qty > 10 {\n        price / 2\n    } else {\n        price\n    }\n}\n";
 const DISCOUNT_MUT: &str = "pub fn discount(qty: u32, mut price: u32) -> u32 {\n    price += 1;\n    if price == 0 {\n        return 0;\n    }\n    if qty > 10 {\n        price / 2\n    } else {\n        price\n    }\n}\n";
 const DISCOUNT_NO_RETURN: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    let mut extra = 0;\n    if price == 0 {\n        extra = 3;\n    }\n    if qty > 10 {\n        price / 2 + extra + 1\n    } else {\n        price + extra\n    }\n}\n";
+const FEE_RECURSIVE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        if a > 18 {\n            2\n        } else {\n            1\n        }\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
+const FEE_RECURSIVE_RETURN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth > 0 {\n        return fee(a, depth - 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -212,7 +214,11 @@ fn a_call_that_reaches_the_comparison_keeps_its_boundary_row() -> Result<(), Str
     assert_exposed(DISCOUNT_WHILE, QTY, &["assert_eq!(discount(10, 50), 50);"])?;
     assert_exposed(TIER, QTY, &["assert_eq!(tier(10, 5), 2);"])?;
     // Both conjuncts must hold for the guard to return.
-    assert_exposed(DISCOUNT_BOTH, QTY, &["assert_eq!(discount(10, 0), 0);"])
+    assert_exposed(DISCOUNT_BOTH, QTY, &["assert_eq!(discount(10, 0), 0);"])?;
+    // A recursive owner: the branch the call leaves by calls the owner again
+    // with depth 0, which reaches the comparison (RIPR-SPEC-0159#7 shape).
+    assert_exposed(FEE_RECURSIVE, AGE, &["assert_eq!(fee(18, 1), 1);"])?;
+    assert_exposed(FEE_RECURSIVE_RETURN, AGE, &["assert_eq!(fee(18, 1), 1);"])
 }
 
 #[test]
