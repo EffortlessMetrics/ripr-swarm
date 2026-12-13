@@ -731,6 +731,74 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
         && constant_owner_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
 }
 
+/// #15198: whether `probe` changes a sibling whole-body direct-return tail
+/// ([`format_tail_witness`], [`concat_tail_witness`], [`result_map_witness`],
+/// [`early_return_literal_witness`], or a generic whole-body tail such as
+/// `Ok(2)` that [`current_path_witness_with_operators`] may complete). The
+/// classifier asks the shared `owner_may_be_swapped` decision for these probes
+/// the same way it does for a constant tail (#15104).
+pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return false;
+    }
+    let identity = normalize_semantic_text(&probe.expression);
+    if format_owner_tail_line(owner, &identity).is_some() {
+        return true;
+    }
+    if concat_literal_tail(owner, index)
+        .is_some_and(|(_, expression, _)| normalize_semantic_text(&expression) == identity)
+    {
+        return true;
+    }
+    if super::owner_pin::result_map::admitted_rewrite(probe, owner, index).is_some() {
+        return true;
+    }
+    if changes_early_return_scalar_owner_tail(probe, owner) {
+        return true;
+    }
+    whole_body_tail_line(owner, &identity).is_some()
+}
+
+/// Whether [`early_return_literal_witness`] would read this probe (cheap
+/// prefilter for #15198).
+pub(in crate::analysis) fn changes_early_return_scalar_owner_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> bool {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return false;
+    }
+    if !probe.expression.trim_start().starts_with("return ") {
+        return false;
+    }
+    let Some(changed_line) = probe.location.line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    let Some(payload) = direct_return_identity(&probe.expression) else {
+        return false;
+    };
+    match super::owner_pin::scalar_early_return_exit(&owner.body, &probe.expression, changed_line) {
+        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => true,
+        Some(_) => false,
+        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
+            && super::owner_pin::closed_guard_return_reads(
+                &owner.body,
+                &owner.name,
+                changed_line,
+                &probe.expression,
+                probe.before.as_deref(),
+            ) =>
+        {
+            true
+        }
+        None => false,
+    }
+}
+
 /// The line of the owner's body when that body is exactly one constant
 /// expression whose normalized text is `identity`.
 fn constant_owner_tail_line(

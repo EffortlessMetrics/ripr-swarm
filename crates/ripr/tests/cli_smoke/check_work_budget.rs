@@ -14,6 +14,14 @@
 //! Measured 2026-11-18 on Linux x86_64: 8 rows and 996 reads in 44 of 44
 //! one-worker runs; 1002 to 1011 reads in 50 four-worker runs.
 //!
+//! Re-measured 2026-12-13: `main` had grown to 1150 reads, the old ceiling
+//! exactly, with no headroom left. #15198 adds 9: the cfg owner-swap gate
+//! now runs for sibling whole-body direct-return tails (`format!`,
+//! `concat!`, `Ok(..)`, admitted `Result::map`, scalar early returns), and
+//! asking it looks the owner's file up in the index once per such probe.
+//! That brings the total to 1159. The ceiling moves to 1330, about 15% over
+//! that measurement, which restores the headroom described below.
+//!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
 //! meaning anything. A deliberate cost raises the ceiling in the same change
@@ -33,8 +41,8 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 996.
-const READS_CEILING: u64 = 1_150;
+/// Total indexed reads across all rows. Measured: 1159 (2026-12-13, #15198).
+const READS_CEILING: u64 = 1_330;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A
 /// real saving this large lowers both bounds in the same change.
