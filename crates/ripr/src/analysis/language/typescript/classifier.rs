@@ -1767,7 +1767,7 @@ fn ts_effect_observed_may_reach_changed_statement(
     {
         effect_target::ObservedRoot::Plain
     } else {
-        match single_local_initializer(&test.body_text, &root) {
+        match single_local_initializer(test, &root) {
             Some(declaration) => {
                 let init = ts_mask_literals_and_comments(&declaration.initializer);
                 let init = init.trim();
