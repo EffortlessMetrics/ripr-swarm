@@ -110,6 +110,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_class_attr_value_unread_weakly_exposed", Direct, 1),
+    ("python_class_flag_early_return_weak", NoStrongOracle, 1),
     ("python_class_method_owner", NoStrongOracle, 1),
     ("python_cli_output_repair_gap", NoStrongOracle, 1),
     ("python_coarse_residue", Orthogonal, 1),
