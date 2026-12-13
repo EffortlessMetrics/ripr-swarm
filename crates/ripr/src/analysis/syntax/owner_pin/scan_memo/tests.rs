@@ -76,7 +76,7 @@ fn memoized_module_readings_answer_as_the_direct_readings() -> Result<(), String
         let scopes: Vec<SyntaxNode> = functions.iter().filter_map(SyntaxNode::parent).collect();
         assert!(!module_memo_is_live(), "no memo outside a scan");
         for pass in 0..3 {
-            let scan = (pass > 0).then(ModuleScan::enter);
+            let scan = (pass > 0).then(|| ModuleScan::enter(false));
             for features in [None, Some(&fast)] {
                 for function in &functions {
                     let expected = reference_item_context_refusal(function, features);
