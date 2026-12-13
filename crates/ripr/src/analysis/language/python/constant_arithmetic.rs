@@ -701,12 +701,7 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
             if old.op != new.op || old.values.len() != new.values.len() {
                 return None;
             }
-            fold_shape_difference(
-                old.values
-                    .iter()
-                    .zip(&new.values)
-                    .map(|(old, new)| (old, new)),
-            )
+            fold_shape_difference(old.values.iter().zip(&new.values))
         }
         (Expr::IfExp(old), Expr::IfExp(new)) => fold_shape_difference(
             [
@@ -721,12 +716,9 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
                 return None;
             }
             fold_shape_difference(
-                [(old.left.as_ref(), new.left.as_ref())].into_iter().chain(
-                    old.comparators
-                        .iter()
-                        .zip(&new.comparators)
-                        .map(|(old, new)| (old, new)),
-                ),
+                [(old.left.as_ref(), new.left.as_ref())]
+                    .into_iter()
+                    .chain(old.comparators.iter().zip(&new.comparators)),
             )
         }
         (Expr::Call(old), Expr::Call(new)) => {
@@ -738,7 +730,7 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
             {
                 return None;
             }
-            fold_shape_difference(old.args.iter().zip(&new.args).map(|(old, new)| (old, new)))
+            fold_shape_difference(old.args.iter().zip(&new.args))
         }
         (Expr::JoinedStr(old), Expr::JoinedStr(new)) => {
             if old.values.len() != new.values.len() {

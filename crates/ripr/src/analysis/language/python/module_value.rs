@@ -2425,7 +2425,7 @@ pub(super) struct Scope<'a> {
     pub(super) model: Option<&'a super::dataclass_default::ClassModel>,
     /// Reader mode of a dataclass method: the receiver name and its fields.
     pub(super) receiver: Option<(&'a str, &'a [(String, Value)])>,
-    /// Floats and `round` are modelled: a dataclass default read only.
+    /// Floats and `round` are modelled in this scope.
     pub(super) floats: bool,
     /// A forwarder's call scope (#9619): its local name for an owner-module
     /// reader, which runs with the owner's constant in scope.
