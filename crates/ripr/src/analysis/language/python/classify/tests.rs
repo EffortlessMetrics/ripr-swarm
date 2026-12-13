@@ -4731,6 +4731,32 @@ fn message_only_change_under_a_sibling_raise_pattern_is_weakly_exposed() -> Resu
 }
 
 #[test]
+fn base_exception_sibling_message_pin_reads_only_the_matching_raise() -> Result<(), String> {
+    let file = Path::new("src/subject.py");
+    let source = SIBLING_SOURCE.replace("ValueError", "BaseException");
+    let owners = extract_owners(file, &source);
+    for (pattern, input, expected) in [
+        ("too large", 10, ExposureClass::WeaklyExposed),
+        ("at least zero", -1, ExposureClass::Exposed),
+    ] {
+        let text = sibling_tests("BaseException", &[(pattern, input)]);
+        let tests = extract_tests(Path::new("tests/test_subject.py"), &text);
+        let finding = classify_change_with_source(
+            file,
+            3,
+            &CHECK_NEW_LINE.replace("ValueError", "BaseException"),
+            Some(&CHECK_OLD_LINE.replace("ValueError", "BaseException")),
+            &owners,
+            &tests,
+            Some(&source),
+        )
+        .ok_or_else(|| format!("no finding for {pattern}"))?;
+        assert_eq!(finding.class, expected, "{pattern}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn message_only_change_stays_exposed_when_a_pattern_pins_the_changed_raise() -> Result<(), String> {
     // A sibling pattern does not hide one that matches exactly one message of
     // the changed raise: the old text only (the test still expects it) or the
@@ -4893,6 +4919,61 @@ fn sibling_raise_pattern_fails_open_without_an_unwrapped_sibling_raise() -> Resu
             ExposureClass::Exposed,
             "{shape}-wrapped raise: {finding:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn sibling_raise_message_pin_preserves_explicit_and_joined_class_writes() -> Result<(), String> {
+    let imports = "import unittest\nfrom src import subject\nfrom src.subject import check\n\nclass TaggedError(ValueError):\n    def __str__(self):\n        return 'tag: ' + super().__str__()\n\n";
+    let class = "class T(unittest.TestCase):\n";
+    let setup = "    def setUp(self):\n        subject.ValueError = TaggedError\n";
+    let test = "    def test_message(self):\n";
+    for (setup, writer, pattern, input, expected) in [
+        (
+            setup,
+            "",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "setattr(subject, 'Value' 'Error', TaggedError)",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "vars(subject)['Value' 'Error'] = TaggedError",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            r"setattr(subject, 'Va\x6cue' 'Error', TaggedError)",
+            "tag: negative value: must be at least",
+            "-1",
+            ExposureClass::Exposed,
+        ),
+        (
+            "",
+            "setattr(subject, 'ValueError' 'Other', TaggedError)",
+            "too large",
+            "10",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("", "", "too large", "10", ExposureClass::WeaklyExposed),
+    ] {
+        // The dynamic namespace read adds a wildcard for the file. Only a
+        // write naming this exception changes the message-pin decision.
+        let text = format!(
+            "{imports}namespace = globals()\n\n{class}{setup}{test}        {writer}\n        self.assertRaisesRegex(ValueError, '{pattern}', lambda: check(int('{input}')))\n"
+        );
+        let finding = classify_message_change(SIBLING_SOURCE, &text)?;
+        assert_eq!(finding.class, expected, "{text}: {finding:?}");
     }
     Ok(())
 }
@@ -8020,5 +8101,133 @@ fn related_rows_prefer_a_test_passing_the_changed_parameter_by_keyword() -> Resu
         "    if age > policy.max_age:",
     )?;
     assert_eq!(first.as_deref(), Some("test_plain"));
+    Ok(())
+}
+
+const SPLAT_LENGTH_OWNER: &str = "def pad(items):\n    items = list(items)\n    if len(items) == 3:\n        return 'pair'\n    return 'other'\n";
+
+fn classify_splat_length(source: &str, rows: &str, assertion: &str) -> Result<Finding, String> {
+    let module = format!(
+        "import pytest\nfrom src.subject import pad\n\n@pytest.mark.parametrize('args, expected', [{rows}])\ndef test_pad(args, expected):\n    {assertion}\n"
+    );
+    classify_splat_length_module(source, &module)
+}
+
+fn classify_splat_length_module(source: &str, module: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let (index, after) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(" == 3:"))
+        .ok_or("expected changed guard")?;
+    super::classify_change_with_context(
+        file,
+        index + 1,
+        after,
+        Some(&after.replace(" == 3:", " == 2:")),
+        &extract_owners(file, source),
+        &extract_tests(Path::new("tests/test_subject.py"), module),
+        super::PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(source),
+    )
+    .ok_or_else(|| "expected a finding for the changed sequence length".to_string())
+}
+
+#[test]
+fn parametrized_splat_length_requires_a_discriminating_return() -> Result<(), String> {
+    let exact = "assert pad(*args) == expected";
+    for (rows, assertion) in [
+        ("([[1, 2]], 'pair'), ([[1]], 'other')", exact),
+        (
+            "((('a', 'b', 'c'),), 'other')",
+            "assert expected == pad(*args)",
+        ),
+    ] {
+        let finding = classify_splat_length(SPLAT_LENGTH_OWNER, rows, assertion)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        assert_eq!(finding.ripr.reveal.discriminate.state, StageState::Yes);
+        assert!(finding.activation.missing_discriminators.is_empty());
+    }
+    for (source, rows, body) in [
+        (SPLAT_LENGTH_OWNER.to_owned(), "([[1]], 'other')", exact),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'neither')",
+            exact,
+        ),
+        (
+            SPLAT_LENGTH_OWNER.replace("'other'", "'pair'"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'pair')",
+            "pad(*args)\n    assert pad([1]) == 'other'",
+        ),
+        (
+            SPLAT_LENGTH_OWNER.to_owned(),
+            "([[1, 2]], 'other')",
+            "args[0].clear()\n    assert pad(*args) == expected",
+        ),
+        (
+            format!("{SPLAT_LENGTH_OWNER}    yield 'never reached'\n"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+        (
+            format!("len = lambda seq: 1\n{SPLAT_LENGTH_OWNER}"),
+            "([[1, 2]], 'pair')",
+            exact,
+        ),
+    ] {
+        let finding = classify_splat_length(&source, rows, body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{source}\n{rows}\n{body}"
+        );
+    }
+    let uncertain = classify_splat_length(SPLAT_LENGTH_OWNER, "([range(3)], 'other')", exact)?;
+    assert_eq!(
+        uncertain.class,
+        ExposureClass::StaticUnknown,
+        "{uncertain:?}"
+    );
+    assert_eq!(
+        uncertain.static_limit_kind,
+        Some(StaticLimitKind::UnsupportedSyntax)
+    );
+    let named = classify_splat_length_module(
+        SPLAT_LENGTH_OWNER,
+        "import pytest
+from src.subject import pad
+ROWS = [([[1, 2]], 'pair')]
+@pytest.mark.parametrize('args, expected', ROWS)
+def test_pad(args, expected):
+    assert pad(*args) == expected
+",
+    )?;
+    assert_eq!(named.class, ExposureClass::StaticUnknown, "{named:?}");
+    Ok(())
+}
+
+#[test]
+fn parametrized_splat_length_checks_the_result_selected_by_each_guard() -> Result<(), String> {
+    // A two-element input changes branches but both branches render "a and b".
+    // Three elements distinguish the two formats, even with opaque sibling rows.
+    let source = "def pad(items):\n    words = [str(x) for x in items]\n    if not words:\n        return ''\n    if len(words) == 1:\n        return words[0]\n    elif len(words) == 3:\n        return f'{words[0]} and {words[1]}'\n    else:\n        return ', '.join(words[:-1]) + f' and {words[-1]}'\n";
+    let exact = "assert pad(*args) == expected";
+    let same = classify_splat_length(source, "([['a','b']], 'a and b')", exact)?;
+    assert_eq!(same.class, ExposureClass::WeaklyExposed, "{same:?}");
+    let separated = classify_splat_length(
+        source,
+        "([range(3)], 'unknown'), ([[1,'b','c']], '1, b and c')",
+        exact,
+    )?;
+    assert_eq!(separated.class, ExposureClass::Exposed, "{separated:?}");
     Ok(())
 }
