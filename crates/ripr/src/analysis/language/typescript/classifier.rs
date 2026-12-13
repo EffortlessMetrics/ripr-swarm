@@ -4825,6 +4825,9 @@ pub(crate) fn ts_predicate_boundary_row_activation(
             }
         }
     }
+    let default_member_calls =
+        renamed_default_member_calls(candidate.test, owner, alias_map, workspace_root);
+    alias_locals.extend(default_member_calls.iter().map(String::as_str));
     // #16482: a method is called through a receiver the relation resolved:
     // a local bound to `new C()`, the class itself for a static, or an inline
     // `new C(...)`, which the assertion loop rewrites to one placeholder
@@ -7784,24 +7787,13 @@ pub(crate) fn owner_namespace_receivers(
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { owner }` object holds the owner is the receiver of
     // `local.owner(...)`, exactly as a namespace import is.
-    if owner.default_object_member {
+    if owner.default_object_keys.contains(&owner.name) {
         receivers.extend(
             test.imports_in_file
                 .iter()
                 .filter(|import| {
-                    !import.namespace
-                        && import.imported.as_deref() == Some("default")
-                        && test
-                            .default_member_only_locals_in_file
-                            .iter()
-                            .any(|(local, member)| *local == import.local && *member == owner.name)
-                        && !test
-                            .default_member_only_locals_in_file
-                            .iter()
-                            .any(|(local, member)| {
-                                *local == import.local
-                                    && owner.default_object_unsafe_siblings.contains(member)
-                            })
+                    super::related_tests::default_object_call_keys(import, test, owner)
+                        .any(|key| key == owner.name)
                         && import_source_matches_owner(
                             import,
                             &test.file,
@@ -10961,6 +10953,10 @@ fn classify_resolved_owner_once(
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
+    let unresolved_default_object = !related_candidates.is_empty()
+        && related_candidates.iter().all(|candidate| {
+            candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall
+        });
     // Reach only through a same-module entry (an exported wrapper or factory
     // product that calls the owner) is indirect: the entry's assertions see
     // the owner's effect only after the entry's own code. Such reach is never
@@ -11174,6 +11170,24 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
+    if probe_shape.family == ProbeFamily::ReturnValue
+        && owner
+            .default_object_keys
+            .iter()
+            .any(|key| key != &owner.name)
+    {
+        pin_facts.extend(ts_changed_return_separating_pins(
+            &probe_shape.family,
+            line,
+            line_text,
+            old_line_text,
+            context.single_line_replacement,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        ));
+    }
     pin_facts.extend(ts_close_to_pin_facts(
         &probe_shape.family,
         line,
@@ -11318,7 +11332,8 @@ fn classify_resolved_owner_once(
             && probe_shape.family == ProbeFamily::Predicate
             && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
             && lookup_change.is_none()
-            && ts_changed_return_separated_by_exact_assertion(
+            && !ts_changed_return_separating_pins(
+                &probe_shape.family,
                 line,
                 line_text,
                 old_line_text,
@@ -11327,7 +11342,8 @@ fn classify_resolved_owner_once(
                 related_candidates,
                 alias_map,
                 workspace_root,
-            ));
+            )
+            .is_empty());
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -11491,6 +11507,17 @@ fn classify_resolved_owner_once(
                 Some(gap) => gap.no_static_path_missing(&owner.name),
                 None => no_static_path_missing(owner),
             }],
+        )
+    } else if unresolved_default_object {
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![format!(
+                "The related test calls an exported property bound to `{}`. Other uses of the object leave the called implementation unresolved.",
+                owner.name
+            )],
         )
     } else if !has_oracle_eligible_relation {
         (
@@ -11690,6 +11717,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         missing,
+        input_not_shown: false,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -11927,6 +11955,7 @@ fn classify_resolved_owner_once(
         observe_state,
         discriminate_state,
         mut missing,
+        input_not_shown,
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
@@ -11982,10 +12011,15 @@ fn classify_resolved_owner_once(
             returned, left, right,
         ));
     }
+    // #17417: when the missing evidence is an activating input, the generic
+    // changed-value discriminator would ask for another exact assertion on
+    // an input that cannot tell the versions apart, so no target shape is
+    // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
+        && !input_not_shown
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -12214,6 +12248,8 @@ fn classify_resolved_owner_once(
         )
     } else if conditional_registration_unknown {
         "TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).".to_string()
+    } else if unresolved_default_object {
+        "The test calls the exported property, but its runtime binding is unresolved.".to_string()
     } else if ladder_unresolved_unknown {
         "TypeScript preview adapter: the related tests hold assertion-like code in a callback the extractor cannot resolve; discriminate unknown (RIPR-SPEC-0246 rule 4).".to_string()
     } else if ladder_exposed && !matches!(class, ExposureClass::Exposed) {
@@ -12343,6 +12379,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if conditional_registration_unknown => {
             "TypeScript preview advisory: every related test is registered under a condition or loop static analysis cannot evaluate, so whether it runs is not established; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if unresolved_default_object => {
+            "Check which implementation the related test calls through the default export and whether its assertion observes the changed behavior.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_unresolved_unknown => {
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
@@ -12560,6 +12599,12 @@ fn classify_resolved_owner_once(
             candidate.relation.as_str(),
             candidate.test.name
         ));
+        if candidate.relation == TypeScriptRelationKind::UnresolvedDefaultObjectCall {
+            evidence.push(format!(
+                "test `{}` calls a property bound to the changed function in the default export. Other uses of the object leave the called implementation unresolved",
+                candidate.test.name
+            ));
+        }
         if candidate.relation == TypeScriptRelationKind::PackageBuildSource {
             evidence.push(format!(
                 "test `{}` calls the package through its build entry. RIPR found one tracked source candidate for this entry. The loaded bundle is unverified",
@@ -12638,7 +12683,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::InfectionEvidenceUnknown]
         } else if static_unknown_by_mock {
             vec![StopReason::StaticProbeUnknown]
-        } else if private_reach_unknown {
+        } else if private_reach_unknown || unresolved_default_object {
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
@@ -12678,6 +12723,9 @@ struct TsLadderVerdict {
     observe_state: StageState,
     discriminate_state: StageState,
     missing: Vec<String>,
+    /// A post-ladder rule withdrew the credit because no tested input
+    /// activates the change (#17417); no changed-value target shape is safe.
+    input_not_shown: bool,
 }
 
 /// What the post-ladder rules read besides the verdict.
@@ -12715,6 +12763,10 @@ struct TsPostLadderContext<'a> {
 ///   `weakly_exposed`, because the line never runs under the tests.
 /// - RIPR-SPEC-0246 rule 6: an `exposed` result whose changed line sits in a
 ///   `catch` arm that no related test can make run reads `weakly_exposed`.
+/// - #17417: an `exposed` value-seam result whose change only adds a string
+///   element to a searched array literal or appends a `.replace(...)` call
+///   reads `weakly_exposed` unless a related owner call shows an input the
+///   added alternative matches.
 /// - #16969: an `exposed` value-seam result whose change only adds or drops
 ///   one `&&` / `||` operand reads `weakly_exposed` unless an observed owner
 ///   call's literal arguments make the old and new expression differ.
@@ -12992,6 +13044,25 @@ fn ts_apply_post_ladder_rules(
             "The change to `{}` only edits a fallback operand of a `??` chain, and no related test passes an input that reaches the changed operand: every tested `{}` either decides the result at an earlier operand or reads the same value in both versions. Add a case whose earlier operands are nullish and whose changed operand holds a value.",
             context.owner.name, change.subject
         )];
+        return;
+    }
+    // #17417: an added array-search element or appended replace call
+    // changes the result only for an input it matches.
+    if let Some(added) = context
+        .old_line_text
+        .and_then(|old| ts_added_alternative(old, context.line_text))
+        && !ts_added_alternative_witnessed(
+            &added,
+            context.owner,
+            context.candidates,
+            context.alias_map,
+            context.workspace_root,
+        )
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![added.limitation(&context.owner.name)];
+        verdict.input_not_shown = true;
         return;
     }
     // #16969: one `&&` / `||` operand added or dropped. A literal fallback
