@@ -74,8 +74,8 @@ use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
 use super::sink_alignment::{
-    AlignmentPrep, PythonRowSinkAlignmentState, classify_sink_alignment_prepared,
-    row_sink_alignments_prepared,
+    AlignmentPrep, AlignmentSite, ChangedLineFacts, PythonRowSinkAlignmentState,
+    classify_sink_alignment_prepared, row_sink_alignments_prepared,
 };
 use super::{PythonOracleShape, PythonOwner, PythonTest};
 use crate::domain::{
@@ -88,12 +88,13 @@ pub(super) struct RowMissChange<'a> {
     pub(super) owner: &'a PythonOwner,
     pub(super) line_text: &'a str,
     pub(super) old_line_text: Option<&'a str>,
-    /// Every strong related call provably enters the guards around the line
-    /// (#9833), so a guarded write is read as run, as the finding read it.
-    pub(super) guard_entered: bool,
+    /// What the finding read about the changed line (#9833 guard entry,
+    /// #17962 unread effect), so each row is read the same way.
+    pub(super) line_facts: ChangedLineFacts,
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
+    pub(super) result_selectors: Option<&'a [String]>,
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -269,8 +270,11 @@ fn strong_row_miss(
         change.old_line_text,
         std::slice::from_ref(row),
         prep,
-        change.guard_entered,
-        change.literal_pair,
+        change.line_facts,
+        AlignmentSite {
+            literal_pair: change.literal_pair,
+            result_selectors: change.result_selectors,
+        },
     );
     if alignment.observes() {
         let oracle_shape = selected_assertion_shape(row, candidate);
@@ -293,8 +297,11 @@ fn strong_row_miss(
         change.old_line_text,
         std::slice::from_ref(row),
         prep,
-        change.guard_entered,
-        change.literal_pair,
+        change.line_facts,
+        AlignmentSite {
+            literal_pair: change.literal_pair,
+            result_selectors: change.result_selectors,
+        },
     );
     match row_states.first().map(|state| state.state) {
         Some(PythonRowSinkAlignmentState::AffirmativelyOtherSink) => None,

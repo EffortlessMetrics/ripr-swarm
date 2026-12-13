@@ -109,6 +109,7 @@ use super::eval_sweep_check::{
 };
 use crate::run::{capture_bytes_in_dir_with_timeout, capture_output_with_timeout};
 
+mod replay;
 mod retention;
 
 const DEFAULT_MANIFEST: &str = "fixtures/python-eval-sweep/manifest.json";
@@ -288,6 +289,11 @@ pub(crate) fn run_refresh_with_env(
 
     write_candidate_file(&destinations.staging, RECEIPT_FILE, &receipt)?;
     write_candidate_file(&destinations.staging, EXEC_RECEIPT_FILE, &exec_receipt)?;
+    let replay_dir = destinations.staging.join("replay");
+    if replay_dir.exists() {
+        std::fs::remove_dir_all(&replay_dir)
+            .map_err(|error| format!("cannot discard the candidate replay trees: {error}"))?;
+    }
     finalize_candidate_generation(&destinations.staging, &destinations.out)?;
 
     println!(
@@ -1374,12 +1380,6 @@ fn resolve_diff(manifest_dir: &Path, declared: &str) -> Result<PathBuf, String> 
     ))
 }
 
-fn diff_bytes_digest(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("cannot read diff `{}`: {error}", path.display()))?;
-    Ok(sha256_hex(&bytes))
-}
-
 // ---------------------------------------------------------------------------
 // Stability phase
 // ---------------------------------------------------------------------------
@@ -2026,8 +2026,7 @@ enum SubjectPhase {
     Ready {
         dir: PathBuf,
         source: &'static str,
-        diff_absolute: PathBuf,
-        diff_digest: String,
+        diff_bytes: Vec<u8>,
     },
 }
 
@@ -2042,16 +2041,15 @@ fn plan_subject(
         Ok(path) => path,
         Err(limitation) => return SubjectPhase::InputUnavailable { limitation },
     };
-    let diff_digest = match diff_bytes_digest(&diff_absolute) {
-        Ok(digest) => digest,
+    let diff_bytes = match replay::read_diff(&diff_absolute) {
+        Ok(bytes) => bytes,
         Err(limitation) => return SubjectPhase::InputUnavailable { limitation },
     };
     match materialize_subject(subject, out_abs, checkout_root, clone_timeout) {
         Materialization::Materialized { dir, source } => SubjectPhase::Ready {
             dir,
             source,
-            diff_absolute,
-            diff_digest,
+            diff_bytes,
         },
         other => SubjectPhase::NotMaterialized(other),
     }
@@ -2209,9 +2207,9 @@ fn refresh_subject(
         SubjectPhase::Ready {
             dir,
             source,
-            diff_absolute,
-            diff_digest,
+            diff_bytes,
         } => {
+            let diff_digest = sha256_hex(&diff_bytes);
             // Bounded corpus walk over the verified tree.
             let corpus = count_corpus(&dir);
             // Honest config identity from the materialized tree: a subject
@@ -2240,16 +2238,37 @@ fn refresh_subject(
                     ),
                 );
             }
-            let first =
-                match run_analysis_pass(binary, &dir, &diff_absolute, &cache_dir, timeout, id) {
-                    Ok(pass) => pass,
-                    Err(error) => {
-                        return infrastructure_failure_execution(
-                            context(),
-                            format!("the analysis pass could not run: {error}"),
-                        );
-                    }
-                };
+            let (replay_dir, diff_absolute) = match replay::prepare(
+                &dir,
+                &diff_bytes,
+                &staging.join("replay"),
+                subject,
+                clone_timeout,
+            ) {
+                Ok(root) => root,
+                Err(error) => {
+                    return infrastructure_failure_execution(
+                        context(),
+                        format!("cannot prepare synthetic diff replay: {error}"),
+                    );
+                }
+            };
+            let first = match run_analysis_pass(
+                binary,
+                &replay_dir,
+                &diff_absolute,
+                &cache_dir,
+                timeout,
+                id,
+            ) {
+                Ok(pass) => pass,
+                Err(error) => {
+                    return infrastructure_failure_execution(
+                        context(),
+                        format!("the analysis pass could not run: {error}"),
+                    );
+                }
+            };
             if let Err(error) = write_raw_output(staging, id, "pass1", &first.stdout, &first.stderr)
             {
                 return infrastructure_failure_execution(
@@ -2265,7 +2284,7 @@ fn refresh_subject(
             let stability = if matches!(first.status, RunStatus::Complete) {
                 Some(run_stability_pass(
                     binary,
-                    &dir,
+                    &replay_dir,
                     &diff_absolute,
                     &cache_dir,
                     timeout,
@@ -2506,6 +2525,7 @@ mod python_eval_sweep_refresh {
     use super::*;
 
     mod repeat_retention;
+    mod source_replay;
 
     const DIGEST_ONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const VALID_SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a changed or removed write to a parameter's field, such as `cart.dirty = true;` in a function that returns `cart.items.length`, no longer reads `exposed` because a test checks the return value. The write lands on the caller's object, not in the result, so the finding now reads `weakly_exposed` and suggests asserting `cart.dirty` on the object the test passes in. A test that reads the field back, a return that carries the object, or a later read of the field keeps the old reading (#17555).

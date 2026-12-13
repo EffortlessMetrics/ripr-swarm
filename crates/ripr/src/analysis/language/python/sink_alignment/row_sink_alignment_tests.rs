@@ -110,7 +110,15 @@ fn mixed_rows_do_not_donate_changed_sink_observation() {
         row_importing_test("test_shipping", "calculate_shipping"),
     ];
     let prep = AlignmentPrep::new(&owner, &all);
-    let rows = row_sink_alignments_prepared(&owner, line, None, &related, &prep, false, None);
+    let rows = row_sink_alignments_prepared(
+        &owner,
+        line,
+        None,
+        &related,
+        &prep,
+        Default::default(),
+        super::AlignmentSite::default(),
+    );
     assert_eq!(rows.len(), 2);
     assert_eq!(
         rows[0].state,
@@ -142,8 +150,8 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[a.clone(), b.clone()],
         &prep,
-        false,
-        None,
+        Default::default(),
+        super::AlignmentSite::default(),
     );
     let reverse = row_sink_alignments_prepared(
         &owner,
@@ -151,8 +159,8 @@ fn row_sink_alignment_permutation_is_invariant() {
         None,
         &[b.clone(), a.clone()],
         &prep,
-        false,
-        None,
+        Default::default(),
+        super::AlignmentSite::default(),
     );
     assert_eq!(forward[0].state, reverse[1].state);
     assert_eq!(forward[1].state, reverse[0].state);
@@ -194,7 +202,15 @@ fn unresolved_helper_row_is_not_affirmatively_other() -> Result<(), String> {
         role: RelatedTestRole::Contributing,
     }];
     let prep = AlignmentPrep::new(&owner, &tests);
-    let rows = row_sink_alignments_prepared(&owner, line, None, &related, &prep, false, None);
+    let rows = row_sink_alignments_prepared(
+        &owner,
+        line,
+        None,
+        &related,
+        &prep,
+        Default::default(),
+        super::AlignmentSite::default(),
+    );
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, PythonRowSinkAlignmentState::Unresolved);
     Ok(())

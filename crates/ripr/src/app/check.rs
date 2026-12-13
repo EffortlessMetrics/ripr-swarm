@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod cache_store_note;
+mod language_line;
 pub(crate) mod options_builder;
 mod output_builder;
 
@@ -438,15 +439,12 @@ fn check_with_progress_and_origins_run(
     }
 
     if crate::stderr_diagnostics() {
-        eprintln!(
-            "ripr: analyzing {} language(s): {}",
-            languages.len(),
-            languages
-                .iter()
-                .map(|l| l.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+        let reasons = language_line::language_reasons(
+            &languages,
+            config.languages().enabled(),
+            config.languages_enabled_explicit,
         );
+        eprintln!("ripr: {}", language_line::analyzing_line(&reasons));
         // The report header calls the effort profile "mode" (`mode: draft`),
         // so this line uses the same word for the same value and names the
         // diff scope separately, with the token the progress lines print.
@@ -794,6 +792,32 @@ fn apply_owner_opt_outs(output: &mut CheckOutput) {
     output.summary.proof_harness_only = proof_harness_only;
 }
 
+/// Resolve the default (bare-named) Perl exporter on `PATH` before it is
+/// spawned with the analyzed root as its working directory (#17514). A bare
+/// name handed to the process spawner is looked up after `current_dir` applies, so a
+/// relative or empty `PATH` entry would find an executable committed to the
+/// analyzed repository. Resolution happens from ripr's own process instead,
+/// and a hit whose real location is inside the root is refused unless the
+/// user opted in, matching `ripr doctor`'s probe (#5349). The judged absolute
+/// path is the one executed.
+fn resolve_default_perl_exporter(name: &Path, root: &Path) -> Result<PathBuf, String> {
+    use crate::process_owner::program_path::{ProgramResolution, resolve_program_outside_root};
+    let name_text = name.display().to_string();
+    match resolve_program_outside_root(&name_text, root, crate::config::perl_executable_opt_in()) {
+        Ok(resolved) => Ok(resolved),
+        Err(ProgramResolution::NotFound) => Err(format!(
+            "Perl facts exporter `{name_text}` was not found on PATH; install \
+             `perl-ripr-facts` on PATH, or set [perl].executable to its path"
+        )),
+        Err(ProgramResolution::InsideRoot(judged)) => Err(format!(
+            "refusing to run Perl facts exporter `{}`: PATH resolves `{name_text}` to a file \
+             inside the analyzed repository; set {}=1 to trust it",
+            crate::output::path::human_path(&judged),
+            crate::config::PERL_EXECUTABLE_OPT_IN_ENV,
+        )),
+    }
+}
+
 /// Build the SPEC-0064-canonical argv for the Perl facts exporter's
 /// `ripr-facts` invocation (Campaign 31 item 4). This is the single source
 /// of truth for the managed-mode arg surface. It mirrors
@@ -1074,11 +1098,6 @@ fn invoke_perl_lsp_producer(
             ))
         );
     }
-    let executable = perl_config
-        .executable()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| default_executable_for_producer(perl_config.producer()));
-
     let cache_dir = perl_facts_cache_dir(perl_config, &input.root);
 
     // `[perl].cache_dir` is only lexically repository-relative; a committed
@@ -1086,6 +1105,15 @@ fn invoke_perl_lsp_producer(
     crate::atomic_file::ensure_path_within_root(&input.root, &cache_dir, "Perl facts cache")?;
     std::fs::create_dir_all(&cache_dir)
         .map_err(|e| format!("failed to create Perl facts cache dir: {e}"))?;
+
+    let executable = match perl_config.executable() {
+        // Only present when the user opted in to a repository-chosen program.
+        Some(explicit) => explicit.to_path_buf(),
+        None => resolve_default_perl_exporter(
+            &default_executable_for_producer(perl_config.producer()),
+            &input.root,
+        )?,
+    };
 
     let root_str = input.root.display().to_string();
     let base = input.base.as_deref();
@@ -1189,13 +1217,19 @@ fn invoke_perl_lsp_producer(
     // The shared owned-subprocess authority (#3803) owns containment: on
     // Windows the exporter is assigned to a Job Object before its user code
     // runs, so the timeout/cancellation kill below terminates the whole tree.
-    let mut child = crate::process_owner::OwnedProcess::spawn(command).map_err(|e| {
-        staging.settled_failure(format!(
-            "failed to spawn Perl facts exporter at `{}`: {e}. Configure [perl].executable or \
+    // On Unix the exporter stays in ripr's process group so a terminal
+    // Ctrl-C reaches it directly; the kill below then reaches only the
+    // primary, so on Linux it also sweeps the exporter's descendants (a
+    // wrapper's children would otherwise outlive the timeout, #19412).
+    let mut child = crate::process_owner::OwnedProcess::spawn(command)
+        .map(crate::process_owner::OwnedProcess::sweep_descendants_on_terminate)
+        .map_err(|e| {
+            staging.settled_failure(format!(
+                "failed to spawn Perl facts exporter at `{}`: {e}. Configure [perl].executable or \
              put `perl-ripr-facts` on PATH.",
-            executable.display()
-        ))
-    })?;
+                executable.display()
+            ))
+        })?;
 
     // Real timeout enforcement: wait up to `timeout_ms`; on timeout, the
     // shared deadline-aware wait (#2303, `git::poll_child`) kills and reaps
@@ -1226,12 +1260,15 @@ fn invoke_perl_lsp_producer(
                 )));
             }
             if tmp_path.is_file() {
-                std::fs::rename(tmp_path, &packet_path).map_err(|e| {
-                    staging.retained_failure(format!(
-                        "failed to finalize Perl facts packet `{}`: {e}",
-                        crate::output::path::human_path(&packet_path)
-                    ))
-                })?;
+                crate::atomic_file::replace_retry::rename_replacing(tmp_path, &packet_path)
+                    .map_err(|e| {
+                        let e =
+                            crate::atomic_file::replace_retry::with_holder_hint(&packet_path, e);
+                        staging.retained_failure(format!(
+                            "failed to finalize Perl facts packet `{}`: {e}",
+                            crate::output::path::human_path(&packet_path)
+                        ))
+                    })?;
                 // Publication already committed. A retained sidecar or a
                 // directory-cleanup error cannot turn that successful export
                 // into a producer failure after replacing the previous packet.

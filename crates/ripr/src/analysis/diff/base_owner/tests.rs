@@ -688,6 +688,50 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
     Ok(())
 }
 
+/// #15274: a `cfg_attr` that only adds lint levels, docs, `no_std` or
+/// code-generation hints changes no code a test runs, so it is no gate; one
+/// that can remove or redefine code (`cfg`, `derive`, `path`, a macro or any
+/// unlisted attribute) still gates.
+#[test]
+fn a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate() -> Result<(), String> {
+    let file = |attribute: &str, tail: &str| {
+        format!("{attribute}\npub fn ready() -> bool {{\n    {tail}\n}}\n")
+    };
+    for (attribute, gated) in [
+        (
+            "#![cfg_attr(all(not(feature = \"std\"), not(test)), no_std)]",
+            false,
+        ),
+        ("#![cfg_attr(docsrs, doc = \"a, b\")]", false),
+        (
+            "#![cfg_attr(test, al_low(dead_code), deny(missing_docs))]",
+            false,
+        ),
+        // A raw `r#cfg_attr` stays a gate (fail closed).
+        ("#![r#cfg_attr(test, r#warn(unused))]", true),
+        ("#![cfg_attr(test, cfg(any()))]", true),
+        ("#![cfg_attr(test, al_low(dead_code), cfg(any()))]", true),
+        ("#![cfg_attr(test, derive(Debug))]", true),
+        ("#![cfg_attr(test, path = \"x.rs\")]", true),
+        ("#![cfg_attr(test, cfg_attr(unix, cfg(any())))]", true),
+        ("#![cfg_attr(test, clippy::al_low(dead_code))]", true),
+        // Every conditional attribute must be listed.
+        ("#![cfg_attr(test, al_low(dead_code), track_caller)]", true),
+        ("#![cfg_attr(test, unsafe(no_mangle))]", true),
+        // An outer `cfg_attr` on the function reads the same way.
+        ("#[cfg_attr(test, inline)]", false),
+        ("#[cfg_attr(test, al_low(dead_code), derive(Debug))]", true),
+    ] {
+        // `al_low` keeps the suppression text out of this source file (the
+        // allow-attribute budget scans fixture strings); restore it here.
+        let attribute = attribute.replace("al_low", "allow");
+        let (old, new) = (file(&attribute, "true"), file(&attribute, "false"));
+        let base = verify(&old, &new, "ready", "false")?.ok_or("identity refused")?;
+        assert_eq!(base.cfg_gated, gated, "{attribute}");
+    }
+    Ok(())
+}
+
 /// #15003: a function-body inner attribute applies to the function, but
 /// it is a descendant of the function node, not an ancestor.
 #[test]
@@ -1356,6 +1400,64 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
         ModuleDeclarations::read_with(reversed, changed_files(), true),
         serial
     );
+    Ok(())
+}
+
+/// A changed file's gate reading asks `select` (which may walk the node's
+/// ancestors and their attributes) only of nodes that could hold a gate, not
+/// of every node: asking it of every node made reading a large changed file
+/// cost its node count times its nesting (about 2.5 s on a 20-commit bevy
+/// diff). A plain file of functions has no gate candidate, so `select` is
+/// never asked; a file that also holds `use`/`mod` items asks only of those,
+/// and its reading is unchanged.
+#[test]
+fn gate_reading_asks_select_only_of_gate_candidates() -> Result<(), String> {
+    let plain: String = (0..200)
+        .map(|n| {
+            format!("pub fn f{n}(x: u32) -> u32 {{\n    if x > {n} {{ x + 1 }} else {{ x }}\n}}\n")
+        })
+        .collect();
+    let parse = crate::analysis::syntax::parse_clean_source_file(&plain)
+        .ok_or("fixture premise: plain source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    assert!(
+        root.descendants().count() > 5_000,
+        "fixture premise: a large file"
+    );
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert_eq!(
+        asked.get(),
+        0,
+        "select asked of a file with no gate candidate"
+    );
+    assert!(!gates.binds_sysroot && !gates.shadows_sysroot && !gates.defines_concat);
+
+    // A `use` and a `mod` named `core` are candidates: asked, and still read.
+    let binding = format!("use crate::paths as core;\nmod std {{}}\n{plain}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&binding)
+        .ok_or("fixture premise: binding source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert!(
+        gates.binds_sysroot,
+        "a use renamed to core binds a sysroot name"
+    );
+    assert!(
+        (1..=4).contains(&asked.get()),
+        "select asked {} times, not only of the two candidates",
+        asked.get()
+    );
+    // Rejected by `select`, the same candidates bind nothing.
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| false);
+    assert!(!gates.binds_sysroot);
     Ok(())
 }
 

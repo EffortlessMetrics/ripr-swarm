@@ -120,7 +120,7 @@ map is:
 | `ripr diff --json` (`kind: "ripr_diff"`; published as `schemas/ripr/diff.schema.json`) | `schema_version` | `0.1` |
 | `ripr capabilities --json` (`kind: "ripr_language_capabilities"`; published as `schemas/ripr/capabilities.schema.json`, #14067) | `schema_version` | `0.1` |
 | `ripr check --format repo-exposure-json` | `schema_version` | `0.5` |
-| `ripr check --format repo-exposure-summary-json` | `schema_version` | `0.1` |
+| `ripr check --format repo-exposure-summary-json` (published as `schemas/ripr/repo-exposure-summary.schema.json`) | `schema_version` | `0.1` |
 | `ripr check --format repo-seams-json` | `schema_version` | `0.3` |
 | `ripr rerun --json` | `schema_version` | `ripr-targeted-rerun-v1` |
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
@@ -128,6 +128,7 @@ map is:
 | `ripr agent receipt` (published as `schemas/ripr/agent-receipt.schema.json`) | `schema_version` | `0.5` |
 | `ripr agent verify` | `schema_version` | `0.3` |
 | `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
+| `ripr agent repair --gap-id <id> --phase before --json` gap-bound start stdout (`agent-gap-packet.schema.json#/$defs/gap_repair_start`; #17044) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` refusal stdout (`repair_after_refusal`) | `schema_version` | `0.2` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` failure stdout (`repair_after_failure`; #6033) | `schema_version` | `0.4` |
@@ -137,7 +138,7 @@ map is:
 | `ripr agent review-summary` | `schema_version` | `0.1` |
 | `ripr receipt write/check` | `schema_version` | `0.1` |
 | `ripr reports gap-ledger` (`kind: "gap_decision_ledger"`) | `schema_version` | `0.1` |
-| `ripr pr-ledger record` (`kind: "pr_evidence_ledger"`) | `schema_version` | `0.1` |
+| `ripr pr-ledger record` (`kind: "pr_evidence_ledger"`; published as `schemas/ripr/pr-evidence-ledger.schema.json`) | `schema_version` | `0.1` |
 | `ripr feedback record/export` | `schema_version` | `0.1` |
 | badge JSON (`badge-json`, `badge-plus-json`, `repo-badge-json`, `repo-badge-plus-json`; published as `schemas/ripr/badge.schema.json`) | `schema_version` | `0.8` |
 | `ripr cache status --json` (published as `schemas/ripr/cache-status.schema.json`) | `schema_version` | `0.3` |
@@ -176,6 +177,7 @@ records that distinction.
 | --- | --- | --- |
 | `schemas/ripr/agent-receipt.schema.json` | `0.5` | `crates/ripr/src/output/agent_receipt.rs` (`AGENT_RECEIPT_SCHEMA_VERSION`); agent receipt (`ripr agent receipt --json` and the `target/ripr/reports/agent-receipt.json` the after phase of `ripr agent repair` writes), including the seam and gap-bound repair-attempt members
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
+| `schemas/ripr/repo-exposure-summary.schema.json` | `0.1` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION`); bounded repository summary (`ripr check --format repo-exposure-summary-json`) and its refusal form |
 | `schemas/ripr/badge.schema.json` | `0.8` | `crates/ripr/src/output/badge/model.rs` (`BADGE_SCHEMA_VERSION`); native badge document (`ripr check --format badge-json`, `badge-plus-json`, `repo-badge-json`, `repo-badge-plus-json`), including the refusal, missing test-efficiency and `--gap-ledger` forms; the `*-shields` formats use `schemas/badges/shields-endpoint.schema.json` |
 | `schemas/ripr/cache-export.schema.json` | `0.1` | `crates/ripr/src/analysis/seam_cache/export.rs`; cache export success report (`ripr cache export`) |
 | `schemas/ripr/cache-status.schema.json` | `0.3` | `crates/ripr/src/cli/commands/cache.rs`; cache status report (`ripr cache status --json`) |
@@ -192,15 +194,17 @@ records that distinction.
 | `schemas/ripr/agent-brief-refusal.schema.json` | `0.2` | `crates/ripr/src/output/agent_brief.rs`; the refusal envelope `ripr agent brief --json` writes when it cannot produce a brief, keyed with the brief's version |
 | `schemas/ripr/context.schema.json` | `1.1` | `crates/ripr/src/output/json/context_packet.rs` (`CONTEXT_PACKET_VERSION_CONTRACT`, pinned under the packet's top-level `version` key); the one-finding packet (`ripr context --json`) |
 | `schemas/ripr/agent-packet.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the one-seam packet document (`ripr agent packet --seam-id <id> --json`); the `--gap-ledger` document has its own schema |
-| `schemas/ripr/agent-packet.schema.json#/$defs/repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr repair --json` and `ripr agent repair --seam-id <id> --phase before --json` (packet envelope, prepared `next`, `repair_attempt`; #17038); the gap-bound `--gap-id` start is not covered. `#/$defs/repair_saved_packet` covers the saved `agent-packet.json` (`target/ripr/workflow/` and the attempt's `artifacts/`), which has the prepared `next` and no `repair_attempt` |
+| `schemas/ripr/agent-packet.schema.json#/$defs/repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr repair --json` and `ripr agent repair --seam-id <id> --phase before --json` (packet envelope, prepared `next`, `repair_attempt`; #17038); the gap-bound `--gap-id` start is the separate `agent-gap-packet.schema.json#/$defs/gap_repair_start`. `#/$defs/repair_saved_packet` covers the saved `agent-packet.json` (`target/ripr/workflow/` and the attempt's `artifacts/`), which has the prepared `next` and no `repair_attempt` |
 | `schemas/ripr/agent-seam-packets.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the repository-wide packet document (`ripr check --format agent-seam-packets-json`), sharing the packet definitions of `agent-packet.schema.json` |
 | `schemas/ripr/agent-gap-packet.schema.json` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the GapRecord-backed packet document (`ripr agent packet --gap-ledger <path> --gap-id <id> --json`), advisory or blocked |
+| `schemas/ripr/agent-gap-packet.schema.json#/$defs/gap_repair_start` | `0.5` | `crates/ripr/src/app.rs` (`AGENT_SEAM_PACKET_SCHEMA_VERSION`); the start stdout of `ripr agent repair --gap-id <id> --phase before --json` (the GapRecord packet envelope with `seam_id`, plus `repair_attempt` whose `packet_path` names `target/ripr/workflow/gap-repair-packet.json`; #17044) |
 | `schemas/ripr/agent-packet-refusal.schema.json` | `0.5` | `crates/ripr/src/app.rs`; the refusal envelope `ripr agent packet --json` writes when it cannot produce a seam packet, keyed with the packet's version |
 | `schemas/ripr/context-refusal.schema.json` | `1.1` | `crates/ripr/src/cli/commands/context.rs` operational refusal, including an unusable root or check artifact |
 | `schemas/ripr/doctor.schema.json` | `0.4` | `crates/ripr/src/output/doctor.rs`; doctor environment report (#5214) |
 | `schemas/ripr/executed-control.schema.json` | `1` | `crates/ripr-contract/src/domain/executed_control.rs` and `crates/ripr/src/output/executed_control.rs`; executed-control obligation/result/packet vocabulary (#4641) |
 | `schemas/ripr/muse-plugin-eval.schema.json` | `muse-plugin-eval-v1` | `xtask/src/reports/dx_scoreboard/muse_plugin.rs`; canonical Muse evaluation record with optional structured observations; [contract](verification/muse-plugin-eval.md) |
 | `schemas/ripr/gate-decision.schema.json` | `0.1` | `crates/ripr/src/output/gate.rs`; gate decision envelope |
+| `schemas/ripr/pr-evidence-ledger.schema.json` | `0.1` | `crates/ripr/src/output/pr_evidence_ledger.rs` (`SCHEMA_VERSION`); PR evidence ledger record (`ripr pr-ledger record` `--out`, and each `--out-jsonl` line) |
 | `schemas/ripr/pr-evidence.schema.json` | `0.1` | `crates/ripr/src/app/pr_evidence.rs` (installed `ripr pr-evidence`) and `xtask/src/reports/pr_evidence.rs` (xtask compatibility); PR evidence envelope |
 | `schemas/ripr/repair-assurance.schema.json` | `1` | `crates/ripr/src/domain/verification_result.rs`; reserved assurance vocabulary and execution result |
 | `schemas/ripr/repair-attempt.schema.json` | `0.1` | `crates/ripr/src/app/repair_attempt/mod.rs`; repair attempt manifest |
@@ -504,6 +508,15 @@ omitted bytes instead of embedding in the card. The card carries
 unavailable item counts, sorted omission classes), and a
 `complete_evidence_digest` binding the semantic card id with the routed
 families' content digests.
+A reference writes only the fields that state something (#17485): `route`
+is present exactly when the family has one, `unavailable_reason` exactly when
+it does not, `omitted_bytes` when it is above zero, and `detail_digest` when
+the family has content. A reader treats an absent `route` or
+`unavailable_reason` as `null`, an absent `omitted_bytes` as `0`, and an
+absent `detail_digest` as the sha256 of the serialized `null`
+(`74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b`), so the
+card value and `repair_card_id` are the same as before; the schema stays
+`repair_card.v1`.
 Stale, malformed, wrong-root, missing and unavailable evidence states stay
 visible on the references; the card never upgrades them and never lets
 budgeting change readiness, target selection or actionability. The
@@ -1199,7 +1212,12 @@ stream carries a `ripr nothing analyzed` warning instead of
 the clean notice (#13658). `--format agent` likewise prints
 `stop=nothing was analyzed (no changed source in scope); not a clean result`
 instead of `done=`. A diff that changed analyzable source and found nothing
-keeps the clean notice and `done=`. A non-empty unparseable diff is the
+keeps the clean notice and `done=`. When that empty complete run carries an
+advisory disclosure other than `requested_scope_excluded` (for example
+`evidence_only_change` or `verification_only_change`), `--format agent` prints
+one `note=<kind>|reason=<detail>|recovery=<recovery>` line per disclosure and
+ends with a `done=no changed production behavior was checked; ...` line that
+points at those `note=` lines, instead of the bare `done=` (#18038). A non-empty unparseable diff is the
 `unsupported_input` outcome and keeps its `analysis incomplete` handling.
 
 `ripr check --format agent` (#11580) is a compact, deterministic, line-oriented
@@ -1485,10 +1503,14 @@ next=ripr context ... --at SELECTOR
   is omitted, so no packet fact is dropped; absent when none were observed.
 - `next=` is the scope-bound `ripr context` command for this finding. It is
   omitted for an `open=` test-side gap that names no concrete missing
-  discriminator and has at most one related test: the packet then adds nothing
-  the record, `owner=` and `before=` did not print. Any other finding keeps it,
-  because the discriminator's reason, observed inputs, flow sink and further
-  related tests live only in the packet.
+  discriminator and has at most four related tests, all retained by the
+  producer: the remaining related tests then follow the record's own `tK` as
+  further `tK=` rows (#18836), and the packet adds nothing the record, those
+  rows, `owner=`, `before=` and `seen=` did not print. Any other finding keeps
+  it and prints only the record's own `tK`, because the discriminator's
+  reason, flow sink, and related tests past the cap or the producer's display
+  limit live only in the packet. An agent loop fetches the packet only under
+  `open=`; after `done=` or `stop=` no test-side work is offered.
 
 `ripr check --format human` is the bounded default terminal surface. It prints
 header and summary counts, then one `Start here:` triage block with a closed
@@ -1860,6 +1882,49 @@ condition rather than claiming files were not analyzed. Unlike `eol_only_churn`,
 this kind still marks the outcome incomplete — consumers gating on
 `analysis_complete` see these runs as partial; letting it ride a complete
 outcome is a separate, consumer-visible design decision (#8714 review).
+
+`evidence_only_change` (#18038) names why a Rust run checked no behavior when
+every changed Rust file in scope is test, bench or example code, or a loose
+file outside any `src` layout (source roles `TestEvidence`, `BenchEvidence`,
+`ExampleEvidence`, `FixtureOrReceiptEvidence`). ripr reads those files as test
+evidence for production code and seeds no probe from them, so the run is
+complete and stays `no_behavioral_candidates`; this advisory kind rides on it
+like `verification_only_change`. One aggregate limitation at
+`probe_generation` gives the file count, the count per role and a bounded file
+list, with the recovery to rerun against a base before the production change.
+It is emitted only when no other changed Rust file is in scope: a production
+file that changed (even comment-only), an orphan module, an absent file or a
+non-UTF-8 name suppresses it, and so does a skipped generated Rust file or a
+bounded `limited_partial_scope` partition, so an ordinary source-plus-test diff
+gains no disclosure. Files left out by `--path`/`--exclude` are outside the
+requested scope (`requested_scope_excluded`), so the disclosure speaks only
+for the files in scope and says so. Human output says `Nothing to check: every
+changed Rust file in scope is test, bench or example code (or outside a Cargo
+source layout), so ripr examined no production behavior.` in place of
+`No findings: ripr checked no changed behavior.` (wording generalized by
+#18053 below).
+
+Since #18055 a production Rust file whose changed lines all sit in inline
+test code (inside `#[test]` or other evidence-role functions, or inside an
+inline `#[cfg(test)]` module; the module's own attribute, opening and closing
+lines count only when the diff added the whole module, since gating an existing
+module behind `#[cfg(test)]` is a production change) counts as evidence too; the per-role breakdown names it as
+`inline test code: N file(s), M line(s)`. A removed line counts only when the
+new lines on both sides of it sit in one test module or one test function, so
+an item deleted just above a test module, or between two flat `#[test]`
+functions, is never read as test code. Languages are compared by both the
+adapter counts and the router's own routing, so a language whose adapter did
+not run still blocks the claim. Since #18053 the Python and
+TypeScript/JavaScript adapters attach the same kind when every changed file
+they counted is a test file by their own test-file rules (`test: N`); a
+generated, excluded, absent, declaration (`.d.ts`) or production file
+suppresses it. The pipeline keeps the disclosures only when every language
+with changed files vouched for its own files and no non-advisory limitation or
+deleted source file is present, so a test edit in one language beside a
+production edit in another (or beside an unanalyzed language) carries none.
+Human output then says `Nothing to check: every changed source file in scope
+is test code (test, bench or example files, inline test modules, or files
+outside a source layout), so ripr examined no production behavior.`
 
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured
@@ -2715,8 +2780,9 @@ Envelope (`schema_version = "ripr-check-artifact-v2"`):
   policy. An empty array means that no finding was withheld by an owner.
 - The identity gate is fail-closed: any mismatch on `diff_bytes_hash`,
   `root`, `mode`, `enabled_languages`, `uncompiled_configured_languages`
-  (present only when an inherited `ripr.toml` enables a language the binary
-  lacks), `analysis_options.*`,
+  (present only when the binary lacks a language that an inherited
+  `ripr.toml` lists, or that project detection finds under a `ripr.toml`
+  without a language list), `analysis_options.*`,
   `config_identity_version`, `config_identity_hash`, or `analyzer_version`
   is a typed error naming every mismatched field. Scope flags passed
   alongside `--from` (`--diff`, `--base`) are assertions verified against
@@ -3245,7 +3311,10 @@ The evidence-first fields are additive in schema `0.2`:
   gap-bound agent packets carry the raw `verify_command` with `verify_cwd`,
   and their prose, copyable verification, queue rows, `agent status` and
   gap-ledger review-comment guidance show it as `(cd -- <dir> && <command>)`.
-  On Windows the route stays root-relative and no `verify_cwd` is emitted.
+  On Windows the route stays root-relative and no `verify_cwd` is emitted;
+  a route that would have moved into a nested project is then at most
+  `medium`, because run from the root pytest may not import that project's
+  package (#14230).
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -3802,16 +3871,19 @@ JSON fields:
   `language`, `language_status`, `authority_boundary`, `surface_scope`,
   `public_projection_ready`, `public_repair_packet`, `repair_packet_ready`,
   `agent_packet_ready`, `gate_candidate`, `badge_candidate`,
-  `ripr_zero_candidate`, `packet_id`, `canonical_gap_id`, `gap_state`,
+  `baseline_candidate`, `ripr_zero_candidate`, `ripr_plus_candidate`,
+  `packet_id`, `canonical_gap_id`, `gap_state`,
   `changed_owner`, `evidence_class`, `repair_route`,
   `current_test_evidence`, `missing_discriminator`, `target_test_shape`,
   `suggested_test_location`, `suggested_assertion`, `verify`, `receipt`,
-  `confidence`, `raw_evidence_refs[]`, `stop_if[]`, `must_not_change[]`, and
-  `limits`. For this slice,
+  `confidence`, `raw_evidence_refs[]`, `stop_if[]`, `must_not_change[]`,
+  `limits`, and the redacted advisory `gap_record` the ledger rehydrates. For
+  this slice,
   `surface_scope = "check_json_human_sarif_github_gap_ledger_markdown"`,
   `public_repair_packet = false`, `repair_packet_ready = false`,
   `agent_packet_ready = false`, `gate_candidate = false`,
-  `badge_candidate = false`, and `ripr_zero_candidate = false`.
+  `badge_candidate = false`, `baseline_candidate = false`,
+  `ripr_zero_candidate = false`, and `ripr_plus_candidate = false`.
   Standalone `perl_suggested_test_location` and `perl_verify_command` evidence
   select the same packet-established direct/reachable test, preferring admitted
   exact evidence and then stable test/relation identity. If that test has no
@@ -3832,19 +3904,20 @@ JSON fields:
   Only file separators normalize; backslashes, whitespace and `::` inside
   the test name remain exact identity, including the preview location.
   `verify.command` is copied from fact evidence with
-  `verify.status = "fact_only_not_delegated"`. `receipt.command` is always
-  `null` even though receipt evidence is required internally, and
-  `receipt.status = "available_not_delegated"`. Perl preview cards are public
+  `verify.status = "preview_fact_only_not_delegated"`. `receipt.command` is
+  always `null` even though receipt evidence is required internally, and
+  `receipt.status = "preview_available_not_delegated"`. Perl preview cards are public
   check JSON, human CLI, diff-scoped SARIF, GitHub annotation, and gap-ledger
-  Markdown advisory context only. Gap-ledger derivation may emit a PR-local
-  preview `GapRecord` with `projection_eligibility.markdown_advisory = true`
+  Markdown advisory context only. The card embeds a redacted PR-local preview
+  `GapRecord` with `projection_eligibility.markdown_advisory = true`
   so the Markdown ledger can show the changed owner, missing discriminator,
   suggested assertion, suggested test location, and fact-only verify command.
-  That derived record must keep `agent_packet`, `pr_comment`, `gate_candidate`,
+  That embedded record must keep `agent_packet`, `pr_comment`, `gate_candidate`,
   `ripr_zero_count`, and `ripr_plus_count` ineligible and must not synthesize a
   receipt command. Perl preview cards do not project allowed edit surfaces,
   forbidden files, receipt argv, PR, CI, LSP, swarm routing, badge authority,
-  gate authority, or RIPR Zero authority in this slice.
+  gate authority, baseline authority, RIPR Zero authority, or ripr+ authority in
+  this slice.
 - `ripr reports gap-ledger --check-output <check.json>` can derive PR-local
   Python and TypeScript `GapRecord` entries from findings that carry
   `python_repair_card` or `typescript_repair_packet`. Those records are
@@ -4250,7 +4323,16 @@ generator marker in a comment (`@generated`, `DO NOT EDIT` beside the word
 setuptools-scm's `don't track in version control`) is omitted the same way
 (#17747): it is build output, such as the
 `_version.py` that hatch-vcs and setuptools-scm write, so `git add -f` advice
-would lead to committing it.
+would lead to committing it. A gitignored Rust file is omitted too when the
+module file that would declare it is present beside it (`lib.rs`, `main.rs`,
+`mod.rs`, or `<dir>.rs` for files under `<dir>/`) and neither declares it with
+`mod <name>` nor names the file in a string such as `#[path = "..."]` or
+`include!`, and no other Rust file in its directory or the directory above
+names the file in a string (#17747): it is not part of the crate. Only the
+list and its note change: an omitted file still counts as local source when
+ripr decides whether an empty range may be rescoped to the last commit. Crate roots, `build.rs`,
+files under `tests/`, `examples/`, `benches/` or `bin/`, and files with no
+such module file beside them stay listed.
 
 Example:
 
@@ -4483,8 +4565,9 @@ in `owner_opt_outs.seam_ids` or its recorded `owner` in `owner_opt_outs.owners`.
 The owner match is what covers an inserted attribute line: a seam id hashes the
 seam's byte offset, so inserting `#[mutants::skip]` gives the owner's seams new
 ids on the withheld side, and the other snapshot's old ids are matched by owner.
-Same-named owners (cfg-gated twins) are told apart by a `#L<start_line>` owner
-suffix, which the inserted line moves as well. Every withheld owner is
+Same-named owners (cfg-gated twins) are told apart by a 1-based source-order
+`#<n>` owner suffix (`#L<start_line>` before #18075). An edit above the twins
+does not move it, but adding or removing a twin renumbers it. Every withheld owner is
 therefore also matched by its base key (the suffix removed when present): every
 seam on either side whose owner has the same base key is excluded too. An
 unsuffixed withheld owner reaches suffixed seams on the other side, which covers
@@ -5443,6 +5526,12 @@ Configured severity maps into SARIF as:
 | `note` | emit `level: "note"` |
 | `off` | omit the result |
 
+A finding result uses the same effective severity as human output: a
+configured `warning` on base-side evidence, or on a `weakly_exposed` or
+`reachable_unrevealed` finding whose reach is not established (reach not
+`yes`, or callee-only), emits `level: "note"` and `properties.severity:
+"note"` (#17756). Seam results are unchanged.
+
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.
 
@@ -5710,7 +5799,10 @@ retained-count fallback and floor as check findings: older findings without
 matched-total metadata supply their known retained row count, which cannot
 establish how many rows an older producer discarded. `related_tests` remains
 the selected bounded window. Identical eight-row windows with totals 12 and
-13 therefore remain distinguishable. `witness` is additive and is always present;
+13 therefore remain distinguishable. For a Rust finding the analysis retains at most
+eight rows, one per assertion (two rows can name the same test), so
+`--max-related-tests` above eight returns no more rows there; other
+languages are not held to that limit (#17744). `witness` is additive and is always present;
 its value is `null` when an exposed finding has no unresolved discriminator. It contains only
 producer-owned facts: `fix_site` and `oracle_location` are absent when the
 producer cannot identify them, and `suggested_assertion` is omitted until
@@ -6107,7 +6199,15 @@ aggregate view over the same complete classified report the repo badge reads
 (#18294), so `metrics.unsuppressed_exposure_gaps` equals the badge's
 `counts.unsuppressed_exposure_gaps` on one tree. It does not include the
 full `seams[]` array, per-seam `evidence_record`, `related_tests`,
-`observed_values`, or `missing_discriminators` payloads.
+`observed_values`, or `missing_discriminators` payloads. The document is
+published as
+[`schemas/ripr/repo-exposure-summary.schema.json`](../schemas/ripr/repo-exposure-summary.schema.json)
+(#17458), and `crates/ripr/tests/repo_exposure_summary_json_schema.rs`
+validates real CLI output against it. The `actionability`, `gap_state` and
+`seam_kind` maps and the per-file maps list only the tokens that occurred, so
+every value in them is at least 1; `metrics.grip_class` and
+`reason_breakdown.grip_class` always list all 11 buckets.
+An example document:
 
 ```json
 {
@@ -6152,8 +6252,7 @@ full `seams[]` array, per-seam `evidence_record`, `related_tests`,
     },
     "gap_state": {
       "actionable": 46406,
-      "already_observed": 15404,
-      "static_limitation": 0
+      "already_observed": 15404
     },
     "seam_kind": {
       "predicate_boundary": 1200,
@@ -6219,7 +6318,7 @@ Field contract:
 - `metrics.canonical_gap_records` - unique canonical gap identities assigned to
   headline-eligible seam records.
 - `metrics.raw_actionable_seam_records` - raw seam records whose canonical item
-  is actionable and carries a repair route, verify command, and receipt command.
+  is actionable and carries a repair route and a verify command.
 - `metrics.unsuppressed_exposure_gaps` - unique actionable canonical gap count.
   This is the summary counterpart of the public repo badge basis: both read
   the same complete classified report, so on one tree they and the unique
@@ -6575,8 +6674,9 @@ Field contract:
   - `category: "language_scope_unsupported"` in the same `limitations[]`
     (with `run_status: "limited_seam_evidence"`) names an unchanged Rust
     directory or file the repo walk could not read (permissions) and skipped
-    instead of aborting (#13624): it carries the same fields, with `scope:
-    "path"` (not `"pass_wide"`) and the skipped `path`.
+    instead of aborting (#13624). A portable name yields `scope: "path"` and
+    the skipped `path`. When the name cannot be represented, the limitation
+    has `scope: "pass_wide"` and omits `path`.
     Tests or owners in that path are not part of the evidence, so the run is
     never `complete`. An unreadable scan root is still an error. `repo-seams-*`
     has no limitation channel and still refuses.
@@ -7062,9 +7162,19 @@ Field contract:
 - `inputs.mutation_calibration` - optional imported calibration report path;
   `null` when not provided. The file must be `ripr calibrate cargo-mutants`
   JSON: a string `schema_version` of `0.1`, `0.2` or `0.3` and a `metrics`
-  (or legacy `summary`) object. Any other file is refused with the
+  (or legacy `summary`) object that carries at least one calibration total
+  (`mutants_total`, `matched_total`, `static_seams_total`,
+  `static_without_runtime_total`, `ambiguous_file_line_total` or
+  `unmatched_mutants_total`), so a gate decision's `summary` or an
+  evidence-health report's `metrics` does not pass.
+  Any other file is refused with the
   regenerate command instead of reporting `calibration.status: "loaded"`
-  (#16527).
+  (#16527). Gate evaluation warns and ignores a calibration with an incompatible
+  shape, leaving its input content hash unset. Policy readiness reports
+  `config_error`. Policy operations records a malformed input and blocks
+  calibrated-gate promotion. The PR review front panel records a
+  `malformed_input` warning and reports `calibration.mutation` as
+  `not_available` (#16890).
 - `inputs.generation` - present on bounded xtask fallback artifacts. It records
   `phase` (`evidence_health_build` or `evidence_health_generation`), bounded
   command, `status` (`fail`, `timeout`, `pass_incomplete`, or `runner_error`),
@@ -11368,7 +11478,10 @@ Success payload (200-level result object, no `protocol_version`,
   (`no_scope`, zero changed files, no other file section; the gate of MCP's
   deletion-only cause, #16977), the sentence instead names the deleted
   files against the saved diff and drops the base route, which cannot help
-  (#16992); the empty-scope marker diagnostic and hover say the same; `null` for a
+  (#16992); with no base requested and a `no_scope` run that changed no
+  file, the sentence names the default base the run used and says the saved
+  diff against it changes no file ripr reads, instead of the conditional
+  cause (#17338); the empty-scope marker diagnostic and hover say the same; `null` for a
   populated or complete-clean scope (`complete_no_findings` and
   `complete_with_findings` are real answers and stay silent). A different
   fact from `suppression_disclosure` (which names withheld live findings);
@@ -11582,7 +11695,11 @@ Field contract:
   then) counts the skipped ones, `cap_omitted_seams` and `omitted_by_policy` (always emitted, 0 when none; #9301) count
   visible seams dropped by the brief cap and working-set seams dropped by policy
   (configured off, static limitation), which baseline diff must not read as
-  resolved, the optional `static_limited_omitted_seams` (present only when
+  resolved, the optional `cap_omitted_seams_may_include_changed_lines` (present
+  only when `cap_omitted_seams` is nonzero; #17806) says whether a dropped seam
+  can sit on a changed line (`false` only when the last kept seam is not on a
+  changed line and no retention overflow happened; the PR summary comment and
+  job-summary headline then do not call the list incomplete), the optional `static_limited_omitted_seams` (present only when
   nonzero; #14082) counts the static-limitation part of `omitted_by_policy`,
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
   #18050) counts its `strongly_gripped` part, which ripr evaluated and which
@@ -13583,7 +13700,7 @@ JSON shape:
     }
   ],
   "warnings": [
-    "5 baseline entries are missing review metadata"
+    "5 baseline entries are missing review metadata; set owner and review_after (YYYY-MM-DD) under each entry's `review` object in the baseline file (docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata)"
   ],
   "limits_note": "Read-only advisory RIPR Zero status over existing static RIPR artifacts; gate-decision remains the pass/fail authority."
 }
@@ -14828,6 +14945,14 @@ It uploads `pr-evidence-ledger.{json,md}` with the normal report packet and
 appends a PR movement card to the job summary. The report itself must not fail
 CI, rewrite baselines, post comments, edit source, generate tests, rerun
 analysis, call an LLM, or run mutation testing.
+
+The record is published as
+[`schemas/ripr/pr-evidence-ledger.schema.json`](../schemas/ripr/pr-evidence-ledger.schema.json)
+(#17458). The schema closes every object. It also ties the `gate`,
+`waivers`, `coverage_grip_frontier`, `history` and `repair_receipts` members to
+whether their input was supplied. An unmeasured `movement` keeps its baseline
+counts at zero. `crates/ripr/tests/pr_evidence_ledger_json_schema.rs`
+validates real `--out` and `--out-jsonl` records against it.
 
 JSON shape:
 
@@ -16614,11 +16739,11 @@ Field contract:
 - A root without `Cargo.toml` that `ripr doctor` detects as TypeScript or
   JavaScript, not as Python, and that holds no Rust source, but that
   no-config detection does not select (for example a `package.json` whose
-  TypeScript files are only under `lib/`): no TypeScript project marker at
+  TypeScript files are only under `app/`): no TypeScript project marker at
   the root (`tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`), no
   detectable TypeScript source below `src` or `tests`, no qualifying package
   one level down, and no `package.json` with JavaScript or TypeScript source
-  at the root or under `src/`, `test/` or `tests/`. Such a root
+  at the root or under `src/`, `lib/`, `test/`, `tests/` or `__tests__/`. Such a root
   reports `blocked_artifact` with
   `selected.reason_code = "typescript_project_marker_missing"` and no next
   command, not `wrong_root`. Its message names those markers and says to add
@@ -18256,9 +18381,17 @@ not a `write_targeted_test`. The saved `agent-packet.json` of the attempt
 real bytes and both saved files. The gap-bound start (`ripr agent repair
 --gap-id <id> --phase before --json`) prints the gap packet envelope with the
 same `repair_attempt` block, and its `packet_path` names the gap packet
-artifact; that document is not covered by this definition (#17044), and
-`test_runner_cache_guidance`, which only that route emits, is declared here
-only so the shared block's shape stays written down.
+artifact. That document is published separately as
+[`schemas/ripr/agent-gap-packet.schema.json#/$defs/gap_repair_start`](../schemas/ripr/agent-gap-packet.schema.json)
+(#17044): it has no `status`, `source_currentness`, `assignment` or `next`,
+its packet carries `seam_id` (the canonical gap id), and its `repair_attempt`
+(`#/$defs/gap_repair_attempt`) requires a `packet_path` ending in
+`target/ripr/workflow/gap-repair-packet.json`.
+`test_runner_cache_guidance`, which only that route emits (for a TypeScript or
+JavaScript test target), is declared there as well as in the shared block.
+`crates/ripr/tests/repair_start_gap_json_schema.rs` validates the real bytes of
+a Python and a TypeScript gap-bound start and pins the documents the schema
+rejects.
 
 The `ripr check --format agent-seam-packets-json` document is published as
 [`schemas/ripr/agent-seam-packets.schema.json`](../schemas/ripr/agent-seam-packets.schema.json),
@@ -18928,8 +19061,9 @@ Field contract:
   --phase after` command to run after the focused test edit, including
   the authorization placeholder suffix for trust-bound attempts and
   ` --test-result FILE` for an attempt that follows a new-test proposal), and
-  `packet_path` (the root-resolved workflow packet path the document was
-  rendered from, ending in `target/ripr/workflow/agent-packet.json`).
+  `packet_path` (the root-resolved packet path the document was rendered
+  from: `target/ripr/workflow/agent-packet.json` for the seam route and
+  `target/ripr/workflow/gap-repair-packet.json` for the gap-bound `--gap-id` route).
   `baseline_ambiguous` is an additive member present only when `true`
   (#7204): the captured edit-cage baseline recorded `ambiguous: true`, so
   the after phase can refuse the attempt as `Incomparable` with an empty
@@ -19731,7 +19865,9 @@ stdout and suppresses the human terminal. Packet files are still written under
       },
       "related_test_present": true,
       "suggested_assertion_present": true,
-      "targeted_test_brief": "Target seam:\n- src/lib.rs:2\n..."
+      "targeted_test_brief": "Target seam:\n- src/lib.rs:2\n...",
+      "repair_eligible": true,
+      "repair_ineligibility": null
     }
   ],
   "python_first_use": null,
@@ -20119,6 +20255,30 @@ Field contract:
 - `top_actionable_seams[].targeted_test_brief` — human-readable work order
   derived from the same fields as the agent seam packet. Placeholders are
   intentional; RIPR does not invent expected values.
+- `top_actionable_seams[].repair_eligible` and
+  `top_actionable_seams[].repair_ineligibility` — additive (#11977). Whether
+  pilot offers a `ripr agent repair` start for this row, read from the same
+  gate as the ranking's route preference and `next.repair_command`: the
+  fail-closed repair-packet flip plus a test target the edit cage can route.
+  `repair_eligible: true` carries `repair_ineligibility: null`. Otherwise
+  `repair_ineligibility` is `{"reason": <token>, "missing_evidence": [...]}`,
+  where `reason` is the first failing gate: `route_not_ready` (the producer's
+  route readiness did not reach ready; `missing_evidence` lists what it still
+  needs, in the producer's own readiness strings),
+  `cross_language_oracle_visibility_unresolved`,
+  `cross_language_test_target_unresolved`, `class_not_headline_eligible`,
+  `named_static_limitation`, or `no_editable_test_target` (the flip holds, but
+  the recommended test is neither a test surface nor the gap's governed inline
+  test module). `missing_evidence` is empty for every reason but
+  `route_not_ready`. Do not run `ripr agent repair` for a row that reads
+  `false`: the start refuses it, and the work is a test written by hand. A
+  row that reads `true` states the gap's own eligibility, not the working
+  tree's: uncommitted files can still hold the start, which
+  `next.repair_start_premise` reports for the top row. `true` is not a
+  promise that the start is admitted either: configuration that turns the
+  class or file off, an unresolved workspace identity or an unresolved
+  proposed test target can still make `ripr agent repair` refuse, and the
+  start's own refusal is the authority.
 - `python_first_use` — `null` when Python preview first-use projection was not
   collected for this pilot run. When present, it reports the Python preview
   status (`ready`, `no_python_findings`, `no_repair_cards`, or
@@ -21774,7 +21934,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.248",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.253",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22572,7 +22732,7 @@ targeted-rerun receipt shape:
     "direct_call_names": ["discounted_total"]
   },
   "cache": {
-    "schema_version": "1.71",
+    "schema_version": "1.72",
     "reuse_state": "reused_file_facts",
     "file_fact_status": "hits_2_misses_0_corrupt_0_store_errors_0",
     "hits": 2,
@@ -22585,7 +22745,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.248",
+      "schema_version": "1.253",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

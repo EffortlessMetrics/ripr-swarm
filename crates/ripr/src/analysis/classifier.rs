@@ -13,7 +13,7 @@ use self::owner::resolve_owner_function;
 use super::classify::{
     DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
-    TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests,
+    TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
     find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
     same_file_binding_helpers, same_file_const_readers, shares_module_scope,
@@ -450,25 +450,6 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
-    // #19067: a moved comparison threshold reads its boundary at an input
-    // that separates the old and the new line.
-    context.moved_threshold_probe = owner_fn
-        .zip(changed_file)
-        .zip(context.owner_sole_change.as_deref())
-        .and_then(|((owner, changed), old_line)| {
-            let new_line = changed
-                .added_lines
-                .iter()
-                .find(|added| added.new_side_line == probe.location.line)?;
-            let tests = context.related_test_summaries();
-            super::classify::moved_threshold_boundary_probe(
-                probe,
-                owner,
-                &tests,
-                old_line,
-                &new_line.text,
-            )
-        });
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -587,7 +568,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         withhold_compile_time_guard_as_unknown(&mut finding);
     }
     if let Some(chain) = resolved_chain.as_ref() {
-        withhold_helper_uniqueness_as_unknown(&mut finding, chain, index, &reveal_misses);
+        withhold_helper_uniqueness_as_unknown(&mut finding, chain, index, owner_fn, &reveal_misses);
     }
     // RIPR-SPEC-0352: record a receiver blocked only by an unverifiable macro
     // while the run-shared syntax memo is in scope; the language post-pass
@@ -1112,17 +1093,20 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
 /// the uniqueness-stop hop (`B::parse` when the hop is `A::parse`), stays
 /// `no_static_path` (#7270 / #7268). After the class rewrite, reach is an
 /// identity-unknown stage (not `no`) and the stop reason names callee
-/// identity rather than a missing probe shape (#7272).
+/// identity rather than a missing probe shape (#7272). When the stop is the
+/// changed `owner`'s own name, a type-qualified call that cannot target the
+/// owner (`ByteSize::kb(..)` for a free `fn kb`) is not an entry (#18921).
 fn withhold_helper_uniqueness_as_unknown(
     finding: &mut Finding,
     chain: &HelperChain,
     index: &RustIndex,
+    owner: Option<&crate::analysis::rust_index::FunctionSummary>,
     reveal_misses: &[Option<RelatedTestMiss>],
 ) {
     if finding.class != ExposureClass::NoStaticPath {
         return;
     }
-    let Some(entry) = ambiguous_helper_entry_called_by_tests(chain, index) else {
+    let Some(entry) = ambiguous_helper_entry_called_by_tests_of(chain, index, owner) else {
         return;
     };
     finding.class = ExposureClass::StaticUnknown;
