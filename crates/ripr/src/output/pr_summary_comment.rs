@@ -175,11 +175,8 @@ fn render_body(
         ));
         body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
-            let place = format!(
-                "{}:{}",
-                text(&row["seam"]["file"]),
-                row["seam"]["line"].as_u64().unwrap_or(0)
-            );
+            let (file, line) = crate::output::review_comments::digest::row_location(row);
+            let place = format!("{}:{line}", clean(&file));
             body.push_str(&format!(
                 "| {} | {} | {} |\n",
                 code(&place),
@@ -227,10 +224,9 @@ fn changed_code(row: &Value) -> String {
         .as_str()
         .filter(|owner| !owner.trim().is_empty());
     let Some(expression) = non_blank(&row["seam"]["expression"]) else {
-        return code(&format!(
-            "{} in {}",
-            text(&row["kind"]),
-            clean(owner.unwrap_or("unknown"))
+        // A gap-ledger card has no seam or owner: its kind alone (#17926).
+        return code(&clean(
+            &crate::output::review_comments::digest::row_behavior(row),
         ));
     };
     let expression = if expression.chars().count() > MAX_CELL_CHARS {
