@@ -182,25 +182,42 @@ fn a_single_clause_condition_is_unchanged() -> Result<(), String> {
 }
 
 #[test]
-fn a_join_spelled_inside_a_string_is_a_single_clause() -> Result<(), String> {
+fn a_join_spelled_only_in_a_comment_is_a_single_clause() -> Result<(), String> {
     check_rows(&[(
-        "quoted-join",
-        "op: string",
-        ("op === 'a&&b'", "op === 'a&&c'"),
-        "  expect(pick('a&&c')).toBe(\"a\");",
+        "commented-join",
+        "x: number",
+        ("x > 5 /* && */", "x >= 5 /* && */"),
+        "  expect(pick(5)).toBe(\"a\");",
         "exposed",
     )])
 }
 
 #[test]
-fn a_parameter_the_owner_may_rebind_withholds_credit() -> Result<(), String> {
-    check_rows(&[(
-        "default-parameter",
-        "x: number, enabled: boolean = true",
-        AND_EDIT,
-        "  expect(pick(5, true)).toBe(\"a\");",
-        "weakly_exposed",
-    )])
+fn a_default_parameter_reads_the_passed_argument() -> Result<(), String> {
+    let params = "x: number, enabled: boolean = true";
+    check_rows(&[
+        (
+            "default-passed-true",
+            params,
+            AND_EDIT,
+            "  expect(pick(5, true)).toBe(\"a\");",
+            "exposed",
+        ),
+        (
+            "default-passed-false",
+            params,
+            AND_EDIT,
+            "  expect(pick(5, false)).toBe(\"b\");",
+            "weakly_exposed",
+        ),
+        (
+            "default-missing",
+            params,
+            AND_EDIT,
+            "  expect(pick(5)).toBe(\"a\");",
+            "weakly_exposed",
+        ),
+    ])
 }
 
 #[test]

@@ -597,7 +597,7 @@ parentheses is read as the clause. Everything else is unknown and withholds the
 witness: a mixed `&&` / `||` condition, a group around several clauses, a
 ternary, `??`, template or comment in the condition, a derived local, call,
 property read or non-literal argument, a spread, a missing argument, an owner
-with no parameter facts, a parameter with a default, a parameter the owner text
+with no parameter facts, a parameter the owner text
 may rebind (any assignment, `++` / `--`, a declaration, loop head, `catch` or
 inner-function parameter of the same name, a destructuring pattern that names
 it), a clause on its own line of a condition wrapped across lines, and a

@@ -474,8 +474,8 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
 /// / `function` / `catch` declaration of the same name, a loop head
 /// (`name of`, `name in`), an arrow or typed parameter of an inner function,
 /// or a destructuring pattern that names it (`[name] = ..`, `{ name } of ..`).
-/// Over-reports on a default initializer (`flag = true`) and on a few reads
-/// (`name in table`), which only withholds credit.
+/// The owner's own signature (the first copy of the name) is not a rebinding.
+/// Over-reports on a few reads (`name in table`), which only withholds credit.
 fn parameter_written(source: &str, name: &str) -> bool {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let bytes = source.as_bytes();
@@ -487,6 +487,12 @@ fn parameter_written(source: &str, name: &str) -> bool {
         from = end;
         let before = start.checked_sub(1).and_then(|at| bytes.get(at)).copied();
         if before.is_some_and(is_word) || bytes.get(end).copied().is_some_and(is_word) {
+            continue;
+        }
+        // The first copy in the owner text is the owner's own signature; a
+        // default there (`flag = true`) does not change a passed argument.
+        if first {
+            first = false;
             continue;
         }
         let after = source.get(end..).unwrap_or("").trim_start();
@@ -510,13 +516,12 @@ fn parameter_written(source: &str, name: &str) -> bool {
             return true;
         }
         // A parameter of an inner function: `name =>`, `(name, b) =>`,
-        // `(name: T`. The first copy in the owner text is the owner's own.
+        // `(name: T`.
         let annotated = (after.starts_with(':') || after.starts_with("?:"))
             && (head.ends_with('(') || head.ends_with(','));
-        if !first && (after.starts_with("=>") || closes_arrow_parameters(after) || annotated) {
+        if after.starts_with("=>") || closes_arrow_parameters(after) || annotated {
             return true;
         }
-        first = false;
     }
     false
 }

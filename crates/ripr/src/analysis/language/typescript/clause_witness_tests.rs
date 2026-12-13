@@ -360,3 +360,24 @@ fn a_join_spelled_only_in_a_string_or_comment_is_a_single_clause() {
         &["5", "'a'"]
     ));
 }
+
+#[test]
+fn a_default_in_the_owner_signature_keeps_a_passed_argument() {
+    let line = "  if (x >= 5 && enabled) return 1;";
+    let owner = format!("function pick(x: number, enabled: boolean = true) {{\n{line}\n}}");
+    let at = |args: &[&str]| {
+        other_clauses_permit(
+            line,
+            "x",
+            "5",
+            &strings(args),
+            &strings(&["x", "enabled"]),
+            Some(&owner),
+        )
+    };
+    assert!(at(&["5", "true"]));
+    assert!(!at(&["5", "false"]));
+    // The default itself is never read: a missing or `undefined` argument is unknown.
+    assert!(!at(&["5"]));
+    assert!(!at(&["5", "undefined"]));
+}
