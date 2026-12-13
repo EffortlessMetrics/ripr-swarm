@@ -975,6 +975,35 @@ fn method_return_coverage_and_factory_selection_fail_closed() -> Result<(), Stri
         &local_body
     )?);
 
+    let concrete_required = local_required.replacen(
+        "impl<B: BufMut + Sized> StoreAll for Writer<B>",
+        "impl StoreAll for Writer<BytesMut>",
+        1,
+    );
+    assert_ne!(concrete_required, local_required);
+    assert!(direct(
+        &concrete_required,
+        "impl StoreAll for Writer<BytesMut>::store_all",
+        &local_body
+    )?);
+    let without_blanket = concrete_required.replacen(
+        "impl<T: BufMut + ?Sized> BufMut for &mut T {\nfn advance_mut(&mut self, cnt: usize) { (**self).advance_mut(cnt); }\n}\n",
+        "",
+        1,
+    );
+    assert_ne!(without_blanket, concrete_required);
+    let autoref_factory = without_blanket.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n",
+        "impl BufMut for &mut BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n",
+        1,
+    );
+    assert_ne!(autoref_factory, without_blanket);
+    assert!(!direct(
+        &autoref_factory,
+        "impl StoreAll for Writer<BytesMut>::store_all",
+        &local_body
+    )?);
+
     let override_writer = WRITER.replacen(
         "impl BufMut for BytesMut {\nfn advance_mut",
         "impl BufMut for BytesMut {\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\nfn advance_mut",

@@ -196,46 +196,48 @@ fn bounded_impl_type_parameters(
     if block.where_clause().is_some() {
         return None;
     }
-    let params = block.generic_param_list()?;
     let mut read = Vec::new();
-    for param in params.generic_params() {
-        let ast::GenericParam::TypeParam(param) = param else {
-            continue;
-        };
-        if param.default_type().is_some() {
-            return None;
-        }
-        let name = param.name()?.text().to_string();
-        let mut bounds = Vec::new();
-        if let Some(list) = param.type_bound_list() {
-            for bound in list.bounds() {
-                let text = compact_type_text(&bound.syntax().text().to_string());
-                if text == "Sized" || text == "?Sized" {
-                    continue;
-                }
-                if bound.question_mark_token().is_some()
-                    || bound.lifetime().is_some()
-                    || bound.for_binder().is_some()
-                    || bound.use_bound_generic_args().is_some()
-                    || bound.async_token().is_some()
-                    || bound.const_token().is_some()
-                    || bound.tilde_token().is_some()
-                {
-                    return None;
-                }
-                let ty = bound.ty()?;
-                let text = compact_type_text(&ty.syntax().text().to_string());
-                if text.contains(['<', '(', '[']) {
-                    return None;
-                }
-                let name = text.rsplit("::").next()?.trim_start_matches("r#");
-                if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
-                    return None;
-                }
-                bounds.push(text);
+    if let Some(params) = block.generic_param_list() {
+        for param in params.generic_params() {
+            let ast::GenericParam::TypeParam(param) = param else {
+                continue;
+            };
+            if param.default_type().is_some() {
+                return None;
             }
+            let name = param.name()?.text().to_string();
+            let mut bounds = Vec::new();
+            if let Some(list) = param.type_bound_list() {
+                for bound in list.bounds() {
+                    let text = compact_type_text(&bound.syntax().text().to_string());
+                    if text == "Sized" || text == "?Sized" {
+                        continue;
+                    }
+                    if bound.question_mark_token().is_some()
+                        || bound.lifetime().is_some()
+                        || bound.for_binder().is_some()
+                        || bound.use_bound_generic_args().is_some()
+                        || bound.async_token().is_some()
+                        || bound.const_token().is_some()
+                        || bound.tilde_token().is_some()
+                    {
+                        return None;
+                    }
+                    let ty = bound.ty()?;
+                    let text = compact_type_text(&ty.syntax().text().to_string());
+                    if text.contains(['<', '(', '[']) {
+                        return None;
+                    }
+                    let name = text.rsplit("::").next()?.trim_start_matches("r#");
+                    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    {
+                        return None;
+                    }
+                    bounds.push(text);
+                }
+            }
+            read.push((name, bounds));
         }
-        read.push((name, bounds));
     }
     Some(read)
 }

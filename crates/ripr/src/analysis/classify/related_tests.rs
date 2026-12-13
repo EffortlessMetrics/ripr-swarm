@@ -8355,9 +8355,18 @@ fn same_leaf_trait_declarations(
 /// The compact type a method receiver read can use for this bounded slice.
 /// A generic impl is not evidence that the name alone is covered: `Limit` may
 /// be `Limit<u8>` or `Limit<u16>`, and only some specializations implement the
-/// trait or carry the method. Concrete substitution needs a concrete receiver.
+/// trait or carry the method. Reference, pointer and composite self types are
+/// not exact receiver evidence either: method lookup can autoref into them,
+/// while substituting the outer receiver into `Self` would name the wrong
+/// factory return. Concrete substitution needs a concrete receiver.
 fn concrete_method_receiver_type(self_ty: &str) -> Option<String> {
-    if self_ty.contains('<') {
+    let ty = self_ty.trim();
+    if ty.contains('<')
+        || ty.starts_with(['&', '*', '[', '(', '<', '!'])
+        || ["dyn ", "impl ", "fn(", "fn ", "unsafe ", "extern "]
+            .iter()
+            .any(|prefix| ty.starts_with(prefix))
+    {
         None
     } else {
         compact_impl_type_name(self_ty)
