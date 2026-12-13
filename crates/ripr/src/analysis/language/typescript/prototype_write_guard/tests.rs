@@ -146,6 +146,8 @@ fn source_member_writes_follow_escapes_late_aliases_and_any_prototype_base() {
         "new N([]).constructor.prototype.first = f;",
         "Object.getPrototypeOf(new N([])).first = f;",
         "N.install = function () { this.prototype.first ??= f; };",
+        // A variable may alias the class.
+        "class N {} var C = N; C.prototype.first = f;",
     ] {
         let writes = source(src);
         assert!(!writes.dynamic, "{src}");
@@ -177,6 +179,8 @@ fn source_member_writes_follow_escapes_late_aliases_and_any_prototype_base() {
         "class N {} N.prototype.first = wrap(N.prototype.first);",
         "function Other() {} Other.prototype.first = f;",
         "import Base from './base'; Base.prototype.first = f;",
+        "class N {} (N.prototype as any).first = wrap(N.prototype.first);",
+        "console.log(typeof N.prototype);",
     ] {
         let writes = source(src);
         assert!(!writes.dynamic && writes.named.is_empty(), "{src}");

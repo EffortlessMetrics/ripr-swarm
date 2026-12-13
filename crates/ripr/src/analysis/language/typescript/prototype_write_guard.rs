@@ -153,17 +153,50 @@ fn prototype_members_written(source: &str, aliases: &[String], named: &mut Vec<S
     }
 }
 
-/// `true` when `base` is `NAME.prototype` and the file declares or imports
-/// `NAME`. `overwritten_methods::top_level_replaced_members` reads that
-/// statement for a class (and keeps a wrap of the original,
+/// `true` when `base` is `NAME.prototype` (also under a cast,
+/// `(NAME.prototype as any)`) and the file declares `NAME` as a class or a
+/// function, or imports it. `overwritten_methods::top_level_replaced_members`
+/// reads that statement for a class (and keeps a wrap of the original,
 /// `Cart.prototype.total = wrap(Cart.prototype.total)`), and
 /// `prototype_methods` owns it for a constructor function, so this scan
-/// leaves it to them.
+/// leaves it to them. A `var`/`let`/`const` name may alias the class
+/// (`var C = Negotiator; C.prototype.first = ...`), so it is not exempt.
 fn declared_name_prototype(source: &str, base: &str) -> bool {
+    let base = base.trim_start_matches('(');
+    let base = base.split(" as ").next().unwrap_or(base);
+    let base = base.trim_end_matches(')').trim();
     base.strip_suffix(".prototype").is_some_and(|name| {
         !name.is_empty()
             && name.chars().all(is_javascript_identifier_char)
-            && receiver_rebound(source, name)
+            && declared_constructor_or_import(source, name)
+    })
+}
+
+/// `true` when `source` has `class NAME`, `function NAME` or an `import`
+/// that binds `NAME`.
+fn declared_constructor_or_import(source: &str, name: &str) -> bool {
+    for keyword in ["function ", "class "] {
+        let key = format!("{keyword}{name}");
+        for (idx, _) in source.match_indices(&key) {
+            let bounded_before = !source[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.');
+            let bounded_after = !source[idx + key.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_javascript_identifier_char);
+            if bounded_before && bounded_after {
+                return true;
+            }
+        }
+    }
+    source.match_indices("import ").any(|(idx, _)| {
+        let statement = &source[idx..];
+        let end = statement.find([';', '\n']).unwrap_or(statement.len());
+        statement[..end]
+            .split(|ch: char| !is_javascript_identifier_char(ch))
+            .any(|token| token == name)
     })
 }
 
@@ -266,7 +299,10 @@ fn prototype_escapes(source: &str, aliases: &[String]) -> bool {
         } else {
             &items[..]
         };
-        if unread.iter().any(|item| prototype_shaped(item, aliases)) {
+        // `typeof X.prototype` hands over a string.
+        if unread.iter().any(|item| {
+            !item.trim_start().starts_with("typeof ") && prototype_shaped(item, aliases)
+        }) {
             return true;
         }
     }

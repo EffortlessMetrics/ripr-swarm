@@ -1724,10 +1724,13 @@ calls, by their intrinsic receiver: the read-only calls listed below,
 `Object.isSealed`, `Object.isExtensible`, `Object.freeze`, `Object.seal`,
 `Object.preventExtensions`, `setPrototypeOf` and a later argument of
 `Object.assign`; a parenthesis after `if`, `typeof`, `return` and the other
-statement keywords is not a call. A member write on the prototype of a name
-the file itself declares or imports (`Class.prototype.NAME = ...`) stays with
-the statement rule above, which keeps a wrap of the original
-(`Cart.prototype.total = wrap(Cart.prototype.total)`). Known limits: a
+statement keywords is not a call, and a `typeof` operand is not handed over.
+A member write on the prototype of a name the file declares as a class or a
+function, or imports (`Class.prototype.NAME = ...`), stays with the statement
+rule above, which keeps a wrap of the original
+(`Cart.prototype.total = wrap(Cart.prototype.total)`); a variable that may
+alias the class (`var C = Class; C.prototype.NAME = ...`) is not exempt.
+Known limits: a
 prototype that leaves through a `return`, an object-literal value, a default
 parameter or a member (`this.p = Class.prototype`) is not followed; a class
 handed to another module is not followed.
@@ -3723,13 +3726,13 @@ keys); do not take the next number.
   `fixtures/javascript_class_source_prototype_assign_withheld` and its
   honesty-corpus case pin the `Object.assign` row at `no_static_path`.
 - #19486 (rule 29, prototype escapes and late aliases): the same test file
-  runs fourteen more source spellings that replace `first` (a prototype as a
+  runs fifteen more source spellings that replace `first` (a prototype as a
   call argument in three positions, through an alias and through
   `Object.getPrototypeOf`, a prototype or the class in an array literal, the
-  class as a call argument, a late alias, `__proto__`,
+  class as a call argument or through a variable, a late alias, `__proto__`,
   `.constructor.prototype`, `Object.getPrototypeOf(x).first` and
   `this.prototype.first` in a static): each reads `no_static_path` and names
-  the prototype write. Fifteen controls keep `exposed`: the same spellings
+  the prototype write. Seventeen controls keep `exposed`: the same spellings
   naming `other`, a late alias that only reads, a class handed to a call
   that writes no prototype member, and prototype reads (`Object.keys`,
   `Object.getPrototypeOf`, one-argument `Object.create`, `Object.freeze`, a

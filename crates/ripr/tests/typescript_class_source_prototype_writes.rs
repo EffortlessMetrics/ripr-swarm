@@ -406,6 +406,10 @@ fn a_prototype_reached_through_an_escape_or_a_late_alias_withholds_the_method() 
             ),
         ),
         (
+            "class-alias",
+            format!("var C = Negotiator;\nC.prototype.first = {REPLACEMENT};\n"),
+        ),
+        (
             "late-alias",
             format!("var p;\np = Negotiator.prototype;\np.first = {REPLACEMENT};\n"),
         ),
@@ -512,6 +516,16 @@ fn an_escape_spelling_that_leaves_the_method_alone_keeps_exposed() -> Result<(),
             before("if (Negotiator.prototype) { var ok = true; }\n"),
         ),
         ("typeof", before("var t = typeof (Negotiator.prototype);\n")),
+        (
+            "parenthesised-wrap",
+            before(
+                "function wrap(f) { return f; }\n(Negotiator.prototype).first = wrap(Negotiator.prototype.first);\n",
+            ),
+        ),
+        (
+            "typeof-argument",
+            before("var seen = [];\nseen.push(typeof Negotiator.prototype);\n"),
+        ),
         (
             "member-comparison",
             before("var same = Negotiator.prototype.first == null;\n"),
