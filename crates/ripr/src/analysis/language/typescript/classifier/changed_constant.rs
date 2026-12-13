@@ -115,11 +115,36 @@ pub(crate) fn typescript_changed_constant(
     // The rest of the line must be unchanged: `if (x > 5) return true;` to
     // `if (x > 4) return false;` also changes the arm, so the input between
     // the constants need not discriminate. Withhold rather than name it.
-    if only_constant_differs(old_line, new_line, &old_constant, &new_constant) {
+    // The comparison must also be the whole condition: in `x > 4 && enabled`
+    // an input between the constants changes no answer while `enabled` is
+    // false, and one line cannot tell the other clauses' values.
+    if only_constant_differs(old_line, new_line, &old_constant, &new_constant)
+        && comparison_is_whole_condition(new_line)
+    {
         Some(change)
     } else {
         Some(TsChangedConstant::Underived)
     }
+}
+
+/// `true` when the line is one statement whose condition is the changed
+/// comparison alone: an `if`/`while` head or a `return` with no logical
+/// operator, and balanced parentheses (a condition split over lines is
+/// never whole on one of them).
+fn comparison_is_whole_condition(line: &str) -> bool {
+    let text = line.trim();
+    let text = text.strip_prefix('}').map_or(text, str::trim_start);
+    let text = text.strip_prefix("else").map_or(text, str::trim_start);
+    let statement = ["if", "while", "return"].iter().any(|keyword| {
+        text.strip_prefix(keyword)
+            .is_some_and(|rest| rest.starts_with([' ', '(']))
+    });
+    let opens = text.matches('(').count();
+    statement
+        && opens == text.matches(')').count()
+        && !["&&", "||", "??"]
+            .iter()
+            .any(|operator| text.contains(operator))
 }
 
 /// `true` when replacing one occurrence of `old_constant` in `old_line` by
@@ -199,6 +224,11 @@ fn changed_constant_kind(
     {
         return None;
     }
+    // Loose equality coerces (`x == 0` and `x == false` decide alike):
+    // only two numbers or two strings keep their written values apart.
+    if matches!(new_operator, "==" | "!=") && !same_uncoerced_kind(&old_constant, &new_constant) {
+        return Some(TsChangedConstant::Underived);
+    }
     if matches!(new_operator, "===" | "!==" | "==" | "!=") {
         // Equality: the old and the new value each take one comparison one
         // way and the other the other way.
@@ -262,6 +292,20 @@ fn changed_constant_kind(
         witness_literals: vec![end],
         fact_value,
     })
+}
+
+/// `true` when both constants are plain decimal numbers or both are quoted
+/// strings, so loose equality compares them without coercion.
+fn same_uncoerced_kind(old_constant: &str, new_constant: &str) -> bool {
+    let quoted = |operand: &str| {
+        let operand = operand.trim();
+        operand.len() >= 2
+            && ['"', '\'']
+                .iter()
+                .any(|quote| operand.starts_with(*quote) && operand.ends_with(*quote))
+    };
+    (ordered_number(old_constant).is_some() && ordered_number(new_constant).is_some())
+        || (quoted(old_constant) && quoted(new_constant))
 }
 
 /// A literal token the comparison treats as a constant: a number (signed or
@@ -349,7 +393,9 @@ pub(super) fn array_argument_pins_length(
 /// any text after the closing bracket (`[a][0]`) reads no count.
 fn array_literal_length(argument: &str) -> Option<usize> {
     let body = argument.trim().strip_prefix('[')?.strip_suffix(']')?;
-    if body.contains("//") || body.contains("/*") {
+    // A comment or a regular expression (`[/a,b/]`) can hold a comma the
+    // element split would count.
+    if body.contains('/') {
         return None;
     }
     // The opening bracket must close at the end: the body never closes more

@@ -180,3 +180,53 @@ fn a_change_elsewhere_on_the_line_withholds_the_boundary() {
         Some("x == 5".to_string())
     );
 }
+
+#[test]
+fn a_comparison_inside_a_larger_condition_withholds_the_boundary() {
+    for (old, new) in [
+        ("  if (x > 5 && enabled) {", "  if (x > 4 && enabled) {"),
+        ("  if (ready || x > 5) {", "  if (ready || x > 4) {"),
+        ("  if (x > 5 ?? fallback) {", "  if (x > 4 ?? fallback) {"),
+        // One line of a condition split over several.
+        ("    x > 5", "    x > 4"),
+        ("  if (x > 5 &&", "  if (x > 4 &&"),
+        ("  const big = x > 5;", "  const big = x > 4;"),
+    ] {
+        assert_eq!(read(old, new), Some(TsChangedConstant::Underived), "{new}");
+    }
+    // `} else if`, `while` and `return` heads are whole conditions.
+    for (old, new) in [
+        ("  } else if (x > 5) {", "  } else if (x > 4) {"),
+        ("  while (x > 5) {", "  while (x > 4) {"),
+        ("  return x > 5;", "  return x > 4;"),
+    ] {
+        assert!(named(old, new).is_some(), "{new}");
+    }
+}
+
+#[test]
+fn a_coercing_loose_equality_withholds_the_boundary() {
+    // `x == 0` and `x == false` decide alike; so do `"1"` and `1`.
+    for (old, new) in [
+        ("  if (x == 0) {", "  if (x == false) {"),
+        ("  if (x != 1) {", "  if (x != true) {"),
+        ("  if (x == \"1\") {", "  if (x == 1) {"),
+        ("  if (x == null) {", "  if (x == undefined) {"),
+    ] {
+        assert_eq!(read(old, new), Some(TsChangedConstant::Underived), "{new}");
+    }
+    // Two numbers or two strings keep their values apart.
+    assert_eq!(
+        named("  if (x == 5) {", "  if (x == 4) {").map(|named| named.1),
+        Some(vec!["4".to_string(), "5".to_string()])
+    );
+    assert!(named("  if (op != \"a\") {", "  if (op != \"b\") {").is_some());
+}
+
+#[test]
+fn an_array_literal_with_a_slash_reads_no_length() {
+    assert_eq!(array_literal_length("[/a,b/]"), None);
+    assert_eq!(array_literal_length("[a / b, c]"), None);
+    assert_eq!(array_literal_length("[\"a,b\", c]"), Some(2));
+    assert_eq!(array_literal_length("[]"), Some(0));
+}

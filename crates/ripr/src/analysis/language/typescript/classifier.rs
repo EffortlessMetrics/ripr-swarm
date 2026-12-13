@@ -11264,13 +11264,22 @@ fn classify_resolved_owner_once(
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
+    // Another edit in the file (a changed branch result) can make the input
+    // between the constants answer alike: name it only for a lone edit.
     let changed_constant = typescript_changed_constant(
         file,
         &probe_shape.family,
         old_line_text,
         line_text,
         boundary_text,
-    );
+    )
+    .map(|change| {
+        if context.single_line_replacement {
+            change
+        } else {
+            TsChangedConstant::Underived
+        }
+    });
     let label_text = changed_constant
         .as_ref()
         .map_or(boundary_text, TsChangedConstant::boundary_text);

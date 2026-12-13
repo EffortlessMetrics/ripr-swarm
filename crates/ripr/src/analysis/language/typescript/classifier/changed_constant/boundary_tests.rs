@@ -35,6 +35,17 @@ fn run_source(
     source: &str,
     asserts: &str,
 ) -> Result<Finding, String> {
+    run_edits(label, &[(2, removed, added)], source, asserts)
+}
+
+/// Each edit is `(line, removed, added)`; the finding read is the one on
+/// line 2.
+fn run_edits(
+    label: &str,
+    edits: &[(usize, &str, &str)],
+    source: &str,
+    asserts: &str,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/pick.ts"), source)?;
     ts_write_file(
@@ -43,16 +54,22 @@ fn run_source(
     )?;
     let changed = ChangedFile {
         path: PathBuf::from("src/pick.ts"),
-        added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 2,
-            text: added.to_string(),
-            new_side_line: 2,
-        }],
-        removed_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 2,
-            text: removed.to_string(),
-            new_side_line: 2,
-        }],
+        added_lines: edits
+            .iter()
+            .map(|(line, _, added)| crate::analysis::diff::ChangedLine {
+                line: *line,
+                text: (*added).to_string(),
+                new_side_line: *line,
+            })
+            .collect(),
+        removed_lines: edits
+            .iter()
+            .map(|(line, removed, _)| crate::analysis::diff::ChangedLine {
+                line: *line,
+                text: (*removed).to_string(),
+                new_side_line: *line,
+            })
+            .collect(),
     };
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
@@ -262,6 +279,52 @@ fn a_constant_edit_that_also_changes_the_arm_does_not_credit_the_old_constant() 
         "  if (x > 5) return \"a\";",
         added,
         &format!("export function pick(x: number): string {{\n{added}\n  return \"b\";\n}}\n"),
+        "  expect(pick(5)).toBe(\"b\");",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    assert!(
+        !named(&finding).iter().any(|value| value == "x == 5"),
+        "{:?}",
+        named(&finding)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_compound_guard_withholds_the_old_constant() -> Result<(), String> {
+    // `x > 5 && enabled` to `x > 4 && enabled`: `pick(5, false)` returns
+    // "b" in both versions, so it must not read as exposed.
+    let added = "  if (x > 4 && enabled) {";
+    let finding = run_source(
+        "const-compound",
+        "  if (x > 5 && enabled) {",
+        added,
+        &format!(
+            "export function pick(x: number, enabled: boolean): string {{\n{added}\n    return \"a\";\n  }}\n  return \"b\";\n}}\n"
+        ),
+        "  expect(pick(5, false)).toBe(\"b\");",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    assert!(
+        !named(&finding).iter().any(|value| value == "x == 5"),
+        "{:?}",
+        named(&finding)
+    );
+    Ok(())
+}
+
+#[test]
+fn another_edit_in_the_file_withholds_the_old_constant() -> Result<(), String> {
+    // The guard's constant and its branch result both change: at `x == 5`
+    // both versions return "b".
+    let source = "export function pick(x: number): string {\n  if (x > 4) {\n    return \"b\";\n  }\n  return \"b\";\n}\n";
+    let finding = run_edits(
+        "const-and-branch",
+        &[
+            (2, "  if (x > 5) {", "  if (x > 4) {"),
+            (3, "    return \"a\";", "    return \"b\";"),
+        ],
+        source,
         "  expect(pick(5)).toBe(\"b\");",
     )?;
     assert_ne!(finding.class, ExposureClass::Exposed);
