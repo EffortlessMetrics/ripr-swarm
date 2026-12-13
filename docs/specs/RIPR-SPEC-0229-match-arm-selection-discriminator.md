@@ -553,7 +553,15 @@ implies but does not spell out:
   those of RIPR-SPEC-0197, #17872): a small `cap` returns `cap` on both
   versions, so no assertion confirms that arm (#17871). The arm is not
   evaluated, so a call that does separate the versions is also left
-  unconfirmed. A rewrite of the whole body keeps its reading.
+  unconfirmed.
+- A diff that rewrites the arm's whole one-line body keeps the arm's
+  reading, except where the old body reappears whole in a part of the new
+  body that the arm does not evaluate on every run (`A => 7` to
+  `A => if strict { 7 } else { 21 }`, or to `fallback.unwrap_or(7)`)
+  (#19182): a run through that part returns the old value on both versions,
+  so no assertion confirms that arm. The old text is matched as a whole
+  sub-expression, not by value, so `A => 7` to `A => if strict { 3 + 4 }
+  else { 21 }` keeps its reading; that is a known limit.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -660,6 +668,7 @@ the diff changes `None => 1` to `None => 0`.
 - `fixtures/match_arm_selected_untaken_inner_branch_control`,
   `fixtures/match_arm_selected_whole_body_edit_credited`,
   `fixtures/match_arm_selected_collapsing_body_step_control` (#17871)
+- `fixtures/match_arm_selected_kept_value_branch_control` (#19182)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)

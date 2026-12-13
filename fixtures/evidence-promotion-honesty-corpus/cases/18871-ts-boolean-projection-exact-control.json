@@ -1,0 +1,21 @@
+{
+  "id": "ts_boolean_projection_exact_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_boolean_projection_exact_control",
+  "vector": "exact_comparison_on_the_owner_value_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
