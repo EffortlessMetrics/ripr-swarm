@@ -21,14 +21,29 @@ const OMITTED_FILES_NAMED: usize = 5;
 /// Candidate-current findings are edit targets, base-side and unresolved ones
 /// are not. Within a currentness band the gap classes lead (`reachable_unrevealed`
 /// and `weakly_exposed` name a missing discriminator), `exposed` goes last, and a
-/// recommended next step breaks ties. Equal keys keep the sort order.
+/// recommended next step breaks ties. Equal keys keep the sort order. A
+/// strong-but-untied weak finding ranks behind the unknowns (#19531).
 fn priority_key(finding: &Finding) -> (u8, u8, u8) {
     (
         u8::from(finding.source_currentness != SourceCurrentness::CandidateCurrent),
-        class_rank(&finding.class),
+        priority_class_rank(finding),
         u8::from(finding.recommended_next_step.is_none()),
     )
 }
+
+/// The class rank, with a strong-but-untied TypeScript weak finding
+/// (`domain::is_untied_strong_oracle`, #19531) placed behind the unknowns and
+/// ahead of `exposed`: its misses track the `exposed` rate on the Stryker corpus.
+fn priority_class_rank(finding: &Finding) -> u8 {
+    if crate::domain::is_untied_strong_oracle(finding) {
+        UNTIED_STRONG_ORACLE_RANK
+    } else {
+        class_rank(&finding.class)
+    }
+}
+
+/// Between the unknown classes (3) and `exposed` (5 here, see `class_rank`).
+const UNTIED_STRONG_ORACLE_RANK: u8 = 4;
 
 fn class_rank(class: &ExposureClass) -> u8 {
     match class {
@@ -38,7 +53,7 @@ fn class_rank(class: &ExposureClass) -> u8 {
         ExposureClass::InfectionUnknown
         | ExposureClass::PropagationUnknown
         | ExposureClass::StaticUnknown => 3,
-        ExposureClass::Exposed => 4,
+        ExposureClass::Exposed => 5,
     }
 }
 
@@ -110,4 +125,48 @@ pub(super) fn omitted_summary(findings: &[Finding], kept: &[usize]) -> String {
         ));
     }
     summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::priority_order;
+    use crate::domain::{ExposureClass, Finding, UNTIED_STRONG_ORACLE_PREFIX};
+
+    fn finding(id: &str, class: ExposureClass, untied: bool) -> Result<Finding, String> {
+        let mut finding = crate::mcp::gaps::test_finding()?;
+        finding.id = id.to_string();
+        finding.class = class;
+        finding
+            .evidence
+            .retain(|line| !line.starts_with(UNTIED_STRONG_ORACLE_PREFIX));
+        if untied {
+            finding.evidence.push(format!(
+                "{UNTIED_STRONG_ORACLE_PREFIX}line_shape_unrecognised"
+            ));
+        }
+        Ok(finding)
+    }
+
+    /// #19531: the budget and the human `Hidden:` window keep a marked weak
+    /// finding behind the unknowns and ahead of `exposed`; unmarked weak keeps
+    /// its gap rank.
+    #[test]
+    fn untied_strong_oracle_ranks_between_unknowns_and_exposed() -> Result<(), String> {
+        let findings = vec![
+            finding("untied", ExposureClass::WeaklyExposed, true)?,
+            finding("exposed", ExposureClass::Exposed, false)?,
+            finding("unknown", ExposureClass::StaticUnknown, false)?,
+            finding("weak", ExposureClass::WeaklyExposed, false)?,
+            finding("exposed-marked", ExposureClass::Exposed, true)?,
+        ];
+        let order: Vec<&str> = priority_order(&findings)
+            .into_iter()
+            .filter_map(|index| findings.get(index).map(|finding| finding.id.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            ["weak", "unknown", "untied", "exposed", "exposed-marked"]
+        );
+        Ok(())
+    }
 }

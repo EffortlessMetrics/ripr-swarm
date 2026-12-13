@@ -2582,6 +2582,13 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
 /// level with the unknown classes, ahead of `exposed`.
 const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
 
+/// #19531: a TypeScript weak finding whose related tests already hold a
+/// strong oracle the analyzer cannot tie to the changed line
+/// (`domain::is_untied_strong_oracle`) ranks behind every other gap and
+/// unknown, and still ahead of `exposed`, so it leads `Start here` only when
+/// nothing more likely to be a real gap is on the diff.
+const UNTIED_STRONG_ORACLE_REPAIR_TIER: u8 = 6;
+
 /// The `Start here` sort key, lowest first. Fields compare in declaration
 /// order (the derived `Ord`), so the order of the fields is the ranking
 /// (RIPR-SPEC-0122 "Start here" steps 1-6).
@@ -2634,6 +2641,8 @@ fn triage_rank<'a>(
     let preview_rank = u8::from(is_preview_limited(finding));
     let repair_rank = if finding.class == ExposureClass::Exposed {
         class_rank
+    } else if crate::domain::is_untied_strong_oracle(finding) {
+        UNTIED_STRONG_ORACLE_REPAIR_TIER
     } else if has_ranked_repair_route(finding) {
         0
     } else if !is_preview_limited(finding) && is_static_limited(finding) {

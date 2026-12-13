@@ -11573,6 +11573,9 @@ fn classify_resolved_owner_once(
         None
     };
 
+    // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
+    // when no change-specific limitation named a concrete reason.
+    let mut generic_boundary_limitation: Option<String> = None;
     let (class, reach_state, observe_state, discriminate_state, missing) = if related.is_empty()
         && is_private_member_owner(owner)
     {
@@ -11801,7 +11804,14 @@ fn classify_resolved_owner_once(
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
         } else {
-            ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name)
+            let limitation =
+                ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name);
+            // Only the two readings that name no comparable boundary; one
+            // that names the boundary input a test lacks is a concrete gap.
+            if !probe_shape.specific || typescript_boundary_discriminator(boundary_text).is_none() {
+                generic_boundary_limitation = Some(limitation.clone());
+            }
+            limitation
         };
         (
             ExposureClass::WeaklyExposed,
@@ -12407,6 +12417,9 @@ fn classify_resolved_owner_once(
         )
     };
     let observe = StageEvidence::new(observe_state, Confidence::Low, &observe_summary);
+    // #19531: set only by the two strong-but-untied readings below whose
+    // misses track the `exposed` rate on the Stryker corpus.
+    let mut untied_strong_oracle: Option<&'static str> = None;
     let discriminate_summary = if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
@@ -12476,12 +12489,18 @@ fn classify_resolved_owner_once(
         // predicate to witness, so it must not claim one (#8672).
         match missing_discriminators.first() {
             _ if let Some(limitation) = &spread_limitation => limitation.clone(),
-            _ if !probe_shape.specific => "TypeScript preview adapter: strong oracle found but the preview adapter does not recognise the shape of the changed line; discriminate unknown.".to_string(),
+            _ if !probe_shape.specific => {
+                untied_strong_oracle = Some("line_shape_unrecognised");
+                "TypeScript preview adapter: strong oracle found but the preview adapter does not recognise the shape of the changed line; discriminate unknown.".to_string()
+            }
             Some(discriminator) => format!(
                 "TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `{}`.",
                 discriminator.value
             ),
-            None => "TypeScript preview adapter: strong oracle found but the changed predicate boundary is not statically witnessed by any strong assertion; discriminate unknown.".to_string(),
+            None => {
+                untied_strong_oracle = Some("boundary_unwitnessed");
+                "TypeScript preview adapter: strong oracle found but the changed predicate boundary is not statically witnessed by any strong assertion; discriminate unknown.".to_string()
+            }
         }
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && lookup_change.is_some()
@@ -12711,6 +12730,22 @@ fn classify_resolved_owner_once(
     }
     if !probe_shape.specific {
         evidence.push("probe_fact: ambiguous_fallback".to_string());
+    }
+    // A named static limit, or any change-specific limitation (inputs that
+    // give both versions the same value, an unpinned arm, an unread field
+    // write) keeps its own reading; only the plain strong-but-untied weak
+    // finding, whose sole missing line is still the generic one, carries the
+    // marker.
+    if let Some(reason) = untied_strong_oracle
+        && class == ExposureClass::WeaklyExposed
+        && static_limit.is_none()
+        && generic_boundary_limitation.is_some()
+        && missing.first() == generic_boundary_limitation.as_ref()
+    {
+        evidence.push(format!(
+            "{}{reason}",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ));
     }
     if let Some(verdict) = &infection {
         evidence.push(format!(
