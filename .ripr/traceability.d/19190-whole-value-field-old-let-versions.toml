@@ -6,6 +6,7 @@ tests = [
   "fixtures/whole_value_earlier_let_old_only_let",
   "fixtures/whole_value_earlier_let_old_pin",
   "fixtures/whole_value_earlier_let_unshown_old_pin",
+  "fixtures/whole_value_wrapped_old_renamed_let",
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_value.rs",
@@ -20,4 +21,5 @@ tests = [
   "fixtures/whole_value_earlier_let_old_only_let",
   "fixtures/whole_value_earlier_let_old_pin",
   "fixtures/whole_value_earlier_let_unshown_old_pin",
+  "fixtures/whole_value_wrapped_old_renamed_let",
 ]

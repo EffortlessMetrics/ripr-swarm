@@ -2437,6 +2437,7 @@ golden fixtures/whole_value_earlier_let_old_only_let/expected human-full.txt hum
 golden fixtures/whole_value_earlier_let_old_pin/expected human-full.txt
 golden fixtures/whole_value_earlier_let_unshown_old_pin/expected human-full.txt human.txt
 golden fixtures/whole_value_string_from_shadow/expected human-full.txt human.txt
+golden fixtures/whole_value_wrapped_old_renamed_let/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_original/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_wrong/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_guarded_original/expected human-full.txt human.txt

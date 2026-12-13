@@ -653,10 +653,8 @@ impl ClosedChange {
         field_ty: &str,
     ) -> Option<Self> {
         let old_line = old_definition.lines().nth(changed_line)?;
-        let bare = |line: &str| line.trim().trim_end_matches(',').trim_end().to_string();
-        if before.trim().is_empty()
-            || before.contains('\n')
-            || bare(old_line) != bare(before)
+        if before.contains('\n')
+            || !Self::old_field_line_is_whole(old_definition, changed_line, before, field)
             || definition.lines().count() != old_definition.lines().count()
         {
             return None;
@@ -670,6 +668,29 @@ impl ClosedChange {
             field,
             field_ty,
         )
+    }
+
+    /// Whether the rebuilt `old_definition`'s line at `changed_line` is the
+    /// probe's `before` (modulo surrounding space and a trailing comma) and
+    /// holds `field`'s whole initializer, ending on that line. When it is not,
+    /// the old value is not on that line at all (a wrapped initializer, or a
+    /// pairing that disagrees with the probe), whatever the closed subset
+    /// would make of it (#19190 review).
+    pub(super) fn old_field_line_is_whole(
+        old_definition: &str,
+        changed_line: usize,
+        before: &str,
+        field: &str,
+    ) -> bool {
+        let bare = |line: &str| line.trim().trim_end_matches(',').trim_end().to_string();
+        old_definition
+            .lines()
+            .nth(changed_line)
+            .is_some_and(|old_line| {
+                !before.trim().is_empty()
+                    && bare(old_line) == bare(before)
+                    && field_initializer(old_line, field, false).is_some()
+            })
     }
 
     /// Both versions of the field: the new one from `definition`'s

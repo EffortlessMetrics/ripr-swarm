@@ -5630,6 +5630,16 @@ impl ClosedFieldInput {
         .map(Box::new)
     }
 
+    /// Whether `old_owner`'s field line holds the whole old initializer.
+    fn old_line_is_whole(&self, old_owner: &str) -> bool {
+        super::owner_value::ClosedChange::old_field_line_is_whole(
+            old_owner,
+            self.changed_line,
+            &self.before,
+            &self.field,
+        )
+    }
+
     /// Whether the field's new version reads in the closed subset.
     fn after_reads(&self) -> bool {
         super::owner_value::ClosedChange::field_after_reads(
@@ -5993,9 +6003,19 @@ impl OwnerReturnPin {
                 .and_then(|(old, input)| input.read_old_owner(old));
             gate.old_owner_unknown = gate.closed.is_none()
                 && match old_owner {
-                    // The old owner is shown: only a pin whose mixed reading
-                    // existed (and could have refused) loses its credit.
-                    Some(_) => had_reading,
+                    // The old owner is shown. A pin whose mixed reading
+                    // existed (and could have refused) loses its credit; so
+                    // does one whose rebuilt old field line does not hold the
+                    // whole old initializer (wrapped, or paired with another
+                    // line) while the new side reads, since the mixed reading
+                    // may be missing only because that line names a `let`
+                    // the new owner lacks (#19190 review round 5).
+                    Some(old) => {
+                        had_reading
+                            || gate.closed_input.as_ref().is_some_and(|input| {
+                                input.after_reads() && !input.old_line_is_whole(old)
+                            })
+                    }
                     // Not shown: any field whose new side reads could have
                     // had a reading, including one whose old line names a
                     // `let` only the old owner has (the mixed reading then

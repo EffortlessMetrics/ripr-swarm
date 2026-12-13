@@ -520,3 +520,42 @@ index 1111111..2222222 100644
     }
     Ok(())
 }
+
+/// Review of #19190 (round 5): the wrapped old initializer names `k`, a
+/// `let` the new owner renamed to `j`, so the mixed reading does not exist
+/// either. The old owner is shown (both blocks are even) but its field line
+/// does not hold the whole old initializer, so the pin is refused rather
+/// than credited for lack of a reading. Real values: old 5, new 5.
+#[test]
+fn a_wrapped_old_initializer_over_a_renamed_let_is_refused() -> Result<(), String> {
+    for pinned in [1, 3, 9] {
+        let lib = source("let j = 3;", "j + 2", &pin(pinned)).replacen(
+            "        minor: j + 2,\n",
+            "        minor: j + 2,\n        // note\n",
+            1,
+        );
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,8 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let k = 1;
++    let j = 3;
+     Version {
+         major,
+-        minor: k
+-            + 4,
++        minor: j + 2,
++        // note
+         patch,
+     }
+";
+        assert_eq!(
+            class_of(&lib, patch, 12, "minor: j + 2")?,
+            ExposureClass::WeaklyExposed,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}
