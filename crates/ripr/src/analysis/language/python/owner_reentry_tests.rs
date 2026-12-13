@@ -240,12 +240,30 @@ const CASES: &[(&str, &str, usize, &str, &str, &str, &str)] = &[
     ),
     (
         "same_name_called_on_other_receivers_no_cycle",
-        "class Base:\n    def get(self, n):\n        return self._d.get(n, n)\n\n\nclass Cache(Base):\n    def get(self, n):\n        if n > 100:\n            return {BACK}\n        return self._d.get(n, 1)\n",
-        8,
+        "class Base:\n    def __init__(self):\n        self._d = {}\n\n    def get(self, n):\n        return self._d.get(n, n)\n\n\nclass Cache(Base):\n    def get(self, n):\n        if n > 100:\n            return {BACK}\n        return self._d.get(n, 1)\n",
+        11,
         "        if n >= 100:",
         "from src.lib import Cache\n\n\ndef test_get():\n    assert Cache().get(5) == 1\n    assert Cache().get(500) == 500\n",
         "super().get(n)",
         "n",
+    ),
+    (
+        "lambda_and_parameter_no_cycle",
+        "def fee(n, fallback=None):\n    if n > 100:\n        return 2\n    later = lambda: {BACK}\n    return 1 if fallback is None else fallback()\n\n\ndef fallback():\n    return fee(100)\n",
+        2,
+        "    if n >= 100:",
+        "from src.lib import fee\n\n\ndef test_fee():\n    assert fee(5) == 1\n    assert fee(500) == 2\n",
+        "fee(100)",
+        "2",
+    ),
+    (
+        "nested_name_in_another_function_no_cycle",
+        "def fee(n):\n    def inner(x):\n        return x\n\n    if n > 100:\n        return 2\n    return inner(1)\n\n\ndef other():\n    def inner():\n        return {BACK}\n\n    return inner\n",
+        5,
+        "    if n >= 100:",
+        "from src.lib import fee\n\n\ndef test_fee():\n    assert fee(5) == 1\n    assert fee(500) == 2\n",
+        "fee(100)",
+        "2",
     ),
     (
         "helper_local_named_like_the_owner_no_cycle",
@@ -281,6 +299,8 @@ const NO_CYCLE: &[&str] = &[
     "same_name_called_on_other_receivers_no_cycle",
     "helper_local_named_like_the_owner_no_cycle",
     "method_calls_a_builtin_it_is_named_after_no_cycle",
+    "lambda_and_parameter_no_cycle",
+    "nested_name_in_another_function_no_cycle",
 ];
 
 fn classes(rule: &str) -> Result<(ExposureClass, ExposureClass), String> {
@@ -419,6 +439,7 @@ fn a_call_form_names_the_function_it_calls() {
             vec![CallForm::On("é")],
         ),
         ("    return dict(count=1)", "count", vec![]),
+        ("    return dict(x=count(1))", "count", vec![CallForm::Bare]),
     ] {
         assert_eq!(call_forms(line, name), expected, "{line}");
     }

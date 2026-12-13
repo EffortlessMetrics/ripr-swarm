@@ -30,17 +30,25 @@
 //!   method of the same class;
 //! - `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
 //!
-//! `super().name(`, a call on any other receiver (`self._items.get(`) and a
-//! bare call inside a method to a name the method shares (`round(self.v)`)
-//! name other functions. A walk that visits more than 64 functions stops and
-//! answers "no".
+//! `super().name(`, a call on any other receiver (`self._items.get(`), a bare
+//! call inside a method to a name the method shares (`round(self.v)`), a bare
+//! call to a name that is a parameter of the caller, a call to a nested
+//! function from outside the function that holds it, and anything after
+//! `lambda` on a line name no function here. A walk that visits more than 64
+//! functions stops and answers "no".
 //!
 //! Not seen, so the earlier reading stays: a cycle through another module; a
 //! call through an alias, a lambda, a stored attribute or a base class; the
 //! owner handed on as a value (`apply(fee, 100)`); a method Python calls for
 //! an operator or a builtin (`self + x`, `len(self)`); recursion through
-//! another object (`self.left.depth()`); a call inside an f-string; a
-//! decorator that calls the function again.
+//! another object (`self.left.depth()`); a decorator that calls the function
+//! again.
+//!
+//! Read as a call though it may not run inside the test call: a call written
+//! in a nested function the caller only defines or hands on (a callback), a
+//! bare call to a name a local assignment has rebound, a call in a default
+//! argument or a decorator expression, and `self.name(` between two classes
+//! that share their innermost name.
 
 use super::PythonOwner;
 use super::related_tests::PythonHiddenCode;
@@ -80,6 +88,20 @@ fn without_declared_name(line: &str) -> &str {
         }
     }
     line
+}
+
+/// `line` up to its first `lambda`: a lambda's body runs when something
+/// calls the lambda, not where it is written.
+fn before_lambda(line: &str) -> &str {
+    line.match_indices("lambda")
+        .find(|(start, _)| {
+            !line[..*start].chars().next_back().is_some_and(is_word)
+                && !line[start + "lambda".len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_word)
+        })
+        .map_or(line, |(start, _)| &line[..start])
 }
 
 /// How a call names what it calls.
@@ -141,10 +163,14 @@ pub(super) fn runs_again_in_its_file(
     let Some(source) = source else {
         return false;
     };
-    // The name appears once, in the owner's `def`: nothing calls it.
+    // A class body and the module scope run once. A name that appears once,
+    // in the owner's `def`, is called by nothing; a construction method is
+    // called through its class name instead.
     if owner.is_module_owner()
+        || owner.owner_kind.is_none()
         || owner.name.is_empty()
-        || source.match_indices(owner.name.as_str()).nth(1).is_none()
+        || (!CONSTRUCTION_METHODS.contains(&owner.name.as_str())
+            && source.match_indices(owner.name.as_str()).nth(1).is_none())
     {
         return false;
     }
@@ -161,6 +187,23 @@ pub(super) fn runs_again_in_its_file(
         let same_class = callee_class.is_some() && callee_class == class_of(caller);
         let constructs =
             callee_class.filter(|_| CONSTRUCTION_METHODS.contains(&callee.name.as_str()));
+        // A function nested in another is in scope only inside that other,
+        // and a parameter of the caller hides a function of the same name.
+        let bare_in_scope = callee_class.is_none()
+            && !caller
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == callee.name)
+            && callee
+                .qualified_name
+                .rsplit_once('.')
+                .is_none_or(|(parent, _)| {
+                    caller.qualified_name == parent
+                        || caller
+                            .qualified_name
+                            .strip_prefix(parent)
+                            .is_some_and(|rest| rest.starts_with('.'))
+                });
         (caller.start_line..=caller.end_line).any(|line| {
             if encloses_owner && inside_owner(line) {
                 return false;
@@ -168,10 +211,11 @@ pub(super) fn runs_again_in_its_file(
             let Some(text) = line.checked_sub(1).and_then(|index| lines.get(index)) else {
                 return false;
             };
+            let text = before_lambda(text);
             call_forms(text, &callee.name)
                 .iter()
                 .any(|form| match form {
-                    CallForm::Bare => callee_class.is_none(),
+                    CallForm::Bare => bare_in_scope,
                     CallForm::On(receiver) => {
                         Some(*receiver) == callee_class
                             || (same_class && matches!(*receiver, "self" | "cls"))

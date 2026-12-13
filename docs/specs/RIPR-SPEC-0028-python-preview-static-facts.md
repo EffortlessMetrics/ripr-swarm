@@ -2732,9 +2732,11 @@ the called function:
   of the same class;
 - `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
 
-`super().name(`, a call on any other receiver (`self._items.get(`) and a bare
-call inside a method to a name the method shares (`round(self.v)`) name other
-functions. A function that only calls the owner, with no call path from the
+`super().name(`, a call on any other receiver (`self._items.get(`), a bare
+call inside a method to a name the method shares (`round(self.v)`), a bare
+call to a name that is a parameter of the caller, a call to a nested function
+from outside the function that holds it, and anything after `lambda` on a line
+name no function here. A function that only calls the owner, with no call path from the
 owner to it, is not a cycle and changes nothing. A walk that visits more than
 64 functions stops and answers "no". The mark is found per classification and
 is not stored with the file's facts.
@@ -2761,13 +2763,19 @@ written, since a second run takes no witness away: the `match` alternatives
 witness, the entered-guard credit, and the changed range header rule (#12948),
 which reports an unknown and keeps doing so.
 
-Limits, all of which leave the earlier reading in place: a cycle through
-another module; a call through an alias, a lambda, a stored attribute or a
-base class; the owner handed on as a value (`apply(fee, 100)`); a method
-Python calls for an operator or a builtin (`self + x`, `len(self)`); recursion
-through another object (`self.left.depth()`); a call inside an f-string; a
-decorator that calls the function again; a cycle longer than the walk's
-budget.
+Limits that leave the earlier reading in place: a cycle through another
+module; a call through an alias, a lambda, a stored attribute or a base class;
+the owner handed on as a value (`apply(fee, 100)`); a method Python calls for
+an operator or a builtin (`self + x`, `len(self)`); recursion through another
+object (`self.left.depth()`); a decorator that calls the function again; a
+cycle longer than the walk's budget.
+
+Limits the other way, where a call is read though it may not run inside the
+test call and the rules then decline: a call written in a nested function the
+caller only defines or hands on (a callback), a bare call to a name a local
+assignment has rebound, a call in a default argument or a decorator
+expression, and `self.name(` between two classes that share their innermost
+name.
 
 Tests:
 `owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,

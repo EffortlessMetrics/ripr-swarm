@@ -86,7 +86,8 @@ pub(super) struct PythonTermFacts {
     /// withholds on it).
     calls_own_name: bool,
     /// The owner can run again inside one call: it calls itself, or a
-    /// function of its file that it reaches mentions it (`owner_reentry.rs`,
+    /// function of its file that it calls, directly or not, calls it
+    /// (`owner_reentry.rs`,
     /// #19548). Found per classification from the file's text and the run's
     /// owners, so it is never stored: a cached fact reads false.
     #[serde(skip)]
