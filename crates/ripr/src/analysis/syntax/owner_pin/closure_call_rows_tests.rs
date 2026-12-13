@@ -181,6 +181,15 @@ fn a_closure_that_is_not_a_plain_non_capturing_non_exiting_binding_is_refused() 
             "check(9, false);\ncheck(10, true);",
         ),
         (
+            "let check = |q: u32, e: bool| { assert_eq!(over(q), e); while true {} };",
+            "check(9, false);\ncheck(10, true);",
+        ),
+        // A `char` cell is not placed against a boundary.
+        (
+            "let check = |q: char, e: bool| assert_eq!(over(q), e);",
+            "check('b', true);",
+        ),
+        (
             "let check = |q: u32, e: bool| { assert_eq!(over(q), e); done!() };",
             "check(9, false);\ncheck(10, true);",
         ),

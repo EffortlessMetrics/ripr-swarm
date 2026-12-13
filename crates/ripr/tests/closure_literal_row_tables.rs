@@ -51,6 +51,10 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(lib: &str) -> Result<Self, String> {
+        Self::create_with_diff(lib, DIFF)
+    }
+
+    fn create_with_diff(lib: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-closure-literal-rows-{}-{}",
@@ -64,7 +68,7 @@ impl TempRepo {
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("diff.patch"), DIFF).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("diff.patch"), diff).map_err(|error| error.to_string())?;
         Ok(Self { root })
     }
 
@@ -522,6 +526,35 @@ fn a_bound_closure_that_calls_a_parenthesized_exit_is_not_exposed() -> Result<()
 fn a_bound_closure_whose_body_loops_is_not_exposed() -> Result<(), String> {
     let body = "        let check = |q: u32, e: bool| {\n            loop {\n                assert_eq!(over(q), e);\n            }\n        };\n        check(9, false);\n        check(10, true);";
     let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A `char` row is not placed against the boundary: `'b'` and `'c'` both
+/// sit above `'a'`, so neither version of `c > 'a'` / `c >= 'a'` differs.
+#[test]
+fn a_bound_closure_over_char_rows_is_not_exposed() -> Result<(), String> {
+    let lib = source(
+        "",
+        "        let check = |q: char, e: bool| assert_eq!(over(q), e);\n        check('b', true);\n        check('c', true);",
+    )
+    .replace(
+        "pub fn over(qty: u32) -> bool {\n    qty >= 10\n}",
+        "pub fn over(qty: char) -> bool {\n    qty >= 'a'\n}",
+    );
+    assert!(
+        lib.contains("qty >= 'a'"),
+        "premise: the owner takes a char"
+    );
+    let diff = DIFF
+        .replace(
+            "pub fn over(qty: u32) -> bool {",
+            "pub fn over(qty: char) -> bool {",
+        )
+        .replace("-    qty > 10", "-    qty > 'a'")
+        .replace("+    qty >= 10", "+    qty >= 'a'");
+    let (predicate, return_value) = TempRepo::create_with_diff(&lib, &diff)?.classes()?;
     assert_ne!(predicate, ExposureClass::Exposed, "predicate");
     assert_ne!(return_value, ExposureClass::Exposed, "return_value");
     Ok(())

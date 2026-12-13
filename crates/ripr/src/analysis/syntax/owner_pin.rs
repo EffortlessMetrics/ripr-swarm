@@ -8359,13 +8359,29 @@ struct ClosureCallRows {
     calls: Vec<ast::CallExpr>,
 }
 
-/// A scalar literal argument: a literal or a negated literal.
+/// A scalar literal argument: a number or `bool` literal, or a negated
+/// number. A `char`, byte or string cell is not one: the value readers do
+/// not place those against a boundary, so a row of them could be credited
+/// without reaching it.
 fn scalar_literal(expression: &ast::Expr) -> bool {
+    let numeric_or_bool = |literal: &ast::Literal| {
+        matches!(
+            literal.token().kind(),
+            ra_ap_syntax::SyntaxKind::INT_NUMBER
+                | ra_ap_syntax::SyntaxKind::FLOAT_NUMBER
+                | ra_ap_syntax::SyntaxKind::TRUE_KW
+                | ra_ap_syntax::SyntaxKind::FALSE_KW
+        )
+    };
     match expression {
-        ast::Expr::Literal(_) => true,
+        ast::Expr::Literal(literal) => numeric_or_bool(literal),
         ast::Expr::PrefixExpr(prefix) => {
             prefix.op_kind() == Some(ast::UnaryOp::Neg)
-                && matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+                && matches!(prefix.expr(), Some(ast::Expr::Literal(literal))
+                if matches!(
+                    literal.token().kind(),
+                    ra_ap_syntax::SyntaxKind::INT_NUMBER | ra_ap_syntax::SyntaxKind::FLOAT_NUMBER
+                ))
         }
         _ => false,
     }
@@ -8491,9 +8507,10 @@ fn closure_call_rows(
                         // A cast hides the value the owner receives:
                         // `over(q as u32)` with `q = -1`.
                         | "as"
-                        // With `break` refused, a `loop` never ends, so the
-                        // later rows never run.
+                        // With `break` refused, a `loop` never ends, and a
+                        // `while` may not either, so the later rows never run.
                         | "loop"
+                        | "while"
                 )
             })
     {
