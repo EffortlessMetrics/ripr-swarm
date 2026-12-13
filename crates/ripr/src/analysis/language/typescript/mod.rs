@@ -233,6 +233,7 @@ mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
