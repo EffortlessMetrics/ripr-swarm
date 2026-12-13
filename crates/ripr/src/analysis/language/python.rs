@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod blueprint_prefix;
 mod bounded_read;
 mod fact_serde;
 mod fact_store;
