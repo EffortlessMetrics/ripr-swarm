@@ -55,7 +55,7 @@ mod receiver_value;
 mod result_identity;
 pub(in crate::analysis) use receiver_value::single_tuple_field_type;
 pub(in crate::analysis::classify) use receiver_value::{
-    is_receiver_cell, project_receiver_field, receiver_cell_value,
+    integer_max, is_receiver_cell, project_receiver_field, receiver_cell_value,
 };
 pub(in crate::analysis) use result_identity::{
     asserting_entry_result_identity, free_mapped_entry_result_identity,
