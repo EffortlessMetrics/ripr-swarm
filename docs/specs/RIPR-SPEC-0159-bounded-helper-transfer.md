@@ -280,8 +280,14 @@ can only hint that a caller "may lead here" without changing anything.
   helper `comparator` cannot be the private `fn comparator` of `src/`, and
   a production caller cannot name it. When exactly one definition remains
   outside such targets and it is private to its crate, chain resolution
-  treats the name as unique (#18829). A `pub` definition, two production
-  definitions, or an unreadable placement keep the refusal. The refusal
+  treats the name as unique (#18829), and that one definition is the
+  chain's callee at every by-name lookup on the chain path (caller
+  discovery, the member-package check, call-site binding): index order is
+  file order, so a first match could be a member package's test helper
+  (`crates/support/tests/api.rs` sorts before `src/lib.rs`), whose own
+  tests must never be related to the production function. A `pub`
+  definition, two production definitions, or an unreadable placement keep
+  the refusal. The refusal
   names its definitions as `path:line` (ordered by path then numeric line,
   forward slashes, at most five listed then `and N more`) and its next step
   asks for a full path call or a rename of one same-named function, not a

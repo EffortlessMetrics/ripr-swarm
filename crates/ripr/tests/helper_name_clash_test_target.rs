@@ -597,3 +597,102 @@ fn library_crate_located_under_tests_creates_no_reach() -> Result<(), String> {
     assert_eq!(outcome.classification, "no_static_path");
     Ok(())
 }
+
+/// A root package whose private `score` is reached through `pub fn total`,
+/// beside a member package whose integration test has its own `score`.
+/// `crates/support/tests/api.rs` sorts before `src/lib.rs`, so the member's
+/// helper is the first function of that name in the index.
+const SCORE_ROOT_MANIFEST: &str = "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n\n[workspace]\nmembers = [\"crates/support\"]\n";
+const SCORE_SUPPORT_MANIFEST: &str =
+    "[package]\nname = \"support\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+const SCORE_LIB: &str = "pub fn total(x: u32) -> u32 {\n    score(x) + 1\n}\n\nfn score(x: u32) -> u32 {\n    if x > 10 {\n        return 3;\n    }\n    x * 2\n}\n";
+const SCORE_MEMBER_TEST: &str = "fn score(x: u32) -> u32 {\n    x + 100\n}\n\nfn fixture_score(x: u32) -> u32 {\n    score(x)\n}\n\n#[test]\nfn local_score_adds_hundred() {\n    assert_eq!(fixture_score(1), 101);\n}\n";
+const SCORE_ROOT_TEST: &str =
+    "use rootpkg::total;\n\n#[test]\nfn total_over_ten() {\n    assert_eq!(total(11), 4);\n}\n";
+const SCORE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6,3 +6,3 @@\n     if x > 10 {\n-        return 1;\n+        return 3;\n     }\n";
+
+/// The whole-workspace (`Mode::Ready`) finding for the changed `return 3;`
+/// of the root package's private `score`: its class and related test names.
+fn score_outcome(root_test: Option<&str>) -> Result<(String, Vec<String>), String> {
+    let member_test = "crates/support/tests/api.rs";
+    // The member's helper really precedes the production function in path
+    // order, and both files define `fn score(`.
+    if member_test >= "src/lib.rs" {
+        return Err("the member test file must sort before src/lib.rs".to_string());
+    }
+    let scratch = Scratch::create()?;
+    scratch.write("Cargo.toml", SCORE_ROOT_MANIFEST)?;
+    scratch.write("src/lib.rs", SCORE_LIB)?;
+    scratch.write("crates/support/Cargo.toml", SCORE_SUPPORT_MANIFEST)?;
+    scratch.write("crates/support/src/lib.rs", "pub fn noop() {}\n")?;
+    scratch.write(member_test, SCORE_MEMBER_TEST)?;
+    if let Some(root_test) = root_test {
+        scratch.write("tests/api.rs", root_test)?;
+    }
+    scratch.write("change.diff", SCORE_DIFF)?;
+    let found = definitions_of(&scratch, "score", &["src/lib.rs", member_test])?;
+    if found != 2 {
+        return Err(format!("expected 2 `fn score` definitions, found {found}"));
+    }
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("change.diff")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let finding = json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| {
+            finding["probe"]["file"]
+                .as_str()
+                .is_some_and(|file| file.ends_with("src/lib.rs"))
+                && finding["probe"]["expression"]
+                    .as_str()
+                    .is_some_and(|expression| expression.contains("return 3"))
+        })
+        .ok_or_else(|| format!("no finding for the changed return: {json}"))?;
+    let related = finding["related_tests"]
+        .as_array()
+        .map(|tests| {
+            tests
+                .iter()
+                .filter_map(|test| test["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((
+        finding["classification"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        related,
+    ))
+}
+
+#[test]
+fn earlier_sorting_member_test_helper_earns_no_reach_in_ready_mode() -> Result<(), String> {
+    // The member's test runs only its own `score`. The chain must follow the
+    // production `score`, not the first function of that name in the index,
+    // so that test is never related to the changed function.
+    let (classification, related) = score_outcome(None)?;
+    assert!(related.is_empty(), "{related:?}");
+    assert_eq!(classification, "no_static_path");
+    Ok(())
+}
+
+#[test]
+fn production_chain_keeps_its_real_test_beside_a_member_test_helper() -> Result<(), String> {
+    // A test that calls the public entry does reach the changed function
+    // through `total`; the member's local-helper test still does not.
+    let (classification, related) = score_outcome(Some(SCORE_ROOT_TEST))?;
+    assert_eq!(related, ["total_over_ten"], "{classification}");
+    assert_ne!(classification, "no_static_path");
+    assert_ne!(classification, "static_unknown");
+    Ok(())
+}

@@ -786,7 +786,8 @@ pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
             == 1
 }
 
-/// Whether `callee_name` is one function for the production chain (#18829).
+/// The one function `callee_name` names for the production chain (#18829),
+/// or `None` when the name is ambiguous there.
 ///
 /// Same-named definitions that live only in integration-test targets (plain
 /// files under `tests/`) are other entities: such a target compiles as its
@@ -794,25 +795,43 @@ pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
 /// `fn comparator` of `src/`, and a production caller cannot name it either.
 /// When exactly one definition remains outside those targets and it is
 /// private to its crate, that definition is the only one a production caller
-/// can bind, so the name is unique for chain resolution. A public definition
-/// stays ambiguous (a test target may import it under the same name), as
-/// does any unreadable placement: every other shape keeps
-/// [`callee_is_unique`].
-pub(crate) fn callee_is_unique_in_production_chain(callee_name: &str, index: &RustIndex) -> bool {
-    if callee_is_unique(callee_name, index) {
-        return true;
-    }
+/// can bind, so it is the chain's callee. A public definition stays
+/// ambiguous (a test target may import it under the same name), as does any
+/// unreadable placement: every other shape keeps [`callee_is_unique`].
+///
+/// Index order is file order, so the first function of the name can be the
+/// test target's helper (`crates/support/tests/api.rs` sorts before
+/// `src/lib.rs`). Every by-name lookup on the chain path therefore reads
+/// the callee through this function, never through a first match.
+pub(crate) fn production_chain_callee<'a>(
+    callee_name: &str,
+    index: &'a RustIndex,
+) -> Option<&'a FunctionSummary> {
     if callee_name.is_empty() {
-        return false;
+        return None;
+    }
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == callee_name);
+    let first = named.next()?;
+    if named.next().is_none() {
+        return Some(first);
     }
     let mut outside_test_targets = index.functions().iter().filter(|function| {
         function.name == callee_name
             && !super::call_identity::is_plain_integration_test_file(index, &function.file)
     });
     let (Some(only), None) = (outside_test_targets.next(), outside_test_targets.next()) else {
-        return false;
+        return None;
     };
-    super::call_identity::owner_is_private_to_its_crate(index, only)
+    super::call_identity::owner_is_private_to_its_crate(index, only).then_some(only)
+}
+
+/// Whether `callee_name` is one function for the production chain (#18829):
+/// [`production_chain_callee`] names it.
+pub(crate) fn callee_is_unique_in_production_chain(callee_name: &str, index: &RustIndex) -> bool {
+    production_chain_callee(callee_name, index).is_some()
 }
 
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
@@ -1023,10 +1042,7 @@ pub(crate) fn call_sites(
     let mut sites = Vec::new();
     // The unique callee the chain resolver already admitted by name;
     // a method callee additionally needs impl identity at the site.
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee = production_chain_callee(callee_name, index);
     for call in &caller.calls {
         if call.name != callee_name {
             continue;
@@ -1232,7 +1248,16 @@ pub(crate) fn resolve_chain(
     if callers.is_empty() {
         // #6614: a unique local-macro identifier argument is the only
         // caller edge; it carries reach, never a forwarded result.
+        // #18829: a function of an integration-test target cannot name a
+        // crate-private callee, so its macro argument of that name is its
+        // own target's function, never this callee.
         let Some((caller, call_text)) = macro_argument::macro_argument_caller(callee_name, index)
+            .filter(|(caller, _)| {
+                !(super::call_identity::is_plain_integration_test_file(index, &caller.file)
+                    && production_chain_callee(callee_name, index).is_some_and(|callee| {
+                        super::call_identity::owner_is_private_to_its_crate(index, callee)
+                    }))
+            })
         else {
             return stopped(format!("no static caller found for helper `{callee_name}`"));
         };
@@ -1472,10 +1497,7 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
     let Some(caller_package) = super::related_tests::package_prefix(&caller.file) else {
         return false;
     };
-    index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name)
+    production_chain_callee(callee_name, index)
         .and_then(|callee| super::related_tests::package_prefix(&callee.file))
         .is_some_and(|callee_package| callee_package != caller_package)
 }
@@ -1496,10 +1518,7 @@ fn crosses_member_packages(caller: &FunctionSummary, callee_name: &str, index: &
 /// crate (`pricing::discount(..)` beside the workspace `discount`) is not a
 /// caller either, so it neither binds nor makes the callee multi-caller.
 fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a FunctionSummary> {
-    let callee = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name);
+    let callee = production_chain_callee(callee_name, index);
     let callee_is_free = callee.is_some_and(|function| {
         function.item.container == crate::analysis::facts::FunctionContainer::Free
     });
@@ -3106,11 +3125,7 @@ fn callee_declared_beside_caller(
     caller: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    let Some(callee) = index
-        .functions()
-        .iter()
-        .find(|function| function.name == callee_name)
-    else {
+    let Some(callee) = production_chain_callee(callee_name, index) else {
         return false;
     };
     // A callee in another file has no `fn <name>` on that line of the caller's
@@ -3323,11 +3338,7 @@ fn owner_and_hops_return_builtin_integers(
         })
     };
     // Uniqueness of each name is the identity check's, which callers AND in.
-    index
-        .functions()
-        .iter()
-        .find(|function| function.name == owner_name)
-        .is_some_and(integer_return)
+    production_chain_callee(owner_name, index).is_some_and(integer_return)
         && hops.iter().all(|hop| integer_return(&hop.caller))
 }
 
