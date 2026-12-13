@@ -507,3 +507,77 @@ fn a_question_mark_in_a_regex_or_comment_is_not_a_ternary() {
         &["'a'", "5"]
     ));
 }
+
+#[test]
+fn a_url_or_comment_beside_a_wrapped_join_still_withholds() {
+    let args = strings(&["5", "'zzz'"]);
+    let params = strings(&["x", "host"]);
+    for owner in [
+        "function pick(x, host) {\n  if (host === \"http://a\" &&\n      x >= 5\n  ) return 1;\n}",
+        "function pick(x, host) {\n  if (host === 'a//b' &&\n      x >= 5\n  ) return 1;\n}",
+        "function pick(x, host) {\n  if (host === `//` &&\n      x >= 5\n  ) return 1;\n}",
+        "function pick(x, host) {\n  if (host && /* gate */\n      x >= 5\n  ) return 1;\n}",
+        "function pick(x, host) {\n  if (host &&\n      /* why */\n      x >= 5\n  ) return 1;\n}",
+        "function pick(x, host) {\n  if (host &&\n      /* why\n         more */\n      x >= 5\n  ) return 1;\n}",
+        "function pick(x, host) {\n  if (\n      x >= 5\n      /* g */ && host) return 1;\n}",
+    ] {
+        assert!(
+            !other_clauses_permit("      x >= 5", "x", "5", &args, &params, Some(owner)),
+            "{owner}"
+        );
+    }
+    // A `//` in a string on a neighbouring line with no join is still alone.
+    let alone = "function pick(x, host) {\n  const u = \"http://a\";\n  if (\n      x >= 5\n  ) return 1;\n}";
+    assert!(other_clauses_permit(
+        "      x >= 5",
+        "x",
+        "5",
+        &args,
+        &params,
+        Some(alone)
+    ));
+}
+
+#[test]
+fn a_rebinding_after_a_division_string_template_or_regex_class_withholds() {
+    for before in [
+        "  let i = 0; let k = i++ / 2; enabled = false;",
+        "  let i = 9; let k = i-- / 2; enabled = false;",
+        "  const t = \"a\" / 2; enabled = false;",
+        "  const t = `a` / 2; enabled = false;",
+        "  const t = `${\"`\"}`;\n  enabled = false;",
+        "  const t = `${ { a: 1 }.a }`;\n  enabled = false;",
+        "  const r = /[/]'/; enabled = false;",
+        "  const t = `${`${1}`}`; enabled = false;",
+    ] {
+        assert!(!permits_after(before, &["5", "true"]), "{before}");
+    }
+    // Twins with no rebinding keep the credit.
+    for before in [
+        "  let i = 0; let k = i++ / 2;",
+        "  const t = \"a\" / 2;",
+        "  const t = `${\"`\"}`;",
+        "  const r = /[/]'/;",
+    ] {
+        assert!(permits_after(before, &["5", "true"]), "{before}");
+    }
+    // A name mentioned only inside a template substitution's string stays a read.
+    assert!(permits_after(
+        "  log(`${'enabled = 1'}`, enabled);",
+        &["5", "true"]
+    ));
+    // An unterminated template or comment means the scan lost track: withhold.
+    assert!(!permits_after("  const t = `open;", &["5", "true"]));
+    assert!(!permits_after("  /* open", &["5", "true"]));
+}
+
+#[test]
+fn a_long_one_line_table_of_the_name_withholds_quickly() {
+    let short = "  const v = [enabled, enabled];";
+    assert!(permits_after(short, &["5", "true"]));
+    let table = vec!["enabled"; 20_000].join(", ");
+    let long = format!("  const v = [{table}];");
+    assert!(!permits_after(&long, &["5", "true"]));
+    let arrow = format!("  const f = (enabled{}) => 1;", ", a".repeat(2_000));
+    assert!(!permits_after(&arrow, &["5", "true"]));
+}

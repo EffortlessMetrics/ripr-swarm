@@ -63,30 +63,26 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
     if wanted.is_empty() {
         return false;
     }
-    // Code text of each line: no trailing line comment, no blank lines.
-    let code = |line: &str| -> String {
-        line.find("//")
-            .and_then(|at| line.get(..at))
-            .unwrap_or(line)
-            .trim()
-            .to_string()
-    };
+    // The code text of each line (strings, templates, regex literals and
+    // comments blanked, so a `//` in a URL or a `/* .. */` beside a join is
+    // read right) sits at the same line number as the source line. A scan
+    // that lost track of what is code cannot place the neighbours: withhold.
+    let (code, closed) = lex_code(source);
     let lines: Vec<&str> = source.lines().map(str::trim).collect();
+    let code_lines: Vec<&str> = code.lines().map(str::trim).collect();
+    if !closed || lines.len() != code_lines.len() {
+        return true;
+    }
     lines.iter().enumerate().any(|(index, line)| {
         if *line != wanted {
             return false;
         }
-        let above = lines.get(..index).and_then(|head| {
-            head.iter()
-                .rev()
-                .map(|line| code(line))
-                .find(|line| !line.is_empty())
-        });
-        let below = lines.get(index + 1..).and_then(|tail| {
-            tail.iter()
-                .map(|line| code(line))
-                .find(|line| !line.is_empty())
-        });
+        let above = code_lines
+            .get(..index)
+            .and_then(|head| head.iter().rev().find(|line| !line.is_empty()));
+        let below = code_lines
+            .get(index + 1..)
+            .and_then(|tail| tail.iter().find(|line| !line.is_empty()));
         above.is_some_and(|line| {
             let line = line.trim_end_matches('(').trim_end();
             line.ends_with("&&") || line.ends_with("||")
@@ -98,16 +94,33 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
 }
 
 /// `text` with every byte of a string, template, comment or regex literal
-/// (delimiters included) replaced by a space. Byte offsets are unchanged, so
-/// a position found in the result indexes `text`.
+/// (delimiters included) replaced by a space; line breaks are kept. Byte
+/// offsets and line numbers are unchanged, so a position or line found in the
+/// result indexes `text`.
 fn code_only(text: &str) -> String {
+    lex_code(text).0
+}
+
+/// [`code_only`] text, and whether the scan ended in code: `false` when a
+/// string, template, `${` substitution or block comment is still open at the
+/// end of `text`, which means the scan lost track of what is code.
+fn lex_code(text: &str) -> (String, bool) {
     let bytes = text.as_bytes();
+    let blank = |byte: u8| if byte == b'\n' { b'\n' } else { b' ' };
     let mut out = Vec::with_capacity(bytes.len());
     let mut quote: Option<u8> = None;
     let mut escaped = false;
-    // The last code byte that is not a space: a `/` after an operator or an
-    // opening bracket starts a regex literal, not a division.
+    // Inside a regex character class (`[/]`), where `/` does not close.
+    let mut in_class = false;
+    // The last two code bytes that are not spaces: a `/` after an operator or
+    // an opening bracket starts a regex literal, not a division, unless the
+    // operator is a postfix `++` / `--`.
     let mut previous: Option<u8> = None;
+    let mut before_previous: Option<u8> = None;
+    // Brace depth in code, and the depth at each open template `${`.
+    let mut depth = 0usize;
+    let mut substitutions: Vec<usize> = Vec::new();
+    let mut open_comment = false;
     let mut at = 0usize;
     while let Some(&byte) = bytes.get(at) {
         let next = bytes.get(at + 1).copied();
@@ -116,19 +129,43 @@ fn code_only(text: &str) -> String {
                 escaped = false;
             } else if byte == b'\\' {
                 escaped = true;
-            } else if byte == open || (open == b'/' && byte == b'\n') {
+            } else if open == b'`' && byte == b'$' && next == Some(b'{') {
+                substitutions.push(depth);
+                depth += 1;
                 quote = None;
+                out.extend_from_slice(b"  ");
+                before_previous = None;
+                previous = Some(b'{');
+                at += 2;
+                continue;
+            } else if open == b'/' && byte == b'[' {
+                in_class = true;
+            } else if open == b'/' && byte == b']' {
+                in_class = false;
+            } else if (byte == open && !(open == b'/' && in_class))
+                || (open == b'/' && byte == b'\n')
+            {
+                quote = None;
+                in_class = false;
+                // A closed literal is a value: a `/` after it divides.
+                before_previous = previous;
+                previous = Some(byte);
             }
-            out.push(if byte == b'\n' { byte } else { b' ' });
+            out.push(blank(byte));
             at += 1;
             continue;
         }
         if byte == b'/' && next == Some(b'*') {
-            let end = text
-                .get(at + 2..)
-                .and_then(|rest| rest.find("*/"))
-                .map_or(bytes.len(), |close| at + close + 4);
-            out.resize(end.min(bytes.len()), b' ');
+            let end = match text.get(at + 2..).and_then(|rest| rest.find("*/")) {
+                Some(close) => at + close + 4,
+                None => {
+                    open_comment = true;
+                    bytes.len()
+                }
+            };
+            for &skipped in bytes.get(at..end).unwrap_or_default() {
+                out.push(blank(skipped));
+            }
             at = end;
             continue;
         }
@@ -141,21 +178,45 @@ fn code_only(text: &str) -> String {
             at = end;
             continue;
         }
+        if byte == b'}' && !substitutions.is_empty() {
+            depth = depth.saturating_sub(1);
+            if substitutions.last() == Some(&depth) {
+                substitutions.pop();
+                quote = Some(b'`');
+                out.push(b' ');
+                at += 1;
+                continue;
+            }
+            depth += 1;
+        }
+        let postfix = matches!(
+            (before_previous, previous),
+            (Some(b'+'), Some(b'+')) | (Some(b'-'), Some(b'-'))
+        );
         let opens_regex = byte == b'/'
+            && !postfix
             && (previous.is_none_or(|before| b"(,=:[!&|?{};<>+-*%~^".contains(&before))
                 || ends_in_operator_word(&out));
         if matches!(byte, b'"' | b'\'' | b'`') || opens_regex {
             quote = Some(byte);
             out.push(b' ');
         } else {
+            match byte {
+                b'{' => depth += 1,
+                b'}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
             out.push(byte);
             if !byte.is_ascii_whitespace() {
+                before_previous = previous;
                 previous = Some(byte);
             }
         }
         at += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| " ".repeat(bytes.len()))
+    let closed = quote.is_none_or(|open| open == b'/') && substitutions.is_empty() && !open_comment;
+    let code = String::from_utf8(out).unwrap_or_else(|_| " ".repeat(bytes.len()));
+    (code, closed)
 }
 
 /// Whether the code so far ends in a keyword an expression follows
@@ -529,10 +590,10 @@ impl CallFacts<'_> {
         {
             return None;
         }
-        if self
-            .owner_source
-            .is_none_or(|source| parameter_written(&code_only(source), name))
-        {
+        if self.owner_source.is_none_or(|source| {
+            let (code, closed) = lex_code(source);
+            !closed || parameter_written(&code, name)
+        }) {
             return None;
         }
         parse_literal(self.arguments.get(index)?.trim())
@@ -691,10 +752,13 @@ fn pattern_is_bound(head: &str, after: &str) -> bool {
     if !head.ends_with(['[', '{', ',', ':']) {
         return false;
     }
-    let statement = after
-        .find(';')
-        .and_then(|end| after.get(..end))
-        .unwrap_or(after);
+    // Read at most `SCAN_LIMIT` bytes of the statement, so a long one-line
+    // table of the name stays linear; a longer statement withholds.
+    let statement = match after.bytes().take(SCAN_LIMIT).position(|byte| byte == b';') {
+        Some(end) => after.get(..end).unwrap_or(after),
+        None if after.len() > SCAN_LIMIT => return true,
+        None => after,
+    };
     statement.char_indices().any(|(at, ch)| {
         matches!(ch, ']' | '}')
             && statement.get(at + 1..).is_some_and(|rest| {
@@ -706,17 +770,28 @@ fn pattern_is_bound(head: &str, after: &str) -> bool {
     })
 }
 
+/// How far past one copy of a parameter name the rebinding checks read.
+const SCAN_LIMIT: usize = 2048;
+
 /// Whether the text after a name runs through plain parameter text to the
-/// `) =>` of an arrow: `) => ..`, `, other) => ..`, `: boolean) => ..`.
+/// `) =>` of an arrow: `) => ..`, `, other) => ..`, `: boolean) => ..`. Plain
+/// text running past `SCAN_LIMIT` bytes withholds (`true`).
 fn closes_arrow_parameters(after: &str) -> bool {
-    let Some(close) = after.find(')') else {
-        return false;
-    };
-    after.get(..close).is_some_and(|list| {
-        list.chars().all(|ch| {
-            ch.is_alphanumeric() || ch.is_whitespace() || matches!(ch, '_' | '$' | ',' | ':' | '?')
-        })
-    }) && after
-        .get(close + 1..)
-        .is_some_and(|rest| rest.trim_start().starts_with("=>"))
+    for (at, ch) in after.char_indices() {
+        if at >= SCAN_LIMIT {
+            return true;
+        }
+        if ch == ')' {
+            return after
+                .get(at + 1..)
+                .is_some_and(|rest| rest.trim_start().starts_with("=>"));
+        }
+        if !(ch.is_alphanumeric()
+            || ch.is_whitespace()
+            || matches!(ch, '_' | '$' | ',' | ':' | '?'))
+        {
+            return false;
+        }
+    }
+    false
 }
