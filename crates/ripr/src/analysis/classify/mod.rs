@@ -316,12 +316,6 @@ pub(in crate::analysis) use text::{
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
     exact_error_variant, one_line_call_text, rust_string_literals,
 };
-// #14508: the aliased-owner exports sit apart from the grouped lists above.
-pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
-pub(in crate::analysis) use related_tests::{
-    call_text_spells_bare_free_call, free_function_call_text,
-};
-
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the
 // witnessing test (file:line) and the entry public-API symbol.
@@ -336,3 +330,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
+
+pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
+pub(in crate::analysis) use related_tests::free_function_call_text;

@@ -4978,23 +4978,29 @@ pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
             .all(|qualifier| matches!(qualifier, Some(segments) if segments.is_empty()))
 }
 
-/// Whether a call of `name` in `test` sits in a macro whose definition is not
-/// settled: the module chain up to the crate root is not known (a file a
-/// sibling root also mounts, a crate that may export a std-named macro), so
-/// the macro may be redefined and may itself call another function of that
-/// name. The alias reading (#14508) keeps the earlier relation there, by the
-/// rule the nested-block rename reading follows (#16277).
+/// Whether `test` spells `name` inside a macro whose definition is not settled
+/// (#16277): it may call another function of that name, so the alias reading
+/// (#14508) keeps the earlier relation.
 pub(in crate::analysis) fn call_sits_in_an_unsettled_macro(
     index: &RustIndex,
     test: &TestSummary,
     name: &str,
 ) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+    let in_macro = |token: ra_ap_syntax::SyntaxToken| {
+        token.kind() == SyntaxKind::IDENT
+            && token.text() == name
+            && token
+                .parent_ancestors()
+                .any(|node| ast::MacroCall::can_cast(node.kind()))
+    };
     macro_scope_ancestors(index, test).is_none()
         && index
             .source_syntax
-            .get(index, &test.file)
-            .is_none_or(|snapshot| {
-                snapshot.name_mentioned_inside_macro(test, name.trim_start_matches("r#"))
+            .parse_fragment(&test.body)
+            .is_none_or(|parse| {
+                let mut elements = parse.tree().syntax().descendants_with_tokens();
+                elements.any(|element| element.into_token().is_some_and(in_macro))
             })
 }
 
