@@ -63,33 +63,50 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
     if wanted.is_empty() {
         return false;
     }
-    // The code text of each line (strings, templates, regex literals and
-    // comments blanked, so a `//` in a URL or a `/* .. */` beside a join is
-    // read right) sits at the same line number as the source line. A scan
-    // that lost track of what is code cannot place the neighbours: withhold.
-    let (code, closed) = lex_code(source);
+    // Two readings of the neighbouring code lines, and a join seen by either
+    // one withholds. The whole-text reading blanks strings, templates, regex
+    // literals and comments across lines (a `//` in a URL, a `/* .. */` line
+    // between the clauses); each line read alone does not depend on an earlier
+    // line the scan may have misread (JSX text). A line whose two readings
+    // disagree in count leaves only the line-alone reading.
     let lines: Vec<&str> = source.lines().map(str::trim).collect();
-    let code_lines: Vec<&str> = code.lines().map(str::trim).collect();
-    if !closed || lines.len() != code_lines.len() {
-        return true;
-    }
+    let whole = code_only(source);
+    let whole_lines: Vec<&str> = whole.lines().map(str::trim).collect();
+    let alone: Vec<String> = source
+        .lines()
+        .map(|line| code_only(line).trim().to_string())
+        .collect();
+    let alone_lines: Vec<&str> = alone.iter().map(String::as_str).collect();
     lines.iter().enumerate().any(|(index, line)| {
         if *line != wanted {
             return false;
         }
-        let above = code_lines
-            .get(..index)
-            .and_then(|head| head.iter().rev().find(|line| !line.is_empty()));
-        let below = code_lines
-            .get(index + 1..)
-            .and_then(|tail| tail.iter().find(|line| !line.is_empty()));
-        above.is_some_and(|line| {
-            let line = line.trim_end_matches('(').trim_end();
-            line.ends_with("&&") || line.ends_with("||")
-        }) || below.is_some_and(|line| {
-            let line = line.trim_start_matches(')').trim_start();
-            line.starts_with("&&") || line.starts_with("||")
-        })
+        let mut readings = vec![&alone_lines];
+        if whole_lines.len() == lines.len() {
+            readings.push(&whole_lines);
+        }
+        readings
+            .iter()
+            .any(|code_lines| neighbour_carries_join(code_lines, index))
+    })
+}
+
+/// Whether the nearest non-blank code line above `index` ends in `&&` / `||`
+/// (after an opening `(`), or the nearest one below starts with one (after a
+/// closing `)`).
+fn neighbour_carries_join(code_lines: &[&str], index: usize) -> bool {
+    let above = code_lines
+        .get(..index)
+        .and_then(|head| head.iter().rev().find(|line| !line.is_empty()));
+    let below = code_lines
+        .get(index + 1..)
+        .and_then(|tail| tail.iter().find(|line| !line.is_empty()));
+    above.is_some_and(|line| {
+        let line = line.trim_end_matches('(').trim_end();
+        line.ends_with("&&") || line.ends_with("||")
+    }) || below.is_some_and(|line| {
+        let line = line.trim_start_matches(')').trim_start();
+        line.starts_with("&&") || line.starts_with("||")
     })
 }
 
@@ -121,6 +138,10 @@ fn lex_code(text: &str) -> (String, bool) {
     let mut depth = 0usize;
     let mut substitutions: Vec<usize> = Vec::new();
     let mut open_comment = false;
+    // A string or regex literal that reaches a line break: no such literal
+    // spans lines, so the scan guessed wrong about what is code (JSX text
+    // such as `<p>don't</p>`, or a division read as a regex).
+    let mut lost = false;
     let mut at = 0usize;
     while let Some(&byte) = bytes.get(at) {
         let next = bytes.get(at + 1).copied();
@@ -142,9 +163,11 @@ fn lex_code(text: &str) -> (String, bool) {
                 in_class = true;
             } else if open == b'/' && byte == b']' {
                 in_class = false;
-            } else if (byte == open && !(open == b'/' && in_class))
-                || (open == b'/' && byte == b'\n')
-            {
+            } else if byte == b'\n' && open != b'`' {
+                lost = true;
+                quote = None;
+                in_class = false;
+            } else if byte == open && !(open == b'/' && in_class) {
                 quote = None;
                 in_class = false;
                 // A closed literal is a value: a `/` after it divides.
@@ -193,8 +216,18 @@ fn lex_code(text: &str) -> (String, bool) {
             (before_previous, previous),
             (Some(b'+'), Some(b'+')) | (Some(b'-'), Some(b'-'))
         );
+        // `value! / 2`: a non-null assertion after a value is not a prefix `!`.
+        let non_null = previous == Some(b'!')
+            && before_previous
+                .is_some_and(|before| before.is_ascii_alphanumeric() || b"_$)]".contains(&before))
+            && !out
+                .iter()
+                .rposition(|byte| *byte == b'!')
+                .and_then(|bang| out.get(..bang))
+                .is_some_and(ends_in_operator_word);
         let opens_regex = byte == b'/'
             && !postfix
+            && !non_null
             && (previous.is_none_or(|before| b"(,=:[!&|?{};<>+-*%~^".contains(&before))
                 || ends_in_operator_word(&out));
         if matches!(byte, b'"' | b'\'' | b'`') || opens_regex {
@@ -214,7 +247,7 @@ fn lex_code(text: &str) -> (String, bool) {
         }
         at += 1;
     }
-    let closed = quote.is_none_or(|open| open == b'/') && substitutions.is_empty() && !open_comment;
+    let closed = quote.is_none() && substitutions.is_empty() && !open_comment && !lost;
     let code = String::from_utf8(out).unwrap_or_else(|_| " ".repeat(bytes.len()));
     (code, closed)
 }
@@ -233,14 +266,20 @@ fn ends_in_operator_word(code: &[u8]) -> bool {
                 .rposition(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')))
         })
         .map_or(0, |before| before + 1);
-    code.get(start..end).is_some_and(|word| {
-        [
-            "return", "typeof", "case", "in", "of", "void", "delete", "do", "else", "yield",
-            "await", "throw", "new",
-        ]
-        .iter()
-        .any(|keyword| keyword.as_bytes() == word)
-    })
+    // `o.of / 2` reads a property named like a keyword.
+    let property = start
+        .checked_sub(1)
+        .and_then(|dot| code.get(dot))
+        .is_some_and(|byte| *byte == b'.');
+    !property
+        && code.get(start..end).is_some_and(|word| {
+            [
+                "return", "typeof", "case", "in", "of", "void", "delete", "do", "else", "yield",
+                "await", "throw", "new",
+            ]
+            .iter()
+            .any(|keyword| keyword.as_bytes() == word)
+        })
 }
 
 /// Whether `text` holds `&&` or `||` in code: outside string, template,
@@ -754,11 +793,22 @@ fn pattern_is_bound(head: &str, after: &str) -> bool {
     }
     // Read at most `SCAN_LIMIT` bytes of the statement, so a long one-line
     // table of the name stays linear; a longer statement withholds.
-    let statement = match after.bytes().take(SCAN_LIMIT).position(|byte| byte == b';') {
-        Some(end) => after.get(..end).unwrap_or(after),
-        None if after.len() > SCAN_LIMIT => return true,
-        None => after,
-    };
+    // Read the statement up to its `;`, and at most `SCAN_LIMIT` bytes, so a
+    // long one-line table of the name stays linear. A window that closes no
+    // bracket the name sits in (a pattern longer than the window) withholds.
+    let window = after
+        .char_indices()
+        .take_while(|(at, _)| *at < SCAN_LIMIT)
+        .last()
+        .and_then(|(at, ch)| after.get(..at + ch.len_utf8()))
+        .unwrap_or(after);
+    let statement = window
+        .find(';')
+        .and_then(|end| window.get(..end))
+        .unwrap_or(window);
+    if window.len() < after.len() && !closes_enclosing_bracket(window) {
+        return true;
+    }
     statement.char_indices().any(|(at, ch)| {
         matches!(ch, ']' | '}')
             && statement.get(at + 1..).is_some_and(|rest| {
@@ -768,6 +818,23 @@ fn pattern_is_bound(head: &str, after: &str) -> bool {
                     || starts_with_word(rest, "in")
             })
     })
+}
+
+/// Whether `text` closes a bracket it did not open: the `]`, `}` or `)` of
+/// the group the text before it opened.
+fn closes_enclosing_bracket(text: &str) -> bool {
+    let mut depth = 0usize;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return true,
+            },
+            _ => {}
+        }
+    }
+    false
 }
 
 /// How far past one copy of a parameter name the rebinding checks read.

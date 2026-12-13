@@ -602,7 +602,9 @@ parameter the owner text rebinds in a spelling the scan reads (an assignment
 operator after the name or after a pattern that names it, `++` / `--`, a
 declaration, loop head, `catch` or inner-function parameter of the same name),
 a clause on its own line whose neighbouring code line carries the join, an
-owner text whose scan ends inside an open string, template or comment, and a
+owner text whose scan ends inside an open string, template or comment or
+finds a string or regex literal running into a line break (JSX text such as
+`<p>don't</p>` reads that way), and a
 joined condition that is not the test of an `if` / `while` or the value of a
 `return` or expression arrow. A single-clause condition is unchanged: `&&` or `||`
 spelled only inside a string, comment, regex literal or the branch of a

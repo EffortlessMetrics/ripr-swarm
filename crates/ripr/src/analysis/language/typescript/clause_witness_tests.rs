@@ -581,3 +581,111 @@ fn a_long_one_line_table_of_the_name_withholds_quickly() {
     let arrow = format!("  const f = (enabled{}) => 1;", ", a".repeat(2_000));
     assert!(!permits_after(&arrow, &["5", "true"]));
 }
+
+#[test]
+fn a_non_null_assertion_or_keyword_property_before_a_division_is_not_a_regex() {
+    let params = ["x", "y"];
+    assert!(!permits(
+        "  if (y! / 2 > 1 && x >= 5) return 1;",
+        X5,
+        &params,
+        &["5", "0"]
+    ));
+    assert!(!permits(
+        "  if (y! / 2 > 1 || x >= 5) return 1;",
+        X5,
+        &params,
+        &["5", "4"]
+    ));
+    for before in [
+        "  const r = x! / 2, g = (enabled = false);",
+        "  const r = rows[0]! / 2; enabled = false;",
+        "  const r = o.of / 2; enabled = false;",
+        "  const r = o.return / 2; enabled = false;",
+    ] {
+        assert!(!permits_after(before, &["5", "true"]), "{before}");
+    }
+    // A prefix `!` before a regex literal is still a regex: no rebinding here.
+    assert!(permits_after(
+        "  const ok = !/'/.test('a');",
+        &["5", "true"]
+    ));
+    assert!(permits_after("  if (!/'/.test('a')) {}", &["5", "true"]));
+}
+
+#[test]
+fn jsx_text_apostrophes_withhold_a_joined_clause_and_keep_a_single_one() {
+    // `don't` opens a quote the scan cannot close on its line: withhold.
+    assert!(!permits_after(
+        "  const a = <p>don't</p>;\n  enabled = false;\n  const b = <p>it's</p>;",
+        &["5", "true"]
+    ));
+    assert!(!permits_after("  const a = <p>don't</p>;", &["5", "true"]));
+    // A single-clause condition keeps its reading beside the same text.
+    let line = "  if (x >= 5) return 1;";
+    let owner = format!("function pick(x) {{\n  const a = <p>don't</p>;\n{line}\n}}");
+    assert!(other_clauses_permit(
+        line,
+        "x",
+        "5",
+        &strings(&["5"]),
+        &strings(&["x"]),
+        Some(&owner)
+    ));
+    // A string or regex that reaches the end of its line withholds.
+    assert!(!permits_after("  const r = /abc", &["5", "true"]));
+    assert!(!permits_after("  const t = 'abc", &["5", "true"]));
+    // An unterminated template substitution withholds.
+    assert!(!permits_after("  const t = `${", &["5", "true"]));
+}
+
+#[test]
+fn a_long_owner_without_semicolons_keeps_a_closed_call_argument() {
+    let filler = "  const k = 1\n".repeat(300);
+    assert!(permits_after(
+        &format!("  log(x, enabled)\n{filler}"),
+        &["5", "true"]
+    ));
+    assert!(permits_after(
+        &format!("  log([x, enabled])\n{filler}"),
+        &["5", "true"]
+    ));
+    // A pattern still open past the window withholds.
+    let names = vec!["a"; 2_000].join(", ");
+    assert!(!permits_after(
+        &format!("  [enabled, {names}] = rows"),
+        &["5", "true"]
+    ));
+}
+
+#[test]
+fn each_line_read_alone_still_sees_a_join_the_whole_text_scan_misses() {
+    // A lone backtick in JSX text opens a template that swallows the lines
+    // below it in the whole-text reading; the line read alone keeps its join.
+    let owner = "function pick(x, enabled) {\n  const a = <p>a ` b</p>;\n  if (enabled &&\n      x >= 5\n  ) return 1;\n}";
+    assert!(!other_clauses_permit(
+        "      x >= 5",
+        "x",
+        "5",
+        &strings(&["5", "false"]),
+        &strings(&["x", "enabled"]),
+        Some(owner)
+    ));
+}
+
+#[test]
+fn keyword_named_properties_divide_and_long_open_patterns_withhold() {
+    // `o.of` is a property: the `/` after it divides, so nothing is lost.
+    assert!(permits_after("  const r = o.of / 2;", &["5", "true"]));
+    assert!(permits_after(
+        "  const r = o.return / 2;",
+        &["5", "true"]
+    ));
+    // A destructuring pattern still open past the scan window withholds even
+    // when its names are not plain parameter text.
+    let targets = vec!["o.a"; 1_000].join(", ");
+    assert!(!permits_after(
+        &format!("  [enabled, {targets}] = rows"),
+        &["5", "true"]
+    ));
+}
