@@ -97,11 +97,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.
-/// `36`: tests record the module's instance globals and plain subclasses, and
-/// a classmethod records whether it returns only `cls(...)` (#18811); `35`
+/// `36`: a method's same-class callees follow a local bound to its class
+/// (`cls = type(self)`, #17472); `35` entries lack those callees.
+/// `37`: tests record the module's instance globals and plain subclasses, and
+/// a classmethod records whether it returns only `cls(...)` (#18811); `36`
 /// entries lack them, so a repair card for a method run on such a receiver
 /// would stay withheld.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "36";
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "37";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
@@ -507,6 +509,8 @@ impl PythonFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }
