@@ -10015,6 +10015,15 @@ pub(crate) fn strongest_family_matching_oracle(
                 _ if push_facts.withhold(candidate.test, assertion) => {
                     (OracleKind::ExactValue, OracleStrength::Weak)
                 }
+                // #18988: the edited predicate can be on a different line
+                // from the throw. A verified boundary call pins whether
+                // that class is thrown, even when no payload was edited.
+                (Some(_), _)
+                    if matches!(probe_family, ProbeFamily::Predicate)
+                        && pin_facts.credits(&candidate.test.file, assertion) =>
+                {
+                    (OracleKind::ExactValue, OracleStrength::Strong)
+                }
                 (Some(payload), _)
                     if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                         && !error_payload_credits(payload, error_facts) =>
@@ -11197,6 +11206,9 @@ fn classify_resolved_owner_once(
     pin_facts.extend(ts_throw_boundary_pin_facts(
         &probe_shape.family,
         line_text,
+        old_line_text
+            .filter(|_| context.single_line_replacement)
+            .map(|old| (line, old)),
         owner,
         related_candidates,
         alias_map,
@@ -12525,6 +12537,19 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(strongest_kind, OracleKind::BroadError) =>
+        {
+            super::oracle::throws_advice::broad_error_recommendation(
+                super::oracle::throws_advice::throws_advice_form(
+                    related_candidates
+                        .iter()
+                        .filter(|candidate| candidate_observes_owner_call(candidate))
+                        .map(|candidate| candidate.test),
+                ),
+                &discriminator.value,
+            )
+        }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,

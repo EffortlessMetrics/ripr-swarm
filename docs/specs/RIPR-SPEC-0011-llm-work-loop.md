@@ -131,9 +131,9 @@ Receipt provenance records:
 
 - `ripr_version`;
 - `repo_root`;
-- `config_fingerprint` when `ripr.toml` exists and can be read without running
-  analysis; a present but unreadable `ripr.toml` (including a dangling
-  symlink) is an error, not a missing fingerprint;
+- `config_fingerprint` over the original UTF-8 bytes of the root `ripr.toml`,
+  or `null` if absent. The file must be regular, readable and at most 2 MiB.
+  A dangling link, a named pipe or an oversized file prevents issuance (#19238).
 - `command_template_version`;
 - `generated_at`;
 - before, after, and verify artifact paths plus SHA-256 hashes;
@@ -1624,6 +1624,7 @@ is not decided here.
 - `crates/ripr/src/cli/agent.rs::tests::agent_review_summary_requires_values_and_rejects_unknown_arguments`
 - `crates/ripr/src/cli/commands.rs::tests::agent_review_summary_rejects_missing_root_before_reading_artifacts`
 - `crates/ripr/tests/cli_smoke.rs::agent_receipt_writes_one_seam_handoff_json`
+- `crates/ripr/tests/cli_smoke/implicit_inputs.rs::agent_receipt_fingerprints_only_readable_regular_config`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_writes_source_edit_free_workflow_packet`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_unknown_seam_id_exits_3_while_other_failures_exit_2`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_config_hidden_known_seam_is_a_policy_refusal`

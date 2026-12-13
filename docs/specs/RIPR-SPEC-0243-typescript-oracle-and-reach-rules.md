@@ -902,20 +902,31 @@ strong:
   signature differs) whose second argument is a regex literal anchored
   with `^` and `$`, with no unescaped `|` outside a character class and
   no repeated wildcard (`.`, a character class, an escaped class such as
-  `\S`, or a group followed by `*`, `+` or `{`), or an all-literal object
-  whose top-level `message` is a string literal.
+  `\S`, or a group followed by `*`, `+` or `{`), an all-literal object
+  whose top-level `message` is a string literal, or a built-in error
+  instance `new <Class>("<literal>")` (`Error`, `TypeError`, `RangeError`,
+  `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`) with exactly
+  one string-literal argument. `node:assert` compares an `Error` instance
+  payload's `name` and `message` with deep strict equality, so the instance
+  reads as `{ name: "<Class>", message: "<literal>" }`. A user class
+  instance (its constructor may rewrite the message), an instance without
+  a message or with a second argument stay broad. (Amended 2026-12-09,
+  #17576: the instance form.)
 - AVA `t.throws` or `t.throwsAsync` (the test callback's first parameter of
   a test registered through AVA's own `test` import, `import test from "ava"`
   or `import { test } from "ava"`; tape and uvu give `t.throws` a different
   expectation contract) whose second argument is an object holding exactly
-  one property, a plain `message` with a string literal value (a duplicate
-  key keeps the last value in JavaScript, so a second `message` is refused).
+  one plain `message` property with a string literal value (a duplicate
+  key keeps the last value in JavaScript, so a second `message` is refused)
+  and, optionally, one plain `instanceOf` property naming a PascalCase
+  class (amended 2026-12-09, #17576).
   AVA compares `message` by equality, as `node:assert` does. The first
   argument must be a plain function for `t.throws` and an async function for
   `t.throwsAsync`, a `t.throwsAsync` credits only when awaited or returned to
   the runner (a bare call can outlive the test), and every mention of the receiver in the test body must be
   a `t.method(...)` call, so a shadowed receiver or a replaced matcher never
-  credits. Any other field (`instanceOf`, `is`, `name`, `code`), a spread, a
+  credits. Any other field (`is`, `name`, `code`, `any`), an `instanceOf`
+  without a `message`, a spread, a
   computed, shorthand or method `message`, a regex or non-literal `message`,
   a missing expectation, a promise argument and `t.notThrows` /
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
@@ -925,7 +936,20 @@ change, a chai string (also the message of a chai class and message
 check) must be a substring of exactly one of the old and new messages (as
 rule 4 assembles them). A chai class and message check on `Error`, the
 ancestor of every thrown class, credits only through its message. An object `message` must equal
-exactly one of them, and an
+exactly one of them; when rule 4 reads the message as text around
+interpolation holes that both sides fill from the same expressions, the
+object `message` credits when it can be the whole message of exactly one
+side (as an anchored Jest regex does, #17576). An object or instance whose
+class check (`name`, the instance class) names neither side's built-in
+class fails on both versions and does not credit; so does an AVA
+`instanceOf` naming a built-in class other than `Error` that neither side
+throws. When the change keeps
+the same thrown message on both sides (`new TypeError("x")` to `new
+RangeError("x")`), only the class check can separate the versions: a
+`name` or instance class credits when it names exactly one side's built-in
+class, an AVA `instanceOf` credits only for a built-in sibling swap that
+names one side (AVA tests `instanceof`), and a payload with no class check
+does not credit (#17576). An
 anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
@@ -1075,10 +1099,14 @@ Candidates come from the first non-empty tier:
    counts as none of the factory's own calls, and a named CommonJS
    export binds its module binding, never the inline whole-export function that
    shares its name), a class name
-   the file declares more than once, and static methods
-   contribute no edge. A test that replaces the changed method or a method on
-   the chain (a fabricating `spyOn`, an assignment on any receiver, `delete` on
-   a prototype, `defineProperty`; the gate does not track which object a
+   the file declares more than once, decorated methods, methods of a decorated
+   class and static methods contribute no edge. A literal bracket write to
+   `this` or a named key in an object literal copied by `Object.assign(this, ...)`
+   can replace either endpoint. A read through brackets or a copy from
+   `this` to another target keeps the edge (#9942).
+   A test that replaces the changed method or a method on the chain
+   (a fabricating `spyOn`, including one in a hook in that file, an assignment
+   on any receiver, `delete` on a prototype, `defineProperty`; the gate does not track which object a
    receiver names, so an assignment on an unrelated object withholds too) is not related through the chain; a bare
    call-through spy is. The relation stays weak and never reads `exposed`.
    A module-level non-function `const` (regex, string, symbol, lookup object
