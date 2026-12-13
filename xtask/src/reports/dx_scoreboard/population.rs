@@ -210,11 +210,35 @@ impl Population {
                     values.iter().all(|value| valid_token(value))
                         && values.windows(2).all(|pair| pair[0] < pair[1])
                 };
-                let valid = valid_token(case.origin.as_deref().unwrap_or_default())
-                    && valid_token(case.truth.as_deref().unwrap_or_default())
-                    && valid_token(case.outcome.as_deref().unwrap_or_default())
+                let valid_wire_values = |values: &[String], is_stop_reason: bool| {
+                    values.iter().all(|value| {
+                        if is_stop_reason {
+                            serde_json::from_value::<ripr::domain::StopReason>(json!(value)).is_ok()
+                        } else {
+                            serde_json::from_value::<ripr::domain::ExposureClass>(json!(value))
+                                .is_ok()
+                        }
+                    })
+                };
+                let valid = serde_json::from_value::<SubjectOrigin>(json!(
+                    case.origin.as_deref().unwrap_or_default()
+                ))
+                .is_ok()
+                    && serde_json::from_value::<verdict_corpus::TruthState>(json!(
+                        case.truth.as_deref().unwrap_or_default()
+                    ))
+                    .is_ok()
+                    && serde_json::from_value::<verdict_corpus::Outcome>(json!(
+                        case.outcome.as_deref().unwrap_or_default()
+                    ))
+                    .is_ok()
                     && valid_cluster(case.classification_cluster.as_deref().unwrap_or_default())
-                    && valid_cluster(case.stop_reasons.as_deref().unwrap_or_default());
+                    && valid_cluster(case.stop_reasons.as_deref().unwrap_or_default())
+                    && valid_wire_values(
+                        case.classification_cluster.as_deref().unwrap_or_default(),
+                        false,
+                    )
+                    && valid_wire_values(case.stop_reasons.as_deref().unwrap_or_default(), true);
                 if !valid {
                     return Err(format!("invalid slice dimension for `{}`", case.case_id));
                 }

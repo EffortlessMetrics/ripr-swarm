@@ -434,6 +434,31 @@ fn incomplete_slice_dimensions_are_rejected() {
 }
 
 #[test]
+fn malformed_slice_dimensions_are_rejected() {
+    for reasons in [
+        vec!["transitive_reach_unresolved", "static_probe_unknown"],
+        vec!["static_probe_unknown", "static_probe_unknown"],
+        vec!["not a machine token"],
+        vec!["static_probe_unkn0wn"],
+    ] {
+        let mut population = with_dimensions(cases(1, 0));
+        population.cases[0].stop_reasons =
+            Some(reasons.iter().map(|reason| (*reason).to_string()).collect());
+        let err = population
+            .totals()
+            .expect_err("malformed dimensions must fail");
+        assert!(err.contains("invalid slice dimension"), "{err}");
+    }
+
+    let mut population = with_dimensions(cases(1, 0));
+    population.cases[0].classification_cluster = Some(vec!["static_unkn0wn".to_string()]);
+    let err = population
+        .totals()
+        .expect_err("an unknown classification must fail");
+    assert!(err.contains("invalid slice dimension"), "{err}");
+}
+
+#[test]
 fn missing_duplicate_and_incomparable_evidence_block_the_gate() -> Result<(), String> {
     let mut duplicate = cases(4, 1);
     duplicate.cases.push(duplicate.cases[0].clone());

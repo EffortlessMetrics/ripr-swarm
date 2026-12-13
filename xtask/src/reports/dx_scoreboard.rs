@@ -329,6 +329,11 @@ fn compact_population_contribution(value: &Value) -> bool {
         && value.get("definition_sha256").is_some()
         && value.get("numerator").is_some()
         && value.get("denominator").is_some()
+        && value.get("origin").is_some()
+        && value.get("truth").is_some()
+        && value.get("outcome").is_some()
+        && value.get("abstention_expected").is_some()
+        && value.get("classification_cluster").is_some()
         && value.get("stop_reasons").is_some()
 }
 

@@ -34,6 +34,7 @@ fn scoreboard_json_compacts_only_dimensioned_case_contributions() -> Result<(), 
     );
 
     let dimensioned = json!({"cases": [{
+        "abstention_expected": false,
         "case_id": "case-1",
         "classification_cluster": [],
         "definition_sha256": "a".repeat(64),
