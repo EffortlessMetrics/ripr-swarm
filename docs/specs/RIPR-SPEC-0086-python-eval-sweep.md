@@ -313,10 +313,12 @@ validates and publishes.
   the same reason. Otherwise a local seed checkout under
   `--checkout-root` is cloned through git's local transport (no network), and
   only then is the manifest URL cloned over the network. Each clone records
-  `core.autocrlf=false` and `core.eol=lf` in its own config, so the checkout
-  and the synthetic-replay clone serve the pinned blob bytes on a host whose
-  git defaults convert line endings; the replay's exact-image comparison
-  stays byte-for-byte and normalizes nothing (#19516). Every failure is a
+  `core.autocrlf=false` and `core.eol=lf` in its own config, so a host
+  whose git defaults convert line endings does not change the bytes of the
+  checkout or of the synthetic-replay clone. Attributes the subject itself
+  declares (`eol=crlf`, `working-tree-encoding`) still apply. The replay's
+  exact-image comparison stays byte-for-byte and normalizes nothing, so a
+  source whose line endings differ from the diff is refused (#19516). Every failure is a
   typed disposition that keeps the subject selected: an unverifiable or
   unmaterializable pin is `stale` (materialization state `failed`), a
   clone/checkout infrastructure failure is `tempfail` (state `failed`), and

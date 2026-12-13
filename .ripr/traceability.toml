@@ -8931,6 +8931,8 @@ tests = [
   "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::exact_preimage_uses_private_postimage_and_existing_postimage_uses_pin",
   "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_shifted_mixed_and_inconsistent_source_evidence",
   "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_oversized_inputs_and_symlinked_source",
+  "xtask/src/reports/eval_sweep_refresh/python_eval_sweep_refresh/source_replay.rs::replay_refuses_a_source_whose_line_endings_differ",
+  "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::clone_into_serves_pinned_bytes_on_a_crlf_host",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::refuses_without_managed_authorization",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::full_route_refuses_before_any_filesystem_work",
   "xtask/src/reports/eval_sweep_refresh.rs::python_eval_sweep_refresh::authorized_route_requires_explicit_binary_and_out",
