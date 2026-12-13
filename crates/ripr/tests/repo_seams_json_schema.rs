@@ -6,8 +6,9 @@
 //! seam of every kind, a predicate whose branch only runs a side effect, a
 //! span-less `match` keyword and one `#[mutants::skip]` owner, so one run
 //! reaches each kind's discriminator and sink and the owner opt-out form. A
-//! dirty tree with `--base`, a tree outside Git and two refusals reach the
-//! other envelope forms.
+//! dirty tree with `--base`, a `--diff` file with an empty `--base` (echoed
+//! unresolved), a tree outside Git and two refusals reach the other envelope
+//! forms.
 
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -23,6 +24,10 @@ mod published_schema;
 use common::fixture_git::fixture_git_ok;
 
 const SEAMS_SCHEMA: &str = "schemas/ripr/repo-seams.schema.json";
+
+/// A patch for `--diff`. The repo-scoped format reads only that the file
+/// exists, then echoes `--base` unresolved.
+const CHANGE_PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-// before\n+// after\n";
 
 const LIB: &str = r#"pub struct Acc {
     pub count: i32,
@@ -156,6 +161,7 @@ fn seams(root: &Path, extra: &[&str]) -> Result<Value, String> {
 struct Rendered {
     inventory: Value,
     dirty_with_base: Value,
+    diff_with_empty_base: Value,
     outside_git: Value,
     refused_base: Value,
     refused_root: Value,
@@ -167,18 +173,30 @@ fn rendered(label: &str) -> Result<Rendered, String> {
         let inventory = seams(&root, &["--root", "."])?;
         let refused_base = seams(&root, &["--root", ".", "--base", "no-such-rev"])?;
         let refused_root = seams(&root, &["--root", ""])?;
+        write(&root, "change.patch", CHANGE_PATCH)?;
+        let diff_with_empty_base = seams(
+            &root,
+            &["--root", ".", "--diff", "change.patch", "--base", ""],
+        )?;
         write(&root, "src/lib.rs", &format!("{LIB}// edited\n"))?;
         let dirty_with_base = seams(&root, &["--root", ".", "--base", "HEAD", "--mode", "fast"])?;
-        Ok::<_, String>((inventory, refused_base, refused_root, dirty_with_base))
+        Ok::<_, String>((
+            inventory,
+            refused_base,
+            refused_root,
+            diff_with_empty_base,
+            dirty_with_base,
+        ))
     })();
     let _ = std::fs::remove_dir_all(&root);
-    let (inventory, refused_base, refused_root, dirty_with_base) = tracked?;
+    let (inventory, refused_base, refused_root, diff_with_empty_base, dirty_with_base) = tracked?;
     let plain = fixture_repo(&format!("{label}-outside-git"), false)?;
     let outside_git = seams(&plain, &["--root", "."]);
     let _ = std::fs::remove_dir_all(&plain);
     Ok(Rendered {
         inventory,
         dirty_with_base,
+        diff_with_empty_base,
         outside_git: outside_git?,
         refused_base,
         refused_root,
@@ -213,6 +231,10 @@ fn repo_seams_json_conforms_to_the_published_schema() -> Result<(), String> {
     for (label, document) in [
         ("inventory", &rendered.inventory),
         ("dirty tree with --base", &rendered.dirty_with_base),
+        (
+            "--diff with an empty --base",
+            &rendered.diff_with_empty_base,
+        ),
         ("tree outside Git", &rendered.outside_git),
         ("unresolvable --base", &rendered.refused_base),
         ("empty --root", &rendered.refused_root),
@@ -258,6 +280,7 @@ fn repo_seams_json_conforms_to_the_published_schema() -> Result<(), String> {
         "withheld": rendered.inventory["owner_opt_outs"]["withheld"],
         "dirty": rendered.dirty_with_base["artifact"]["analysis"]["worktree"],
         "base": rendered.dirty_with_base["artifact"]["analysis"]["base_revision"],
+        "diff_empty_base": rendered.diff_with_empty_base["artifact"]["analysis"]["base_revision"],
         "outside_git_head": rendered.outside_git["artifact"]["repository"]["head"],
         "outside_git_worktree": rendered.outside_git["artifact"]["analysis"]["worktree"],
         "refused_base": rendered.refused_base["limitations"][0]["category"],
@@ -270,6 +293,7 @@ fn repo_seams_json_conforms_to_the_published_schema() -> Result<(), String> {
         "withheld": 1,
         "dirty": "dirty",
         "base": "HEAD",
+        "diff_empty_base": "",
         "outside_git_head": "unavailable",
         "outside_git_worktree": "unavailable",
         "refused_base": "base_unresolvable",
@@ -352,9 +376,9 @@ fn published_repo_seams_schema_rejects_documents_it_forbids() -> Result<(), Stri
             Box::new(|doc| doc["artifact"]["analysis"]["mode"] = json!("thorough")),
         ),
         (
-            "an empty base revision",
+            "a numeric base revision",
             "repo_seams.artifact.analysis.base_revision:".into(),
-            Box::new(|doc| doc["artifact"]["analysis"]["base_revision"] = json!("")),
+            Box::new(|doc| doc["artifact"]["analysis"]["base_revision"] = json!(7)),
         ),
         (
             "a short content digest",
