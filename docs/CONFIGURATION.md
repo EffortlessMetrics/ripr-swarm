@@ -396,6 +396,7 @@ that needs the tuning.
 | `RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES` | `8388608` (8 MiB) | Encoded-byte ceiling for a full or compact classified-cache entry, shard, or manifest on read, and for an entry or shard on write (RIPR-SPEC-0222). The reader also limits reconstructed related-test references per entry or shard to the ceiling divided by the larger of 8 and the size of one `Arc` slot (1,048,576 at the default on 64-bit hosts); an over-limit unit is ignored and recomputed. This slot bound excludes the encoded buffer, decoded index vectors, and final multi-shard payload, and is not a process RSS guarantee. Record-count env vars are secondary write limits. A single record that cannot fit is skipped with `skipped_oversized_record_index_*` (`skipped_oversized_metadata_ceiling_*` when the metadata overflows); analysis output stays usable and one stderr line names the record, its encoded size and the value that fits. Must be a positive integer for writes; an invalid read value falls back to the default ceiling. |
 | `RIPR_MODULE_TREE_SCAN_CACHE_BYTES` | `33554432` (32 MiB) | Load ceiling for the single module-tree scan bundle (`scans.json`). A bundle above the ceiling is never allocated whole; the load degrades to a cold rebuild, so analysis output stays correct and only the warm-run benefit is lost. Raise this only for workspaces whose legitimate bundle exceeds 32 MiB. Must be a positive integer; an invalid value falls back to the default ceiling rather than failing the load. This is a load-path bound, not a process RSS guarantee. |
 | `RIPR_QUIET` | unset | Silences the stderr `ripr progress:` stream exactly like `--quiet` for `ripr check`, `explain`, `context`, `pilot` and the seam inventory of a `ripr repair` start (#11580, #15616), and the progress narration and `wrote <path>` lines of `ripr repair`, `ripr continue` and `ripr agent repair` (#11598). Unset, empty, `0` and `false` (any case) keep progress; any other value silences it. Stdout, exit codes, result lines and refusal/error prose are unchanged. Intended for agent harnesses that merge stderr into the model's view. |
+| `RIPR_COLOR` | `auto` | Styling choice for human output (ADR 0029): `auto` styles only when stdout is a terminal, `always` styles even when redirected, `never` never styles. Unknown values read as `auto`. `ripr check --color` wins over it; `ripr doctor` reads only the variable. `NO_COLOR` (any value) turns styling off under every choice. Machine formats are never styled. |
 | `RIPR_VERBOSE` | unset | Turns on the stderr diagnostics of the global `-v`/`--verbose` flag for every command, for harnesses that cannot edit argv (editor server, MCP host, Git hook, CI): analyzed languages, mode and diff scope, per-phase timings (`ripr: timing [worktree] analyzing took 412 ms`), and one `ripr: verdict` line per reported finding (at most 50) naming its class, stage states and the first stage that is not `yes` with its recorded reason. Unset, empty, `0` and `false` (any case) leave it off; any other value turns it on. It prints no notice of its own and is ignored on `ripr help --json` and on any `--version` query. Unlike the `-v` flag, which also widens `ripr doctor`, `ripr agent card`, `ripr agent status` and the file-cache fields of `ripr check --format json` and writes the `ripr pilot` timings file, the variable never changes stdout, JSON or exit codes. See [Troubleshooting](TROUBLESHOOTING.md#attach-a-verbose-log) for attaching the log to a bug report. |
 | `RIPR_PROGRESS` | unset | Keeps the stderr `ripr progress:` stream when a machine format (`--json`, `--format json`, `sarif`, `badge-*`, `agent` and the other document formats; `ripr context`; `ripr pilot --format json`; `ripr repair --json`) is selected and stderr is not a terminal, where progress is off by default (#11598). Unset, empty, `0` and `false` leave that default; any other value restores the stream. `--quiet` and `RIPR_QUIET` win over it. A terminal keeps progress, redrawn in place; with `TERM=dumb` or under CI (`CI` or `TF_BUILD` set to anything but empty, `0` or `false`) a terminal is treated like a pipe, so a CI pseudo-terminal gets plain lines instead of one line of repeated redraws. A human format on a non-terminal stderr holds it for the first 2s (a run that finishes sooner prints nothing); `RIPR_PROGRESS=1` makes those lines immediate. |
 | `RIPR_GIT_TIMEOUT` | `300` | Cooperative deadline in seconds for each git invocation in the diff-load path. A git command that exceeds the deadline is terminated and the error names `git_invocation_timeout`. `0` disables the deadline. Must be a non-negative integer; an invalid value fails closed (exit `2`) with an error naming the variable. An explicit `ripr check --git-timeout SECS` overrides the environment value. `ripr mcp` refreshes read it from the server's environment with the same default and parser; there an invalid value fails the refresh with `config_invalid`. |
@@ -677,6 +678,22 @@ configuration. When those detection rules would refuse the root (for
 example, Python project markers in a binary built without the `lang-python`
 feature), validate still succeeds and carries the detection note in its
 output, because there is no user-written file to fail.
+
+A file with several unknown keys or wrong-typed values reports them together in
+a single run, in file order, each with its line and column and a hint where one
+applies (an unknown key with no close match lists the expected fields instead),
+followed by a count line (#17935). The count reads "at least N" when the list
+may be incomplete: after 64 errors, or when a bad array element removes the
+whole array. Summary surfaces (`doctor --json`, editor notices) keep the first
+error only. The loader removes each rejected entry and checks the
+rest, so one mistake prints exactly as it always did. Only structural errors
+(unknown keys, wrong value types, wrong table shapes) are collected together.
+Checks that run after parsing, such as an unknown severity value, a path rule
+or an override's shape, report one error at a time once the structural ones are
+fixed, and an entry removed after an error is not checked further, so a key
+that is both misplaced and mistyped shows its first problem. An unknown table
+(for example `[output]`) is one error, and the keys inside it are not listed.
+When the list may be incomplete, the count line says "at least".
 
 `config validate` also checks the suppressions manifest that the config
 selects, resolved against `--root` as `ripr check` resolves it. A configured
@@ -1235,14 +1252,21 @@ Analysis formats, diff-scoped:
 | `github` | `--format github` | GitHub Actions annotations. |
 | `sarif` | `--format sarif` | SARIF consumers, including GitHub code scanning. |
 
-Terminal behavior of `human` and `human-full`: the report on stdout is plain
-text with no ANSI color or cursor control, so `NO_COLOR`, pagers and
-redirected stdout all see the same bytes. Progress and heartbeat lines go to
+Terminal behavior of `human` and `human-full`: the report on stdout carries
+no ANSI styling unless the shared styling policy allows it (ADR 0029).
+`--color auto` (or `RIPR_COLOR=auto`, the default) styles only on a
+terminal, `always` styles even when redirected, and `never` never styles;
+the flag wins over the environment variable, and `NO_COLOR` (any value)
+turns styling off under every choice. Styling touches only ripr-owned structural
+tokens after terminal escaping; repository text is never painted, machine
+formats are never styled, and a line's meaning never depends on its color.
+Pagers and redirected stdout therefore see plain bytes unless the user
+explicitly opted into `always`. Progress and heartbeat lines go to
 stderr only (silence them with `--quiet` or `RIPR_QUIET`). Wrapped advisory
 notes break at a fixed 100 columns, never the detected terminal width; other
-lines, such as commands and paths, are not wrapped. The report is therefore
-byte-identical in a terminal, in CI logs, in goldens and in an agent's
-captured output (#7442).
+lines, such as commands and paths, are not wrapped. With styling off (the
+default off-terminal), the report is byte-identical in a terminal, in CI
+logs, in goldens and in an agent's captured output (#7442).
 
 Badge formats, diff-scoped, for PR and CI artifacts only: `badge-json`,
 `badge-shields`, `badge-plus-json`, `badge-plus-shields`. These are not public

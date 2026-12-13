@@ -1558,6 +1558,11 @@ Options:
                            first run). They are shown on the first run in a
                            build tree; later runs keep one pointer line. No
                            effect on other formats.
+  --color WHEN             When to style the human report: auto (only on a
+                           terminal), always, or never. The flag wins over
+                           the RIPR_COLOR environment variable; NO_COLOR
+                           turns styling off under every choice. Machine
+                           formats are never styled. See ADR 0029.
   --mode MODE              How much of the workspace is indexed: instant
                            (changed files only, cheapest), draft (packages the
                            diff touches; the default), fast (same as draft for
@@ -1892,7 +1897,11 @@ Options:
   --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
-path-qualified parser or policy error. A missing ripr.toml follows the normal
+path-qualified parser or policy error. Unknown keys and wrong-typed values
+are reported together in one run, in file order (up to 64; the count line
+then says "at least"); errors found after parsing (an
+unknown severity value, a path rule) appear one at a time once those are
+fixed. A missing ripr.toml follows the normal
 built-in-defaults path; use `ripr init` when you want to materialize those
 defaults into a file. It also checks the suppressions manifest the config
 selects: a configured [suppressions] path that does not exist fails, and a
@@ -2189,6 +2198,9 @@ Environment variables:
                   cache to a faster or larger volume. Unset or empty keeps
                   the default. Example:
                   RIPR_CACHE_DIR=/var/cache/ripr ripr check
+  RIPR_COLOR      Style the status marks: auto (only on a terminal; the
+                  default), always, or never. NO_COLOR turns styling off
+                  under every choice. JSON output is never styled.
 
 Default human output fits one 80x24 screen: failures first, each with a Fix
 line, then compact passing groups. `-v`/`--verbose` prints binary identity,
