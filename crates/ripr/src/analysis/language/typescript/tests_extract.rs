@@ -2,9 +2,16 @@
 
 use super::*;
 
+#[path = "tests_extract_inline_loader.rs"]
+mod inline_loader;
+
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "local_registration.rs"]
+mod local_registration;
 use hook_identity::HookCalls;
+
+mod wrapped_callee;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestDeclarationRoot {
@@ -326,14 +333,26 @@ fn extract_tests_expanding_suite_factories(
         if let Some(fixtures) = &scope.fixtures {
             scope.sites.extend(fixtures.sites.iter().copied());
         }
+        // Keep the original AST and source for registration and file-wide
+        // binding checks. Reach and assertion observations need the same
+        // spelling for calls through transparent callee wrappers (#19168).
+        let test_source = wrapped_callee::direct_call_source(&ret.program, source);
         // One line index per source; every test and assertion line is a
         // binary search against it rather than a rescan from byte 0.
         collect_tests_from_statements(
             &ret.program.body,
             file,
-            &SourceText::new(source),
+            &SourceText::new(&test_source).with_original(source),
             &imports,
             &mut scope,
+            &mut tests,
+        );
+        local_registration::collect(
+            &ret.program,
+            file,
+            &SourceText::new(source),
+            &imports,
+            &scope,
             &mut tests,
         );
         // Comments, module specifiers and call-statement name literals are
@@ -412,7 +431,8 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
-        let loads = dynamic_load_specifiers(source);
+        let mut loads = dynamic_load_specifiers(source);
+        inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
             let loads: Shared<_> = loads.into();
             for test in &mut tests {
@@ -1087,6 +1107,15 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &scope.hook_calls,
             &mut untrusted_hook_entries,
         );
+        // A namespace pick declares a name in this scope. Resolve it
+        // alongside ordinary declarations so other writes and shadows win.
+        if let Some(members) = scope.implementation_tables.declaration_members(stmt) {
+            for (name, value, _) in &mut level[start..] {
+                if let Some(namespaces) = members.get(name) {
+                    *value = ScopeValue::NamespaceMember(namespaces.clone());
+                }
+            }
+        }
         // After a possible early `return`, a binding may never run.
         if returned {
             level[start..]
@@ -1419,6 +1448,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             Some(resolved),
         ) {
             if let Some(call) = statement_call(stmt) {
+                if let Some(original) = source.original {
+                    wrapped_callee::restore_registration(
+                        &mut test,
+                        original,
+                        call,
+                        referenced_callback_function(call, &functions, source),
+                    );
+                }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -1669,8 +1706,7 @@ enum ScopeValue {
     Constructed(String),
     /// Anything else, including a shadowing function, class or parameter.
     Other,
-    /// A loop header's `{ name }` destructured from each entry of a table of
-    /// namespace imports: the same-named member of each listed namespace.
+    /// A same-named member destructured from one or more namespace imports.
     NamespaceMember(Vec<String>),
 }
 
@@ -1744,7 +1780,7 @@ impl TestScope {
                             .cloned()
                     }
                 };
-                // Only a loop header binds a namespace member, once.
+                // Only a single, unambiguous declaration can supply a namespace member.
                 let namespace_member_of = match writes.as_slice() {
                     [(ScopeValue::NamespaceMember(namespaces), Phase::Declaration)] => {
                         namespaces.clone()
@@ -3844,6 +3880,8 @@ fn follows_test_title(before: &str) -> bool {
     matches!(root, "test" | "it")
 }
 
+mod erased_signature;
+
 pub(crate) fn test_from_statement<'s, 'a>(
     stmt: &Statement<'_>,
     file: &Path,
@@ -3862,7 +3900,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         bindings,
         registration,
     )?;
-    Some(TypeScriptTest {
+    let mut test = TypeScriptTest {
         name: qualified_test_name(describe_stack, &name),
         local_name: name,
         describe_names: describe_stack.to_vec(),
@@ -3908,7 +3946,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
-    })
+    };
+    if source_type_for(file).is_typescript() {
+        erased_signature::filter(&mut test, call, referenced);
+    }
+    Some(test)
 }
 
 /// The shared masker preserves characters, but not byte widths of masked
@@ -4365,7 +4407,7 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee))
+        .for_registration(callee_root_name(&call.callee), callback)
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)
@@ -4474,10 +4516,12 @@ fn vitest_for_assertions(
             bindings.clone()
         }
         super::table_rows::ForTestContext::DestructuredExpect => {
-            if super::related_tests::local_identifier_declared_in_test_body(
-                &call_text_without_callback_params(call_text, call, callback),
-                "expect",
-            ) {
+            if super::table_rows::callback_writes_row(callback, |name| name == "expect")
+                || super::related_tests::local_identifier_declared_in_test_body(
+                    &call_text_without_callback_params(call_text, call, callback),
+                    "expect",
+                )
+            {
                 return None;
             }
             bindings.clone().with_context_expect()

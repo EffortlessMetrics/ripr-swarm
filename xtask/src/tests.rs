@@ -6693,6 +6693,23 @@ fn non_rust_programming_policy_requires_retention_rule() {
             .is_some()
     );
     assert!(non_rust_programming_retention_reason("scripts/check.py").is_none());
+    for path in [
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts",
+        "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path);
+        assert!(
+            reason.is_some_and(|reason| reason.contains("#10760")),
+            "{path}"
+        );
+    }
+    assert!(
+        non_rust_programming_retention_reason(
+            "crates/ripr/tests/fixtures/vitest_for_boundary/run.ts"
+        )
+        .is_none()
+    );
     for path in ["tools/ci/guide-help.py", "tools/ci/test_guide_help.py"] {
         assert!(is_non_rust_programming_candidate(path), "{path}");
         let reason = non_rust_programming_retention_reason(path);
@@ -6707,6 +6724,14 @@ fn non_rust_programming_policy_requires_retention_rule() {
     assert!(non_rust_programming_retention_reason("tools/activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust.sh").is_some());
     assert!(non_rust_programming_retention_reason("tools/arbitrary.sh").is_none());
+    assert!(
+        non_rust_programming_retention_reason(
+            "fixtures/go-judged-corpus/input/direct-exact/subject.go"
+        )
+        .is_some_and(|reason| reason.contains("#6545"))
+    );
+    assert!(non_rust_programming_retention_reason("fixtures/other/subject.go").is_none());
+    assert!(non_rust_programming_retention_reason("tools/go-judged-corpus/input/x.go").is_none());
     assert!(non_rust_programming_retention_reason("tools/activate-rust-extra.sh").is_none());
     assert!(non_rust_programming_retention_reason("tools/test-activate-rust-extra.sh").is_none());
     assert!(

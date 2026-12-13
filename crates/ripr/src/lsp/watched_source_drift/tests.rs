@@ -81,6 +81,31 @@ fn drifts_with_tests(
     })
 }
 
+fn drifts_with_languages(
+    root: &Path,
+    consumed: &ConsumedRustSources,
+    languages: &crate::config::LanguagesConfig,
+    changes: &[FileEvent],
+    open: &[Uri],
+) -> bool {
+    let committed = CommittedSources {
+        root,
+        consumed,
+        diagnostic_uris: Vec::new(),
+        related_test_files: BTreeSet::new(),
+        languages,
+    };
+    events_drift_committed_sources(&committed, changes, &|uri| {
+        open.iter().any(|open| file_uris_match(open, uri))
+    })
+}
+
+fn python_enabled_languages() -> crate::config::LanguagesConfig {
+    let mut languages = crate::config::LanguagesConfig::default();
+    languages.enabled.push(crate::domain::LanguageId::Python);
+    languages
+}
+
 fn drifts_with_tests_on(
     root: &Path,
     consumed: &ConsumedRustSources,
@@ -812,6 +837,8 @@ fn events_outside_the_root_or_without_a_file_path_are_ignored() -> Result<(), St
 fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Result<(), String> {
     let root = temp_root("pytest-config")?;
     let sources = consumed(&[("src/lib.rs", b"pub fn f() {}\n")]);
+    let python = python_enabled_languages();
+    let rust_only = crate::config::LanguagesConfig::default();
     for relative in [
         "pyproject.toml",
         "pytest.ini",
@@ -828,26 +855,64 @@ fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Resu
         for typ in [FileChangeType::CHANGED, FileChangeType::CREATED] {
             let event = event(&root.0, relative, typ)?;
             assert!(
-                drifts(&root.0, &sources, &[], std::slice::from_ref(&event), &[]),
+                drifts_with_languages(
+                    &root.0,
+                    &sources,
+                    &python,
+                    std::slice::from_ref(&event),
+                    &[]
+                ),
                 "{relative} {typ:?} must schedule a refresh"
             );
             // Open in the editor: a save still changes what pytest collects,
             // and document sync runs no analysis for it.
             assert!(
-                drifts(
+                drifts_with_languages(
                     &root.0,
                     &sources,
-                    &[],
+                    &python,
                     std::slice::from_ref(&event),
                     std::slice::from_ref(&event.uri),
                 ),
                 "an open {relative} still refreshes on {typ:?}"
             );
+            // Rust-only session (no `python` in the enabled languages, as in
+            // a binary built without `lang-python`): no collection pass reads
+            // the file, so editing it for other tooling schedules nothing.
+            assert!(
+                !drifts_with_languages(
+                    &root.0,
+                    &sources,
+                    &rust_only,
+                    std::slice::from_ref(&event),
+                    &[],
+                ),
+                "{relative} {typ:?} must not refresh a Rust-only session"
+            );
         }
         let deleted = [event(&root.0, relative, FileChangeType::DELETED)?];
-        assert!(!drifts(&root.0, &sources, &[], &deleted, &[]));
+        assert!(!drifts_with_languages(
+            &root.0,
+            &sources,
+            &python,
+            &deleted,
+            &[]
+        ));
         std::fs::remove_file(root.0.join(relative)).map_err(|err| format!("remove: {err}"))?;
-        assert!(drifts(&root.0, &sources, &[], &deleted, &[]));
+        assert!(drifts_with_languages(
+            &root.0,
+            &sources,
+            &python,
+            &deleted,
+            &[]
+        ));
+        assert!(!drifts_with_languages(
+            &root.0,
+            &sources,
+            &rust_only,
+            &deleted,
+            &[]
+        ));
     }
 
     // Environment and build directories, and a name pytest does not read.
@@ -863,9 +928,42 @@ fn pytest_config_files_drift_on_any_event_outside_excluded_directories() -> Resu
         write(&root.0, relative, b"[pytest]\n")?;
         let changed = [event(&root.0, relative, FileChangeType::CHANGED)?];
         assert!(
-            !drifts(&root.0, &sources, &[], &changed, &[]),
+            !drifts_with_languages(&root.0, &sources, &python, &changed, &[]),
             "{relative} is outside the collection pass"
         );
     }
+    Ok(())
+}
+
+/// #19221: a committed source is a file the checkout controls, so the drift
+/// rule reads it only when it is a regular file. A FIFO planted at a captured
+/// source must read as unreadable — the drift this rule already reports for a
+/// captured path it cannot read — instead of blocking the editor session on
+/// `open` forever.
+#[cfg(unix)]
+#[test]
+fn a_fifo_at_a_committed_source_is_refused_instead_of_blocking() -> Result<(), String> {
+    let root = temp_root("fifo-source")?;
+    let analyzed = b"pub fn f() -> bool { true }\n";
+    write(&root.0, "src/lib.rs", analyzed)?;
+    let sources = consumed(&[("src/lib.rs", analyzed)]);
+    let changed = [event(&root.0, "src/lib.rs", FileChangeType::CHANGED)?];
+    std::fs::remove_file(root.0.join("src/lib.rs")).map_err(|err| format!("remove: {err}"))?;
+    let fifo = root.0.join("src/lib.rs");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    // Run on a thread so a regression fails instead of hanging the suite.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = root.0.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(drifts(&probe, &sources, &[], &changed, &[]));
+    });
+    let drifted = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|err| format!("the committed-source read blocked on the FIFO: {err}"))?;
+    assert!(drifted, "a FIFO at a committed source must read as drift");
     Ok(())
 }

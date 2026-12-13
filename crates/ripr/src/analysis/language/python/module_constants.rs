@@ -620,7 +620,7 @@ pub(super) struct PythonTestRebinding {
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
-    /// or `*` when it names a dynamic namespace writer (`setattr`,
+    /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
     /// runtime.
     pub(super) attributes: Arc<Vec<String>>,
@@ -787,11 +787,11 @@ pub(super) fn with_module_rebinding(
         .filter(|name| counts.get(name.as_str()).is_some_and(|&count| count > 1))
         .chain(globals.iter())
         .collect();
-    let attributes = if dynamic {
-        vec!["*".to_string()]
-    } else {
-        assigned_attribute_names(statements)
-    };
+    let mut attributes = assigned_attribute_names(statements);
+    if dynamic {
+        // Keep the explicit assignments for rules that require a named write.
+        attributes.insert(0, "*".to_string());
+    }
     // Built once and shared: these are the same for every test of the module.
     let mut module_names: Vec<String> = rebound.iter().map(|name| (*name).clone()).collect();
     module_names.sort();
@@ -1456,6 +1456,13 @@ fn writes_namespace_dynamically(source: &str) -> bool {
             // alias (`import patch as p`) hides later calls, so it counts.
             Tok::Name { .. }
                 if in_import && !matches!(tokens.get(index + 1), Some((Tok::As, _))) => {}
+            // `def patch(self, path)` names a function or method; it calls
+            // no writer. A later call of that name is still read (#7567).
+            Tok::Name { .. }
+                if index
+                    .checked_sub(1)
+                    .and_then(|previous| tokens.get(previous))
+                    .is_some_and(|(previous, _)| matches!(previous, Tok::Def | Tok::Class)) => {}
             Tok::Name { name } => {
                 if DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
                     || (after_sys == 2 && name == "modules")
