@@ -110,8 +110,9 @@ impl EditShape {
             element_only,
             reorder_only,
             multiplicity_only,
-            // Swapping one case folder for another (`.title()` to `.upper()`)
-            // is a case edit too; identifier case is code, not a result.
+            // Only literal text may change case. Swapping one case method
+            // for another (`.lower()` to `.casefold()`) is a code edit: the
+            // two disagree on text such as `ß`, so no folder hides it.
             case_only: fold_case(old) == fold_case(new)
                 && case_folds_the_value(old)
                 && case_folds_the_value(new),
@@ -120,13 +121,6 @@ impl EditShape {
             trailing_whitespace_only,
         }
     }
-}
-
-/// `text` with every `.method(` of `methods` replaced by one placeholder.
-fn fold_methods(text: &str, methods: &[&str]) -> String {
-    methods.iter().fold(text.to_string(), |text, method| {
-        text.replace(&format!(".{method}("), ".<fold>(")
-    })
 }
 
 /// One piece of a line: code, or the text between a pair of quotes.
@@ -201,14 +195,15 @@ fn case_folds_the_value(line: &str) -> bool {
     })
 }
 
-/// `line` with case folded inside string literals and the case-method names
-/// unified in code.
+/// `line` with ASCII case folded inside string literals. Code is kept as
+/// written, and non-ASCII letters keep their case, since the case methods
+/// disagree on them (`'ß'.upper()` is `'SS'`, `'ẞ'.upper()` is `'ẞ'`).
 fn fold_case(line: &str) -> String {
     segments(line)
         .into_iter()
         .map(|segment| match segment {
-            Segment::Code(code) => fold_methods(&code, CASE_METHODS),
-            Segment::Literal(text) => format!("\u{1}{}\u{1}", text.to_lowercase()),
+            Segment::Code(code) => code,
+            Segment::Literal(text) => format!("\u{1}{}\u{1}", text.to_ascii_lowercase()),
         })
         .collect()
 }
@@ -285,9 +280,45 @@ fn edge_literal(old: &str, new: &str) -> Option<EdgeLiteral> {
         head.starts_with("return ") || head.starts_with("yield ")
     };
     let plus = |text: &str| text.starts_with('+') && !text.starts_with("+=");
+    // A concatenation operand sits on an edge of the value only when the
+    // code around the literals is a plain chain of names joined by `+`: no
+    // `or`/`if` fallback, call, subscript or other operator that could pick
+    // another value or reshape the text.
+    let plain_sum = old_parts
+        .iter()
+        .enumerate()
+        .all(|(index, segment)| match segment {
+            Segment::Literal(_) => true,
+            Segment::Code(code) => {
+                let code = if index == 0 {
+                    let code = code.trim_start();
+                    let Some(value) = ["return ", "yield "]
+                        .iter()
+                        .find_map(|keyword| code.strip_prefix(keyword))
+                    else {
+                        return false;
+                    };
+                    value
+                } else {
+                    code.trim_start_matches(['"', '\''])
+                };
+                let code = code.trim_end_matches(['"', '\'']);
+                !code
+                    .chars()
+                    .any(|c| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | ' ')))
+                    && !code.split([' ', '+', '.']).any(|word| {
+                        matches!(
+                            word,
+                            "or" | "and" | "if" | "else" | "not" | "in" | "is" | "lambda" | "await"
+                        )
+                    })
+            }
+        });
     let only_literal = at == 1 && matches!(before, "return" | "yield") && after.is_empty();
-    let first_of_sum = value_line && at == 1 && matches!(before, "return" | "yield") && plus(after);
+    let first_of_sum =
+        value_line && plain_sum && at == 1 && matches!(before, "return" | "yield") && plus(after);
     let last_of_sum = value_line
+        && plain_sum
         && at == old_parts.len() - 2
         && after.is_empty()
         && before
@@ -448,11 +479,12 @@ fn outer_displays(line: &str) -> Vec<Display> {
     out
 }
 
-/// Whether `display` is the entire value `line` returns or yields, possibly
-/// behind one wrapper that keeps its elements (`sorted([..])`). A display
+/// Whether `display` is the entire value `line` returns or yields. A display
 /// inside a larger expression (`[a, b][:1]`, `list(zip([a, b], xs))`,
 /// `[a, b].pop()`) is only part of the value, so permuting it can change
-/// what the value is.
+/// what the value is. A wrapper call (`sorted([a, b])`) counts as a larger
+/// expression too: the module can rebind `sorted` or `list`, and the static
+/// read cannot see that.
 fn is_whole_value(line: &str, display: &Display) -> bool {
     let Some(start) = ["return ", "yield "]
         .iter()
@@ -463,10 +495,6 @@ fn is_whole_value(line: &str, display: &Display) -> bool {
     let (head, tail) = (&line[start..display.open], &line[display.close + 1..]);
     match (head.trim(), tail.trim()) {
         ("", "") => true,
-        (wrapper, ")") => matches!(
-            wrapper,
-            "sorted(" | "list(" | "tuple(" | "set(" | "frozenset("
-        ),
         _ => false,
     }
 }
@@ -552,8 +580,11 @@ fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
 }
 
 /// Whether evaluating the display element `element` cannot run code of its
-/// own: no call, `await`, `yield` or `:=`. A `{` inside a string literal
-/// fails closed, since an f-string field can call anything.
+/// own: no call, subscript, `await`, `yield` or `:=`. A subscript (`x[0]`)
+/// can run `__getitem__`. A `{` inside a string literal fails closed, since
+/// an f-string field can call anything. Attribute reads and operators can
+/// also run dunder methods; those stay a documented limit of the reorder
+/// read (RIPR-SPEC-0238 rule 30).
 fn runs_no_code(element: &str) -> bool {
     let mut code = String::new();
     for segment in segments(element) {
@@ -572,7 +603,7 @@ fn runs_no_code(element: &str) -> bool {
         return false;
     }
     !code.char_indices().any(|(at, c)| {
-        if c != '(' {
+        if c != '(' && c != '[' {
             return false;
         }
         let before = code[..at].trim_end();
@@ -785,7 +816,9 @@ impl Walk<'_> {
                 let receiver_coarse = match call.func.as_ref() {
                     Expr::Attribute(attribute) => {
                         let method = attribute.attr.as_str();
-                        (CASE_METHODS.contains(&method) && self.edit.case_only)
+                        (CASE_METHODS.contains(&method)
+                            && self.edit.case_only
+                            && self.is_bare_owner_call(attribute.value.as_ref()))
                             || (call.args.is_empty()
                                 && call.keywords.is_empty()
                                 && self.is_bare_owner_call(attribute.value.as_ref())

@@ -12,6 +12,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::an_escaped_backslash_is_not_whitespace",
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::collapsers_apply_only_to_the_whole_owner_result",
   "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::signed_literal_clamps_fail_closed",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::a_bare_tuple_return_is_a_display",
+  "crates/ripr/src/analysis/language/python/coarse_projection/tests.rs::concatenation_edges_need_a_plain_sum",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/coarse_projection.rs",

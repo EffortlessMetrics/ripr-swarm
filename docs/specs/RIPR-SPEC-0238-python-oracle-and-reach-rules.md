@@ -2141,15 +2141,18 @@ mutant calibrates the rule; ripr reports only the static shape.
     the top-level elements of one list, tuple or set display and changes
     nothing else on the line, `set(f(x))`/`frozenset(f(x))` when it also
     repeats or drops elements of that display, a case folder (`.lower()`,
-    `.upper()`, `.title()`) when the edit changes only the case of
-    string-literal text, and `.strip()`, `.lstrip()`, `.rstrip()` (no
+    `.upper()`, `.title()`) when the edit changes only the ASCII case of
+    string-literal text (swapping one case method for another, such as
+    `.lower()` to `.casefold()`, is a code edit: they disagree on `ß`), and `.strip()`, `.lstrip()`, `.rstrip()` (no
     argument) when the edit changes only the whitespace at the matching edge
     of a returned string literal that is the whole value or the first or
-    last operand of its top-level `+` concatenation (`s + ' '` to
-    `s + '  '`). The display must be the whole returned or yielded value
-    (optionally under `sorted`, `list`, `tuple`, `set` or `frozenset`); a
-    display inside a slice, call, method call or assignment (`[a, b][:1]`,
-    `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of the value.
+    last operand of a plain top-level `+` concatenation of names and
+    literals (`s + ' '` to `s + '  '`; not `' ' + s or 'x'`, `' ' + g(s)`
+    or `s[1:] + ' '`). The display must be the whole returned or yielded
+    value; a display inside a slice, call, method call or assignment
+    (`[a, b][:1]`, `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of
+    the value, and so is one under a wrapper call (`sorted([a, b])`), since
+    the module can rebind the wrapper's name.
     Each collapser applies only to the bare owner call (`sorted(f(x))`, not
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
@@ -2159,7 +2162,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     tuple display it evaluates to.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
-    no code of its own (no call, `await`, `yield`, `:=` or f-string field):
+    no code of its own (no call, subscript, `await`, `yield`, `:=` or
+    f-string field; an attribute read or operator that runs a dunder method
+    is a known limit):
     with `it = iter([1, 2])`, `[next(it), next(it) * 10]` and its swap
     produce different values. An
     operand swap (`a - b` to `b - a`), a call-argument or dict-value swap, a
