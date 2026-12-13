@@ -353,10 +353,11 @@ fn split_items(pattern: &str) -> Vec<&str> {
 pub(crate) fn renders_leaving_arm_untaken(
     body: &str,
     names: &[&str],
+    render_names: &[&str],
     arm: &PropArm,
     source_type: SourceType,
 ) -> Option<Vec<String>> {
-    let renders = rendered_prop_values(body, names, &arm.prop, source_type)?;
+    let renders = rendered_prop_values(body, names, render_names, &arm.prop, source_type)?;
     renders
         .into_iter()
         .map(|(text, value)| arm.excluded_by(&value).then_some(text))
@@ -371,6 +372,7 @@ pub(crate) fn renders_leaving_arm_untaken(
 fn rendered_prop_values(
     body: &str,
     names: &[&str],
+    render_names: &[&str],
     prop: &str,
     source_type: SourceType,
 ) -> Option<Vec<(String, Lit)>> {
@@ -389,19 +391,6 @@ fn rendered_prop_values(
     ]
     .iter()
     .any(|word| word_count(&masked, word) > 0)
-    {
-        return None;
-    }
-    // An element read as a value (`(<Owner />).type`, `el['type']`) can
-    // render or call the owner with props this scan does not see
-    // (`(<Owner />).type({ p: true })`). A receiver's binding cannot be told
-    // from the text alone (a destructured `userEvent` can hold an element),
-    // so any `type` word is refused, user-event calls included (CodeRabbit
-    // on #18310).
-    if word_count(&masked, "type") > 0
-        || ["'type'", "\"type\"", "`type`"]
-            .iter()
-            .any(|quoted| body.contains(quoted))
     {
         return None;
     }
@@ -431,6 +420,14 @@ fn rendered_prop_values(
                 return None;
             }
             let (value, end) = element_prop_value(body, &masked, attributes_start, prop)?;
+            // Only a self-closing element that is the whole first argument
+            // of a render call is read: an element used any other way (bound,
+            // read for its `type`, passed to a helper, given children) can
+            // render the owner with props this scan does not see
+            // (CodeRabbit on #18310).
+            if !is_direct_render_argument(body, &masked, at - 1, end, render_names) {
+                return None;
+            }
             let text: String = body
                 .get(at - 1..end)?
                 .split_whitespace()
@@ -440,6 +437,38 @@ fn rendered_prop_values(
         }
     }
     Some(renders)
+}
+
+/// Whether the self-closing element spanning `open..end` is the only
+/// argument of a call to one of `render_names`: `render(<Owner ... />)`.
+/// Tag punctuation is read from `body` (the JSX mask blanks it), call
+/// punctuation from `masked`.
+fn is_direct_render_argument(
+    body: &str,
+    masked: &str,
+    open: usize,
+    end: usize,
+    render_names: &[&str],
+) -> bool {
+    let self_closing = body.get(..end).is_some_and(|text| text.ends_with("/>"));
+    let Some(before) = masked.get(..open).map(str::trim_end) else {
+        return false;
+    };
+    let Some(callee_end) = before.strip_suffix('(').map(str::trim_end) else {
+        return false;
+    };
+    let callee_start = callee_end
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_identifier_char(*c))
+        .last()
+        .map_or(callee_end.len(), |(index, _)| index);
+    let callee = &callee_end[callee_start..];
+    let member = callee_end[..callee_start].trim_end().ends_with('.');
+    let closes = masked
+        .get(end..)
+        .is_some_and(|rest| rest.trim_start().starts_with(')'));
+    self_closing && !member && closes && render_names.contains(&callee)
 }
 
 /// The value an element whose attributes start at `start` gives `prop`, and

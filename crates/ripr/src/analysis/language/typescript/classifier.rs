@@ -13709,7 +13709,26 @@ fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnentere
         {
             return None;
         }
-        let renders = renders_leaving_arm_untaken(&test.body_text, &names, &arm, source_type)?;
+        // Testing Library's `render`, by its local names; an element is read
+        // only as the whole argument of one of them (CodeRabbit on #18310).
+        let render_names: Vec<&str> = test
+            .imports_in_file
+            .iter()
+            .filter(|import| {
+                !import.namespace
+                    && import.source.starts_with("@testing-library/")
+                    && import.imported.as_deref() == Some("render")
+            })
+            .map(|import| import.local.as_str())
+            .collect();
+        if render_names
+            .iter()
+            .any(|name| local_identifier_declared_in_test_body(&test.body_text, name))
+        {
+            return None;
+        }
+        let renders =
+            renders_leaving_arm_untaken(&test.body_text, &names, &render_names, &arm, source_type)?;
         if renders.is_empty() {
             return None;
         }

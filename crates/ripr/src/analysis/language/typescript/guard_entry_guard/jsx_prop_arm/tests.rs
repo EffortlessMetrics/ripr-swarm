@@ -13,7 +13,7 @@ fn arm(owner: &str, new: &str, old: &str) -> Option<PropArm> {
 }
 
 fn values(body: &str) -> Option<Vec<Lit>> {
-    rendered_prop_values(body, &["Btn"], "loading", tsx())
+    rendered_prop_values(body, &["Btn"], &["render"], "loading", tsx())
         .map(|renders| renders.into_iter().map(|(_, value)| value).collect())
 }
 
@@ -185,9 +185,7 @@ fn reads_literal_attributes_and_an_absent_prop() {
         Some(vec![Lit::Undef])
     );
     assert_eq!(
-        values(
-            "() => { render(<Btn loading />); render(<Btn loading={false} id=\"x\">hi</Btn>); }"
-        ),
+        values("() => { render(<Btn loading />); render(<Btn loading={false} id=\"x\" />); }"),
         Some(vec![Lit::Bool(true), Lit::Bool(false)])
     );
     assert_eq!(
@@ -288,12 +286,40 @@ fn an_element_read_for_its_type_is_refused() {
         None,
         "a destructured userEvent holding an element"
     );
-    // Any `type` word is refused, a user-event call included: the text
-    // cannot tell its receiver's binding.
+    assert_eq!(
+        values("() => { const C = (<Btn /> as any)['ty' + 'pe']; render(<C loading />); }"),
+        None,
+        "a computed key read"
+    );
+    // A user-event call beside a direct render reads on: no element escapes
+    // the render call.
     assert_eq!(
         values("() => { const user = userEvent.setup(); render(<Btn />); user.type(box, 'x'); }"),
-        None,
-        "a user-event call"
+        Some(vec![Lit::Undef])
+    );
+}
+
+#[test]
+fn reads_only_an_element_that_is_the_whole_render_argument() {
+    assert_eq!(values("() => render(<Btn />)"), Some(vec![Lit::Undef]));
+    for (body, why) in [
+        ("() => customRender(<Btn />)", "another callee"),
+        ("() => harness.render(<Btn />)", "a member callee"),
+        ("() => render(<Btn />, { wrapper: W })", "a second argument"),
+        ("() => render(<Btn>hi</Btn>)", "children"),
+        ("() => render(<div><Btn /></div>)", "a nested element"),
+        (
+            "() => { const el = <Btn />; render(el); }",
+            "a bound element",
+        ),
+    ] {
+        assert_eq!(values(body), None, "{why}");
+    }
+    // An aliased import of `render` reads under its local name.
+    assert_eq!(
+        rendered_prop_values("() => r(<Btn />)", &["Btn"], &["r"], "loading", tsx())
+            .map(|renders| renders.len()),
+        Some(1)
     );
 }
 
@@ -305,11 +331,14 @@ fn an_element_selecting_the_arm_vetoes_in_either_order() -> Result<(), &'static 
         "() => { render(<Btn loading />); render(<Btn />); }",
     ] {
         assert_eq!(
-            renders_leaving_arm_untaken(body, &["Btn"], &arm, tsx()),
+            renders_leaving_arm_untaken(body, &["Btn"], &["render"], &arm, tsx()),
             None,
             "{body}"
         );
     }
-    assert!(renders_leaving_arm_untaken("() => render(<Btn />)", &["Btn"], &arm, tsx()).is_some());
+    assert!(
+        renders_leaving_arm_untaken("() => render(<Btn />)", &["Btn"], &["render"], &arm, tsx())
+            .is_some()
+    );
     Ok(())
 }

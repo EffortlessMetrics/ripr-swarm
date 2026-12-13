@@ -96,6 +96,16 @@ fn a_render_that_may_select_the_changed_arm_keeps_exposed() -> Result<(), String
             "  const on = true;\n  expect(render(<Btn loading={on} />).container.textContent).toBe('go');",
         ),
         (
+            "jsx-arm-computed-type",
+            BTN,
+            "  const C = (<Btn /> as any)['ty' + 'pe'];\n  expect(render(<C loading />).container.textContent).toBe('wait');",
+        ),
+        (
+            "jsx-arm-local-render",
+            BTN,
+            "  const render = (el: any) => el.type({ loading: true });\n  expect(render(<Btn />).container.textContent).toBe('wait');",
+        ),
+        (
             "jsx-arm-defaulted",
             defaulted.as_str(),
             "  expect(render(<Btn />).container.textContent).toBe('go');",
