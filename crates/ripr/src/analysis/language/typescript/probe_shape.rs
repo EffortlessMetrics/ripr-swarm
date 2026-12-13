@@ -684,7 +684,10 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     line_text: &str,
 ) -> Option<(String, bool)> {
     match typescript_boundary_comparison_parts(line_text)? {
-        TsBoundaryComparison::Kind(kind_test) => kind_test.map(|boundary| (boundary, false)),
+        TsBoundaryComparison::Kind {
+            kind_test,
+            operator: _,
+        } => kind_test.map(|boundary| (boundary, false)),
         TsBoundaryComparison::Operands {
             left,
             right,
@@ -698,7 +701,10 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
 /// a `typeof` kind test, or its two simple operands with the operator between
 /// them.
 pub(crate) enum TsBoundaryComparison {
-    Kind(Option<String>),
+    Kind {
+        kind_test: Option<String>,
+        operator: &'static str,
+    },
     Operands {
         left: String,
         operator: &'static str,
@@ -743,7 +749,10 @@ pub(crate) fn typescript_boundary_comparison_parts(
     // `input == "function"` would name a value the guard never
     // compares (#11196). Name the kind test or name nothing.
     if let Some(kind_test) = typeof_kind_test(&expression, idx, operator) {
-        return Some(TsBoundaryComparison::Kind(kind_test));
+        return Some(TsBoundaryComparison::Kind {
+            kind_test,
+            operator,
+        });
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
