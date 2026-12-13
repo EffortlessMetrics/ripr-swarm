@@ -5,8 +5,9 @@
 //! is 4 for `"user"` and for `"mate"`. When the changed line is the owner's
 //! only `return` and returns a plain literal before and after, the asserted
 //! projection of the owner call (`.length`, `[n]`, `.at(n)`,
-//! `.includes(literal)`, a comparison with a number literal) is computed for
-//! both literals. Equal results mean the assertion reads a value the change
+//! `.includes(literal)`) is computed for both literals. A comparison
+//! compared with `true` / `false` is not exact at all (rule 9b, #18871), so
+//! it never reaches this module. Equal results mean the assertion reads a value the change
 //! does not move, as a read of a sibling field does (RIPR-SPEC-0243 rule 24).
 //!
 //! Everything this module cannot compute keeps the existing credit: a
@@ -43,21 +44,12 @@ pub(crate) struct TypeScriptChangedReturnLiteral {
     new: Literal,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Comparison {
-    Less,
-    LessOrEqual,
-    Greater,
-    GreaterOrEqual,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 enum Projection {
     Length,
     /// `[n]` or `.at(n)`; a negative index counts from the end (`.at` only).
     Index(i64),
     Includes(Value),
-    Compare(Comparison, f64),
 }
 
 /// The changed literal pair, when `new_line` and `old_line` are both
@@ -242,17 +234,7 @@ fn split_projection(observed: &str) -> Option<(&str, Projection)> {
         let (base, needle) = rest.rsplit_once(".includes(")?;
         return scalar(needle).map(|needle| (base, Projection::Includes(needle)));
     }
-    [
-        (" >= ", Comparison::GreaterOrEqual),
-        (" <= ", Comparison::LessOrEqual),
-        (" > ", Comparison::Greater),
-        (" < ", Comparison::Less),
-    ]
-    .into_iter()
-    .find_map(|(operator, comparison)| {
-        let (base, bound) = observed.rsplit_once(operator)?;
-        number(bound.trim()).map(|bound| (base, Projection::Compare(comparison, bound)))
-    })
+    None
 }
 
 fn project(literal: &Literal, projection: &Projection) -> Option<Value> {
@@ -274,15 +256,6 @@ fn project(literal: &Literal, projection: &Projection) -> Option<Value> {
         }
         (Projection::Includes(Value::Str(needle)), Literal::Scalar(Value::Str(text))) => {
             Some(Value::Bool(text.contains(needle.as_str())))
-        }
-        (Projection::Compare(comparison, bound), Literal::Scalar(Value::Num(bits))) => {
-            let value = f64::from_bits(*bits);
-            Some(Value::Bool(match comparison {
-                Comparison::Less => value < *bound,
-                Comparison::LessOrEqual => value <= *bound,
-                Comparison::Greater => value > *bound,
-                Comparison::GreaterOrEqual => value >= *bound,
-            }))
         }
         _ => None,
     }

@@ -1,5 +1,5 @@
 //! RIPR-SPEC-0243 rule 24 / #17980: an asserted projection of the owner call
-//! (`.length`, `[n]`, `.at(n)`, `.includes(x)`, a comparison) that is the same
+//! (`.length`, `[n]`, `.at(n)`, `.includes(x)`) that is the same
 //! for the old and the new returned literal does not witness the change.
 
 #![cfg(feature = "lang-typescript")]
@@ -168,7 +168,6 @@ fn a_projection_equal_for_both_literals_does_not_witness_the_change() -> Result<
             "  expect(f(\"x\").includes(\"z\")).toBe(false);",
         ),
         ("\"user\"", "\"used\"", "  expect(f(\"x\")[0]).toBe(\"u\");"),
-        ("10", "12", "  expect(f(\"x\") > 5).toBe(true);"),
     ] {
         assert_ne!(
             class_for(old, new, body)?,
@@ -209,8 +208,6 @@ fn a_projection_that_differs_between_the_literals_keeps_its_credit() -> Result<(
             "  expect(f(\"x\").includes(\"b\")).toBe(true);",
         ),
         ("\"user\"", "\"used\"", "  expect(f(\"x\")[3]).toBe(\"r\");"),
-        ("10", "3", "  expect(f(\"x\") > 5).toBe(true);"),
-        ("10", "9.5", "  expect(f(\"x\") >= 10).toBe(true);"),
     ] {
         assert_eq!(
             class_for(old, new, body)?,

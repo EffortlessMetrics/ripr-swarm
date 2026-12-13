@@ -2678,8 +2678,9 @@ before and after (an ASCII quoted string without escapes, a finite decimal
 number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
 and it is the only `return` of a function or arrow owner, written directly
 in the owner's body, a strong assertion whose subject is exactly one owner
-call under `.length`, `[n]`, `.at(n)`, `.includes(<literal>)` or a `<`, `<=`,
-`>`, `>=` comparison with a number literal is computed for both literals.
+call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
+for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
+`false` is not a strong assertion at all (rule 9b) and is not read here.
 Equal results (`role("bo").length` for `"user"` and `"mate"`,
 `tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
 value the change does not move, so it does not confirm the observation and
