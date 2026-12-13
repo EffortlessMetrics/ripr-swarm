@@ -21,9 +21,9 @@
 //!    count, so the credit is withheld.
 //!    A read counts only when its `return`/`yield` (and, on the local path,
 //!    its assignment) starts after the store in source order or in the same
-//!    loop (a later iteration reads what an earlier one stored; a read inside
-//!    a loop-body statement that returns or raises on every path ends the
-//!    loop and never carries that way), and outside a shared loop not in
+//!    loop (a later iteration reads what an earlier one stored; a loop whose
+//!    body holds a statement that returns, raises or breaks on every path
+//!    never carries that way, and a store after such a statement never runs), and outside a shared loop not in
 //!    another branch of an `if`, `match` or `try` (handlers and `else`)
 //!    holding the store: a guard clause, an earlier return or an `else`
 //!    return cannot see the store. A local rebound by a second or non-plain
@@ -114,9 +114,10 @@ pub(super) fn unreturned_field_store(
         fields.insert(field);
     }
     !fields.is_empty()
-        && !fields
-            .iter()
-            .any(|field| field_reaches_result(body, field, line, &line_of))
+        && (store_is_dead(body, line, &line_of)
+            || !fields
+                .iter()
+                .any(|field| field_reaches_result(body, field, line, &line_of)))
 }
 
 /// The `self.<field>` names a store statement writes: each target (a
@@ -211,31 +212,102 @@ struct OwnerFlow<'a> {
     assigns: Vec<(Vec<&'a str>, &'a Expr, usize)>,
 }
 
-/// Whether a statement returns or raises on every path (conservative: only
-/// `return`, `raise`, and `if`/`match`/`with`/`try` built from them).
-fn always_exits(statement: &Stmt) -> bool {
-    let suite_exits = |suite: &[Stmt]| suite.iter().any(always_exits);
+/// Whether a statement returns or raises on every path, or with `breaks`
+/// also when it breaks out of the enclosing loop on every path. Conservative
+/// in both directions only toward withholding: a statement it misses keeps
+/// the loop rule's credit, one it claims withholds.
+fn always_exits(statement: &Stmt, breaks: bool) -> bool {
+    let suite_exits = |suite: &[Stmt]| suite.iter().any(|child| always_exits(child, breaks));
+    let handlers_exit = |handlers: &[ast::ExceptHandler]| {
+        handlers
+            .iter()
+            .all(|ast::ExceptHandler::ExceptHandler(handler)| suite_exits(&handler.body))
+    };
     match statement {
         Stmt::Return(_) | Stmt::Raise(_) => true,
+        Stmt::Break(_) => breaks,
+        Stmt::Assert(stmt) => matches!(
+            &*stmt.test,
+            Expr::Constant(constant)
+                if matches!(constant.value, Constant::Bool(false) | Constant::None)
+        ),
         Stmt::If(stmt) => suite_exits(&stmt.body) && suite_exits(&stmt.orelse),
         Stmt::With(stmt) => suite_exits(&stmt.body),
         Stmt::AsyncWith(stmt) => suite_exits(&stmt.body),
+        // `while True:` with no `break` of its own never falls through.
+        Stmt::While(stmt) => {
+            matches!(&*stmt.test, Expr::Constant(constant) if matches!(constant.value, Constant::Bool(true)))
+                && !breaks_loop(&stmt.body)
+        }
         Stmt::Match(stmt) => {
-            stmt.cases.iter().any(|case| {
-                case.guard.is_none()
-                    && matches!(&case.pattern, ast::Pattern::MatchAs(pattern) if pattern.pattern.is_none())
-            }) && stmt.cases.iter().all(|case| suite_exits(&case.body))
+            stmt.cases
+                .iter()
+                .any(|case| case.guard.is_none() && irrefutable(&case.pattern))
+                && stmt.cases.iter().all(|case| suite_exits(&case.body))
         }
         Stmt::Try(stmt) => {
             suite_exits(&stmt.finalbody)
                 || ((suite_exits(&stmt.body) || suite_exits(&stmt.orelse))
-                    && stmt
-                        .handlers
-                        .iter()
-                        .all(|ast::ExceptHandler::ExceptHandler(handler)| suite_exits(&handler.body)))
+                    && handlers_exit(&stmt.handlers))
+        }
+        Stmt::TryStar(stmt) => {
+            suite_exits(&stmt.finalbody)
+                || ((suite_exits(&stmt.body) || suite_exits(&stmt.orelse))
+                    && handlers_exit(&stmt.handlers))
         }
         _ => false,
     }
+}
+
+/// A `case` pattern that matches any subject: `_`, a capture, `p as y` over
+/// one, or an `|` holding one.
+fn irrefutable(pattern: &ast::Pattern) -> bool {
+    match pattern {
+        ast::Pattern::MatchAs(stmt) => stmt.pattern.as_deref().is_none_or(irrefutable),
+        ast::Pattern::MatchOr(stmt) => stmt.patterns.iter().any(irrefutable),
+        _ => false,
+    }
+}
+
+/// Whether a suite holds a `break` of the loop that owns it (not one of a
+/// nested loop's body; a nested loop's `else` breaks the outer loop).
+fn breaks_loop(suite: &[Stmt]) -> bool {
+    suite.iter().any(|statement| match statement {
+        Stmt::Break(_) => true,
+        Stmt::For(stmt) => breaks_loop(&stmt.orelse),
+        Stmt::AsyncFor(stmt) => breaks_loop(&stmt.orelse),
+        Stmt::While(stmt) => breaks_loop(&stmt.orelse),
+        _ => compound_suites(statement)
+            .unwrap_or_default()
+            .into_iter()
+            .any(breaks_loop),
+    })
+}
+
+/// Whether the changed line sits after a statement that returns or raises on
+/// every path in one of the suites leading to it: the store never runs, so
+/// nothing can observe it.
+fn store_is_dead(suite: &[Stmt], changed_line: usize, line_of: &dyn Fn(usize) -> usize) -> bool {
+    for statement in suite {
+        let range = statement.range();
+        let (first, last) = (
+            line_of(usize::from(range.start())),
+            line_of(usize::from(range.end())),
+        );
+        if (first..=last).contains(&changed_line) {
+            return compound_suites(statement)
+                .unwrap_or_default()
+                .into_iter()
+                .any(|inner| store_is_dead(inner, changed_line, line_of));
+        }
+        if first > changed_line {
+            return false;
+        }
+        if always_exits(statement, false) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The names `except ... as name` clauses bind.
@@ -290,14 +362,14 @@ fn suite_lines(suite: &[Stmt], line_of: &dyn Fn(usize) -> usize) -> Option<(usiz
     ))
 }
 
-/// Control facts of an owner body: the line range of each loop body with the
-/// ranges of its children that return or raise on every path (they end the
-/// loop, so nothing in them reads a later iteration's store), and groups
+/// Control facts of an owner body: the line range of each loop body and
+/// whether it can carry a store into a later iteration (no child of it
+/// returns, raises or breaks on every path), and groups
 /// of suites one call runs at most one of: an `if` body and its `else`, the
 /// cases of a `match`, and a `try`'s handlers and its `else`.
 #[derive(Default)]
 struct ControlContext {
-    loops: Vec<((usize, usize), Vec<(usize, usize)>)>,
+    loops: Vec<((usize, usize), bool)>,
     branches: Vec<Vec<(usize, usize)>>,
     /// Local names a `for`/`with` header, an `except ... as`, a `case`
     /// capture, a walrus, a non-plain or augmented target, or a second
@@ -332,22 +404,16 @@ fn loop_context(body: &[Stmt], line_of: &dyn Fn(usize) -> usize, context: &mut C
             loop_body.and_then(|b| b.first()),
             loop_body.and_then(|b| b.last()),
         ) {
-            let terminating = loop_body
-                .iter()
-                .filter(|child| always_exits(child))
-                .map(|child| {
-                    (
-                        line_of(usize::from(child.range().start())),
-                        line_of(usize::from(child.range().end())),
-                    )
-                })
-                .collect();
+            // A loop whose body holds a statement that always returns,
+            // raises or breaks ends within one iteration of reaching it, so
+            // it never carries a store into a later iteration.
+            let carries = !loop_body.iter().any(|child| always_exits(child, true));
             context.loops.push((
                 (
                     line_of(usize::from(first.range().start())),
                     line_of(usize::from(last.range().end())),
                 ),
-                terminating,
+                carries,
             ));
         }
         // Names a loop or `with` header, an `except ... as`, or a `case`
@@ -519,12 +585,8 @@ fn field_reaches_result(
     };
     let carries = |first: usize| {
         (first > store_end && !exclusive(first))
-            || context.loops.iter().any(|&((start, end), ref terminating)| {
-                (start..=end).contains(&changed_line)
-                    && (start..=end).contains(&first)
-                    && !terminating
-                        .iter()
-                        .any(|&(child_start, child_end)| (child_start..=child_end).contains(&first))
+            || context.loops.iter().any(|&((start, end), loop_carries)| {
+                loop_carries && (start..=end).contains(&changed_line) && (start..=end).contains(&first)
             })
     };
     let mut result_names: BTreeSet<Option<String>> = BTreeSet::new();

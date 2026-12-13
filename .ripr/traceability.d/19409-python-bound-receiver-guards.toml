@@ -21,6 +21,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_store_in_a_match_case_or_try_branch_is_judged_against_its_branches",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_loop_body_statement_that_always_returns_before_the_store_does_not_carry",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_local_rebound_by_an_except_or_case_name_does_not_carry",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_loop_that_always_exits_once_its_store_runs_does_not_carry",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_store_after_a_statement_that_always_exits_is_dead",
 ]
 fixtures = [
   "fixtures/python_bound_receiver_field_store_unreturned_no_exposed_credit",
