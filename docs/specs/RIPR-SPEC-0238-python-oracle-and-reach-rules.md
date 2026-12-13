@@ -1215,7 +1215,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
-   the owner returns `self` (alone or inside a tuple or list). The owner is
+   the owner returns `self` (alone or inside a tuple or list). The `return`
+   or `yield` (and, on the local path, the assignment) must start after the
+   store in source order or in the same loop body as the store; a guard
+   clause or earlier return (`if big: return self.total` before the store)
+   cannot see it, and a `return` that is a direct child of the loop body
+   ends the iteration, so it never carries. The owner is
    parsed, so a mention in a string or comment, a read on any other line (a
    call argument, a branch condition), an augmented store of the field, and a
    flow through a second local or a rebound local do not count. The credit is

@@ -258,3 +258,67 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     assert!(!replaces("    c.other = lambda: 1", "bump")?);
     Ok(())
 }
+
+const EARLY_BODY: &str = "    c = Ledger()\n    r = c.add(3)\n    assert r == 3";
+
+#[test]
+fn a_return_before_the_store_in_source_order_does_not_keep_credit() -> Result<(), String> {
+    // Review round 2, repro 1: a guard clause reads the field before the store.
+    let source = ledger_with(
+        "        if amount > 100:\n            return self.total\n        self.total += amount * 3\n",
+        "        return amount\n",
+    );
+    assert_withheld(&ledger(&source, EARLY_BODY)?);
+    // The local path: the read is assigned before the store.
+    let source = ledger_with(
+        "        t = self.total\n        self.total += amount * 3\n",
+        "        return t\n",
+    );
+    assert_withheld(&ledger(&source, EARLY_BODY)?);
+    // A yield before the store, outside any loop, cannot see it either.
+    let source = ledger_with(
+        "        yield self.total\n        self.total += amount * 3\n",
+        "        return amount\n",
+    );
+    assert_withheld(&ledger(&source, EARLY_BODY)?);
+    Ok(())
+}
+
+#[test]
+fn an_unconditional_loop_body_return_before_the_store_does_not_keep_credit() -> Result<(), String> {
+    // Review round 2, repro 2: the return ends the first iteration, so the
+    // store below it never feeds a later iteration's read.
+    let source = ledger_with(
+        "        for i in range(2):\n            return self.total\n            self.total += amount * 3\n",
+        "        return amount\n",
+    );
+    assert_withheld(&ledger(&source, EARLY_BODY)?);
+    Ok(())
+}
+
+#[test]
+fn a_return_after_the_store_keeps_its_credit_despite_an_earlier_guard() -> Result<(), String> {
+    let source = ledger_with(
+        "        if amount > 100:\n            return amount\n        self.total += amount * 3\n",
+        "        return self.total\n",
+    );
+    assert_credited_by_receiver(&ledger(
+        &source,
+        EARLY_BODY.replace("== 3", "== 9").as_str(),
+    )?);
+    Ok(())
+}
+
+#[test]
+fn a_conditional_read_earlier_in_the_same_loop_keeps_its_credit() -> Result<(), String> {
+    // A later iteration reads what an earlier one stored.
+    let source = ledger_with(
+        "        for i in range(2):\n            if i > 0:\n                return self.total\n            self.total += amount * 3\n",
+        "        return amount\n",
+    );
+    assert_credited_by_receiver(&ledger(
+        &source,
+        EARLY_BODY.replace("== 3", "== 9").as_str(),
+    )?);
+    Ok(())
+}

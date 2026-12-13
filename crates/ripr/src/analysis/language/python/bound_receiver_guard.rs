@@ -16,7 +16,13 @@
 //!    owner returns `self` (alone or in a tuple/list). A read on any other
 //!    line (a call argument, a branch condition), an augmented store, a
 //!    string or comment mention, or a flow through a second local does not
-//!    count, so the credit is withheld. A store a test reads back through the
+//!    count, so the credit is withheld.
+//!    A read counts only when its `return`/`yield` (and, on the local path,
+//!    its assignment) starts after the store in source order or in the same
+//!    loop (a later iteration reads what an earlier one stored; a `return`
+//!    that is a direct child of the loop body ends the iteration and never
+//!    carries): a guard clause or earlier return cannot see the store.
+//!    A store a test reads back through the
 //!    field itself (the side-effect branch) is not decided here.
 //! 2. The test replaces the method on the receiver before calling it, so the
 //!    call never runs the owner. [`test_replaces_method`] parses the test body
@@ -120,13 +126,51 @@ fn stored_field(code: &str) -> Option<&str> {
 
 #[derive(Default)]
 struct OwnerFlow<'a> {
-    /// Expressions a `return` or `yield` hands back.
-    results: Vec<Expr>,
-    /// `(bound names, right side)` of each plain assignment.
-    assigns: Vec<(Vec<&'a str>, &'a Expr)>,
+    /// Expressions a `return` or `yield` hands back, with the line the
+    /// statement starts on and whether it is a `return` that is a direct
+    /// child of a loop body (it ends the iteration, so it never carries).
+    results: Vec<(Expr, usize, bool)>,
+    /// `(bound names, right side, start line)` of each plain assignment.
+    assigns: Vec<(Vec<&'a str>, &'a Expr, usize)>,
     /// Names bound by anything other than a plain single-target assignment
     /// (loops, `with`, augmented assignment, imports, ...) or twice.
     rebound: BTreeSet<&'a str>,
+}
+
+/// The line ranges of loop bodies, and the start lines of `return`
+/// statements that are direct children of one.
+fn loop_context(
+    body: &[Stmt],
+    line_of: &dyn Fn(usize) -> usize,
+    loops: &mut Vec<(usize, usize)>,
+    direct_returns: &mut BTreeSet<usize>,
+) {
+    for statement in body {
+        let loop_body = match statement {
+            Stmt::For(stmt) => Some(&stmt.body),
+            Stmt::AsyncFor(stmt) => Some(&stmt.body),
+            Stmt::While(stmt) => Some(&stmt.body),
+            _ => None,
+        };
+        if let (Some(loop_body), Some(first), Some(last)) = (
+            loop_body,
+            loop_body.and_then(|b| b.first()),
+            loop_body.and_then(|b| b.last()),
+        ) {
+            loops.push((
+                line_of(usize::from(first.range().start())),
+                line_of(usize::from(last.range().end())),
+            ));
+            for child in loop_body {
+                if matches!(child, Stmt::Return(_)) {
+                    direct_returns.insert(line_of(usize::from(child.range().start())));
+                }
+            }
+        }
+        for suite in compound_suites(statement).unwrap_or_default() {
+            loop_context(suite, line_of, loops, direct_returns);
+        }
+    }
 }
 
 fn field_reaches_result(
@@ -138,6 +182,9 @@ fn field_reaches_result(
     let mut flow = OwnerFlow::default();
     let mut returns_self = false;
     let mut bound_once = BTreeSet::new();
+    let mut store_end = changed_line;
+    let (mut loops, mut direct_returns) = (Vec::new(), BTreeSet::new());
+    loop_context(body, line_of, &mut loops, &mut direct_returns);
     for statement in leaf_statements(body) {
         let range = statement.range();
         let (first, last) = (
@@ -145,12 +192,14 @@ fn field_reaches_result(
             line_of(usize::from(range.end())),
         );
         if (first..=last).contains(&changed_line) {
+            store_end = last;
             continue;
         }
         let exprs: Vec<&Expr> = match statement {
             Stmt::Return(stmt) => {
                 if let Some(value) = &stmt.value {
-                    flow.results.push((**value).clone());
+                    flow.results
+                        .push(((**value).clone(), first, direct_returns.contains(&first)));
                 }
                 continue;
             }
@@ -166,7 +215,7 @@ fn field_reaches_result(
                             flow.rebound.insert(name);
                         }
                     }
-                    flow.assigns.push((names, &stmt.value));
+                    flow.assigns.push((names, &stmt.value, first));
                 }
                 vec![&*stmt.value]
             }
@@ -180,7 +229,7 @@ fn field_reaches_result(
                             flow.rebound.insert(name);
                         }
                     }
-                    flow.assigns.push((names, value));
+                    flow.assigns.push((names, value, first));
                 }
                 stmt.value.iter().map(|value| &**value).collect()
             }
@@ -196,14 +245,33 @@ fn field_reaches_result(
         // A `yield` anywhere in a statement's expressions is a result.
         for expr in exprs {
             walk_expr(expr, &mut |inner| match inner {
-                Expr::Yield(yielded) => flow.results.extend(yielded.value.as_deref().cloned()),
-                Expr::YieldFrom(yielded) => flow.results.push((*yielded.value).clone()),
+                Expr::Yield(yielded) => flow
+                    .results
+                    .extend(yielded.value.as_deref().cloned().map(|v| (v, first, false))),
+                Expr::YieldFrom(yielded) => {
+                    flow.results.push(((*yielded.value).clone(), first, false));
+                }
                 _ => {}
             });
         }
     }
+    // A statement carries the store only when it starts after the store in
+    // source order, or sits in a loop body with it (a later iteration reads
+    // what an earlier one stored) and is not a loop-body `return`, which
+    // ends the iteration before the store can run again. Anything else
+    // (a guard clause, an earlier return) cannot see the store.
+    let carries = |first: usize, direct_return: bool| {
+        first > store_end
+            || (!direct_return
+                && loops.iter().any(|&(start, end)| {
+                    (start..=end).contains(&changed_line) && (start..=end).contains(&first)
+                }))
+    };
     let mut result_names: BTreeSet<Option<String>> = BTreeSet::new();
-    for expr in &flow.results {
+    for (expr, first, direct_return) in &flow.results {
+        if !carries(*first, *direct_return) {
+            continue;
+        }
         returns_self |= hands_back_self(expr);
         walk_expr(expr, &mut |inner| match inner {
             Expr::Attribute(attribute) if reads_self_field(attribute, field) => {
@@ -218,18 +286,20 @@ fn field_reaches_result(
     if returns_self || result_names.contains(&None) {
         return true;
     }
-    flow.assigns.iter().any(|(names, value)| {
-        names.iter().any(|name| {
-            result_names.contains(&Some((*name).to_string())) && !flow.rebound.contains(name)
-        }) && {
-            let mut read = false;
-            walk_expr(value, &mut |inner| {
-                if let Expr::Attribute(attribute) = inner {
-                    read |= reads_self_field(attribute, field);
-                }
-            });
-            read
-        }
+    flow.assigns.iter().any(|(names, value, first)| {
+        carries(*first, false)
+            && names.iter().any(|name| {
+                result_names.contains(&Some((*name).to_string())) && !flow.rebound.contains(name)
+            })
+            && {
+                let mut read = false;
+                walk_expr(value, &mut |inner| {
+                    if let Expr::Attribute(attribute) = inner {
+                        read |= reads_self_field(attribute, field);
+                    }
+                });
+                read
+            }
     })
 }
 
@@ -270,42 +340,48 @@ fn target_names<'a>(target: &'a Expr, names: &mut Vec<&'a str>) -> bool {
     plain
 }
 
+/// The nested suites of a compound statement (empty for a nested function or
+/// class, whose bodies are not this owner's flow); `None` for a leaf.
+fn compound_suites(statement: &Stmt) -> Option<Vec<&[Stmt]>> {
+    Some(match statement {
+        Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+        Stmt::With(stmt) => vec![&stmt.body],
+        Stmt::AsyncWith(stmt) => vec![&stmt.body],
+        Stmt::Try(stmt) => {
+            let mut suites = vec![&stmt.body[..]];
+            for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                suites.push(&handler.body);
+            }
+            suites.push(&stmt.orelse);
+            suites.push(&stmt.finalbody);
+            suites
+        }
+        Stmt::TryStar(stmt) => {
+            let mut suites = vec![&stmt.body[..]];
+            for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                suites.push(&handler.body);
+            }
+            suites.push(&stmt.orelse);
+            suites.push(&stmt.finalbody);
+            suites
+        }
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => Vec::new(),
+        _ => return None,
+    })
+}
+
 /// The non-compound statements of a suite, in source order, without entering
 /// nested function or class bodies.
 fn leaf_statements(body: &[Stmt]) -> Vec<&Stmt> {
     let mut out = Vec::new();
     let mut stack: Vec<&Stmt> = body.iter().rev().collect();
     while let Some(statement) = stack.pop() {
-        let suites: Vec<&[Stmt]> = match statement {
-            Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
-            Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
-            Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
-            Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
-            Stmt::With(stmt) => vec![&stmt.body],
-            Stmt::AsyncWith(stmt) => vec![&stmt.body],
-            Stmt::Try(stmt) => {
-                let mut suites = vec![&stmt.body[..]];
-                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
-                    suites.push(&handler.body);
-                }
-                suites.push(&stmt.orelse);
-                suites.push(&stmt.finalbody);
-                suites
-            }
-            Stmt::TryStar(stmt) => {
-                let mut suites = vec![&stmt.body[..]];
-                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
-                    suites.push(&handler.body);
-                }
-                suites.push(&stmt.orelse);
-                suites.push(&stmt.finalbody);
-                suites
-            }
-            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => Vec::new(),
-            _ => {
-                out.push(statement);
-                continue;
-            }
+        let Some(suites) = compound_suites(statement) else {
+            out.push(statement);
+            continue;
         };
         for suite in suites.into_iter().rev() {
             stack.extend(suite.iter().rev());
