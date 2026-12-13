@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::work_counts"))]
 use super::*;
 
 #[test]

@@ -1042,3 +1042,34 @@ fn check_requires_values_for_all_value_flags() {
         Err("missing value for --format; pass a value right after it".to_string())
     );
 }
+
+#[test]
+fn last_commit_fallback_notes_avoids_contradiction_when_nothing_was_analyzed() {
+    let notes = last_commit_fallback_notes(vec![
+        "ripr: diff contained 2 non-source file(s) (.md, .toml). Nothing was analyzed, so this says nothing about whether changed behavior is tested.".to_string(),
+    ]);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0]
+            .contains("checked the last commit (--base HEAD~1) because the working tree is clean"),
+        "{notes:?}"
+    );
+    assert!(notes[0].contains("2 non-source file(s)"), "{notes:?}");
+    assert!(notes[0].contains("Nothing was analyzed"), "{notes:?}");
+    assert!(
+        !notes[0].contains("analyzed the last commit"),
+        "must not claim the last commit was analyzed when nothing was analyzed: {notes:?}"
+    );
+
+    // Positive control: when source files were analyzed, keep the existing
+    // order and "analyzed the last commit" note.
+    let analyzed = last_commit_fallback_notes(vec![
+        "ripr: detected 1 pure rename(s) with no changed lines; rename-only changes produce no probes.".to_string(),
+    ]);
+    assert_eq!(analyzed.len(), 2, "{analyzed:?}");
+    assert!(analyzed[0].contains("1 pure rename(s)"), "{analyzed:?}");
+    assert!(
+        analyzed[1].contains("analyzed the last commit (--base HEAD~1)"),
+        "{analyzed:?}"
+    );
+}

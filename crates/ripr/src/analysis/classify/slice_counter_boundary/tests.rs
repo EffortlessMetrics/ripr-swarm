@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::slice_counter_boundary"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use std::path::PathBuf;

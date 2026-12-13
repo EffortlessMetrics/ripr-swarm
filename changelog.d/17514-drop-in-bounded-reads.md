@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A checked-out file past the Rust nesting budget that mentions `extern` and an audited crate root such as `tracing` no longer overflows the classifier's stack in the audited-macro check; it withholds the audited-logging credit instead. New hostile-repository tests also pin that a `.cargo/config` link to `/dev/zero` or a FIFO leaves that credit unverified rather than hanging the run (#17514).

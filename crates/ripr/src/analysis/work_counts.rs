@@ -26,12 +26,15 @@
 //! * `typescript_parse_workers_started`: large-stack parse worker threads
 //!   started. One per calling thread is the design; a worker retires after
 //!   ten idle seconds, so a long run can start a few more.
-//! * `python_module_parses`: full-module parses through the shared Python
-//!   module parser. Snippet and body parses outside it are not counted.
+//! * `python_module_parses`: calls that miss (or, over its per-text cap,
+//!   bypass) the per-thread Python module parse memo and reach the parser.
+//!   Snippet and body parses outside it are not counted.
 //! * `evidence_seams_evaluated`: seams handed to a test-grip evidence pass,
 //!   summed over passes. A repo-wide reclassification (the per-edit rerun
 //!   `ripr_refresh` once did, #17051) shows as this count reaching the
 //!   repository's seam total instead of the changed seams.
+//! * `compact_evidence_seams_evaluated`: seams classified by the compact
+//!   (badge/count) path, which runs without an evidence pass.
 //! * `repo_seam_cuts_lifted` and `repo_seam_total_max`: repository seam-limit
 //!   facts whose built-in default cut was lifted because the total is within
 //!   the repair ceiling, and the largest unique seam total such a fact
@@ -87,7 +90,8 @@ pub(crate) fn record_typescript_parse_worker_started() {
     bump(&TYPESCRIPT_PARSE_WORKERS_STARTED);
 }
 
-/// One full Python module parse passed the nesting budget and ran.
+/// One Python module parse missed or bypassed the memo, passed the nesting
+/// budget and ran.
 #[cfg(feature = "lang-python")]
 pub(crate) fn record_python_module_parse() {
     bump(&PYTHON_MODULE_PARSES);
