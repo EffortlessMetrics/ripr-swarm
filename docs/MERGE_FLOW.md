@@ -774,8 +774,13 @@ hosted run therefore does not refuse the run, because the tested tree is still
 diverged, or unreadable), a moved head, or a recomposed merge commit refuses.
 What the result then proves is that exact composition: commits that landed on
 `main` after `B0` are not in the hosted-tested tree. The landing step binds the
-qualified `H`, and GitHub refuses a merge that conflicts with the newer `main`;
-a clean textual merge with later landings is not re-tested by this route.
+qualified `H`. The relaxation covers a clean move only. The Rust gates still
+refuse a moved `main` that conflicts with `H` ("Base moved and now conflicts",
+in `Prepare fresh base merge for goldens` and `Base still merges cleanly`),
+with no history-sync exemption, and GitHub refuses a conflicting merge at
+landing. The goldens gate also runs on `H` merged with the `main` it reads at
+that step. Apart from that, a clean textual merge with later landings is not
+re-tested by this route.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved
