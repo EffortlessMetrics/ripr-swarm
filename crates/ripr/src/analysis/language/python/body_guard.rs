@@ -376,12 +376,22 @@ impl Scan<'_> {
         self.set.drain(mark..mark + patches);
     }
 
+    /// What both arms set holds after the `if`. An arm that leaves the test
+    /// (`return`, a skip, a `raise`) never reaches the code after it, so the
+    /// other arm's writes hold alone (review round 2 on #19466).
     fn branches(&mut self, branch: &ast::StmtIf, guarded: bool) {
         let body = self.arm(&branch.body, guarded);
         let orelse = self.arm(&branch.orelse, guarded);
-        for set in body {
-            if orelse.contains(&set) {
-                self.set.push(set);
+        match (arm_leaves(&branch.body), arm_leaves(&branch.orelse)) {
+            (true, true) => {}
+            (true, false) => self.set.extend(orelse),
+            (false, true) => self.set.extend(body),
+            (false, false) => {
+                for set in body {
+                    if orelse.contains(&set) {
+                        self.set.push(set);
+                    }
+                }
             }
         }
     }
@@ -604,11 +614,20 @@ fn statement_writes(statement: &Stmt, imports: &[super::PythonImport], out: &mut
     }
 }
 
+/// Whether an arm always leaves the test at its own level: a `return`, a
+/// skip or a `raise`.
+fn arm_leaves(statements: &[Stmt]) -> bool {
+    statements
+        .iter()
+        .any(|statement| exits_quietly(statement) || matches!(statement, Stmt::Raise(_)))
+}
+
 /// Whether a statement leaves the test quietly or holds one that may:
-/// `return`, a skip, or an `if`, loop, `with` or `try` with one inside. An
-/// assertion after it is not certain to run (review round 1 on #19466).
+/// `return`, a skip, or an `if`, loop, `with` or `try` with one inside that
+/// is not preceded by an assertion in its own block. An assertion after it
+/// is not certain to run (review rounds 1 and 2 on #19466).
 fn may_exit_quietly(statement: &Stmt) -> bool {
-    let any = |statements: &[Stmt]| statements.iter().any(may_exit_quietly);
+    let any = |statements: &[Stmt]| block_may_exit_quietly(statements);
     if exits_quietly(statement) {
         return true;
     }
@@ -641,6 +660,36 @@ fn may_exit_quietly(statement: &Stmt) -> bool {
     }
 }
 
+/// Whether a block may leave quietly before it asserts: an assertion first
+/// (`assert ..; return`) has already checked something on that path.
+fn block_may_exit_quietly(statements: &[Stmt]) -> bool {
+    for statement in statements {
+        if asserts_here(statement) {
+            return false;
+        }
+        if may_exit_quietly(statement) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A plain statement that asserts or fails the test where it stands.
+fn asserts_here(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Assert(_) => true,
+        Stmt::Expr(expr) => {
+            matches!(expr.value.as_ref(), Expr::Call(call) if may_assert(call) || fails_test(call))
+        }
+        Stmt::Raise(raise) => raise
+            .exc
+            .as_deref()
+            .and_then(expr_full_name)
+            .is_some_and(|name| name.rsplit('.').next() == Some("AssertionError")),
+        _ => false,
+    }
+}
+
 /// `pytest.fail(..)` or `self.fail(..)`: the call fails the test.
 fn fails_test(call: &ast::ExprCall) -> bool {
     expr_full_name(call.func.as_ref())
@@ -669,9 +718,12 @@ fn handler_swallows_assertion(handler: &ast::ExceptHandler) -> bool {
     caught && !raises_anywhere(&handler.body)
 }
 
+/// Whether a block may fail the test again: a `raise`, an `assert`, or a
+/// `pytest.fail`/`self.fail` call anywhere in it (review round 2 on #19466).
 fn raises_anywhere(statements: &[Stmt]) -> bool {
     statements.iter().any(|statement| match statement {
-        Stmt::Raise(_) => true,
+        Stmt::Raise(_) | Stmt::Assert(_) => true,
+        Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(call) if fails_test(call)),
         Stmt::If(node) => raises_anywhere(&node.body) || raises_anywhere(&node.orelse),
         Stmt::For(node) => raises_anywhere(&node.body) || raises_anywhere(&node.orelse),
         Stmt::While(node) => raises_anywhere(&node.body) || raises_anywhere(&node.orelse),
@@ -719,28 +771,40 @@ fn context_asserts(context: &Expr) -> bool {
 }
 
 /// `contextlib.suppress(..)`, a bare `suppress(..)`, or a name a `from
-/// contextlib import suppress as quiet` binds: a context manager whose whole
-/// purpose is to swallow an exception from its block (#19466).
+/// contextlib import suppress as quiet` binds, given `AssertionError`,
+/// `Exception`, `BaseException` or anything it cannot name: a context
+/// manager that swallows a failed assertion in its block (#19466).
+/// `suppress(ValueError)` lets it through (review round 2).
 fn swallows_failure(context: &Expr, imports: &[super::PythonImport]) -> bool {
     let Expr::Call(call) = context else {
         return false;
     };
-    expr_full_name(call.func.as_ref()).is_some_and(|name| {
+    let covers_assertion = |arg: &Expr| {
+        expr_full_name(arg).is_none_or(|name| {
+            matches!(
+                name.rsplit('.').next(),
+                Some("AssertionError" | "Exception" | "BaseException")
+            )
+        })
+    };
+    let is_suppress = expr_full_name(call.func.as_ref()).is_some_and(|name| {
         name.rsplit('.').next() == Some("suppress")
             || imports.iter().any(|import| {
                 import.alias == name
                     && import.imported == "suppress"
                     && import.source_module == "contextlib"
             })
-    })
+    });
+    is_suppress && call.args.iter().any(covers_assertion)
 }
 
-/// A context manager known to let a failure in its block propagate: `open`,
-/// the `mock.patch` family, `tempfile` handles, `warnings.catch_warnings`
-/// and `self.subTest` (which records the failure and fails the test). Any
-/// other one, `contextlib.suppress(AssertionError)` or a project's own, may
-/// swallow it, so an assertion in its block is not certain to fail the test
-/// (#19466).
+/// A context manager known to let a failure in its block propagate: `open`
+/// and `.open(..)`, the `mock.patch` family, `tempfile` handles,
+/// `warnings.catch_warnings`, pytest's `caplog.at_level` and
+/// `capsys.disabled`, `freeze_time` and `self.subTest` (which records the
+/// failure and fails the test). Any other one, `contextlib.suppress(
+/// AssertionError)` or a project's own, may swallow it, so an assertion in
+/// its block is not certain to fail the test (#19466).
 fn cannot_swallow(context: &Expr) -> bool {
     let Expr::Call(call) = context else {
         return false;
@@ -757,6 +821,9 @@ fn cannot_swallow(context: &Expr) -> bool {
                 | "tempfile.NamedTemporaryFile"
                 | "tempfile.TemporaryFile"
                 | "tempfile.SpooledTemporaryFile"
+        ) || matches!(
+            name.rsplit('.').next(),
+            Some("open" | "at_level" | "disabled" | "subTest" | "freeze_time")
         ) || first == "patch"
             || (matches!(first, "mock" | "unittest") && name.split('.').any(|part| part == "patch"))
     })

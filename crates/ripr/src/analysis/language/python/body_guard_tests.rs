@@ -642,11 +642,36 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
             "",
             "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        pytest.fail(\"plan9 only\")",
         ),
+        // Review round 2: an arm that leaves keeps the other arm's writes;
+        // pytest's own context managers let a failure through; a handler
+        // that fails the test again, and `suppress` of another exception,
+        // swallow nothing; a nested `if` that asserts before it returns
+        // does not stop its arm.
+        (
+            "monkeypatch, flag",
+            "    if flag:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    else:\n        pytest.skip(\"no\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "caplog",
+            "    if os.name == \"nt\":\n        with caplog.at_level(10):\n            assert is_adult(18) is True\n        return\n    assert is_adult(19) is True",
+        ),
+        (
+            "",
+            "    try:\n        assert is_adult(18) is True\n    except AssertionError:\n        pytest.fail(\"no\")\n    if os.name == \"nt\":\n        assert is_adult(19) is True",
+        ),
+        (
+            "",
+            "    with contextlib.suppress(ValueError):\n        assert is_adult(18) is True\n    if os.name == \"nt\":\n        assert is_adult(19) is True",
+        ),
+        (
+            "",
+            "    if os.name == \"nt\":\n        if sys.maxsize > 2**32:\n            assert is_adult(18) is True\n            return\n        assert is_adult(19) is True\n    else:\n        assert is_adult(20) is True",
+        ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
         // `self` and `expected` need a class or a parametrize mark to read
         // at all; their guard reading is what this pins.
-        if matches!(params, "" | "monkeypatch") {
+        if matches!(params, "" | "monkeypatch" | "caplog") {
             assert_eq!(
                 class_with_tests(&function_with(params, body))?,
                 ExposureClass::Exposed,

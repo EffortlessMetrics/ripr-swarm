@@ -173,7 +173,8 @@ or decorator that names it (`monkeypatch.setattr(sys, ..)`,
 `patch.dict(os.environ, ..)`), or an attribute or item write
 (`sys.platform = ..`). A write after the guard, in one `if` arm only, in an
 `except` handler, or in a `with` item whose block has ended does not count; a
-write in a loop, `try` or `with` body, or in both arms of an `if`, does.
+write in a loop, `try` or `with` body, in both arms of an `if`, or in one arm
+whose other arm returns, skips or raises, does.
 `setenv`/`delenv`, `os.environ["K"] = ..`, `os.environ.pop("K")`,
 `.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
 "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
@@ -181,16 +182,18 @@ write in a loop, `try` or `with` body, or in both arms of an `if`, does.
 `"K" in os.environ` reads; a key the write does not name as a literal sets any
 key, and a read whose key the reader cannot name counts as set once any key is.
 An exiting branch asserts first only when the assertion's block cannot
-swallow it: a `with` body counts under `pytest.raises`-style blocks, `open`, the
-`mock.patch` family, `tempfile` handles, `warnings.catch_warnings` and
-`self.subTest`, and not under `contextlib.suppress` or an unknown context
-manager. An assertion under `contextlib.suppress`, or in a `try` whose handler
-catches `AssertionError` and does not raise, outside the guard does not keep the
-test active. An arm of an `if`/`else` chain asserts only when an assertion
+swallow it: a `with` body counts under `pytest.raises`-style blocks, `open` and
+`.open(..)`, the `mock.patch` family, `tempfile` handles,
+`warnings.catch_warnings`, `caplog.at_level`, `capsys.disabled`, `freeze_time`
+and `self.subTest`, and not under `contextlib.suppress` or any other context
+manager, which may swallow it. An assertion under `contextlib.suppress` of
+`AssertionError`, `Exception` or `BaseException`, or in a `try` whose handler
+catches one of these and neither raises, asserts nor calls `pytest.fail`,
+outside the guard does not keep the test active. An arm of an `if`/`else` chain asserts only when an assertion
 (including `raise AssertionError` and `pytest.fail`) runs on every path through
 it: one nested under another outside condition counts only when that `if`
-asserts on every branch too, and none after a statement that may return or skip
-counts. A
+asserts on every branch too, and none after a nested statement that may return
+or skip before it asserts counts. A
 condition that calls a bare name (`if is_adult(18):`) runs code the test
 imports and is not a guard. The finding reads `test_activation_unresolved`
 with the guard's line and condition.
