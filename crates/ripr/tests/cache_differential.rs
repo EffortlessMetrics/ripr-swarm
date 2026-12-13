@@ -960,6 +960,76 @@ fn the_comparison_separates_two_workspace_states() -> Result<(), String> {
 
 /// Control: the warm run really reuses the cache. Without this a build that
 /// never read its cache would pass every comparison above.
+/// #17734: a symlink decides what the bounded workspace listing can rule
+/// out (here, that no Cargo target compiles `benchmarks/haystacks/code.rs`,
+/// so its `#[test]` is not a related test), and it can appear, move or go
+/// with no manifest or Rust file changing. Every such step must read as a
+/// cold run does. Before the key folded the links in, the warm run replayed
+/// the verdict from before the link changed, in both directions.
+#[cfg(unix)]
+#[test]
+fn a_symlink_change_alone_reads_as_a_cold_run() -> Result<(), String> {
+    let mut scratch = Scratch::create("symlink-only")?;
+    let root = scratch.root();
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    write(&root, "src/lib.rs", "pub fn answer() -> u8 {\n    6\n}\n")?;
+    write(
+        &root,
+        "tests/smoke.rs",
+        "use demo::answer;\n#[test]\nfn smoke() { let _ = answer(); }\n",
+    )?;
+    write(
+        &root,
+        "benchmarks/haystacks/code.rs",
+        "use demo::answer;\n#[test]\nfn pins() { assert_eq!(answer(), 6); }\n",
+    )?;
+    write(&root, "docs/notes.txt", "notes\n")?;
+    write(&root, "docs/more/notes.txt", "notes\n")?;
+    commit_base(&root)?;
+
+    let link = root.join("alias");
+    let warm = scratch.fresh_cache();
+    let mut log = Vec::new();
+    let mut repository_documents = Vec::new();
+    for (step, target) in [
+        ("no link", None),
+        ("add alias -> docs", Some("docs")),
+        ("retarget alias -> docs/more", Some("docs/more")),
+        ("remove alias", None),
+        ("add alias -> docs again", Some("docs")),
+    ] {
+        if std::fs::symlink_metadata(&link).is_ok() {
+            std::fs::remove_file(&link).map_err(|error| format!("remove alias failed: {error}"))?;
+        }
+        if let Some(target) = target {
+            std::os::unix::fs::symlink(root.join(target), &link)
+                .map_err(|error| format!("link alias failed: {error}"))?;
+        }
+        log.push(step.to_string());
+        for format in FORMATS {
+            let cold = run(&root, &scratch.fresh_cache(), format)?;
+            let other = run(&root, &warm, format)?;
+            require_equal(&cold, &other, "warm", format, 0, &log)?;
+            if format == "repo-exposure-json" {
+                if count_array(&cold.document, "seams") == 0 {
+                    return Err(format!("fixture: {step} produced no seams"));
+                }
+                repository_documents.push(cold.document);
+            }
+        }
+    }
+    // Control: the link does move the cold answer, so replaying the entry
+    // from the step before would have been visible.
+    if repository_documents.first() == repository_documents.get(1) {
+        return Err("fixture: adding the link did not move the cold answer".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn the_warm_run_reports_reuse() -> Result<(), String> {
     let mut scratch = generated_subject("control-reuse")?;

@@ -214,7 +214,9 @@ direct-sink authority: a bare-identifier collection mutation such as
 Confirmation for that family requires the assertion's **primary observed
 subject** to be that same receiver, and to end there:
 
-- `assert_eq!(items, expected)` observes `items` and retains useful evidence.
+- `assert_eq!(items, expected)` observes the collection passed to the owner.
+  If the test rebinds or reassigns `items` between the call and the assertion,
+  the assertion reads the replacement and the push stays unverified (#18410).
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
@@ -426,13 +428,38 @@ reaches outside the object (one writing the field to a file), every
 whole-object equality in that test is admitted, because the observed field
 may now depend on the written one. Call order is not established, since the owner may be reached
 indirectly. A `&mut self` method that reads no written field (`inv.ship(..)`
-in the corpus case) does not admit: it cannot move the written state. A
-test that takes a `&mut` borrow of a binding (`restock(&mut inv)`,
-`let r = &mut inv;`) other than as an argument to a resolved non-reading
-method of the self type, that passes a binding by value or shared reference
-as a call argument (`publish(&inv)`, `audit.record(inv)`), or that reassigns a
-binding (`inv = restocked(inv);`), is admitted too, since a helper may call a
-reader or read the field itself.
+in the corpus case) does not admit: it cannot move the written state.
+
+A helper hand-off is judged at the read (#18405). In a straight-line test a
+call on an owner-typed local can feed a later helper. For a mutable loan,
+the simple same-file helper must transfer the written state through that
+parameter: it calls a mutating reader, or a read of the changed state guards a
+write. A shared or unresolved hand-off supplies no such link. A local
+initialized from such a read captures the state at its initializer. A helper
+result can carry the written state. Reassigning the receiver from a by-value
+helper requires the same state transfer and a direct return of that parameter.
+A fresh receiver or an identity function cannot link a later non-reading
+receipt to the changed state. A mutable alias must be passed on to a
+call. A resolved non-reading method of the self type cannot transfer the
+written field. Passing an unrelated argument, or handing off the receiver
+after an independent receipt was computed, supplies no evidence for that
+receipt. A generic helper hand-off alone does not establish an external file
+write. The separate rule for a resolved reader method that publishes state
+still applies.
+
+For a cloned receiver (#18000), the same by-value helper may receive
+`inv.clone()` when the indexed workspace establishes the standard derived
+Clone and Default of a non-generic record with built-in scalar fields. The
+initial owner call on that default receiver supplies a literal amount. The
+refresh must set its initially false flag by comparing that actual scalar
+with a literal threshold, enabling the helper only in the changed program. The
+helper must return its parameter after the changed state guards a call that
+adjusts a scalar by a nonzero amount. The immediately following receipt must
+return that very scalar, directly or after a zero offset, in the single
+field of a record with derived equality. The next comparison must assert the
+captured receipt against the resulting literal value of that field. A custom clone, an
+unrelated receipt field and a receipt computed before the helper do not
+establish this path.
 
 When any owner-side gate fails, the Part C reading stands: any whole-object
 equality confirms. Refusing the confirmation would turn `exposed` into an
@@ -1026,7 +1053,7 @@ Known limits:
 Static evidence only.
 
 Proof: `a_kept_field_is_read_only_whole_or_through_that_field` in
-`crates/ripr/src/analysis/classify/owner_value_sink.rs`, and
+`crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`, and
 `crates/ripr/tests/predicate_record_field_masked.rs` through `check_workspace`.
 
 ## A bare `assert!` on the changed bool field (#14701)
@@ -1112,7 +1139,7 @@ record (`Opts { inner: Inner { big: pred }, big: true }`) is credited by
 was. The field rule matches the field by name, not by literal identity.
 
 Proof: `a_bare_assert_on_the_kept_field_is_a_field_pin` in
-`owner_value_sink.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
+`crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
 and `a_bare_assert_on_anything_else_stays_weak` in
 `crates/ripr/tests/predicate_record_field_masked.rs`.
 
@@ -1241,17 +1268,17 @@ Known limits:
   literal.
 
 Proof: `literal_only_assertions_are_recognized_and_reads_are_not` in
-`crates/ripr/src/analysis/extract/oracles/arguments.rs`, and
+`crates/ripr/src/analysis/extract/oracles/arguments/tests.rs`, and
 `crates/ripr/tests/literal_only_assertion_credit.rs` through `check_workspace`
 (bare-call, owner-read, guarded-literal, implicit-observer,
 owner-reading-assertion, scoped-rebinding, unrelated-sibling and same-line
 twin rows), `owner_result_readers_call_the_owner_or_read_its_binding` in
-`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/src/analysis/classify/literal_assertion/tests.rs`, and
 `a_test_generated_by_a_macro_naming_the_owner_names_the_macro_limit` with
 `a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literals`
 in `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs`,
 `wrapper_error_binding_limit_names_map_err_error_and_return_families_only` in
-`crates/ripr/src/analysis/language/rust/oracles.rs`, and
+`crates/ripr/src/analysis/language/rust/oracles/tests.rs`, and
 `wrapper_error_retains_specific_guidance_for_proximity_reach` with
 `unindexed_doc_assertion_prompts_inspection_without_credit_or_gap_claim` in
 `crates/ripr/tests/unindexed_guidance.rs`.
@@ -1331,7 +1358,7 @@ Known limits:
 Static evidence only.
 
 Proof: `closed_call_assertions_are_constants_only_on_literal_arguments` in
-`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/src/analysis/classify/literal_assertion/tests.rs`, and
 `crates/ripr/tests/predicate_constant_assertion.rs` through `check_workspace`
 (the issue's constant rows, an owner assertion beside a constant, and the
 global-state helper and binding-argument controls). The fixture
@@ -1342,7 +1369,8 @@ evidence-promotion honesty corpus as
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/reveal.rs` unit tests for all new families.
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::return_value_whole_object_without_token_still_emits_observation_unverified`
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::side_effect_mock_observer_without_token_clears_observation_unverified`
 - Strongest-oracle confirmation: the two fallible classifier tests named above
   and `fixtures/oracle_confirmation_mixed`, registered in the honesty corpus.
 - Name-only relations: `name_only_test_cannot_supply_the_oracle_for_reach_from_another_test`
@@ -1389,6 +1417,21 @@ evidence-promotion honesty corpus as
   discriminate summary.
 
 No tier change required. Honesty narrowing within the existing `usable alpha` Rust exposure loop.
+
+### Expected-first collection operands (#18369)
+
+`assert_eq!` does not order its operands, so an expected-first spelling observes
+the same collection as the actual-first one. The direct collection observer and
+the exact mutable field reader read the second operand as the observed side when
+the first operand is an identifier-free literal (digits with an optional type
+suffix, `true`/`false`, a `vec![..]` or array literal of such values) and the
+second is not: `assert_eq!(vec![11], items)`, `assert_eq!(1, items.len())` and
+`assert_eq!(vec![11], b.0)` grip like `assert_eq!(items, vec![11])`. Every
+existing rule then applies unchanged to that operand (collection name, count
+read, first-element read, field projection). An expected side that names any
+identifier (`expected`, `EXPECTED`, `vec![items[0]]`, `other`) is not swapped,
+two literals or two identifiers keep the actual-first reading, and `assert_ne!`
+stays uncredited.
 
 ### Assertion-local implicit effect authority (#7794)
 
