@@ -22644,7 +22644,9 @@ validate their shell syntax. Review those commands before execution.
 When `limitations` is empty or `"not_available"`, `top_limitation` is
 omitted entirely; the Markdown panel distinguishes the two, rendering
 `- none` for the first and `- not_available` for the second. When delta
-fields are computed (baseline supplied), `gap_delta_note` is absent.
+fields are computed (baseline supplied and a readable current actionable
+count), `gap_delta_note` is absent. With a baseline but no readable current
+count, the delta fields are null and `gap_delta_note` names the missing input.
 
 Field sources:
 
