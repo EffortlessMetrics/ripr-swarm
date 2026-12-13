@@ -1,0 +1,4 @@
+[package]
+name = "match_arm_let_bound_tuple_return_computed_control"
+version = "0.1.0"
+edition = "2024"

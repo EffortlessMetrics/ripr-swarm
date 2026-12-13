@@ -96,7 +96,13 @@ impl WorkspacePackages {
             };
             if let Some(main) = manifest.get("main").and_then(serde_json::Value::as_str)
                 && let Some(stem) = build_entry_stem(main)
-                && !packages.sources.contains(&normalize(&dir.join(main)))
+                && (!packages.sources.contains(&normalize(&dir.join(main)))
+                    // An emitted main the repository ignores and does not
+                    // track is build output, not a source (#17559).
+                    || super::ignored_emit::is_ignored_emitted_file(
+                        root,
+                        &normalize(&dir.join(main)),
+                    ))
             {
                 let source = packages.own_build_source(root, &dir, &manifest, stem);
                 packages.build_entries.insert(
