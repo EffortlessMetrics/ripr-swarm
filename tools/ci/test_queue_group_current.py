@@ -98,6 +98,24 @@ def predecessor_guard():
     return run_blocks()[1]
 
 
+def workflow_run_shell(workflow, name):
+    step = named_step(workflow, name)
+    marker = "        run: |\n"
+    if step.count(marker) != 1:
+        raise AssertionError("expected one run block in retained step: " + name)
+    lines = step.split(marker, 1)[1].splitlines()
+    shell = []
+    for line in lines:
+        if line and not line.startswith("          "):
+            break
+        shell.append(line)
+    while shell and not shell[-1]:
+        shell.pop()
+    if not shell or any(line and not line.startswith("          ") for line in shell):
+        raise AssertionError("unexpected retained run block boundary: " + name)
+    return "\n".join(line[10:] if line else "" for line in shell)
+
+
 def phase_guard(workflow, phase):
     """Replay only the actual immediately preceding composite invocation."""
     steps = workflow_steps(workflow)
@@ -141,7 +159,9 @@ class Fixture:
             "GIT_COMMITTER_EMAIL": "queue@example.invalid",
         })
         self.git("-c", "init.templateDir=", "init", "-q")
-        self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", str(self.root))
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "base")
+        self.base_sha = self.git("rev-parse", "HEAD").strip()
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "head")
         self.sha = self.git("rev-parse", "HEAD").strip()
         self.ref = f"refs/heads/gh-readonly-queue/main/pr-{number}-" + "a" * 40
         stub = self.bin / "gh"
@@ -160,6 +180,7 @@ class Fixture:
             "QUEUE_SERVER": "https://github.com",
             "QUEUE_REPOSITORY": REPOSITORY,
             "QUEUE_BASE_REF": "refs/heads/main",
+            "QUEUE_BASE_SHA": self.base_sha,
             "QUEUE_HEAD_REF": self.ref,
             "QUEUE_HEAD_SHA": self.sha,
             "QUEUE_NATIVE_REF": self.ref,
@@ -176,6 +197,10 @@ class Fixture:
             ["git", *args], cwd=self.repo, env=self.env,
             capture_output=True, text=True, check=True, timeout=10,
         ).stdout
+
+    def commit(self, message):
+        self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", message)
+        return self.git("rev-parse", "HEAD").strip()
 
     def row(self, ref=None, sha=None):
         ref = self.ref if ref is None else ref
@@ -207,6 +232,17 @@ class Fixture:
         return result
 
 
+    def execute(self, source, updates=None):
+        env = self.env | (updates or {})
+        result = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-c", source], cwd=self.repo,
+            env=env, capture_output=True, text=True, timeout=12,
+        )
+        (self.root / "stdout").write_text(result.stdout)
+        (self.root / "stderr").write_text(result.stderr)
+        return result
+
+
 class QueueGroupCurrent(unittest.TestCase):
     def assert_continues(self, fixture, result, status="unknown"):
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -221,11 +257,45 @@ class QueueGroupCurrent(unittest.TestCase):
     def test_exact_current_ref_runs_the_next_phase(self):
         f = Fixture()
         f.respond([f.row()])
-        self.assert_continues(f, f.run(), "current")
+        result = f.run()
+        self.assert_continues(f, result, "current")
+        self.assertRegex(result.stdout, r"observed_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
         self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
             b"api", b"--hostname", b"github.com", b"--method", b"GET", b"--include",
-            ("repos/" + REPOSITORY + "/git/matching-refs/" + f.ref.removeprefix("refs/")).encode(),
+            b"repos/" + REPOSITORY.encode() + b"/git/matching-refs/heads/gh-readonly-queue/main/",
         ])
+
+    def descendant(self):
+        f = Fixture()
+        middle = f.sha
+        ahead = f.commit("ahead group")
+        f.sha = f.commit("descendant head")
+        f.env["QUEUE_HEAD_SHA"] = f.sha
+        f.env["QUEUE_NATIVE_SHA"] = f.sha
+        return f, ahead, middle
+
+    def predecessor_ref(self, sha):
+        return "refs/heads/gh-readonly-queue/main/pr-16693-" + sha
+
+    def test_exact_current_ref_with_live_predecessors_runs_the_next_phase(self):
+        f, ahead, middle = self.descendant()
+        f.respond([
+            f.row(),
+            f.row(ref=self.predecessor_ref("b" * 40), sha=ahead),
+            f.row(ref=self.predecessor_ref("c" * 40), sha=middle),
+        ])
+        self.assert_continues(f, f.run(), "current")
+
+    def test_missing_live_predecessor_withholds_a_stale_descendant_before_exact_ref_loss(self):
+        f, ahead, _middle = self.descendant()
+        f.respond([f.row()])
+        self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
+
+    def test_renamed_exact_ref_does_not_run_even_when_its_sha_is_live_elsewhere(self):
+        f = Fixture()
+        renamed = f.ref[:-40] + "b" * 40
+        f.respond([f.row(ref=renamed)])
+        self.assert_withheld(f, f.run(), "exact_ref_absent")
 
     def test_absent_exact_ref_withholds_the_next_phase(self):
         f = Fixture()
@@ -237,9 +307,10 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row(sha="b" * 40)])
         self.assert_withheld(f, f.run(), "exact_ref_changed")
 
-    def test_prefix_collision_is_not_the_exact_ref(self):
+    def test_unrelated_valid_queue_ref_is_not_the_exact_ref(self):
         f = Fixture()
-        f.respond([f.row(ref=f.ref + "-other")])
+        renamed = f.ref[:-40] + "b" * 40
+        f.respond([f.row(ref=renamed, sha="c" * 40)])
         self.assert_withheld(f, f.run(), "exact_ref_absent")
 
     def test_malformed_ref_or_sha_cannot_withhold_proof(self):
@@ -385,6 +456,76 @@ class QueueGroupCurrent(unittest.TestCase):
             step = named_step(SHARDS, name)
             self.assertIn("\n        id: " + identifier + "\n", step)
             self.assertIn("\n        uses: ./.github/actions/queue-group-current\n", step)
+
+    def shard_row(self, shard, guard="failure", test="skipped"):
+        name = f"Ripr Rust Small tests on GitHub Hosted / Rust tests shard {shard} of 2"
+        return {
+            "name": name,
+            "conclusion": "failure" if guard == "failure" else "success",
+            "steps": [
+                {"name": "Check native queue group before required tests", "conclusion": guard},
+                {"name": f"Required Rust tests (shard {shard} of 2)", "conclusion": test},
+            ],
+        }
+
+    def shard_classification(self, jobs):
+        f = Fixture()
+        output = f.root / "output"
+        f.frame.write_text(json.dumps({"total_count": len(jobs), "jobs": jobs}))
+        result = f.execute(
+            workflow_run_shell(SHARDS, "Classify shards never started after queue supersession"),
+            {"GITHUB_OUTPUT": str(output), "GITHUB_RUN_ID": "100", "REPOSITORY": REPOSITORY},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(output.exists(), result.stderr)
+        return f, output.read_text().strip()
+
+    def test_queue_superseded_never_started_shards_are_not_missing_artifacts(self):
+        pending_stop_job = {
+            "name": "Ripr Rust Small / Stop obsolete group after test failure",
+            "conclusion": None,
+            "steps": [{"name": "Stop the obsolete group", "conclusion": None}],
+        }
+        f, output = self.shard_classification([self.shard_row(1), self.shard_row(2), pending_stop_job])
+        self.assertEqual(output, "state=never_started")
+        self.assertIn("missing shard artifacts are not a shard-cover failure", f.summary.read_text())
+        self.assertEqual(f.calls.read_bytes().split(b"\0")[:-1], [
+            b"api", b"--hostname", b"github.com",
+            b"repos/" + REPOSITORY.encode() + b"/actions/runs/100/jobs?per_page=100",
+        ])
+
+    def test_shard_classifier_keeps_started_or_unproven_work_on_the_verifier(self):
+        cases = (
+            [self.shard_row(1, test="success"), self.shard_row(2)],
+            [self.shard_row(1, test="failure"), self.shard_row(2)],
+            [self.shard_row(1, guard="success", test="skipped"), self.shard_row(2)],
+            [self.shard_row(1)],
+        )
+        for jobs in cases:
+            with self.subTest(jobs=jobs):
+                _, output = self.shard_classification(jobs)
+                self.assertNotEqual(output, "state=never_started")
+
+    def test_shard_classifier_treats_malformed_step_conclusions_as_unknown(self):
+        malformed = self.shard_row(1)
+        malformed["steps"][0]["conclusion"] = 7
+        _, output = self.shard_classification([malformed, self.shard_row(2)])
+        self.assertEqual(output, "state=unknown")
+
+    def test_never_started_classification_disables_download_verify_and_combined_upload(self):
+        text = (ROOT / SHARDS).read_text()
+        condition = "${{ steps.shards-never-started.outputs.state != 'never_started' }}"
+        for fragment in (
+            "uses: actions/download-artifact@",
+            "name: Check the shards are a complete, disjoint, green cover",
+        ):
+            index = text.index(fragment)
+            self.assertIn(condition, text[index:index + 240])
+        upload = text.index("name: Upload combined test results")
+        self.assertIn(
+            "${{ !cancelled() && steps.shards-never-started.outputs.state != 'never_started' }}",
+            text[upload:upload + 300],
+        )
 
     def test_lf_and_headerless_complete_frames_are_supported(self):
         for ending in ("\n", "\r\n"):

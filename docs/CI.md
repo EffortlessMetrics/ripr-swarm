@@ -133,12 +133,16 @@ Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
 SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
-matching-ref response proving that this exact ref is absent or names a different
-SHA withholds the next phase. Matching prefixes are not exact matches. Another
-live queue group never revokes this one. HTTP errors, unavailable credentials or
-checkout, partial or ambiguous responses, duplicate JSON keys, pagination
-headers and malformed metadata are reported as `unknown` and retain the existing
-proof. The action has no qualification or cancellation authority: a withheld
+queue-ref namespace response proving that this exact ref is absent, names a
+different SHA, or is a stale descendant of a recomposed group withholds the
+next phase. Exact-ref identity remains authoritative: absence or a changed SHA
+is always supersession, while an exact current ref may be recognized earlier
+as stale only when a first-parent predecessor SHA is no longer the target of
+any live queue ref. Matching prefixes are not exact matches. Another unrelated
+live queue group never revokes this one. HTTP errors, unavailable credentials
+or checkout, partial or ambiguous responses, duplicate JSON keys, pagination
+headers and malformed metadata are reported as `unknown` and retain the
+existing proof. The action has no qualification or cancellation authority: a withheld
 phase fails its job, preserving the required Result's refusal of incomplete
 proof. Work already running and diagnostic artifact retention are unchanged.
 
@@ -156,6 +160,17 @@ reads and 60 raw runner-seconds of API wait; local validation is additional.
 Logs and step summaries report the decision, reason, call count and measured
 API seconds. This is a phase-boundary cost limit; savings require native
 measurement after deployment and are not implied by a passing fixture.
+
+Result separately distinguishes supersession from genuine exact-tree failure
+(#17183). It reads this run's job/step metadata on merge-group events, counts
+lanes stopped at the queue guard, and reports the measured last-current to
+first-withheld runner-second window. If a non-guard step also failed, the
+ordinary hosted or sharded-test failure remains the primary message and the
+supersession evidence is appended rather than hidden; when only queue guards
+failed, supersession itself is the failure cause. Shard verification uses the
+same narrow evidence to skip artifact download/cover verification only when
+both shards never started after guard failure. A malformed or incomplete jobs
+frame leaves the existing proof in place.
 
 Five of those checkpoints also read the groups ahead (#17438): repository
 policy, goldens and Clippy in the gates job, and the build and the tests in each

@@ -20,6 +20,7 @@ runs:
         QUEUE_SERVER: ${{ github.server_url }}
         QUEUE_REPOSITORY: ${{ github.repository }}
         QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         QUEUE_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         QUEUE_NATIVE_REF: ${{ github.ref }}
@@ -28,11 +29,11 @@ runs:
         # Unavailable metadata retains normal proof and terminal eligibility checks.
         set +e
         set -uo pipefail
-        api_reads=0 api_seconds=0
+        api_reads=0 api_seconds=0 observed_at=
         report() {
-          printf 'queue_group_currentness=%s reason=%s api_reads=%s api_seconds=%s\n' "$1" "$2" "$api_reads" "$api_seconds" || true
+          printf 'queue_group_currentness=%s reason=%s api_reads=%s api_seconds=%s%s\n' "$1" "$2" "$api_reads" "$api_seconds" "${observed_at:+ observed_at=$observed_at}" || true
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf 'Queue phase guard: **%s** (%s); API reads: %s; API seconds: %s.\n' "$1" "$2" "$api_reads" "$api_seconds" >> "$GITHUB_STEP_SUMMARY" || true
+            printf 'Queue phase guard: **%s** (%s); API reads: %s; API seconds: %s%s.\n' "$1" "$2" "$api_reads" "$api_seconds" "${observed_at:+; observed at $observed_at}" >> "$GITHUB_STEP_SUMMARY" || true
           fi
           return 0
         }
@@ -49,12 +50,22 @@ runs:
           [ "${QUEUE_NATIVE_SHA:-}" = "$QUEUE_HEAD_SHA" ] || unknown native_subject
         checkout=$(git rev-parse --verify HEAD 2>/dev/null) || unknown checkout_unavailable
         [ "$checkout" = "$QUEUE_HEAD_SHA" ] || unknown checkout_subject
+        [[ "${QUEUE_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || unknown native_subject
+        chain=$(git rev-list --first-parent "$QUEUE_BASE_SHA..$QUEUE_HEAD_SHA" 2>/dev/null) || unknown history_unavailable
+        [ "$(printf '%s\n' "$chain" | head -n 1)" = "$QUEUE_HEAD_SHA" ] || unknown history_subject
+        oldest=$(printf '%s\n' "$chain" | tail -n 1)
+        [ "$(git rev-parse --verify "$oldest^" 2>/dev/null)" = "$QUEUE_BASE_SHA" ] || unknown history_not_linear
+        ahead=$(printf '%s\n' "$chain" | tail -n +2)
+        [ "$(printf '%s\n' "$ahead" | wc -l)" -le 64 ] || unknown chain_too_long
+        if [ -z "$ahead" ]; then ahead_json='[]'; else
+          ahead_json=$(printf '%s\n' "$ahead" | jq -Rn '[inputs]') || unknown capture_unavailable
+        fi
         frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-queue-ref.XXXXXX") || unknown capture_unavailable
         trap 'rm -f -- "$frame" >/dev/null 2>&1 || true' EXIT
         started=$SECONDS
         api_reads=1
         timeout --kill-after=1s 5s gh api --hostname github.com --method GET --include \
-          "repos/$QUEUE_REPOSITORY/git/matching-refs/${QUEUE_HEAD_REF#refs/}" > "$frame" 2>/dev/null
+          "repos/$QUEUE_REPOSITORY/git/matching-refs/heads/gh-readonly-queue/main/" > "$frame" 2>/dev/null
         native=$?
         api_seconds=$((SECONDS - started))
         [ "$native" -eq 0 ] || unknown api_read_failed
@@ -93,29 +104,46 @@ runs:
               then .valid = false else .closed[($path | tojson)] = true end
             else .closed[($path[:-1] | tojson)] = true end) | .valid
         ' >/dev/null 2>&1 || unknown ambiguous_ref_json
-        # Validate every row of the prefix response before relying on an exact match.
-        observed=$(printf '%s' "$body" | jq -rse --arg ref "$QUEUE_HEAD_REF" --arg repo "$QUEUE_REPOSITORY" '
+        observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || observed_at=
+        # Validate the complete queue namespace before using it as a timestamped
+        # provider observation of the exact ref and its first-parent predecessors.
+        observed=$(printf '%s' "$body" | jq -rse --arg ref "$QUEUE_HEAD_REF" --arg sha "$QUEUE_HEAD_SHA" --arg repo "$QUEUE_REPOSITORY" --argjson ahead "$ahead_json" '
           if length != 1 then error("multiple JSON values") else .[0] end |
           if type != "array" then error("not a ref collection") else . end |
           if (all(.[];
-            type == "object" and (.ref | type == "string" and startswith($ref) and all(explode[]; . >= 32)) and
+            type == "object" and
+            (.ref | type == "string" and test("\\Arefs/heads/gh-readonly-queue/main/pr-[1-9][0-9]*-[0-9a-f]{40}\\z") and all(explode[]; . >= 32)) and
             (.object | type == "object" and .type == "commit" and (.sha | type == "string" and test("\\A[0-9a-f]{40}\\z"))) and
             .url == ("https://api.github.com/repos/" + $repo + "/git/refs/" + (.ref | ltrimstr("refs/"))) and
             .object.url == ("https://api.github.com/repos/" + $repo + "/git/commits/" + .object.sha)) and
             ([.[].ref] | length == (unique | length)))
-          then map(select(.ref == $ref)) else error("invalid ref collection") end |
-          if length == 0 then "absent" elif length == 1 then .[0].object.sha else error("ambiguous exact ref") end
+          then (
+            . as $rows |
+            (map(select(.ref == $ref))) as $exact |
+            if ($exact | length) == 0 then "absent"
+            elif ($exact | length) == 1 and $exact[0].object.sha != $sha then "replaced"
+            elif ($exact | length) == 1 then
+              (map(.object.sha)) as $targets |
+              ([$ahead[] | select(. as $ancestor | ($targets | index($ancestor)) == null)]) as $stale |
+              if ($stale | length) == 0 then "current" else "stale:" + $stale[0] end
+            else error("ambiguous exact ref") end
+          ) else error("invalid ref collection") end
         ' 2>/dev/null) || unknown invalid_ref_collection
         printf '%s' "$body" | jq -r --arg ref "$QUEUE_HEAD_REF" '.[] | .ref | select(. != $ref)' |
           while IFS= read -r neighbor; do git check-ref-format "$neighbor" || exit 1; done ||
           unknown invalid_ref_collection
-        if [ "$observed" = "$QUEUE_HEAD_SHA" ]; then
-          report current exact_ref_and_sha
-          exit 0
-        fi
-        [ "$observed" = absent ] && reason=exact_ref_absent || reason=exact_ref_changed
+        case "$observed" in
+          current)
+            report current exact_ref_and_sha
+            exit 0
+            ;;
+          absent) reason=exact_ref_absent ;;
+          replaced) reason=exact_ref_changed ;;
+          stale:*) reason=stale_descendant:${observed#stale:} ;;
+          *) unknown invalid_ref_collection ;;
+        esac
         report superseded "$reason"
-        echo '::error::The native queue ref no longer names this composition; the next proof phase is withheld.' || true
+        echo '::error::The native queue ref or predecessor chain no longer proves this composition current; the next proof phase is withheld.' || true
         exit 1
     - name: Read required results of the groups ahead
       shell: bash
