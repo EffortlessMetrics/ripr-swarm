@@ -25,9 +25,10 @@ Start here:
     repair packet
   Related test: test/index.test.js:6 parse lowercases and strict rejects empty
   Next step — JavaScript preview advisory: broad error evidence does not establish the missing check
-    `throws TypeError matching 'invalid media-type'`; add an exact payload to `toThrow` (string,
-    object, or class reference) and no actionable repair packet is emitted until verify, receipt,
-    and edit-boundary fields are available
+    `throws TypeError matching 'invalid media-type'`; pass the exact expected error as the second
+    argument of `assert.throws` / `assert.rejects` (an object such as `{ name, message }` with
+    literal values, or a built-in error such as `new TypeError('<message>')`) and no actionable
+    repair packet is emitted until verify, receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `parse`
