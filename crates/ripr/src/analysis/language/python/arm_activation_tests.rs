@@ -143,6 +143,42 @@ const RATES_IMPORT: &str = "from src.shop import lookup";
 const RATES_OLD: &str = "    return RATE_TABLE.get(tier, 0)";
 const RATES: &str = "RATE_TABLE = {\"gold\": 10, \"silver\": 5}\n\n\ndef lookup(tier):\n    return RATE_TABLE.get(tier, 1)\n";
 
+/// Classify the last line of `owner` with the conftest-chain fact the
+/// workspace pass sets (`mark_implicit_reach_by_conftest`) set to `implicit`.
+fn classify_with_implicit_reach(
+    owner: &str,
+    old_line: &str,
+    imports: &str,
+    test_body: &str,
+    implicit: bool,
+) -> Result<ExposureClass, String> {
+    let line = owner.lines().count();
+    let new_line = owner
+        .lines()
+        .nth(line - 1)
+        .ok_or_else(|| format!("owner has no line {line}"))?;
+    let owners = extract_owners(Path::new(OWNER_FILE), owner);
+    let mut tests = extract_tests(Path::new(TEST_FILE), &format!("{imports}\n\n\n{test_body}"));
+    if tests.is_empty() {
+        return Err("fixture must parse a test".to_string());
+    }
+    for test in &mut tests {
+        test.constant_rebinding.implicit_reach = implicit;
+    }
+    classify_change_with_context(
+        Path::new(OWNER_FILE),
+        line,
+        new_line,
+        Some(old_line),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext::default(),
+        Some(owner),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
 #[test]
 fn a_get_default_every_observed_key_misses_does_not_credit() -> Result<(), String> {
     let present = "def test_lookup():\n    assert lookup(\"gold\") == 10\n    assert lookup(\"silver\") == 5\n";
@@ -181,6 +217,22 @@ fn a_get_default_stays_credited_when_the_table_can_change() -> Result<(), String
         "def test_lookup():\n    RATE_TABLE.pop(\"gold\")\n    assert lookup(\"gold\") == 1\n";
     assert_eq!(
         classify(RATES, RATES_OLD, RATES_IMPORT, patched)?,
+        ExposureClass::Exposed
+    );
+    // Setup the test does not name can change the table (#19200): an autouse
+    // fixture in the test's own module, and a conftest fixture or hook, which
+    // the workspace pass records on the test as implicit reach.
+    let autouse = "import pytest\nfrom src import shop\nfrom src.shop import lookup\n\n\n@pytest.fixture(autouse=True)\ndef _clear():\n    shop.RATE_TABLE.clear()";
+    assert_eq!(
+        classify(RATES, RATES_OLD, autouse, present)?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        classify_with_implicit_reach(RATES, RATES_OLD, RATES_IMPORT, present, false)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify_with_implicit_reach(RATES, RATES_OLD, RATES_IMPORT, present, true)?,
         ExposureClass::Exposed
     );
     // A table that is not one literal dict is not read.

@@ -845,6 +845,10 @@ fn default_site(
         mentions_identifier(&test.body_text, &table)
             || test.constant_rebinding.assigns_attribute(&table)
             || test.constant_rebinding.rebinds(&table)
+            // Setup the test does not name (an autouse fixture or hook in a
+            // conftest up its directory chain, module-level setup) can empty
+            // or refill the table before the call runs (#19200).
+            || test.constant_rebinding.implicit_reach
     });
     // An owner parameter or local of the same name replaces the module table
     // inside the owner, so its keys say nothing about the lookup.
