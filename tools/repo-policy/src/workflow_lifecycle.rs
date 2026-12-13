@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 const CALLER: &str = ".github/workflows/routed-rust.yml";
+const QUALIFICATION_ROOT: &str = ".github/workflows/ripr-qualification.yml";
 const MAIN_HEALTH: &str = ".github/workflows/main-health-sentinel.yml";
 
 // Inspected existing deep-proof and maintenance authorities. This preparation
@@ -130,6 +131,23 @@ pub fn violations(path: &str, source: &str) -> Vec<String> {
         Ok(events) => events,
         Err(error) => return vec![format!("{path}: workflow lifecycle: {error}")],
     };
+    if path == QUALIFICATION_ROOT {
+        // Git forbids ':' in any ref. Ordinary event delivery must allocate zero jobs.
+        // Required workflows ignore event filters when dispatched by an organization rule.
+        let dormant = ["merge_group", "pull_request"];
+        if events.len() == dormant.len()
+            && dormant.iter().all(|event| {
+                events
+                    .get(*event)
+                    .is_some_and(|fields| fields == &["branches: ['ripr:ruleset-only']"])
+            })
+        {
+            return Vec::new();
+        }
+        return vec![format!(
+            "{path}: expected only the two ruleset-only branch filters"
+        )];
+    }
     events
         .into_iter()
         .filter_map(|(event, configuration)| {
@@ -175,6 +193,66 @@ mod tests {
         format!(
             "name: fixture\non:\n  {event}:\n{fields}permissions: {{}}\njobs:\n  work:\n    if: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: ':'\n"
         )
+    }
+
+    #[test]
+    fn qualification_root_is_dormant_on_every_ordinary_ref() -> Result<(), String> {
+        let root = crate::test_support::workspace_root()?;
+        let source =
+            std::fs::read_to_string(root.join(QUALIFICATION_ROOT)).map_err(|e| e.to_string())?;
+        assert!(violations(QUALIFICATION_ROOT, &source).is_empty());
+        assert!(!violations(".github/workflows/copy.yml", &source).is_empty());
+        let filter = "branches: ['ripr:ruleset-only']";
+        for changed in [
+            source.replacen(filter, "branches: ['main']", 1),
+            source.replace(filter, "branches: ['ripr:ruleset-only', '**']"),
+            source.replace(filter, "branches-ignore: ['ripr:ruleset-only']"),
+            source.replace("  merge_group:", "  workflow_call:"),
+            source.replace("on:\n", "on:\n  workflow_dispatch:\n"),
+            source.replace("  pull_request:", "  pull_request_target:"),
+            source.replace("  merge_group:", "  merge_group:\n  merge_group:"),
+        ] {
+            assert!(!violations(QUALIFICATION_ROOT, &changed).is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn origin_only_root_cannot_report_success_or_execute_the_subject() -> Result<(), String> {
+        let path = crate::test_support::workspace_root()?.join(QUALIFICATION_ROOT);
+        let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let docs = yaml_rust2::YamlLoader::load_from_str(&source).map_err(|e| e.to_string())?;
+        let [doc] = docs.as_slice() else {
+            return Err("expected one workflow".into());
+        };
+        assert_eq!(doc["permissions"].as_hash().map(|map| map.len()), Some(0));
+        assert_eq!(doc["jobs"].as_hash().map(|map| map.len()), Some(1));
+        let job = &doc["jobs"]["origin"];
+        assert_eq!(job["runs-on"].as_str(), Some("ubuntu-latest"));
+        assert!(job["if"].is_badvalue());
+        assert!(job["continue-on-error"].is_badvalue());
+        assert!(job["uses"].is_badvalue());
+        assert_eq!(job["permissions"].as_hash().map(|map| map.len()), Some(1));
+        assert_eq!(job["permissions"]["contents"].as_str(), Some("read"));
+        let steps = job["steps"].as_vec().ok_or("missing origin steps")?;
+        let [authority, hold] = steps.as_slice() else {
+            return Err("expected only an origin check and a settlement refusal".into());
+        };
+        for step in steps {
+            assert!(step["uses"].is_badvalue());
+            assert!(step["if"].is_badvalue());
+            assert!(step["continue-on-error"].is_badvalue());
+            assert_eq!(step["shell"].as_str(), Some("bash"));
+        }
+        assert_eq!(
+            authority["working-directory"].as_str(),
+            Some("${{ runner.temp }}")
+        );
+        assert_eq!(
+            hold["run"].as_str().and_then(|body| body.lines().last()),
+            Some("exit 1")
+        );
+        Ok(())
     }
 
     #[test]

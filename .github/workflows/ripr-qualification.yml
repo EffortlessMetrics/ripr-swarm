@@ -1,0 +1,67 @@
+name: RIPR qualification origin
+
+# No Git branch can contain a colon. Ordinary PRs and groups never allocate this
+# root. Organization-required workflows ignore the branch filters on these events.
+on:
+  pull_request:
+    branches: ['ripr:ruleset-only']
+  merge_group:
+    branches: ['ripr:ruleset-only']
+
+permissions: {}
+
+jobs:
+  origin:
+    name: Verify RIPR qualification origin
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Verify the installed control origin
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=EffortlessMetrics/ripr-swarm
+          root=.github/workflows/ripr-qualification.yml
+          [ "$GITHUB_REPOSITORY" = "$repo" ]
+          [ "$GITHUB_REPOSITORY_ID" = 1243918801 ]
+          case "$GITHUB_WORKFLOW_REF" in "$repo/$root@"?*) ;; *) exit 1 ;; esac
+          generation=$GITHUB_WORKFLOW_SHA
+          [[ "$generation" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              base=$(jq -er 'select(.action | IN("opened","synchronize","reopened"))
+                | .pull_request.base | select(.ref == "main" and .repo.id == 1243918801) | .sha' "$GITHUB_EVENT_PATH") ;;
+            merge_group)
+              base=$(jq -er --arg subject "$GITHUB_SHA" 'select(.action == "checks_requested")
+                | .merge_group | select(.base_ref == "refs/heads/main" and .head_sha == $subject) | .base_sha' "$GITHUB_EVENT_PATH") ;;
+            *) exit 1 ;;
+          esac
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          api="repos/$repo"
+          gh api --paginate "$api/rules/branches/main?per_page=100" |
+            jq -se --arg root "$root" --arg generation "$generation" '
+              select(length > 0 and all(.[]; type == "array" and all(.[]; type == "object"))) |
+              [.[][] | select(.type == "workflows" and .ruleset_source_type == "Organization"
+                        and .ruleset_source == "EffortlessMetrics") | .parameters.workflows
+               | if type == "array" and all(.[]; type == "object") then .[] else error("malformed workflow list") end
+               | select(.repository_id == 1243918801 and .path == $root)]
+              | length == 1 and .[0].sha == $generation' >/dev/null
+          main=$(gh api "$api/git/ref/heads/main" --jq '.object.sha')
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
+          for tip in "$main" "$base"; do
+            gh api "$api/compare/$generation...$tip?per_page=1" |
+              jq -se --arg origin "$generation" '
+                length == 1 and (.[0] | (.status == "ahead" or .status == "identical") and .merge_base_commit.sha == $origin)' >/dev/null
+          done
+      # Origin alone cannot qualify a product or authorize a settlement. Connecting
+      # the admission and group adapters requires a new reviewed source generation.
+      - name: Refuse settlement until qualification is connected
+        shell: bash
+        run: |
+          echo 'RIPR control origin verified. Product qualification is not connected.' >&2
+          exit 1
