@@ -1232,7 +1232,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    and no other key spelling is read), or, for a changed condition, one
    its own branches store, or, for a changed `name = ...`, one whose
    stored value reads `name` or that the branches of a later condition
-   naming `name` store, #18730;
+   naming `name` store, #18730; a key or keyword counts only at the top
+   level of the result, so a change inside a nested display or a nested
+   call's arguments selects the key that holds it, never a same-named key
+   of the result, #18920;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest

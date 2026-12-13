@@ -344,18 +344,71 @@ fn a_changed_line_selects_only_the_re_valued_selectors() {
         super::changed_line_selectors(
             "        return Resp(status=200, body=\"x\" * n, kind=\"html\")",
             "        return Resp(status=200, body=\"x\" * n, kind=\"plain\")",
+            &[],
         ),
         vec!["kind"]
     );
     assert_eq!(
         super::changed_line_selectors(
             "    out = {\"a\": 1, \"b\": f(2, 3)}",
-            "    out = {\"a\": 1}"
+            "    out = {\"a\": 1}",
+            &[],
         ),
         vec!["b"]
     );
     assert_eq!(
-        super::changed_line_selectors("    out[\"a\"] = 2", "    out[\"a\"] = 1"),
+        super::changed_line_selectors("    out[\"a\"] = 2", "    out[\"a\"] = 1", &[]),
         vec!["a"]
     );
+}
+
+/// #18920 review: a key or keyword inside a nested display or a nested call
+/// writes into the value of the selector that holds it, never into the
+/// result, so a same-named top-level key is not selected.
+#[test]
+fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
+    assert_eq!(
+        super::changed_line_selectors(
+            "        return {\"outer\": {\"stable\": 20}, \"stable\": [7]}",
+            "        return {\"outer\": {\"stable\": 10}, \"stable\": [7]}",
+            &[],
+        ),
+        vec!["outer"]
+    );
+    assert_eq!(
+        line_selectors("    return Resp(meta=Inner(kind=\"x\"), status=1)"),
+        vec!["meta", "status"]
+    );
+    assert_eq!(line_selectors("    out[\"a\"] = {\"b\": 1}"), vec!["a"]);
+    assert!(line_selectors("    out[\"a\"][\"b\"] = 1").is_empty());
+    assert!(line_selectors("    out.meta.kind = 1").is_empty());
+    assert!(line_selectors("    return [{\"k\": 1}]").is_empty());
+    // A multi-line display: the nested key's line starts inside two braces.
+    let source = "class View:\n    def payload_for(self, status):\n        return {\n            \"outer\": {\n                \"stable\": 20,\n            },\n            \"stable\": [7],\n        }\n";
+    let owners = extract_owners(Path::new("src/view.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.payload_for")
+        .ok_or("expected the payload_for owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(source),
+            owner,
+            5,
+            "                \"stable\": 20,",
+            Some("                \"stable\": 10,"),
+        ),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(source),
+            owner,
+            7,
+            "            \"stable\": [8],",
+            Some("            \"stable\": [7],"),
+        ),
+        Some(vec!["stable".to_string()])
+    );
+    Ok(())
 }

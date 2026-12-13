@@ -62,9 +62,15 @@ pub(super) fn changed_result_selectors(
     // Keys come from the typed selector reader, never from the dict-literal
     // reader, which drops quotes: `0x10` and `"0x10"`, or `0` and `"0"`, must
     // stay distinct keys (#18730 review).
+    // The brackets still open where the line starts: a key inside a nested
+    // display or a keyword of a nested call writes into another selector's
+    // value, not into the result (#18920 review).
+    let start_nesting = owner_source
+        .map(|source| nesting_before(source, owner.start_line, line))
+        .unwrap_or_default();
     let mut selectors = match old_line_text {
-        Some(old) => changed_line_selectors(line_text, old),
-        None => line_selectors(line_text),
+        Some(old) => changed_line_selectors(line_text, old, &start_nesting),
+        None => line_selectors_in(line_text, &start_nesting),
     };
     // A changed line that stores nothing writes through later stores only
     // when they depend on it (#18730 review): a changed condition through the
@@ -75,23 +81,28 @@ pub(super) fn changed_result_selectors(
     if selectors.is_empty()
         && let Some(source) = owner_source
     {
-        let later: Vec<&str> = source
+        let mut nesting = scan_line(line_text, &start_nesting).1;
+        let later: Vec<(&str, Nesting)> = source
             .lines()
             .enumerate()
             .skip(line)
             .take_while(|(index, _)| *index < owner.end_line)
-            .map(|(_, text)| text)
+            .map(|(_, text)| {
+                let at_start = nesting.clone();
+                nesting = scan_line(text, &at_start).1;
+                (text, at_start)
+            })
             .collect();
         if is_condition_line(line_text) {
             push_unique(&mut selectors, branch_selectors(line_text, &later));
         } else if let Some(name) = assigned_name(line_text) {
-            for (offset, text) in later.iter().enumerate() {
+            for (offset, (text, at_start)) in later.iter().enumerate() {
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
                     push_unique(&mut selectors, branch_selectors(text, &later[offset + 1..]));
                 }
-                for (selector, value) in line_selector_values(text) {
+                for (selector, value) in scan_line(text, at_start).0 {
                     if super::module_constants::mentions_identifier(&value, name)
                         && !selectors.contains(&selector)
                     {
@@ -106,10 +117,10 @@ pub(super) fn changed_result_selectors(
 
 /// The selectors stored inside the branches of the condition `header`
 /// (its `elif` and `else` branches included), from the lines after it.
-fn branch_selectors(header: &str, after: &[&str]) -> Vec<String> {
+fn branch_selectors(header: &str, after: &[(&str, Nesting)]) -> Vec<String> {
     let indent = indentation(header);
     let mut selectors = Vec::new();
-    for text in after {
+    for (text, at_start) in after {
         let code = text.trim_start();
         if code.is_empty() || code.starts_with('#') {
             continue;
@@ -122,7 +133,7 @@ fn branch_selectors(header: &str, after: &[&str]) -> Vec<String> {
         if depth <= indent && !next_branch {
             break;
         }
-        push_unique(&mut selectors, line_selectors(text));
+        push_unique(&mut selectors, line_selectors_in(text, at_start));
     }
     selectors
 }
@@ -161,9 +172,15 @@ fn push_unique(selectors: &mut Vec<String>, more: Vec<String>) {
 
 /// Subscript and attribute stores, `setattr` names, dict-literal keys and
 /// keyword arguments one line writes.
+#[cfg(test)]
 fn line_selectors(line: &str) -> Vec<String> {
+    line_selectors_in(line, &[])
+}
+
+/// [`line_selectors`] for a line that starts inside the brackets `open`.
+fn line_selectors_in(line: &str, open: &[Opener]) -> Vec<String> {
     let mut selectors: Vec<String> = Vec::new();
-    for (selector, _) in line_selector_values(line) {
+    for (selector, _) in scan_line(line, open).0 {
         if !selectors.contains(&selector) {
             selectors.push(selector);
         }
@@ -174,9 +191,9 @@ fn line_selectors(line: &str) -> Vec<String> {
 /// The selectors of one line whose written value differs from the old line's
 /// (added, removed or re-valued), so `Resp(status=200, kind="html")` after
 /// `kind="plain"` selects only `kind`.
-fn changed_line_selectors(line: &str, old_line: &str) -> Vec<String> {
-    let new = line_selector_values(line);
-    let old = line_selector_values(old_line);
+fn changed_line_selectors(line: &str, old_line: &str, open: &[Opener]) -> Vec<String> {
+    let new = scan_line(line, open).0;
+    let old = scan_line(old_line, open).0;
     let mut selectors: Vec<String> = Vec::new();
     for (selector, value) in new.iter().chain(&old) {
         let differs = !new.contains(&(selector.clone(), value.clone()))
@@ -188,28 +205,119 @@ fn changed_line_selectors(line: &str, old_line: &str) -> Vec<String> {
     selectors
 }
 
-/// [`line_selectors`] with the value text each selector is written.
-fn line_selector_values(line: &str) -> Vec<(String, String)> {
+/// One bracket still open at a point of the owner body, and whether what it
+/// holds is nested inside a value another selector names: a dict value, a
+/// keyword argument, a store's value or an element of a nested display. A
+/// key written there is not a key of the result, so `{"outer": {"stable":
+/// 20}}` selects `outer` and never `stable` (#18920 review).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Opener {
+    bracket: u8,
+    nested: bool,
+}
+
+/// The brackets open where a line starts.
+type Nesting = Vec<Opener>;
+
+/// The brackets open where 1-based `line` starts, from the owner's lines
+/// before it (`start_line` is the owner's first line).
+fn nesting_before(source: &str, start_line: usize, line: usize) -> Nesting {
+    let mut nesting = Nesting::new();
+    for text in source
+        .lines()
+        .take(line.saturating_sub(1))
+        .skip(start_line.saturating_sub(1))
+    {
+        nesting = scan_line(text, &nesting).1;
+    }
+    nesting
+}
+
+/// Whether the bracket opening at `index` of quote-blanked `blank` holds a
+/// nested value, read from the code before it. A bracket that opens a line
+/// counts as nested: the line before it is not read.
+fn opener_nested(blank: &str, index: usize, open: &[Opener]) -> bool {
+    let before = blank[..index].trim_end();
+    match before.chars().next_back() {
+        None | Some(':') => true,
+        Some('=') => {
+            let target = before[..before.len() - 1].trim_end();
+            // `==`, `<=`, `>=`, `!=` compare; `>>=` and `<<=` are rare enough
+            // to read as nested.
+            if target.ends_with(['=', '!', '<', '>']) {
+                return true;
+            }
+            // A keyword argument, or a store into a subscript or attribute,
+            // is another selector's value; a plain `name = {...}` (or an
+            // augmented `name |= {...}`) builds the result itself.
+            let target = target.trim_end_matches(['+', '-', '*', '/', '%', '|', '&', '^', '@']);
+            !open.is_empty() || !is_plain_name(target.trim())
+        }
+        _ => false,
+    }
+}
+
+/// A bare identifier, the whole statement before a store.
+fn is_plain_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(is_python_identifier_char)
+        && !text.starts_with(|ch: char| ch.is_ascii_digit())
+}
+
+/// The selectors one line writes (each with the value text it writes) and
+/// the brackets open after it, for a line that starts inside `open`.
+fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
     let (code, blank) = code_and_blank(line);
     let bytes = blank.as_bytes();
+    let mut nesting: Nesting = open.to_vec();
     let mut selectors = Vec::new();
     let mut push = |selector: String, value: &str| {
         if !selector.is_empty() {
             selectors.push((selector, value.trim().to_string()));
         }
     };
+    // A dict key of the result: inside exactly one display, a `{`, with no
+    // nested opener around it.
+    let top_level_key = |nesting: &Nesting| {
+        nesting.last().is_some_and(|last| last.bracket == b'{')
+            && nesting.iter().filter(|o| o.bracket != b'(').count() == 1
+            && nesting.iter().all(|o| !o.nested)
+    };
+    // A keyword of the call that builds the result: inside calls only, none
+    // of them nested.
+    let top_level_keyword = |nesting: &Nesting| {
+        nesting.last().is_some_and(|last| last.bracket == b'(')
+            && nesting.iter().all(|o| o.bracket == b'(' && !o.nested)
+    };
     for (index, byte) in bytes.iter().enumerate() {
         match byte {
-            // `X["K"] = ...` / `X[0] = ...`
+            // `X["K"] = ...` / `X[0] = ...`, on a plain name at statement level
             b'[' => {
-                if let Some(close) = closing_bracket(&blank, index)
+                if nesting.is_empty()
+                    && is_plain_name(blank[..index].trim())
+                    && let Some(close) = closing_bracket(&blank, index)
                     && let Some(key) = literal_key(&code[index + 1..close])
                     && is_store(&blank[close + 1..])
                 {
                     push(key, &code[close + 1..]);
                 }
+                let nested = opener_nested(&blank, index, &nesting);
+                nesting.push(Opener {
+                    bracket: b'[',
+                    nested,
+                });
             }
-            // `X.attr = ...`
+            b'(' | b'{' => {
+                let nested = opener_nested(&blank, index, &nesting);
+                nesting.push(Opener {
+                    bracket: *byte,
+                    nested,
+                });
+            }
+            b']' | b')' | b'}' => {
+                nesting.pop();
+            }
+            // `X.attr = ...`, on a plain name at statement level
             b'.' => {
                 let rest = &blank[index + 1..];
                 let name_len = rest
@@ -217,17 +325,22 @@ fn line_selector_values(line: &str) -> Vec<(String, String)> {
                     .take_while(|ch| is_python_identifier_char(*ch))
                     .map(char::len_utf8)
                     .sum::<usize>();
-                if name_len > 0 && is_store(&rest[name_len..]) {
+                if name_len > 0
+                    && nesting.is_empty()
+                    && is_plain_name(blank[..index].trim())
+                    && is_store(&rest[name_len..])
+                {
                     push(rest[..name_len].to_string(), &code[index + 1 + name_len..]);
                 }
             }
             // `{"K": v}`
             b':' => {
                 let before = code[..index].trim_end();
-                if let Some(quote) = before
-                    .chars()
-                    .next_back()
-                    .filter(|ch| *ch == '"' || *ch == '\'')
+                if top_level_key(&nesting)
+                    && let Some(quote) = before
+                        .chars()
+                        .next_back()
+                        .filter(|ch| *ch == '"' || *ch == '\'')
                     && let Some(open) = before[..before.len() - 1].rfind(quote)
                     && let Some(key) = literal_key(&before[open..])
                 {
@@ -249,6 +362,7 @@ fn line_selector_values(line: &str) -> Vec<(String, String)> {
                     .last()
                     .map(|(at, _)| at);
                 if let Some(start) = name_start
+                    && top_level_keyword(&nesting)
                     && enclosing_callee(&blank, index).is_some()
                     && before[..start].trim_end().ends_with(['(', ','])
                 {
@@ -268,7 +382,7 @@ fn line_selector_values(line: &str) -> Vec<(String, String)> {
             push(name, args);
         }
     }
-    selectors
+    (selectors, nesting)
 }
 
 /// The text from `start` to the first `,` or closing bracket outside nested
