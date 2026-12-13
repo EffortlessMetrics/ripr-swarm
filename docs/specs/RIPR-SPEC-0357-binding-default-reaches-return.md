@@ -65,13 +65,18 @@ of these hold:
    A single-line `unsafe { ... }` around the tail is read through. A tuple
    literal `(A, B, ..)` of two or more elements is a **tuple element** flow
    when exactly one element is `NAME` and no other element mentions it
-   (#17430).
+   (#17430). A struct literal `Type { a: A, b, .. }` with an unqualified,
+   capitalized type name is a **struct field** flow when exactly one field
+   value is `NAME` (written `field: NAME` or as the shorthand `NAME`) and no
+   other field mentions it (#17825). It may span lines, from a line that
+   reads `Type {` to the end of the body; a functional update (`..base`) is
+   not a flow.
 3. No statement between the `let` and the tail contains `return`, `break` or
    `?`, and the statement before the tail is terminated (`;`, `{` or `}`), so
    the tail is not the continuation of a longer expression.
 
 The probe stays at the changed line. The finding carries the relation and says
-which of the three flows applies. A rebound, shadowed, intervening, or
+which of the four flows applies. A rebound, shadowed, intervening, or
 transformed tail keeps today's `static_unknown` reading. Stage 1 by itself
 does not add a relation to a test or strengthen an oracle.
 
@@ -89,6 +94,13 @@ assertion holding both ways is `weakly_exposed`; anything unreadable stays
 changed `let`, a foreign same-name import of the owner, or a renamed
 binding is not evaluated.
 
+A related test that never calls the owner itself, and so reaches it only
+through another function, is set aside rather than read (#17825). It cannot
+undo another test's failing assertion, so an `exposed` reading stands without
+it. It does keep the flow from `weakly_exposed`, because nothing then shows
+that every related assertion holds both ways. The limit of eight related
+tests counts only the tests that call the owner themselves.
+
 ### Tuple-element evaluation (#17430)
 
 A tuple element flow is evaluated the same way, with the owner's return
@@ -103,6 +115,36 @@ literals. `<<` is not read. The evaluation refuses, and the finding keeps
 its earlier reading, when the diff adds or removes any other line in the
 owner, a block-level `let` rebinds a parameter, or a byte table line changed.
 The base grammar used by the other flows is unchanged.
+
+### Struct-field and table-parameter evaluation (#17825)
+
+A struct field flow is evaluated like a tuple element flow, with the owner's
+return compared as a whole struct value whose fields are matched by name, so
+the expected literal may list them in any order. The evaluation reads the
+struct only when plain field-by-field equality is what `==` means for it:
+
+- the owner's file declares `struct Type { .. }` exactly once, at the top
+  level, with no generics, and no other item or `use` in the file names
+  `Type`;
+- an attribute directly above it is a `#[derive(..)]` that lists `PartialEq`,
+  and no `use` in the file imports a `PartialEq`;
+- every field is an integer, `bool` or `&str`, the literal writes each
+  declared field once, and each value fits its field's type;
+- the diff does not touch the declaration or its attributes.
+
+A hand-written `impl PartialEq`, a `cfg_attr` derive, a tuple struct and a
+field of any other type are not read.
+
+Both aggregate flows also accept a `NAME: &[u8; N]` parameter as a byte
+table. A test may pass it as a byte string of that length, or as a same-file
+table by name.
+
+A struct expectation, and a table passed by name, are read only for a test in
+the owner's file that sees the file's own items: a test at the top level, or
+in a module directly under it that holds `use super::*;`. A table name that
+any other item or `use` in the file also declares or mentions is not
+resolved. A test anywhere else keeps the finding's earlier reading; that is
+a missed credit, not a wrong one.
 
 ### Credit (stage 2, not implemented)
 
@@ -151,8 +193,12 @@ A rebound, shadowed or captured binding never reaches stage 2.
 - Only `unwrap_or` and `unwrap_or_else`; `unwrap_or_default`, `map_or` and
   `match` defaults are not covered.
 - One binding and one function; no flow through helper calls or struct fields.
-- A tuple element flow reads only a literal tuple tail; a struct literal, an
-  array or a nested tuple around the binding is not read.
+- A tuple element flow reads only a literal tuple tail; an array or a nested
+  tuple around the binding is not read.
+- A struct field flow is not evaluated for a test in another file (an
+  integration test), a path-qualified or generic struct, an enum variant, or
+  a projection of one field (`owner(..).low`). A whole-binding return through
+  a table parameter is not read either.
 - The value evaluator proves `None` only for the receivers it already
   evaluates (`find`, `rfind`, `strip_prefix`-style lookups on literals).
 - The retained row rewrites the combinator (`unwrap_or(D)` to
@@ -188,6 +234,11 @@ A rebound, shadowed or captured binding never reaches stage 2.
 - Tuple-element evaluation: `crates/ripr/tests/tuple_element_binding_return.rs`,
   the extended grammar tests in `analysis/classify/const_flow/tests.rs` and the
   tuple tail tests in `analysis/probes/binding_return/tests.rs`.
+- Struct-field and table-parameter evaluation, and the indirect-test rule:
+  `crates/ripr/tests/aggregate_binding_return.rs`,
+  `analysis/classify/binding_return_flow/aggregate/tests.rs`, the struct and
+  byte-table tests in `analysis/classify/const_flow/tests.rs` and the struct
+  tail tests in `analysis/probes/binding_return/tests.rs`.
 
 ## Implementation Mapping
 
@@ -197,9 +248,11 @@ A rebound, shadowed or captured binding never reaches stage 2.
   `analysis/language/rust/probes.rs` (`attach_changed_binding_return_evidence`).
 - Whole-binding evaluation: `crates/ripr/src/analysis/classify/binding_return_flow.rs`
   (`evaluate_binding_return_flow`), applied from `classifier.rs`.
-- Tuple-element evaluation: `TupleReturn` in
-  `crates/ripr/src/analysis/classify/binding_return_flow.rs` and the extended
-  grammar in `crates/ripr/src/analysis/classify/const_flow/expr.rs`.
+- Tuple-element and struct-field evaluation: `AggregateReturn` in
+  `crates/ripr/src/analysis/classify/binding_return_flow.rs`, the declaration
+  and test-scope readers in
+  `crates/ripr/src/analysis/classify/binding_return_flow/aggregate.rs`, and
+  the extended grammar in `crates/ripr/src/analysis/classify/const_flow/expr.rs`.
 - Stage 2: not implemented (see Credit).
 
 ## Metrics
