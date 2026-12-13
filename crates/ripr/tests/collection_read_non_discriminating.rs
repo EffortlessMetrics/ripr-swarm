@@ -343,6 +343,13 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear(); d.items.push(20); assert_eq!(c.items, d.items);",
             true,
         ),
+        // #18003 narrowing: a reset inside a guard may not run, so the
+        // twin's earlier owner call can still feed the read.
+        (
+            "conditional_reset_stays_refused",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nif left() {\nd.items.clear();\nd.items.push(20);\n}\nassert_eq!(c.items, d.items);",
+            false,
+        ),
         (
             "different_guards_stay_refused",
             "let mut c = Bag::new();\nlet mut d = Bag::new();\nif left() {\nc.items.push(1);\n}\nif right() {\nd.items.push(1);\n}\nc.add(20);\nd.add(20);\nassert_eq!(c.items, d.items);",

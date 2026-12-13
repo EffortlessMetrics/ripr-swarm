@@ -11,7 +11,7 @@
 //! bound once to an in-package constructor, and `self.method` dispatch taken
 //! as a union over the class and its in-package subclasses.
 //!
-//! This is the graph only (PR 1 of #11425). Nothing reads it for a verdict:
+//! This is the graph only (#11425). Nothing reads it for a verdict:
 //! it adds no relation, no `related_tests` row and no exposure class, and
 //! whatever later consumes it can only produce weak reach, never `exposed`.
 //! An edge exists only when every hop resolves unambiguously inside the
@@ -26,10 +26,11 @@
 //! - `getattr`, `super()`, a decorator on a function or class in the chain, a
 //!   class with a metaclass, `__new__` or `__getattr__`;
 //! - a union wider than [`MAX_UNION`];
-//! - everything `call_chain.rs` already refuses on the workspace: a file that
-//!   reflects, tampers with the import system, writes a dunder attribute,
-//!   spells names Python would normalise, or shares its module name with
-//!   another file, and a callable some other file rebinds or patches.
+//! - a file that reflects, writes a dunder attribute or tampers with imports
+//!   cannot supply a caller, callee or intermediate binding. Unrelated
+//!   files retain their edges.
+//!   Foreign rebindings, code-slot writes, ambiguous module names and
+//!   names Python may normalise remain guarded across files.
 //!
 //! [`GuardMode::Observe`] builds the same structure without those file-level
 //! guards so the report can show how many edges they cost. It exists for
@@ -247,6 +248,7 @@ enum Sym {
     Module(usize),
     External,
     Ambiguous,
+    Guarded,
 }
 
 enum Lookup {
@@ -318,13 +320,24 @@ impl<'a> Index<'a> {
 
     fn collect(&mut self) {
         self.stats.files = self.sources.len();
+        // The foreign index conservatively treats every non-ASCII f-string
+        // as a possible identifier spelling. Keep the local refusal, but a
+        // literal like a box-drawing character cannot rename another file's
+        // bindings. Only this test-only graph makes that distinction.
+        let unstable_names = self
+            .sources
+            .iter()
+            .zip(self.parsed)
+            .any(|((_, source), parsed)| {
+                names_may_differ(source) && (parsed.is_none() || !only_fstring_text(source))
+            });
         for (at, (file, source)) in self.sources.iter().enumerate() {
             let components = module_components(file);
             self.by_components.entry(components).or_default().push(at);
             let writes = self.foreign.excluding(file);
             let module = self.parsed.get(at).and_then(Option::as_ref).map(|body| {
                 let mut module = collect_module(at, file, source, body);
-                module.refusal = file_refusal(source, body, &writes);
+                module.refusal = file_refusal(source, &module.facts, &writes, unstable_names);
                 module
             });
             if let Some(module) = &module
@@ -451,6 +464,11 @@ impl<'a> Index<'a> {
         let Some(info) = self.module(module) else {
             return Sym::External;
         };
+        // Screening just the two endpoints would let a guarded re-export
+        // or a subclass annotation relay an edge between two clean files.
+        if self.mode == GuardMode::Enforce && info.refusal.is_some() {
+            return Sym::Guarded;
+        }
         if info.ambiguous.contains(name) {
             return Sym::Ambiguous;
         }
@@ -462,6 +480,14 @@ impl<'a> Index<'a> {
         }
         if !info.imports.contains_key(name) || hops >= MAX_IMPORT_HOPS {
             return Sym::External;
+        }
+        if self.mode == GuardMode::Enforce
+            && self
+                .writes
+                .get(&module)
+                .is_some_and(|writes| writes.may_rebind(name, info.file))
+        {
+            return Sym::Ambiguous;
         }
         match self.binding(module, name) {
             Import::Module(target) => Sym::Module(target),
@@ -477,6 +503,7 @@ impl<'a> Index<'a> {
             Expr::Attribute(attribute) => match self.symbol_of_expr(module, &attribute.value) {
                 Sym::Module(target) => self.symbol(target, attribute.attr.as_str(), 0),
                 Sym::Ambiguous => Sym::Ambiguous,
+                Sym::Guarded => Sym::Guarded,
                 _ => Sym::External,
             },
             _ => Sym::External,
@@ -906,6 +933,7 @@ impl<'a> Index<'a> {
                             return self.dispatch(&class, method, false);
                         }
                         Sym::Ambiguous => return Err("ambiguous_name"),
+                        Sym::Guarded => return Err("file_guarded"),
                         Sym::Function(..) | Sym::External => return Err("outside_workspace"),
                     }
                 }
@@ -942,6 +970,7 @@ impl<'a> Index<'a> {
                 }
             }
             Sym::Ambiguous => Err("ambiguous_name"),
+            Sym::Guarded => Err("file_guarded"),
             Sym::Module(_) | Sym::External => Err("outside_workspace"),
         }
     }
@@ -1447,14 +1476,53 @@ fn bind_targets(target: &Expr, bound: &mut BTreeMap<String, usize>) {
     }
 }
 
-/// The first guard of `call_chain.rs` that refuses `source`, in its own text
-/// or through the writes of every other workspace file.
-///
-/// This mirrors `call_chain.rs` rather than sharing one function: there the
-/// foreign-write checks run before parsing, the source checks run on both the
-/// old and new text, and each failure is a bare `None`, whereas weak reach
-/// needs a named reason per guard. A guard added there must be added here.
-fn file_refusal(source: &str, body: &[Stmt], writes: &ForeignWrites) -> Option<&'static str> {
+/// Mask only non-ASCII text in parsed f-strings whose replacement fields
+/// are all plain ASCII names. Re-run the original guard on the remaining
+/// source, including encoding declarations, identifiers and line endings.
+fn only_fstring_text(source: &str) -> bool {
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    let mut masked = source.as_bytes().to_vec();
+    for token in lex(source, Mode::Module) {
+        let Ok((token, range)) = token else {
+            return false;
+        };
+        let Tok::String { value, kind, .. } = token else {
+            continue;
+        };
+        if !kind.is_any_fstring() || value.is_ascii() {
+            continue;
+        }
+        let mut rest = value.as_str();
+        while let Some((_, field)) = rest.split_once('{') {
+            let Some((name, tail)) = field.split_once('}') else {
+                return false;
+            };
+            if !is_identifier(name) {
+                return false;
+            }
+            rest = tail;
+        }
+        let Some(bytes) = masked.get_mut(usize::from(range.start())..usize::from(range.end()))
+        else {
+            return false;
+        };
+        for byte in bytes {
+            if !byte.is_ascii() {
+                *byte = b'x';
+            }
+        }
+    }
+    std::str::from_utf8(&masked).is_ok_and(|text| !names_may_differ(text))
+}
+
+/// File-local dunder writes and reflection exclude the file which contains
+/// them. Every file still contributes to the foreign guards in admit().
+fn file_refusal(
+    source: &str,
+    facts: &ModuleBindingFacts,
+    writes: &ForeignWrites,
+    unstable_names: bool,
+) -> Option<&'static str> {
     if has_dynamic_word(source) {
         return Some("dynamic_word");
     }
@@ -1464,22 +1532,16 @@ fn file_refusal(source: &str, body: &[Stmt], writes: &ForeignWrites) -> Option<&
     if names_may_differ(source) {
         return Some("names_may_differ");
     }
-    if ModuleBindingFacts::of(source, body).assigns_dunder() {
+    if facts.assigns_dunder() {
         return Some("dunder_write");
     }
     if writes.may_replace_reader_code() {
         return Some("workspace_code_slot_write");
     }
-    if writes.writes_dunder() {
-        return Some("workspace_dunder_write");
-    }
-    if writes.reflection_elsewhere() {
-        return Some("workspace_reflection");
-    }
     if writes.shares_module_name() {
         return Some("shares_module_name");
     }
-    if writes.names_may_differ_elsewhere() {
+    if unstable_names && writes.names_may_differ_elsewhere() {
         return Some("workspace_names_may_differ");
     }
     None

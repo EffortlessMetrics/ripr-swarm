@@ -829,11 +829,21 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         );
         assert!(!names.may_reach_unseen(owner), "{}", owner.id.0);
     }
+    for owner in [&nested, &parent, &local_bare, &imported_std, &lookalike] {
+        assert_eq!(
+            names.runs_through_language_dispatch(owner),
+            owner_runs_through_language_dispatch(owner, &index),
+            "{}",
+            owner.id.0
+        );
+    }
     // The operator `+` runs `add` without spelling it.
     assert!(owner_may_be_reached_unseen(&imported_std, &index));
     assert!(names.may_reach_unseen(&imported_std));
+    assert!(names.runs_through_language_dispatch(&imported_std));
     assert!(owner_may_be_reached_unseen(&lookalike, &index));
     assert!(names.may_reach_unseen(&lookalike));
+    assert!(names.runs_through_language_dispatch(&lookalike));
 }
 
 /// #10061: a trait declared in a sibling workspace crate is the workspace's
@@ -1076,6 +1086,31 @@ fn out_of_root_member_identity_follows_its_traits_and_manifest()
     assert_ne!(renamed, declared, "the member manifest moves the identity");
     let _ = std::fs::remove_dir_all(&base);
     Ok(())
+}
+
+#[test]
+fn reach_imported_names_matches_the_filtered_foreign_and_workspace_scans() {
+    let source = "use workspace::Add;
+use dep::Sub;
+use dep::Unrelated;
+use crate::Local;
+                  mod inner { use workspace::inner::Mul; }
+";
+    let crates = BTreeSet::from(["workspace".to_string()]);
+    let traits = HashSet::from(["Add".to_string(), "Sub".to_string(), "Mul".to_string()]);
+    let (foreign, workspace) = reach_imported_names(source, &crates, &traits);
+    let filtered_foreign: Vec<String> = foreign_imported_names(source)
+        .into_iter()
+        .filter(|name| traits.contains(name))
+        .collect();
+    assert_eq!(foreign, filtered_foreign);
+    assert_eq!(workspace, workspace_imported_names(source, &crates));
+    assert!(foreign.iter().any(|name| name == "Add"));
+    assert!(foreign.iter().any(|name| name == "Sub"));
+    assert!(!foreign.iter().any(|name| name == "Unrelated"));
+    assert!(!foreign.iter().any(|name| name == "Local"));
+    assert!(workspace.iter().any(|name| name == "Add"));
+    assert!(!workspace.iter().any(|name| name == "Sub"));
 }
 
 /// #9169 review: the `use` scan reads items, not text. A word ending in

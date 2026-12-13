@@ -517,7 +517,22 @@ fn subcommand_index(args: &[&str]) -> usize {
     index
 }
 
-const FILTER_CONFIG_PATTERN: &str = r"^filter\..*\.(clean|smudge|process|required)$";
+/// Repository-scope keys that name a program git may run during a read-only
+/// ripr call: filter drivers (#14242), and the programs a partial clone's lazy
+/// fetch of a missing object runs (#17489): `core.sshCommand`, `core.askPass`
+/// and credential helpers. Git lowercases section and variable names in the
+/// listing, so the pattern is lowercase.
+const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|required)|core\.(sshcommand|askpass)|credential\.(.*\.)?helper)$";
+
+/// Transports ripr's git calls may use when a partial clone fetches a missing
+/// object on demand (#17489). `file`, `ext` and `git` are left out: a
+/// `file://` promisor runs `remote.<name>.uploadpack` (and the remote
+/// repository's own configuration) on this machine, `ext::` runs any command,
+/// and `git://` runs `core.gitProxy`. Set as `GIT_ALLOW_PROTOCOL`, which
+/// overrides every `protocol.*.allow` key a repository configuration sets. A
+/// `GIT_ALLOW_PROTOCOL` the user exported is kept on calls that may fetch;
+/// a call that never fetches gets an empty list instead.
+const LAZY_FETCH_PROTOCOLS: &str = "https:http:ssh";
 
 // Filter listings started on this test thread, so tests can show when a
 // call did and did not start one.
@@ -631,6 +646,10 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
     // and which differs from an empty value (false).
     let mut trusted: std::collections::BTreeMap<String, Option<String>> =
         std::collections::BTreeMap::new();
+    // Credential helpers form one ordered list across every matching
+    // `credential.helper` and `credential.<url>.helper` key, so the trusted
+    // entries are kept in listing order to be added back after a reset.
+    let mut trusted_credential_helpers: Vec<(String, String)> = Vec::new();
     let mut repository_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut fields = stdout.split(|byte| *byte == 0);
     loop {
@@ -669,6 +688,9 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
             None => None,
         };
         if matches!(scope, b"system" | b"global" | b"command") {
+            if let Some(value) = value.as_ref().filter(|_| is_credential_helper_key(key)) {
+                trusted_credential_helpers.push((key.to_string(), value.clone()));
+            }
             trusted.insert(key.to_string(), value);
         } else {
             // `git -c <key>=<value>` splits at the first `=`, so a driver
@@ -679,24 +701,48 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
             repository_keys.insert(key.to_string());
         }
     }
-    RepositoryFilterPins::Overrides(
-        repository_keys
-            .into_iter()
-            .map(|key| {
-                let required = key.ends_with(".required");
-                let value = match trusted.get(&key) {
-                    Some(Some(value)) => value.as_str(),
-                    // A trusted valueless `required` is true; `key=` on the
-                    // command line would turn it off.
-                    Some(None) if required => "true",
-                    Some(None) => "",
-                    None if required => "false",
-                    None => "",
-                };
-                format!("{key}={value}")
-            })
-            .collect(),
-    )
+    let repository_defines_credential_helper = repository_keys
+        .iter()
+        .any(|key| is_credential_helper_key(key));
+    let mut overrides: Vec<String> = repository_keys
+        .into_iter()
+        .filter(|key| !is_credential_helper_key(key))
+        .map(|key| {
+            let required = key.ends_with(".required");
+            let value = match trusted.get(&key) {
+                Some(Some(value)) => value.as_str(),
+                // A trusted valueless `required` is true; `key=` on the
+                // command line would turn it off.
+                Some(None) if required => "true",
+                Some(None) => "",
+                None if required => "false",
+                // An empty `core.sshCommand` is a command git would try
+                // to run; plain `ssh` is what git uses when no
+                // configuration names one.
+                None if key == "core.sshcommand" => "ssh",
+                None => "",
+            };
+            format!("{key}={value}")
+        })
+        .collect();
+    if repository_defines_credential_helper {
+        // An empty `credential.helper` clears every helper read before it,
+        // the repository's included; the user's own helpers then come back
+        // in their original order (#17489).
+        overrides.push("credential.helper=".to_string());
+        for (key, value) in trusted_credential_helpers {
+            if key.contains('=') {
+                return RepositoryFilterPins::Refused;
+            }
+            overrides.push(format!("{key}={value}"));
+        }
+    }
+    RepositoryFilterPins::Overrides(overrides)
+}
+
+/// `credential.helper` or `credential.<url>.helper`, as git lists them.
+fn is_credential_helper_key(key: &str) -> bool {
+    key.starts_with("credential.") && key.ends_with(".helper")
 }
 
 fn git_command(root: &Path, args: &[&str]) -> Command {
@@ -756,6 +802,25 @@ fn git_command_with_filter_pins(
     // helpers depend on it, so it is left alone (RIPR-SPEC-0084, #14799).
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("GCM_INTERACTIVE", "never");
+    // #17489: that on-demand fetch reads the repository's configuration, so
+    // a planted `.git/config` could name the transport program. Only
+    // transports that run no repository-named program on this machine stay
+    // allowed; the repository's `core.sshCommand`, `core.askPass` and
+    // credential helpers are reset with the filter drivers below.
+    if std::env::var_os("GIT_ALLOW_PROTOCOL").is_none() {
+        command.env("GIT_ALLOW_PROTOCOL", LAZY_FETCH_PROTOCOLS);
+    }
+    // A call that starts no configuration listing cannot reset those keys,
+    // and it never needs a missing blob: it reads refs, trees, the index or
+    // configuration only. A Git that predates `GIT_NO_LAZY_FETCH` ignores it,
+    // so the call also gets an empty transport allow-list, as
+    // `local_merge_base` does: with the repository's `core.sshCommand` not
+    // reset here, `ssh` must not stay open. This replaces a list the user
+    // exported, which governs fetches only, and this call never fetches.
+    if runs_no_filter_driver(args) {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        command.env("GIT_ALLOW_PROTOCOL", "");
+    }
     // #14242: an inherited `GIT_CONFIG` redirects only `git config`, so the
     // filter listing would read that file while every other git call still
     // reads the repository's configuration.
@@ -831,17 +896,64 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     let args = ["rev-parse", "--show-toplevel"];
     let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
     let timeout = timeout.unwrap_or(Duration::ZERO);
-    command
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+    clear_repository_selectors(&mut command);
     let describe = format!("git top-level probe in {}", dir.display());
     let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
         .ok()
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// The enclosing index entry for this checkout, even when its own
+/// administrative directory belongs to another repository. Git reports stage
+/// entries relative to the parent, so a descendant gitlink does not count.
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
+    let parent = checkout.parent()?;
+    let name = checkout.file_name()?.to_str()?;
+    let args = ["ls-files", "--stage", "-z", "--", name];
+    let (mut command, timeout) = git_command_within(parent, &args, Some(Duration::from_secs(2)));
+    clear_repository_selectors(&mut command);
+    command
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1");
+    let describe = format!("git submodule index probe in {}", parent.display());
+    let output = collect_output_with_deadline_and_limit(
+        command,
+        timeout.unwrap_or(Duration::ZERO),
+        64 * 1024,
+        &describe,
+    )
+    .ok()?;
+    if !output.status.success() {
+        // In a deep path there may be no repository above the checkout.
+        // A marked enclosing repository that fails to answer stays unknown.
+        return (!known_repository
+            && output
+                .stderr
+                .starts_with(b"fatal: not a git repository (or any of the parent directories)"))
+        .then_some(false);
+    }
+    Some(output.stdout.split(|byte| *byte == 0).any(|record| {
+        record.starts_with(b"160000 ")
+            && record
+                .splitn(2, |byte| *byte == b'\t')
+                .nth(1)
+                .is_some_and(|path| !path.contains(&b'/'))
+    }))
+}
+
+fn clear_repository_selectors(command: &mut Command) {
+    command
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_INDEX_FILE");
 }
 
 /// #16956: repository changes that lie outside an analysis root nested below
@@ -1227,6 +1339,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit(
     )
 }
 
+/// Transports fixture setup may use: the local repositories a test builds
+/// and clones. Never used by an analysis call (#17489).
+#[cfg(test)]
+const FIXTURE_GIT_PROTOCOLS: &str = "file";
+
 /// Configuration every isolated fixture invocation carries so a returned
 /// `git` leaves nothing running in the fixture. Since Git 2.47 a `commit`
 /// detaches `git maintenance run --auto`, which holds
@@ -1271,6 +1388,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         "GIT_CONFIG_COUNT",
         FIXTURE_GIT_NO_BACKGROUND_CONFIG.len().to_string(),
     );
+    // Fixture setup clones the test's own local repositories (`git clone
+    // <path>`, `file://`), the `file` transport analysis calls refuse
+    // (LAZY_FETCH_PROTOCOLS, #17489). Only this trusted setup path allows
+    // it; every analysis call keeps the narrower list.
+    command.env("GIT_ALLOW_PROTOCOL", FIXTURE_GIT_PROTOCOLS);
     collect_output_with_deadline_and_limit(command, timeout, max_output_bytes, &describe)
 }
 
