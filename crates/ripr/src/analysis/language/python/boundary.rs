@@ -65,6 +65,8 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+mod guarded_rebinding;
+
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
 pub(super) struct PythonOwnerCallValues {
@@ -401,6 +403,7 @@ pub(super) fn python_boundary_evidence(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
+                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -895,7 +898,13 @@ fn len_local_parameter(
             .iter()
             .any(|parameter| parameter.name == argument)
         && !name_rebound_in_owner(owner_source, owner, argument);
-    if !parameter_ok {
+    // A physical line can hide a second binding in an inline suite, e.g.
+    // `if (lambda q: q)(gnu): n = 5` (#19113). Confirm both names against
+    // the parsed body before assigning the literal's length to the local.
+    if !parameter_ok
+        || owner.term_facts.body_binding_count(local) != Some(1)
+        || owner.term_facts.body_binding_count(argument) != Some(0)
+    {
         return None;
     }
     let changed_index = owner_source

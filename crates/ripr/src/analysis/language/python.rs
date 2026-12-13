@@ -328,6 +328,7 @@ mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
 mod later_raise;
+mod line_index;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -1521,21 +1522,47 @@ fn pep758_except_clause(line: &str) -> bool {
     if !rest.starts_with(char::is_whitespace) {
         return false;
     }
-    let Some((types, _)) = rest.split_once(':') else {
-        return false;
-    };
-    let types = types.trim();
+    // The clause ends at the first colon outside brackets, so a slice in a
+    // type expression (`errors.A[1:2]`) stays part of the types. A stray
+    // closer means the line is not a well-formed clause.
     let mut depth = 0usize;
     let mut top_level_comma = false;
-    for ch in types.chars() {
+    let mut end = None;
+    for (index, ch) in rest.char_indices() {
         match ch {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ')' | ']' | '}' => {
+                let Some(outer) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = outer;
+            }
             ',' if depth == 0 => top_level_comma = true,
+            ':' if depth == 0 => {
+                end = Some(index);
+                break;
+            }
             _ => {}
         }
     }
-    top_level_comma && !types.split_whitespace().any(|word| word == "as")
+    let Some(end) = end else {
+        return false;
+    };
+    let types = rest[..end].trim();
+    if !top_level_comma || types.split_whitespace().any(|word| word == "as") {
+        return false;
+    }
+    // #17710 review: a top-level comma alone also matches real syntax errors
+    // such as `except A,, B:`. Name PEP 758 only when the parenthesized
+    // rewrite the recovery suggests parses; otherwise keep the ordinary
+    // parse-failure recovery.
+    let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
+    rustpython_parser::parse(
+        &rewrite,
+        rustpython_parser::Mode::Module,
+        "<pep758-rewrite>",
+    )
+    .is_ok()
 }
 
 impl LanguageAdapter for PythonAdapter {
@@ -2016,33 +2043,7 @@ impl PythonAdapter {
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 
-        // Read-failure disclosure (the TypeScript adapter's #4099 model):
-        // an unreadable CHANGED file is never classified and its tests
-        // vanish from the index, so the diff-scoped result names the path
-        // and the concrete read failure. Unreadable unchanged files are
-        // counted in `skipped_files` below but stay out of the diff-scoped
-        // limitation set.
-        for (file, error) in &workspace_read.io_failures {
-            if !changed_paths
-                .iter()
-                .any(|changed| changed == &normalized_path(file))
-            {
-                continue;
-            }
-            limitations.push(
-                AnalysisLimitation::new(
-                    AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
-                        "Restore read access to the file (check permissions and UTF-8 encoding), then re-run the analysis.",
-                    )?,
-                )
-                .with_path(normalized_path(file))?
-                .with_affected_items(1)?
-                .with_detail(format!("read failed: {error}"))?,
-            );
-        }
+        limitations.extend(workspace_read.read_failure_limitations(&changed_paths)?);
         let skipped_files = workspace_read.io_failures.len();
 
         // Excluded subtrees and generated files are skipped before admission
@@ -2286,8 +2287,18 @@ impl PythonAdapter {
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
+        // #18053: changed test files, and whether any other routed Python
+        // file changed (production, absent, or excluded/generated before this
+        // loop). Only an all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = python_changed_files.len()
+            < changed_files
+                .iter()
+                .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
+                .count();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
+                any_non_evidence_file = true;
                 continue;
             }
             changed_count += 1;
@@ -2297,8 +2308,10 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
             if is_test_file(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -2708,6 +2721,18 @@ impl PythonAdapter {
         // #13801: the interpreter and confidence of the pytest verify route
         // are decided once here, from static facts at the root.
         verify_interpreter::apply_at(&options.root, &mut findings);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "Python",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins,
             findings,
@@ -2971,3 +2996,5 @@ mod verdict_corpus_tests;
 
 #[cfg(test)]
 mod doctest_gate_tests;
+#[cfg(test)]
+mod line_index_tests;
