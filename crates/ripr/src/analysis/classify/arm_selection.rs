@@ -148,7 +148,13 @@ pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
 };
 
+mod conditional_body;
+use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
+
+mod constant_name;
+mod literal_payload;
+mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
@@ -248,6 +254,12 @@ pub(in crate::analysis) struct ArmSelector {
     /// then confirms nothing, because the consumer can make the changed and
     /// original results equal (#12143).
     result_remapped: bool,
+    /// #17871: whether the diff changed only this arm's body, on the arm's
+    /// own line, in a part the selected arm does not evaluate on every run
+    /// (the untaken branch of `A => if strict { 10 } else { 21 }`). Selecting
+    /// the arm then shows the arm ran, not that the changed part did, so a
+    /// selection confirms nothing, exactly as for a remapped result.
+    body_change_conditional: bool,
     /// First path segments that name this workspace: `crate`, `self`,
     /// `super`, `Self`, the owner's impl type, and (once
     /// `with_workspace_packages` runs) each workspace package. A free
@@ -338,10 +350,17 @@ enum PatternHead {
     },
     /// A tuple/struct/unit variant. `irrefutable` is true when the payload
     /// (if any) is made only of `_`, `..` and plain bindings, so the
-    /// variant name alone decides selection.
+    /// variant name alone decides selection. `bare` is true for one name
+    /// with no path and no payload (`Zero`), the one variant shape a
+    /// constant pattern shares; `in_workspace` reads such a name as
+    /// unreadable when it may resolve to a constant (#18857). `literals`
+    /// holds a refutable tuple payload of literals and bindings (`Some(0)`),
+    /// or an input's all-literal payload, read by `literal_payload` (#17419).
     Variant {
         name: String,
         irrefutable: bool,
+        bare: bool,
+        literals: Option<literal_payload::LiteralPayload>,
     },
     /// `_`: matches every input.
     CatchAll,
@@ -487,6 +506,15 @@ impl ArmSelector {
             },
             _ => None,
         };
+        let body_change_conditional = changed_from.is_none()
+            && probe.after.is_some()
+            && probe.before.as_deref().is_some_and(|before| {
+                owner
+                    .body
+                    .lines()
+                    .nth(probe.location.line.saturating_sub(owner.start_line))
+                    .is_some_and(|current| arm_body_change_is_conditional(current, before))
+            });
         let method = owner.item.has_self_param || owner_has_self_parameter(owner);
         let mut local_roots = ["crate", "self", "super", "Self"]
             .map(str::to_string)
@@ -644,6 +672,7 @@ impl ArmSelector {
             original_same_body,
             match_is_tail,
             result_remapped,
+            body_change_conditional,
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
@@ -738,11 +767,21 @@ impl ArmSelector {
         let resolves = |name: &str| {
             macro_may_declare || owner_source.is_none_or(|source| may_name_constant(source, name))
         };
+        // #18857: a bare CamelCase name (`Zero =>`) is a constant pattern,
+        // compared by value, when a constant of that name is in scope.
+        let bare_resolves = |name: &str| {
+            constant_name::bare_name_may_be_constant(owner_source, name, macro_may_declare)
+        };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                if let PatternHead::Binding(name) = head
-                    && resolves(name)
-                {
+                let constant = match head {
+                    PatternHead::Binding(name) => resolves(name),
+                    PatternHead::Variant {
+                        name, bare: true, ..
+                    } => bare_resolves(name),
+                    _ => false,
+                };
+                if constant {
                     *head = PatternHead::Opaque;
                 }
             }
@@ -816,7 +855,12 @@ impl ArmSelector {
                 .as_ref()
                 .is_some_and(|variants| variants.contains(&name))
         {
-            PatternHead::Variant { name, irrefutable }
+            PatternHead::Variant {
+                name,
+                irrefutable,
+                bare: false,
+                literals: None,
+            }
         } else {
             PatternHead::Opaque
         }
@@ -872,8 +916,12 @@ impl ArmSelector {
 
     /// Whether the arm's value is consumed before it is the owner's return
     /// value (#12143): no assertion about the owner's result confirms it.
+    ///
+    /// Also when the diff changed a part of the arm's one-line body that the
+    /// selected arm may not evaluate (#17871): the input shows the arm ran,
+    /// not that the changed branch did.
     pub(in crate::analysis) fn result_remapped(&self) -> bool {
-        self.result_remapped
+        self.result_remapped || self.body_change_conditional
     }
 
     /// Whether the enclosing `match` is the owner body's tail expression, so
@@ -1469,15 +1517,24 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
             }
         }
         (
-            PatternHead::Variant { name, irrefutable },
             PatternHead::Variant {
-                name: input_name, ..
+                name,
+                irrefutable,
+                literals,
+                ..
+            },
+            PatternHead::Variant {
+                name: input_name,
+                literals: input_literals,
+                ..
             },
         ) => {
             if name != input_name {
                 ArmSelection::SelectsOther
             } else if *irrefutable {
                 ArmSelection::Selects
+            } else if let (Some(pattern), Some(input)) = (literals, input_literals) {
+                literal_payload::judge_literal_payload(pattern, input)
             } else {
                 ArmSelection::Unknown
             }
@@ -1644,14 +1701,32 @@ fn pattern_head(alternative: &str) -> PatternHead {
             qualifier,
             name,
             payload,
-        }) => variant_head(qualifier, name, payload.is_none_or(payload_is_irrefutable)),
+        }) => {
+            let irrefutable = payload.is_none_or(payload_is_irrefutable);
+            let literals = payload
+                .filter(|_| !irrefutable)
+                .and_then(|payload| literal_payload::pattern_literal_payload(alternative, payload));
+            variant_head(
+                qualifier,
+                name,
+                irrefutable,
+                qualifier.is_none() && payload.is_none(),
+                literals,
+            )
+        }
         None => PatternHead::Opaque,
     }
 }
 
 /// A CamelCase name is a variant by its case alone; an uncased one waits
 /// for `ArmSelector::resolve_head`. "CamelCase" is `is_variant_name`.
-fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool) -> PatternHead {
+fn variant_head(
+    qualifier: Option<&str>,
+    name: &str,
+    irrefutable: bool,
+    bare: bool,
+    literals: Option<literal_payload::LiteralPayload>,
+) -> PatternHead {
     match qualifier {
         Some(qualifier) if !is_variant_name(name) => PatternHead::UncasedVariant {
             qualifier: qualifier.to_string(),
@@ -1661,6 +1736,8 @@ fn variant_head(qualifier: Option<&str>, name: &str, irrefutable: bool) -> Patte
         _ => PatternHead::Variant {
             name: name.to_string(),
             irrefutable,
+            bare,
+            literals,
         },
     }
 }
@@ -1805,14 +1882,7 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
 /// bring in any name. A glob of an enum's variants (`use Rule::*`) does
 /// not count: Rust variants are CamelCase.
 pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
-    use ra_ap_syntax::AstNode;
-    let masked = mask_comments_and_strings(source);
-    let declared = whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
-        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
-        before.ends_with("const") || before.ends_with("static")
-    });
-    if declared {
+    if declares_constant(source, name) {
         return true;
     }
     let may_rebind = flattened_use_paths(source).iter().any(|import| {
@@ -1827,9 +1897,23 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
             None => last == name,
         }
     });
-    if may_rebind {
-        return true;
-    }
+    may_rebind || parent_glob_may_rebind(source)
+}
+
+/// Whether the file declares a `const`/`static` item named `name`.
+fn declares_constant(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, name).into_iter().any(|offset| {
+        let before = masked[..offset].trim_end();
+        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
+        before.ends_with("const") || before.ends_with("static")
+    })
+}
+
+/// Whether a file-root `use super::*` may bring another file's items into
+/// scope (an unparsable file counts).
+fn parent_glob_may_rebind(source: &str) -> bool {
+    use ra_ap_syntax::AstNode;
     if !flattened_use_paths(source)
         .iter()
         .any(|import| import.path == "super::*")
@@ -2452,8 +2536,16 @@ fn input_head(input: &str) -> PatternHead {
     }
     match variant_parts(input) {
         Some(VariantParts {
-            qualifier, name, ..
-        }) => variant_head(qualifier, name, true),
+            qualifier,
+            name,
+            payload,
+        }) => variant_head(
+            qualifier,
+            name,
+            true,
+            qualifier.is_none() && payload.is_none(),
+            payload.and_then(|payload| literal_payload::input_literal_payload(input, payload)),
+        ),
         None => PatternHead::Opaque,
     }
 }
@@ -2828,8 +2920,10 @@ fn enclosing_match(
             || rest
                 .strip_prefix("as")
                 .is_some_and(|after| after.starts_with(char::is_whitespace))
-            || let_binding_before(&head[..keyword])
-                .is_some_and(|name| !binding_returned_bare(rest, &name))
+            || let_binding_before(&head[..keyword]).is_some_and(|name| {
+                !binding_returned_bare(rest, &name)
+                    && !tuple_return::binding_returned_in_tuple(rest, &name)
+            })
     });
     Some(EnclosingMatch {
         scrutinee: scrutinee.to_string(),

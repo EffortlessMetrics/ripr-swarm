@@ -24,7 +24,7 @@ pub(super) fn test_owner(name: &str, file: &str) -> TypeScriptOwner {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -1889,7 +1889,7 @@ fn find_related_tests_matches_by_call_name() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -1980,7 +1980,7 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2039,7 +2039,7 @@ fn find_related_tests_matches_bounded_method_receiver_calls() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2095,7 +2095,7 @@ fn find_related_tests_keeps_factory_receiver_calls_unrelated_for_method_owners()
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2135,7 +2135,7 @@ fn find_related_tests_keeps_dynamic_method_receiver_calls_unrelated() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2176,7 +2176,7 @@ fn find_related_tests_relates_inline_and_one_line_constructed_receivers() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2236,7 +2236,7 @@ fn find_related_tests_keeps_mocked_method_receiver_calls_unrelated() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2282,7 +2282,7 @@ fn find_related_tests_keeps_mocked_function_owner_call_at_proximity() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2345,7 +2345,7 @@ fn find_related_tests_keeps_mocked_arrow_function_owner_call_at_proximity() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2413,7 +2413,7 @@ fn find_related_tests_keeps_mocked_namespace_import_owner_call_at_proximity() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2474,7 +2474,7 @@ fn find_related_tests_credits_unmocked_function_owner_call() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2527,7 +2527,7 @@ fn classify_change_stays_weakly_exposed_when_test_mocks_owner_module() -> Result
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2600,7 +2600,7 @@ fn find_related_tests_matches_bounded_class_method_calls() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2655,7 +2655,7 @@ fn find_related_tests_keeps_shadowed_class_method_calls_unrelated() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2695,7 +2695,7 @@ fn find_related_tests_matches_same_file_class_method_calls() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2749,7 +2749,7 @@ fn find_related_tests_keeps_namespace_class_method_calls_unrelated() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2788,7 +2788,7 @@ fn find_related_tests_keeps_mocked_class_method_calls_unrelated() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2829,7 +2829,7 @@ fn find_related_tests_requires_class_name_for_class_method_calls() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2868,7 +2868,7 @@ fn find_related_tests_matches_module_initializer_named_import_observer() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2923,7 +2923,7 @@ fn find_related_tests_matches_module_initializer_namespace_observer() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2963,7 +2963,7 @@ fn module_value_owner(name: &str) -> TypeScriptOwner {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3402,7 +3402,7 @@ fn find_related_tests_matches_named_import_alias_calls() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3469,7 +3469,7 @@ fn find_related_tests_alias_wrong_name_not_credited() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3523,7 +3523,7 @@ fn find_related_tests_alias_shadowed_local_not_credited_high() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3577,7 +3577,7 @@ fn find_related_tests_non_alias_import_still_direct_owner_call() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3639,7 +3639,7 @@ fn find_related_tests_namespace_import_unchanged_imported_owner_call() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3701,7 +3701,7 @@ fn find_related_tests_matches_namespace_import_member_calls() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3741,7 +3741,7 @@ fn find_related_tests_ignores_unrelated_and_type_only_import_aliases() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3790,7 +3790,7 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3849,7 +3849,7 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -3939,7 +3939,7 @@ fn related_test_candidates_use_name_and_proximity_links_as_uncertain_relations()
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -4029,7 +4029,7 @@ fn related_test_name_proximity_ignores_partial_tokens() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -4075,7 +4075,7 @@ fn classify_change_uses_heuristic_links_as_weak_uncertain_proximity() -> Result<
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -4137,7 +4137,7 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -4546,7 +4546,7 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -4618,7 +4618,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             decorated: false,
             exported_as_default: false,
             class_default_export: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
@@ -4640,7 +4640,7 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
             decorated: false,
             exported_as_default: false,
             class_default_export: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
@@ -5493,7 +5493,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -5600,7 +5600,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -5703,7 +5703,7 @@ fn classify_change_returns_no_static_path_when_no_related_test() -> Result<(), S
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -5747,7 +5747,7 @@ fn classify_change_returns_none_when_line_is_outside_any_owner() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8040,7 +8040,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8285,7 +8285,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8417,7 +8417,7 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8481,7 +8481,7 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8546,7 +8546,7 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8650,7 +8650,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8733,7 +8733,7 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8790,7 +8790,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -8904,7 +8904,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -10394,7 +10394,7 @@ fn package_local_filter_selects_same_package_test() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -10498,7 +10498,7 @@ fn package_local_filter_rejects_cross_package_test() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -10857,7 +10857,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11223,7 +11223,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11368,7 +11368,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11481,7 +11481,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11596,7 +11596,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11707,7 +11707,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11818,7 +11818,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -11932,7 +11932,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -12069,7 +12069,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
         commonjs_default_export: false,
         commonjs_whole_function: false,
         constructor_callback: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         module_entries: Vec::new(),
         arity: None,
@@ -12190,7 +12190,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
         commonjs_default_export: false,
         commonjs_whole_function: false,
         constructor_callback: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         module_entries: Vec::new(),
         arity: None,
@@ -12305,7 +12305,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
         commonjs_default_export: false,
         commonjs_whole_function: false,
         constructor_callback: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         module_entries: Vec::new(),
         arity: None,
@@ -12418,7 +12418,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -12531,7 +12531,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -13085,7 +13085,6 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
 -> Result<(), String> {
     for (subject, matcher) in [
         ("f()!.verbose", "toBe(true)"),
-        ("!f().verbose", "toBe(false)"),
         (
             "f() ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
@@ -13094,16 +13093,39 @@ fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays
             "f()! ?? defaults.config",
             "toEqual({ retries: 5, verbose: true, timeout: 30, enabled: true })",
         ),
-        // A comparison and a ternary over an UNTOUCHED field: the base is
-        // compound, so the guard does not apply.
-        ("limit < f().timeout", "toBe(true)"),
+        // A ternary over an UNTOUCHED field: the base is compound, so the
+        // guard does not apply. (A comparison base reads weak: #18871.)
         ("cond ? f().timeout : 0", "toBe(30)"),
-        ("limit < f() > (bounds).minimum", "toBe(true)"),
     ] {
         let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
         assert!(
             matches!(class, ExposureClass::Exposed),
             "`{subject}` must stay exposed, got {class:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #18871 (RIPR-SPEC-0243 rule 9b): a negation or comparison compared with
+/// `true` / `false` is a boolean projection, which the shape-only rule no
+/// longer reads as an exact check. `!f().verbose` (the changed boolean field)
+/// reads `weakly_exposed` where it used to read `exposed`; the loss is the
+/// deliberate fail-closed direction because the owner-value type is not known
+/// where the oracle is graded. A comparison over an untouched field
+/// (`limit < f().timeout`) passes on both sides of the edit, so its former
+/// `exposed` reading was an over-credit.
+#[test]
+fn ts_fieldconstruction_boolean_projections_compared_with_a_boolean_are_demoted()
+-> Result<(), String> {
+    for (subject, matcher) in [
+        ("!f().verbose", "toBe(false)"),
+        ("limit < f().timeout", "toBe(true)"),
+        ("limit < f() > (bounds).minimum", "toBe(true)"),
+    ] {
+        let class = ts_multi_value_change_class_for_subject(subject, matcher)?;
+        assert!(
+            matches!(class, ExposureClass::WeaklyExposed),
+            "`{subject}` compared with a boolean must read weakly_exposed, got {class:?}"
         );
     }
     Ok(())
@@ -13908,7 +13930,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14023,7 +14045,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14188,7 +14210,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14286,7 +14308,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14385,7 +14407,7 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14821,7 +14843,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14913,7 +14935,7 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -14999,7 +15021,7 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15083,7 +15105,7 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15167,7 +15189,7 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15267,7 +15289,7 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15368,7 +15390,7 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15478,7 +15500,7 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15574,7 +15596,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15746,7 +15768,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15850,7 +15872,7 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -15968,7 +15990,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -17060,7 +17082,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -17426,7 +17448,7 @@ fn spec_0027_namespace_import_member_call_witnesses_boundary() -> Result<(), Str
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -18202,7 +18224,7 @@ pub(super) fn boundary_witness_owner() -> TypeScriptOwner {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -20322,7 +20344,7 @@ fn expected_side_is_live_credits_a_signed_live_expected_value() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -20382,7 +20404,7 @@ fn expected_side_is_live_does_not_equate_negative_zero_with_zero() {
         decorated: false,
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -21882,10 +21904,11 @@ fn owner_extraction_gap_discloses_module_scope_loop() -> Result<(), String> {
     )
 }
 
-/// #17563: a module-scope branch that holds a function is left to the owner
-/// extractor, so it gets no loop-or-branch disclosure.
+/// #17563: the lines of a module-scope branch that a function or class spans
+/// are left to the owner extractor; every other line of the statement is
+/// disclosed as a loop-or-branch gap (#17723 review).
 #[test]
-fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
+fn module_scope_branch_holding_a_function_discloses_only_its_other_lines() {
     let facts = |source: &str| {
         let allocator = oxc_allocator::Allocator::default();
         let ret =
@@ -21893,14 +21916,41 @@ fn module_scope_branch_holding_a_function_is_not_a_gap_shape() {
                 .parse();
         let mut shapes = Vec::new();
         super::owners::collect_gap_shapes_for_test(&ret.program.body, source, &mut shapes);
-        shapes.iter().map(|shape| shape.shape).collect::<Vec<_>>()
+        shapes
+            .iter()
+            .map(|shape| {
+                assert_eq!(shape.shape, "module-scope loop or branch");
+                shape.lines
+            })
+            .collect::<Vec<_>>()
     };
     assert_eq!(
         facts("if (process.env.X) {\n  globalThis.y = 1\n}\nwhile (false) {}\n"),
-        ["module-scope loop or branch", "module-scope loop or branch"]
+        [(1, 3), (4, 4)]
     );
-    assert!(facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n").is_empty());
-    assert!(facts("try {\n  module.exports = () => 1\n} catch {}\n").is_empty());
+    // The function's own line is left to its owner; the branch around it
+    // is disclosed.
+    assert_eq!(
+        facts("if (process.env.X) {\n  exports.f = function f() { return 1 }\n}\n"),
+        [(1, 1), (3, 3)]
+    );
+    assert_eq!(
+        facts("try {\n  module.exports = () => 1\n} catch {}\n"),
+        [(1, 1), (3, 3)]
+    );
+    // #17723 review: a changed table write beside an arrow on the next line
+    // is owned by nothing, so its line is disclosed.
+    assert_eq!(
+        facts("if (enabled) {\n  TABLE[0] = 2;\n  callbacks.push(() => 0);\n}\n"),
+        [(1, 2), (4, 4)]
+    );
+    // A multi-line function keeps all of its lines.
+    assert_eq!(
+        facts(
+            "for (const k of keys) {\n  handlers[k] = function () {\n    return k;\n  };\n  seen += 1;\n}\n"
+        ),
+        [(1, 1), (5, 6)]
+    );
     assert!(facts("const a = 1\nmodule.exports = { a }\n").is_empty());
 }
 
@@ -23357,6 +23407,7 @@ mod barrel_import_forward_tests;
 mod boolean_pin_tests;
 mod boundary_arm_operand_tests;
 mod built_value_entry_tests;
+mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
@@ -23372,10 +23423,12 @@ mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
+mod commonjs_entry_alias_tests;
 mod commonjs_export_tests;
 mod commonjs_function_header_tests;
 mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
+mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
@@ -23391,6 +23444,7 @@ mod dropped_term_tests;
 mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
+mod export_value_alias_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -23410,6 +23464,7 @@ mod issue10925_alias_resolution_tests;
 mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
+mod jsx_barrel_render_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -23429,9 +23484,11 @@ mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
+mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod out_dir_specifier_tests;
+mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
@@ -24427,4 +24484,147 @@ fn diff_needs_workspace_for_every_file_the_loop_would_analyze() {
         bridge.is_some_and(|file| needs(&[file], &[])),
         "a Bun bridge Rust file must keep the workspace walk"
     );
+}
+
+/// #17529: the verify route belongs to the package that can run the related
+/// test.
+///
+/// A package that names tooling of its own carries the route. A nested
+/// package with only a bare manifest does not take the route away from the
+/// package that collects its test. A package that stands alone and names no
+/// tooling keeps its own facts and names no command: the changed file's
+/// package is not its working directory.
+#[test]
+fn verify_route_follows_the_package_that_can_run_the_related_test() -> Result<(), String> {
+    for (label, package_json, config, expected_root, expected_command) in [
+        (
+            "sibling-bare",
+            r#"{"name":"b"}"#,
+            None,
+            Some("packages/b"),
+            None,
+        ),
+        (
+            "sibling-node-types",
+            r#"{"name":"b","devDependencies":{"@types/node":"^20.0.0"}}"#,
+            None,
+            Some("packages/b"),
+            None,
+        ),
+        (
+            "nested-bare",
+            r#"{"name":"child"}"#,
+            None,
+            Some("packages/a"),
+            Some("npx --no-install vitest run child/test/pricing.test.ts"),
+        ),
+        (
+            "nested-node-types",
+            r#"{"name":"child","devDependencies":{"@types/node":"^20.0.0"}}"#,
+            None,
+            Some("packages/a"),
+            Some("npx --no-install vitest run child/test/pricing.test.ts"),
+        ),
+        (
+            "nested-config",
+            r#"{"name":"child"}"#,
+            Some("vitest.config.ts"),
+            Some("packages/a/child"),
+            None,
+        ),
+        (
+            "nested-script",
+            r#"{"name":"child","scripts":{"test":"vitest"}}"#,
+            None,
+            Some("packages/a/child"),
+            Some("npx --no-install vitest run test/pricing.test.ts"),
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(
+            &root.join("package.json"),
+            r#"{"name":"workspace","private":true,"workspaces":["packages/*"]}"#,
+        )?;
+        ts_write_file(&root.join("package-lock.json"), "{}")?;
+        ts_write_file(
+            &root.join("packages/a/package.json"),
+            r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#,
+        )?;
+        ts_write_file(
+            &root.join("packages/a/src/pricing.ts"),
+            "export function applyDiscount(amount: number, threshold: number): number {\n  if (amount >= threshold) {\n    return amount - 10;\n  }\n  return amount;\n}\n",
+        )?;
+        let (test_dir, import_path) = if label.starts_with("sibling") {
+            (root.join("packages/b"), "../../a/src/pricing.ts")
+        } else {
+            (root.join("packages/a/child"), "../../src/pricing.ts")
+        };
+        ts_write_file(&test_dir.join("package.json"), package_json)?;
+        if let Some(config) = config {
+            ts_write_file(&test_dir.join(config), "export default {};\n")?;
+        }
+        ts_write_file(
+            &test_dir.join("test/pricing.test.ts"),
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ applyDiscount }} from '{import_path}';\nit('applies discount', () => {{\n  expect(applyDiscount(100, 50)).toBe(90);\n}});\n"
+            ),
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[ChangedFile {
+                path: PathBuf::from("packages/a/src/pricing.ts"),
+                added_lines: vec![crate::analysis::diff::ChangedLine {
+                    line: 2,
+                    new_side_line: 2,
+                    text: "  if (amount >= threshold) {".to_string(),
+                }],
+                removed_lines: Vec::new(),
+            }],
+        )?;
+        let finding = result
+            .findings
+            .iter()
+            .find(|finding| {
+                crate::domain::typescript_script_preview_related_test(finding)
+                    .is_some_and(|related| related.file.ends_with("test/pricing.test.ts"))
+            })
+            .ok_or_else(|| format!("{label}: expected a finding for the related test"))?;
+        let package_root = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("typescript_package_root: "));
+        let command = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("typescript_verify_command: "));
+        if package_root != expected_root {
+            return Err(format!(
+                "{label}: package root must be {expected_root:?}, got {package_root:?}: {:?}",
+                finding.evidence
+            ));
+        }
+        if command != expected_command {
+            return Err(format!(
+                "{label}: command must be {expected_command:?}, got {command:?}: {:?}",
+                finding.evidence
+            ));
+        }
+        // A finding without a command keeps `verify_command` in the missing
+        // actionability list, so the gap stays visible instead of being
+        // reported as a resolved field.
+        let missing = finding
+            .evidence
+            .iter()
+            .find_map(|line| line.strip_prefix("missing_actionability_fields: "));
+        if expected_command.is_none()
+            && !missing.is_some_and(|fields| fields.contains("verify_command"))
+        {
+            return Err(format!(
+                "{label}: a finding without a command must keep verify_command missing: {missing:?}"
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    Ok(())
 }

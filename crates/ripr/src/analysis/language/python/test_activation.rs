@@ -735,6 +735,16 @@ pub(super) fn empty_parametrize_control(decorators: &[Expr]) -> Option<PythonAct
     })
 }
 
+/// Every row of a pytest parametrize table carries an unconditional
+/// `pytest.mark.skip`: pytest reports each case skipped and the body never
+/// runs, as under a `pytest.mark.skip` on the test (#17845 follow-up).
+pub(super) fn every_row_skipped_control() -> PythonActivationControl {
+    PythonActivationControl {
+        name: "pytest.mark.skip".to_string(),
+        site: DeclarationSite::Function,
+    }
+}
+
 /// A parametrize mark pytest refuses at collection (`indirect=None`, an
 /// unknown `indirect` name, an argname parametrized twice): the test is
 /// reported as a collection error and its body never runs (#10867).
@@ -987,6 +997,7 @@ pub(super) fn apply_module_controls(
     unresolved_case_id: bool,
     tests: &mut [PythonTest],
 ) {
+    apply_body_importorskip(source, statements, imports, tests);
     let mut controls: Vec<PythonActivationControl> = statements
         .iter()
         .flat_map(|stmt| module_statement_controls(stmt, imports))
@@ -1001,11 +1012,233 @@ pub(super) fn apply_module_controls(
         settle_switch(test_switch(statements), source),
         DeclarationSite::Module,
     ));
+    apply_named_mark_controls(statements, imports, &mut controls, tests);
     if controls.is_empty() {
         return;
     }
     for test in tests {
         test.activation_controls.extend(controls.iter().cloned());
+    }
+}
+
+/// A direct optional import at the start of a test can prevent every
+/// assertion from running. A call after an assertion or inside a branch
+/// cannot justify marking the entire test. Only use an imported pytest
+/// callable whose name and attribute have no competing binding.
+fn apply_body_importorskip(
+    source: &str,
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    tests: &mut [PythonTest],
+) {
+    if !source.contains("importorskip") || tests.is_empty() {
+        return;
+    }
+    let text = SourceText::new(source);
+    let mut controls = std::collections::BTreeMap::new();
+    for statement in statements {
+        let body = match statement {
+            Stmt::FunctionDef(f) => &f.body,
+            Stmt::AsyncFunctionDef(f) => &f.body,
+            _ => continue,
+        };
+        let first = body.iter().find(|statement| {
+            let Stmt::Expr(expression) = statement else {
+                return true;
+            };
+            !matches!(
+                expression.value.as_ref(),
+                Expr::Constant(ast::ExprConstant {
+                    value: ast::Constant::Str(_),
+                    ..
+                })
+            )
+        });
+        let value = match first {
+            Some(Stmt::Expr(e)) => &e.value,
+            Some(Stmt::Assign(a)) => &a.value,
+            _ => continue,
+        };
+        let Expr::Call(call) = value.as_ref() else {
+            continue;
+        };
+        let (name, direct) = match call.func.as_ref() {
+            Expr::Name(n) => (n.id.as_str(), true),
+            Expr::Attribute(a) if a.attr.as_str() == "importorskip" => {
+                let Expr::Name(n) = a.value.as_ref() else {
+                    continue;
+                };
+                (n.id.as_str(), false)
+            }
+            _ => continue,
+        };
+        let mut bindings = imports.iter().filter(|i| i.alias == name);
+        if let Some(binding) = bindings.next()
+            && bindings.next().is_none()
+            && !imports_present_at_test_entry(call)
+            && if direct {
+                binding.source_module == "pytest" && binding.imported == "importorskip"
+            } else {
+                binding.source_module.is_empty() && binding.imported == "pytest"
+            }
+        {
+            controls.insert(text.line_for_offset(usize::from(statement.start())), name);
+        }
+    }
+    for test in tests {
+        if let Some(name) = controls.get(&test.line)
+            && !test.constant_rebinding.rebinds(name)
+            && !test.constant_rebinding.assigns_attribute("importorskip")
+            && !test.fixtures.iter().any(|f| f.as_str() == *name)
+        {
+            test.activation_controls.push(PythonActivationControl {
+                name: "pytest.importorskip".into(),
+                site: DeclarationSite::Function,
+            });
+        }
+    }
+}
+
+/// Module-level names bound once to a skip, skipif or xfail mark
+/// (`requires_backend = pytest.mark.skipif(not HAS_BACKEND, reason="...")`,
+/// `slow = unittest.skip("slow")`), with the control each stands for. A name
+/// the module may bind twice, or a mark whose literal condition never
+/// triggers, is not one.
+fn mark_aliases(statements: &[Stmt], imports: &[PythonImport]) -> Vec<(String, String)> {
+    statements
+        .iter()
+        .filter_map(|stmt| {
+            let Stmt::Assign(assign) = stmt else {
+                return None;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                return None;
+            };
+            let name = target.id.as_str();
+            if name == "pytestmark" {
+                return None;
+            }
+            // The mark is read first: counting bindings walks the module, so
+            // it runs only for the few names bound to a mark.
+            let control = direct_mark_control(assign.value.as_ref(), imports)?;
+            (binding_count(statements, name) == 1).then(|| (name.to_string(), control))
+        })
+        .collect()
+}
+
+fn direct_mark_control(mark: &Expr, imports: &[PythonImport]) -> Option<String> {
+    let control = resolve_control(&expr_full_name(mark)?, imports)?;
+    (!condition_is_inert(&control, mark)).then_some(control)
+}
+
+fn aliased_mark_control(mark: &Expr, aliases: &[(String, String)]) -> Option<String> {
+    let Expr::Name(name) = mark else {
+        return None;
+    };
+    aliases
+        .iter()
+        .find(|(alias, _)| alias == name.id.as_str())
+        .map(|(_, control)| control.clone())
+}
+
+/// The marks a `pytestmark = ...` statement lists, when `stmt` is one.
+fn pytestmark_marks(stmt: &Stmt) -> Option<Vec<&Expr>> {
+    let Stmt::Assign(assign) = stmt else {
+        return None;
+    };
+    assign
+        .targets
+        .iter()
+        .any(|target| matches!(target, Expr::Name(name) if name.id.as_str() == "pytestmark"))
+        .then(|| match assign.value.as_ref() {
+            Expr::List(list) => list.elts.iter().collect(),
+            Expr::Tuple(tuple) => tuple.elts.iter().collect(),
+            other => vec![other],
+        })
+}
+
+fn function_decorators(stmt: &Stmt) -> Option<(String, &[Expr])> {
+    match stmt {
+        Stmt::FunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.as_slice(),
+        )),
+        Stmt::AsyncFunctionDef(function) => Some((
+            function.name.to_string(),
+            function.decorator_list.as_slice(),
+        )),
+        _ => None,
+    }
+}
+
+/// #17963: a skip mark reached through a module-level name, and a class-body
+/// `pytestmark`, control the tests they apply to the way the inline spelling
+/// does. `@requires_backend` on a test or its class, `pytestmark = alias` (or
+/// a list holding it) at module level, and `pytestmark = <mark or alias>` in
+/// a class body are read. Only top-level definitions and the methods of
+/// top-level classes are followed; a mark imported from another module, a
+/// `pytest.param(..., marks=...)` row mark and a subclass of a marked class
+/// are not.
+fn apply_named_mark_controls(
+    statements: &[Stmt],
+    imports: &[PythonImport],
+    module_controls: &mut Vec<PythonActivationControl>,
+    tests: &mut [PythonTest],
+) {
+    let aliases = mark_aliases(statements, imports);
+    let aliased = |decorators: &[Expr], site: DeclarationSite| -> Vec<PythonActivationControl> {
+        decorators
+            .iter()
+            .filter_map(|decorator| aliased_mark_control(decorator, &aliases))
+            .map(|name| PythonActivationControl { name, site })
+            .collect()
+    };
+    let mut extend = |matches: &dyn Fn(&str) -> bool, controls: Vec<PythonActivationControl>| {
+        if controls.is_empty() {
+            return;
+        }
+        for test in tests.iter_mut() {
+            if matches(test.qualified_name.as_str()) {
+                test.activation_controls.extend(controls.iter().cloned());
+            }
+        }
+    };
+    for stmt in statements {
+        if let Some((name, decorators)) = function_decorators(stmt) {
+            extend(
+                &|qualified| qualified == name,
+                aliased(decorators, DeclarationSite::Function),
+            );
+        } else if let Stmt::ClassDef(class) = stmt {
+            let prefix = format!("{}.", class.name);
+            let mut class_controls = aliased(&class.decorator_list, DeclarationSite::Class);
+            for member in &class.body {
+                if let Some(marks) = pytestmark_marks(member) {
+                    class_controls.extend(marks.into_iter().filter_map(|mark| {
+                        direct_mark_control(mark, imports)
+                            .or_else(|| aliased_mark_control(mark, &aliases))
+                            .map(|name| PythonActivationControl {
+                                name,
+                                site: DeclarationSite::Class,
+                            })
+                    }));
+                } else if let Some((name, decorators)) = function_decorators(member) {
+                    let qualified_name = format!("{prefix}{name}");
+                    extend(
+                        &|qualified| qualified == qualified_name,
+                        aliased(decorators, DeclarationSite::Function),
+                    );
+                }
+            }
+            extend(&|qualified| qualified.starts_with(&prefix), class_controls);
+        } else if let Some(marks) = pytestmark_marks(stmt) {
+            module_controls.extend(marks.into_iter().filter_map(|mark| {
+                aliased_mark_control(mark, &aliases).map(|name| PythonActivationControl {
+                    name,
+                    site: DeclarationSite::Module,
+                })
+            }));
+        }
     }
 }
 
@@ -1070,6 +1303,25 @@ fn module_statement_controls(
         }
         _ => Vec::new(),
     }
+}
+
+/// Running this test already required pytest. A literal reason changes only
+/// the skip message. A version requirement can still skip an installed module.
+fn imports_present_at_test_entry(call: &ast::ExprCall) -> bool {
+    let harmless_keywords = match call.keywords.as_slice() {
+        [] => true,
+        [keyword] => {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|arg| arg.as_str() == "reason")
+                && matches!(&keyword.value, Expr::Constant(c) if matches!(c.value, ast::Constant::Str(_)))
+        }
+        _ => false,
+    };
+    harmless_keywords
+        && matches!(call.args.as_slice(), [Expr::Constant(c)]
+        if matches!(&c.value, ast::Constant::Str(name) if name == "pytest" || ALWAYS_PRESENT_MODULES.contains(&name.as_str())))
 }
 
 /// Modules every supported interpreter ships, so `importorskip` of one never
