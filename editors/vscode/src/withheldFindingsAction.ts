@@ -22,9 +22,9 @@ function diagnosticCode(diagnostic: vscode.Diagnostic): string | undefined {
 
 /**
  * One quick fix per request when the range carries the withheld-findings hint
- * (#17414). The server hint names the editor-neutral `diagnosticProfile: full`
- * route; in VS Code that is the `ripr.diagnosticProfile` setting, which this
- * action opens directly. It writes nothing itself: the user picks the value,
+ * (#17414). The server hint names the `ripr.diagnosticProfile` setting (and
+ * the editor-neutral `diagnosticProfile` option, #18817); this action opens
+ * that setting directly. It writes nothing itself: the user picks the value,
  * and the existing configuration path applies it (a live pull, or a restart
  * when the session started without the setting).
  */
