@@ -8867,6 +8867,7 @@ fn whole_field_compares_helpers_in_both_operand_orders() {
     for (setup, other, expected) in [
         ("", "make_bag(20).items", false),
         ("", "unresolved(20)", false),
+        ("", "make_bag::<u32>(20).items", false),
         ("let d = make_bag(20).items;", "d", false),
         ("let\n d = make_bag(20).items;", "d", false),
         ("", "vec![20]", true),

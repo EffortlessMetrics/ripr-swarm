@@ -1582,7 +1582,7 @@ impl TwinIndependence<'_> {
         let masked = mask_comments_and_strings(operand);
         let needs_resolution = twin_tokens(&masked).into_iter().any(|(from, to)| {
             let name = &masked[from..to];
-            masked[to..].trim_start().starts_with('(')
+            twin_call_follows(name, &masked[to..])
                 || (twin_macro_call(&masked, to) && !twin_std_macro(name))
                 || (!twin_path_step(masked[..from].trim_end()) && self.is_local(name))
         });
