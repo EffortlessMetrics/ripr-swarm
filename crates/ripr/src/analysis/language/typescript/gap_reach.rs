@@ -324,6 +324,13 @@ impl ConfigHiding {
     }
 }
 
+/// A positive module-identity proof cannot rely on a spelling when a runner
+/// or package config can redirect that spelling.
+pub(super) fn has_hidden_resolution(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || !hiding.dirs.is_empty()
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded
@@ -578,7 +585,7 @@ fn mentions_alias_key(text: &str) -> bool {
 }
 
 /// Build, transpile and test-runner configs that can alias module names.
-fn is_tool_config(name: &str) -> bool {
+pub(super) fn is_tool_config(name: &str) -> bool {
     [
         "babel.config",
         ".babelrc",
@@ -602,7 +609,7 @@ fn is_tool_config(name: &str) -> bool {
 
 /// `dir` joined with a relative `specifier`, with `.` and `..` resolved.
 /// `None` when the specifier climbs above the workspace root.
-fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
+pub(super) fn join_normalized(dir: &str, specifier: &str) -> Option<String> {
     let mut parts: Vec<&str> = dir.split('/').filter(|part| !part.is_empty()).collect();
     for part in specifier.split('/') {
         match part {

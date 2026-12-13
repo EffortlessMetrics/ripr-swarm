@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_default_export_spy.rs|Command::new|1|typescript-default-spy-receiver|#7814: runs the built ripr binary's `check --format json` over a temp TypeScript workspace to read default-export spy findings; never runs Node or a test runner; no network or credential operation.

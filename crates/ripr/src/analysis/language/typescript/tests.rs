@@ -8239,7 +8239,11 @@ fn owner_line_context_enumerates_relation_index_once_for_named_limitations() -> 
         &context.related_candidates,
     );
     let all: Vec<&TypeScriptTest> = tests.iter().collect();
-    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(&owner, &all);
+    let reference_spy = named_limitations_for_spy_fabrication_from_candidates(
+        &owner,
+        &all,
+        &ReExportIndex::empty(),
+    );
     assert_eq!(context.named_limitations_from_ownership.len(), 1);
     assert_eq!(context.named_limitations_from_spy.len(), 1);
     assert_eq!(
