@@ -104,6 +104,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_caplog_alias_in_literal", FamilySelection, 1),
     ("python_class_attr_text_unobserved", Direct, 1),
     ("python_class_attr_text_unrelated_operand", Direct, 1),
+    (
+        "python_class_attr_value_same_file_base_weakly_exposed",
+        Direct,
+        1,
+    ),
     ("python_class_attr_value_unread_weakly_exposed", Direct, 1),
     ("python_class_method_owner", NoStrongOracle, 1),
     ("python_cli_output_repair_gap", NoStrongOracle, 1),
