@@ -169,6 +169,14 @@ fn a_closure_that_is_not_a_plain_non_capturing_non_exiting_binding_is_refused() 
             "check(9, false);\ncheck(10, true);",
         ),
         (
+            "let check = |q: u32, e: bool| assert_eq!({ (finish)(q); over(q) }, e);",
+            "check(9, false);\ncheck(10, true);",
+        ),
+        (
+            "let check = |q: u32, e: bool| assert_eq!(over(q), e, \"{}\", FNS[0](q));",
+            "check(9, false);\ncheck(10, true);",
+        ),
+        (
             "let check = |q: u32, e: bool| { assert_eq!(over(q), e); done!() };",
             "check(9, false);\ncheck(10, true);",
         ),

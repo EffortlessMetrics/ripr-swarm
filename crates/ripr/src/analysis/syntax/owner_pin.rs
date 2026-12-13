@@ -8557,7 +8557,10 @@ fn closure_call_rows(
                 .checked_sub(1)
                 .and_then(|at| tokens.get(at))
                 .is_some_and(|before| {
-                    before.kind() == ra_ap_syntax::SyntaxKind::IDENT || before.text() == ">"
+                    // `f(..)`, `f::<T>(..)`, and a callee written as an
+                    // expression: `(finish)(0)`, `FNS[0](0)`, `{ f }(0)`.
+                    before.kind() == ra_ap_syntax::SyntaxKind::IDENT
+                        || matches!(before.text(), ">" | ")" | "]" | "}")
                 })
         {
             function_calls += 1;

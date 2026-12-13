@@ -503,3 +503,15 @@ fn a_test_named_like_its_closure_reads_the_same() -> Result<(), String> {
     assert_eq!(TempRepo::create(&renamed)?.classes()?, original);
     Ok(())
 }
+
+/// A callee written as an expression, `(finish)(q)`, may end the test on the
+/// first row just like a named one.
+#[test]
+fn a_bound_closure_that_calls_a_parenthesized_exit_is_not_exposed() -> Result<(), String> {
+    let items = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n";
+    let body = "        let check = |q: u32, e: bool| assert_eq!({ (finish)(q); over(q) }, e);\n        check(10, true);\n        check(9, false);";
+    let (predicate, return_value) = TempRepo::create(&source(items, body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}

@@ -3891,8 +3891,8 @@ assertions. This repair shares the existing callback without that larger migrati
     `over(-q)`, `over(*&q)`, `assert!(over(q) == e)`), calls any function
     besides the one owner call or any macro outside `assert!`,
     `assert_eq!`, `assert_ne!` and `matches!` (a renamed
-    `std::process::exit` or a helper may end the test before the later
-    rows), carries an attribute on a parameter or an argument (`#[cfg]` can
+    `std::process::exit` or a helper, also called through an expression
+    such as `(finish)(q)`, may end the test before the later rows), carries an attribute on a parameter or an argument (`#[cfg]` can
     shift which cell reaches which parameter),
     holds a nested closure, a `return`,
     `?`, `break`, `continue` or a process exit (also inside an assertion
