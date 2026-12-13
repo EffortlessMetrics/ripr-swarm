@@ -2362,9 +2362,11 @@ fn check_inner(
             limited_check_input.git_timeout,
         )
         .map(|changes| changes.with_root_changes(root_has_changes));
-        if !matches!(format, OutputFormat::Human)
-            && let Some(changes) = output.outside_root_changes.as_ref()
-        {
+        // The human render prints the unchanged-root case in its next action;
+        // both human renders print the partial-scope case as a scope note.
+        let rendered_on_stdout = matches!(format, OutputFormat::Human)
+            || (root_has_changes && matches!(format, OutputFormat::HumanFull));
+        if !rendered_on_stdout && let Some(changes) = output.outside_root_changes.as_ref() {
             eprintln!("{}", terminal_safe(changes.note()));
         }
     }

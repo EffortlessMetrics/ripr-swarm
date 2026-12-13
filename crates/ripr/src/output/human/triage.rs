@@ -347,13 +347,19 @@ fn reads_all_clear_for_case(check_case: NextActionCheckCase, output: &CheckOutpu
 /// agent format's `verify=complete` line prints) accepts it, and every
 /// finding, shown or not, reads as noticed by a test. Fail-closed: an
 /// incomplete or absent outcome, an unanalyzed or partial scope, untracked
-/// source left out of the diff, a withheld finding, or one finding of any
+/// source left out of the diff, changed files outside a nested root (#17537), a withheld finding, or one finding of any
 /// other class keeps the narrower "no gap selected" wording, so the all-clear
 /// sentence is never printed over something it does not cover.
 fn every_finding_reads_noticed(output: &CheckOutput) -> bool {
     output.verification().is_complete()
         && !output.findings.is_empty()
         && output.withheld_finding_ids().is_empty()
+        // #17537: changed files outside a nested root were left out, so the
+        // result is not an all-clear for the diff.
+        && !output
+            .outside_root_changes
+            .as_ref()
+            .is_some_and(|changes| changes.root_has_changes())
         && output
             .findings
             .iter()

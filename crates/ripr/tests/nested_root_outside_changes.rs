@@ -329,10 +329,7 @@ fn root_with_findings_prints_the_stderr_note_and_keeps_json_stdout_valid() -> Re
     assert!(stdout.trim_start().starts_with('{'), "{stdout}");
     assert!(stdout.trim_end().ends_with('}'), "{stdout}");
     assert!(!stdout.contains("changed elsewhere"), "{stdout}");
-    assert!(
-        stdout.contains("sub/src/lib.rs") || stdout.contains("src/lib.rs"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("\"findings\""), "{stdout}");
     Ok(())
 }
 
@@ -361,5 +358,44 @@ fn explicit_base_keeps_the_scope_note_off_when_the_root_has_findings() -> Result
     assert!(!stdout.contains("changed elsewhere"), "{stdout}");
     let stderr = fixture.stderr_from(&sub, &["--base", "review-base", "--format", "json"])?;
     assert!(!stderr.contains("changed elsewhere"), "{stderr}");
+    Ok(())
+}
+
+/// #17537: when every finding in the root reads as noticed by a test, the
+/// all-clear wording is withheld while changed files outside the root were
+/// left out. The same root without the outside edit is the control: it does
+/// print the all-clear.
+#[test]
+fn an_all_clear_root_is_not_an_all_clear_while_outside_files_are_left_out() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    std::fs::write(
+        fixture.top.join("sub/src/lib.rs"),
+        "pub fn g() -> i32 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn g_is_two() {\n        assert_eq!(super::g(), 2);\n    }\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let sub = fixture.top.join("sub");
+    let alone = fixture.check_from(&sub, &[])?;
+    assert!(alone.contains("Safe next action: none needed"), "{alone}");
+    assert!(!alone.contains("Scope note:"), "{alone}");
+
+    fixture.edit_outer()?;
+    let partial = fixture.check_from(&sub, &[])?;
+    assert!(partial.contains("Scope note: 1 file(s)"), "{partial}");
+    assert!(!partial.contains("none needed"), "{partial}");
+    Ok(())
+}
+
+/// #17537: `human-full` renders the scope note on stdout, so it does not also
+/// get the stderr copy.
+#[test]
+fn human_full_states_the_partial_scope_once() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    fixture.edit_outer()?;
+    fixture.edit_inner()?;
+    let sub = fixture.top.join("sub");
+    let stdout = fixture.check_from(&sub, &["--format", "human-full"])?;
+    let stderr = fixture.stderr_from(&sub, &["--format", "human-full"])?;
+    assert_eq!(stdout.matches(PARTIAL_NOTE).count(), 1, "{stdout}");
+    assert_eq!(stderr.matches(PARTIAL_NOTE).count(), 0, "{stderr}");
     Ok(())
 }

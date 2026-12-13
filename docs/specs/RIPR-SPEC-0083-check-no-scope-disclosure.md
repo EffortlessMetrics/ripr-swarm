@@ -128,9 +128,14 @@ once. If the root's own diff is empty, the next action names those files and the
 `ripr check --root <top>` rerun (#16956). If the root's own diff was analyzed
 (#17537), the human output prints a `Scope note:` line after the analysis
 outcome saying that N file(s) changed elsewhere are outside the analysis root
-and were not analyzed, with the same rerun. Other formats print one stderr
-note with that fact; their stdout and the JSON schema are unchanged. The
-`Analysis outcome` wording is unchanged.
+and were not analyzed, with the same rerun (`human` and `human-full`), and the
+all-clear headline and "none needed" next action are withheld in favor of the
+narrower wording, because the result does not cover the whole diff. Other
+formats print one stderr note with that fact; their stdout and the JSON schema
+are unchanged, so a reader of `--format agent` stdout alone still sees
+`verify=complete` for the root that was analyzed. The `Analysis outcome`
+wording is unchanged. Untracked files under the root do not count as the
+root's own changes here.
 
 ### Human output
 
