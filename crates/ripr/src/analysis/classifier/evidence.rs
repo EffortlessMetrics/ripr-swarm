@@ -1182,12 +1182,14 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .and_then(|owner| {
                 use crate::analysis::probes::WholeFunctionArm;
+                // A repeated arm value is placed by the parser's arm column
+                // (#17463), so it takes main's ordinary pin path; only a
+                // unique value binds the paired old line here.
                 let old = match context.whole_function_arm {
-                    Some(WholeFunctionArm::RepeatedValue) => return None,
                     Some(WholeFunctionArm::UniqueValue) => {
                         Some(context.owner_sole_change.as_deref()?)
                     }
-                    None => None,
+                    Some(WholeFunctionArm::RepeatedValue) | None => None,
                 };
                 let pin =
                     OwnerReturnPin::establish_for_diff(context.probe, owner, context.index, old)?;

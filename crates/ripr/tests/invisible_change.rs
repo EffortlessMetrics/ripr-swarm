@@ -1217,7 +1217,9 @@ fn a_digit_inside_another_literal_is_not_a_repeated_arm() -> Result<(), String> 
     for (threshold, other, input, expected, class) in [
         (6, 17, 9, 11, ExposureClass::Exposed),
         (6, 17, 6, 17, ExposureClass::WeaklyExposed),
-        (6, 7, 9, 11, ExposureClass::WeaklyExposed),
+        // Both new arms spell 7; the arm column still places the edit
+        // (#17463), and `fee(9) == 11` fails on the new owner.
+        (6, 7, 9, 11, ExposureClass::Exposed),
         // The new arm `7` repeats the threshold, which is never returned.
         (7, 17, 9, 11, ExposureClass::Exposed),
         (7, 17, 6, 17, ExposureClass::WeaklyExposed),
