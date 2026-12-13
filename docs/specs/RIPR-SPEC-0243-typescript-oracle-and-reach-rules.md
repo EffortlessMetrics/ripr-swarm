@@ -1724,12 +1724,13 @@ calls, by their intrinsic receiver: the read-only calls listed below,
 `Object.isSealed`, `Object.isExtensible`, `Object.freeze`, `Object.seal`,
 `Object.preventExtensions`, `setPrototypeOf` and a later argument of
 `Object.assign`; a parenthesis after `if`, `typeof`, `return` and the other
-statement keywords is not a call. Known limits: a named write on another
-constructor's prototype in the same file (`Other.prototype.first = ...`)
-also withholds a class method named `first`; a prototype that leaves through
-a `return`, an object-literal value, a default parameter or a member
-(`this.p = Class.prototype`) is not followed; a class handed to another
-module is not followed.
+statement keywords is not a call. A member write on the prototype of a name
+the file itself declares or imports (`Class.prototype.NAME = ...`) stays with
+the statement rule above, which keeps a wrap of the original
+(`Cart.prototype.total = wrap(Cart.prototype.total)`). Known limits: a
+prototype that leaves through a `return`, an object-literal value, a default
+parameter or a member (`this.p = Class.prototype`) is not followed; a class
+handed to another module is not followed.
 
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including

@@ -173,6 +173,10 @@ fn source_member_writes_follow_escapes_late_aliases_and_any_prototype_base() {
         "var same = N.prototype.first == null;",
         "this.p = N.prototype; this.p.first = f;",
         "let p: Proto = make(); Proto.first = f;",
+        // A declared name's prototype belongs to the statement rules.
+        "class N {} N.prototype.first = wrap(N.prototype.first);",
+        "function Other() {} Other.prototype.first = f;",
+        "import Base from './base'; Base.prototype.first = f;",
     ] {
         let writes = source(src);
         assert!(!writes.dynamic && writes.named.is_empty(), "{src}");

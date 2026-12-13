@@ -130,8 +130,8 @@ pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
 }
 
 /// Pushes `NAME` for every `<prototype-shaped>.NAME = ...` (any assignment
-/// form): through an alias (`p.NAME`), a prototype of any base
-/// (`C.prototype.NAME` with `C` a parameter,
+/// form): through an alias (`p.NAME`), a prototype of any base the file
+/// does not declare by name (`C.prototype.NAME` with `C` a parameter,
 /// `new X().constructor.prototype.NAME`), `x.__proto__.NAME` and
 /// `Object.getPrototypeOf(x).NAME` (#19486). The base may sit in any scope,
 /// so a write inside a function body counts.
@@ -143,13 +143,28 @@ fn prototype_members_written(source: &str, aliases: &[String], named: &mut Vec<S
             .take_while(|ch| is_javascript_identifier_char(*ch))
             .map(char::len_utf8)
             .sum();
-        if name_len > 0
-            && assignment_follows(&rest[name_len..])
-            && prototype_shaped(base_expression(&source[..idx]), aliases)
-        {
+        if name_len == 0 || !assignment_follows(&rest[name_len..]) {
+            continue;
+        }
+        let base = base_expression(&source[..idx]);
+        if prototype_shaped(base, aliases) && !declared_name_prototype(source, base) {
             named.push(rest[..name_len].to_string());
         }
     }
+}
+
+/// `true` when `base` is `NAME.prototype` and the file declares or imports
+/// `NAME`. `overwritten_methods::top_level_replaced_members` reads that
+/// statement for a class (and keeps a wrap of the original,
+/// `Cart.prototype.total = wrap(Cart.prototype.total)`), and
+/// `prototype_methods` owns it for a constructor function, so this scan
+/// leaves it to them.
+fn declared_name_prototype(source: &str, base: &str) -> bool {
+    base.strip_suffix(".prototype").is_some_and(|name| {
+        !name.is_empty()
+            && name.chars().all(is_javascript_identifier_char)
+            && receiver_rebound(source, name)
+    })
 }
 
 /// Callees that take a prototype and hand it to no code that could write one
