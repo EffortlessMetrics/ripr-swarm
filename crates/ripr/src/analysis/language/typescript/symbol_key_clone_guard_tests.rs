@@ -121,6 +121,41 @@ fn owner_must_return_the_object_directly_and_only_key_the_symbol() {
 }
 
 #[test]
+fn an_accessor_or_this_in_the_owner_refuses() {
+    // `structuredClone` evaluates a string-keyed getter, which can read the
+    // symbol-keyed property through `this` without spelling the key.
+    for property in [
+        "    get enabled() { return this[slot]; },",
+        "    get enabled() { return 1; },",
+        "    get [name]() { return 1; },",
+        "    set enabled(v) {},",
+        "    enabled: this,",
+        "    get\tenabled() { return parse(input)[slot]; },",
+    ] {
+        let owner = OWNER.replace("    host: input,", property);
+        assert_ne!(owner, OWNER);
+        assert!(
+            !ts_owner_returns_symbol_key(&lines(&owner), 4, "tag"),
+            "{property}"
+        );
+    }
+    // A member call named `get`, and the words inside a string, are not an
+    // accessor.
+    for property in [
+        "    host: params.get(input),",
+        "    host: params.set(input, 1),",
+        "    host: \"get this\",",
+    ] {
+        let owner = OWNER.replace("    host: input,", property);
+        assert_ne!(owner, OWNER);
+        assert!(
+            ts_owner_returns_symbol_key(&lines(&owner), 4, "tag"),
+            "{property}"
+        );
+    }
+}
+
+#[test]
 fn clone_argument_is_the_whole_wrapped_expression() {
     assert_eq!(
         ts_structured_clone_argument("structuredClone(parse(x))"),

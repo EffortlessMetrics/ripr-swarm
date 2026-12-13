@@ -8,8 +8,9 @@
   test file that names the key, lists symbol keys, registers a setup hook,
   uses a snapshot, mentions `structuredClone` other than as a plain call,
   names the owner outside the cloned assertions or reaches exports through a
-  namespace, default or dynamic import, a test with any other assertion, and
-  a value that calls, coerces or can throw all keep `exposed`. A
+  namespace, default or dynamic import, a test with any other assertion, an
+  owner with an accessor or `this`, and a value that calls, coerces or can
+  throw all keep `exposed`. A
   `structuredClone` replaced from a setup file, and a reader of the key
   tested through another function, are not read
   (#18938).

@@ -190,11 +190,28 @@ pub(crate) fn ts_module_symbol_const(module_source: &str, ident: &str) -> bool {
 /// (`return {` at the function's top level), and every mention of `ident` in
 /// the owner is a computed property key `[ident]:` at a property start. A
 /// read (`x[ident]`), a parameter, a local binding or an alias refuses.
+///
+/// The owner must also hold no `this` word and no `get` or `set` word outside
+/// a member access (`map.get(k)` is a call, `get enabled() { ... }` is an
+/// accessor). `structuredClone` evaluates an enumerable string-keyed getter
+/// and copies its value, so a getter that reads the symbol-keyed property
+/// through `this` (by an alias of the key declared outside the owner, or by
+/// listing the object's symbol keys) lets a clone-only assertion see the edit.
 pub(crate) fn ts_owner_returns_symbol_key(lines: &[String], changed: usize, ident: &str) -> bool {
     let masked = ts_mask_literals_and_comments(&lines.join("\n"));
     let masked_lines: Vec<&str> = masked.split('\n').collect();
     if masked_lines.len() != lines.len() || changed == 0 || changed >= lines.len() {
         return false;
+    }
+    if !word_positions(&masked, "this").is_empty() {
+        return false;
+    }
+    for accessor in ["get", "set"] {
+        for at in word_positions(&masked, accessor) {
+            if !masked[..at].trim_end().ends_with('.') {
+                return false;
+            }
+        }
     }
     for at in word_positions(&masked, ident) {
         let before = masked[..at].trim_end();

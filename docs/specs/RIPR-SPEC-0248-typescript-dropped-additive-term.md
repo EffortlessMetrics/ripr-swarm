@@ -335,6 +335,11 @@ probe, an `exposed` result reads `weakly_exposed` when all of these hold:
   (`[key]: a, host: b,`) is refused with the rest;
 - the owner's source mentions `key` only as such a computed property key, so
   no read, parameter, local binding or alias exists in the owner;
+- the owner's source holds no `this` word and no `get` or `set` word outside a
+  member access, because `structuredClone` evaluates a string-keyed getter and
+  copies its value, and a getter can read the symbol-keyed property through
+  `this` without spelling `key` (an alias declared outside the owner, or the
+  object's listed symbol keys);
 - that property sits directly in the object literal of a `return {` that is at
   the owner function's top level, not nested in a block, call or inner object;
 - the owner's module declares `key` exactly once, at column zero, as `const key
