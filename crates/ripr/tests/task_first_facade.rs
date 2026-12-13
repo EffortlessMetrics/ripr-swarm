@@ -811,16 +811,112 @@ fn agent_repair_refusal_names_a_multi_comparison_predicate() -> Result<(), Strin
             "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before",
         ],
     )?;
-    assert_exit(&refused, 2, "agent repair on a multi-comparison gap");
+    assert_exit(&refused, 3, "agent repair on a multi-comparison gap");
+    assert!(
+        stdout_text(&refused).is_empty(),
+        "without --json the refusal writes nothing on stdout:\n{}",
+        stdout_text(&refused)
+    );
     let stderr = stderr_text(&refused);
     assert!(
-        stderr.contains("not_repairable")
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("ripr has no bounded repair route and verify command for this gap")
             && stderr.contains(
                 "the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins"
             )
             && stderr.contains("By hand: add one test row per boundary (`rate == 0`, `rate == 1`)")
             && stderr.contains("no repair attempt was started"),
         "the refusal must name the reason and the by-hand shape:\n{stderr}"
+    );
+    Ok(())
+}
+
+/// #19533: the gap-bound start refused because the gap's packet is not ready
+/// is a typed not-started refusal like `ripr repair`: exit 3, and under
+/// `--json` one `cli_refusal` document on stdout with the code and
+/// disposition. The stderr prose says why in plain words and keeps the manual
+/// route. Controls: a malformed gap id is still a usage error (exit 2, no
+/// typed document), and a stale gap id keeps its own exit-2 refusal.
+#[test]
+#[cfg(feature = "lang-python")]
+fn agent_repair_gap_not_ready_is_a_typed_refusal_under_json() -> Result<(), String> {
+    let fixture = python_two_boundary_fixture("facade-python-gap-not-ready-json")?;
+    let root = &fixture.root;
+    let multi =
+        "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:rate<0_or_rate>=1";
+
+    let refused = run_ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before", "--json",
+        ],
+    )?;
+    assert_exit(&refused, 3, "agent repair --json on a not-ready gap");
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(document["error"]["code"], "seam_not_repair_eligible");
+    assert_eq!(document["error"]["disposition"], "not_started");
+    assert_eq!(document["status"], "refused");
+    assert!(
+        document["error"]["next"].is_null(),
+        "a not-ready gap has no next command to offer: {document}"
+    );
+    let stderr = stderr_text(&refused);
+    assert!(
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("the repair packet is not ready: ripr has no bounded repair route")
+            && stderr.contains("remain the manual route")
+            && stderr.contains("refusal code=seam_not_repair_eligible disposition=not_started"),
+        "the refusal must say why in plain words and keep the manual route:\n{stderr}"
+    );
+
+    // Negative control: a malformed gap id is an invocation error, not a
+    // typed refusal.
+    let malformed = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "not-a-gap-id",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&malformed, 2, "agent repair --json on a malformed gap id");
+    assert!(
+        !stderr_text(&malformed).contains("refusal code=seam_not_repair_eligible"),
+        "a malformed gap id must not be the typed not-ready refusal:\n{}",
+        stderr_text(&malformed)
+    );
+
+    // Negative control at the same boundary: a well-formed gap id the
+    // analysis does not hold reaches the gap-bound start and keeps its own
+    // exit-2 refusal, with no typed code.
+    let stale = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:amount>=999",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&stale, 2, "agent repair --json on a stale gap id");
+    assert!(
+        !stderr_text(&stale).contains("refusal code=seam_not_repair_eligible"),
+        "a stale gap id must not be the typed not-ready refusal:\n{}",
+        stderr_text(&stale)
     );
     Ok(())
 }

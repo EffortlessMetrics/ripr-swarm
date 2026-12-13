@@ -317,3 +317,28 @@ fn other_declines_keep_the_owner_reason_unchanged() {
         owner
     );
 }
+
+#[test]
+fn a_bare_not_repairable_reason_reads_in_plain_words() {
+    // #19533: the validator's bare wire token never reaches the refusal.
+    assert_eq!(
+        plain_not_ready_reason("is not agent-packet eligible: not_repairable"),
+        "ripr has no bounded repair route and verify command for this gap"
+    );
+    assert_eq!(
+        plain_not_ready_reason(
+            "is not agent-packet eligible: not_repairable (the predicate holds 2 comparisons).\nBy hand: add rows"
+        ),
+        "ripr has no bounded repair route and verify command for this gap (the predicate holds 2 comparisons).\nBy hand: add rows"
+    );
+    // Negative: a named reason, another reason and a longer token sharing the
+    // prefix all pass through unchanged.
+    for unchanged in [
+        "is not agent-packet eligible: a test already observes this gap, so there is no repair to drive",
+        "is not agent-packet eligible",
+        "several findings carry this gap id",
+        "is not agent-packet eligible: not_repairable_or_missing_anchor",
+    ] {
+        assert_eq!(plain_not_ready_reason(unchanged), unchanged);
+    }
+}
