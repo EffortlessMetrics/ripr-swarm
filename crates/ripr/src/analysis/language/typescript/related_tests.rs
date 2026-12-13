@@ -4551,15 +4551,19 @@ fn receiver_matcher_key_getter_read(
         // of the subject name is a different object at the assertion, and a
         // receiver the body writes again (`url = {...}`) may no longer be the
         // constructed instance.
-        names_getter
-            && receiver_initializer_is_exact_constructor(
-                &test.body_text,
-                subject,
-                constructor_names,
-            )
-            && !body_binds_shadow_identifier(&test.body_text, subject)
-            && !receiver_written_after_declaration(&test.body_text, subject)
+        names_getter && exact_local_constructor_receiver(test, subject, constructor_names)
     })
+}
+
+/// A local still bound to exactly the constructed instance at its assertion.
+pub(super) fn exact_local_constructor_receiver(
+    test: &TypeScriptTest,
+    receiver: &str,
+    constructor_names: &[String],
+) -> bool {
+    receiver_initializer_is_exact_constructor(&test.body_text, receiver, constructor_names)
+        && !body_binds_shadow_identifier(&test.body_text, receiver)
+        && !receiver_written_after_declaration(&test.body_text, receiver)
 }
 
 /// Argument texts of every `expect(<subject>).<matcher>(...)` call in `body`
@@ -7993,6 +7997,7 @@ struct RunResolverCache {
     /// configs are clean, `None` when one refuses. Keyed by the directory and
     /// whether it may be a symlink (the analysis root).
     config_directories: HashMap<(PathBuf, bool), Option<bool>>,
+    snapshot_superprojects: HashMap<PathBuf, bool>,
     /// Directory listings the alias resolver read, by absolute path
     /// (`None`: unreadable). One read per directory per run.
     directory_listings:
@@ -8244,6 +8249,18 @@ pub(crate) fn run_cached_config_directory(
     run_memoized(
         &(directory.to_path_buf(), allow_symlink),
         |cache| &mut cache.config_directories,
+        compute,
+    )
+}
+
+/// A linked checkout's enclosing Git index only needs one probe per run.
+pub(crate) fn run_cached_snapshot_superproject(
+    root: &Path,
+    compute: impl FnOnce() -> bool,
+) -> bool {
+    run_memoized(
+        &root.to_path_buf(),
+        |cache| &mut cache.snapshot_superprojects,
         compute,
     )
 }

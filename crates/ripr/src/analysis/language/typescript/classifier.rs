@@ -11895,6 +11895,34 @@ fn classify_resolved_owner_once(
                     unused.parameter, unused.observed
                 ),
             });
+        } else if exposed
+            && context.single_line_replacement
+            && matches!(probe_shape.family, ProbeFamily::SideEffect)
+            && owner.method_kind == TypeScriptMethodKind::Getter
+            && let Some(field) = old_line_text.and_then(|old| {
+                super::getter_query_guard::unwitnessed_string_branch(
+                    owner,
+                    owners,
+                    (old, line_text),
+                    related_candidates,
+                    sources?,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+        {
+            verdict.class = ExposureClass::InfectionUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            let reason = format!(
+                "A related test constructs the receiver and checks its query string. The observed strings in `{field}` account for that output, but the constructor's runtime field values at the changed type check are unresolved."
+            );
+            verdict.missing = vec![reason.clone()];
+            infection = Some(TsInfectionVerdict {
+                state: StageState::Unknown,
+                shape: "query_getter_field_type",
+                summary: reason,
+            });
         } else if let Some(shape) = &unmodeled_shape
             && shape.shape == "default_parameter"
             && weak
@@ -13022,7 +13050,8 @@ fn ts_apply_post_ladder_rules(
     if let Some(change) = context
         .old_line_text
         .and_then(|old| NullishChainChange::read(old, context.line_text, &context.owner.params))
-        && ts_nullish_operand_unreached(
+        && ts_observed_inputs_miss_nullish_change(
+            Some(context.line_text),
             &change,
             context.owner,
             context.candidates,
@@ -14713,7 +14742,8 @@ pub(crate) fn ts_unexercised_default_discriminator(
 /// RIPR-SPEC-0246 rule 5: `true` when at least one owner call has its whole
 /// result observed by a strong assertion, every such call's argument is
 /// readable, and none reaches the changed `??` operand with a differing value.
-pub(crate) fn ts_nullish_operand_unreached(
+fn ts_observed_inputs_miss_nullish_change(
+    returned_line: Option<&str>,
     change: &NullishChainChange,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
@@ -14794,11 +14824,34 @@ pub(crate) fn ts_nullish_operand_unreached(
             };
             match object.map_or(ChainInput::Unknown, |object| change.input(&object)) {
                 ChainInput::Unreached => {}
+                ChainInput::Unknown
+                    if returned_line.is_some_and(|line| {
+                        change.copied_input_skips_default(candidate.test, argument, owner, line)
+                    }) => {}
                 ChainInput::Differs | ChainInput::Unknown => return false,
             }
         }
     }
     observed
+}
+
+/// Missing-input guidance still requires a direct argument. Only the exposure
+/// check can use a verified copy from a local object literal (#19250).
+pub(crate) fn ts_nullish_operand_unreached(
+    change: &NullishChainChange,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    ts_observed_inputs_miss_nullish_change(
+        None,
+        change,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
 }
 
 /// What the observed owner calls show about the RIPR-SPEC-0248 rule 1 term.

@@ -275,8 +275,19 @@ unreadable parameter list fails open. An empty-object default
 `{}` (so an inherited member stays unreadable), and an omitted argument is
 unreadable (#15357). Only direct owner calls with a strong whole-result assertion count, so a
 test routed through a wrapper is ignored (a false gap, never a false
-credit). A `__proto__` entry in an argument literal is unreadable. If one observed input tells them apart, or any observed input cannot be read
-(a spread, a non-literal value, a non-literal argument, a non-optional read
+credit). A `__proto__` entry in an argument literal is unreadable.
+
+For a synchronous one-parameter function whose only statement returns
+`options.x ?? literal`,
+the exposure check also reads a sole spread `{ ...opts }` that copies a
+non-nullish literal `x` (#19250). The synchronous `test` or `it` callback
+must declare the one-property object as a local `const`, then use it once
+in the asserted call. This copy can withhold exposure. It cannot supply
+missing-input guidance. An accessor, another use, a write, or another
+entry in the copy withholds the inference.
+
+If one observed input tells them apart, or any observed input cannot be read
+(another spread, a non-literal value, a non-literal argument, a non-optional read
 of `undefined`), the ladder result stands. Otherwise, when at least one
 whole-result call is observed, an `exposed` ladder result reads
 `weakly_exposed` with the missing line that no related test passes an input
@@ -817,3 +828,23 @@ and the rejected alternative.
 
 - `typescript_corpus_amendment_mismatch`: acceptance examples whose
   observed reading differs from this spec. Target: zero.
+
+### Query getter string inputs (#13726)
+
+A getter that builds native `URLSearchParams` from a receiver field may append
+array items individually and serialize other non-string values. Replacing only
+its `typeof value === "string"` selector with `true` reads `infection_unknown`
+when the related tests show literal construction and direct property assertions,
+and the simple string entries observed on the receiver account for the complete
+expected query string. The constructor's runtime values at the type check
+remain unresolved. RIPR does not infer a stable map or an untaken branch from
+field types, a partial matcher or the relative position of two assertions.
+
+The bounded reader examines the complete callback. It accepts an additional
+equality between a zero-argument instance call and a property of the same
+receiver only when the unique class method simply returns that property.
+An opaque, replaced or decorated method keeps the previous verdict.
+A computed access, a write,
+an accessor, an unrecognized observer or setup, and the opposite mutation keep
+their earlier verdicts. An additional test that assigns an object value and
+checks its serialized form also preserves the existing exposure.
