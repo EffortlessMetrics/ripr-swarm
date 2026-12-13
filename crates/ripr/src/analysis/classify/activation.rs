@@ -1776,8 +1776,8 @@ impl ExpectedLiteral {
             let fence = "#".repeat(hashes);
             let body = raw[hashes..]
                 .strip_prefix('"')?
-                .strip_suffix('"')?
-                .strip_suffix(fence.as_str())?;
+                .strip_suffix(fence.as_str())?
+                .strip_suffix('"')?;
             return (!body.contains('"')).then(|| Self::Text(body.to_string()));
         }
         let unsuffixed = [

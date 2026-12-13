@@ -94,8 +94,10 @@ exercised boundary from a missing one.
   agree (#19477): for every pair of an empty row and a non-empty row, the
   two `assert_eq!` expected operands are both literals that normalise to one
   value however spelled (`'?'` and `'\u{3f}'`, `1`, `0x1` and `1u8`, `"a"`
-  and `r"a"`; string contents compare exactly; floats, hashed raw strings
-  and a string holding a bare quote are not read). A path,
+  and `r"a"` or `r#"a"#`; string contents compare exactly; floats and a
+  raw string holding a quote are not read). Agreement is read from the
+  asserted values only, so it may also withhold rows whose fall-through
+  branch would compute another value; the reading only withholds. A path,
   a constant, a local or a call is never shown equal, even in one identical
   spelling, because one spelling can hold two values. A table row's expected
   value is the cell of its constant column, read the same way. An expected

@@ -624,11 +624,13 @@ fn an_expected_value_on_the_left_of_the_assertion_still_credits() -> Result<(), 
 
 #[test]
 fn spellings_of_one_value_are_shown_equal_and_stay_unknown() -> Result<(), String> {
-    // `'?'` is `'\u{3f}'`; `1` is `1u8` is `0x1`; `"a"` is `r"a"`: each pair
-    // is one value in two spellings, so the rows are shown to agree.
+    // `'?'` is `'\u{3f}'`; `1` is `1u8` is `0x1`; `"a"` is `r"a"` and
+    // `r#"a"#`: each pair is one value in two spellings, so the rows are shown
+    // to agree.
     for (empty_want, other_want) in [
         ("'?'", "'\\u{3f}'"),
         ("\"a\"", "r\"a\""),
+        ("\"a\"", "r#\"a\"#"),
         ("\"a\"", "\"\\u{61}\""),
         ("1", "0x1"),
         ("1", "1u8"),
