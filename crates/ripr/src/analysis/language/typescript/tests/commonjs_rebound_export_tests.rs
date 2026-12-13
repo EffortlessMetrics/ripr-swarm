@@ -53,6 +53,8 @@ fn commonjs_test(binding: &str) -> String {
 
 const ESM_TEST: &str = "import test from 'node:test';\nimport assert from 'node:assert';\nimport { price } from '../lib/calc.mjs';\ntest('price', () => {\n  assert.strictEqual(price(2), 6);\n});\n";
 
+const DEFAULT_TS_TEST: &str = "import calculate from '../lib/calc';\ntest('price', () => {\n  expect(calculate(2)).toBe(6);\n});\n";
+
 #[test]
 fn an_export_name_bound_to_another_value_does_not_credit_the_declaration() -> Result<(), String> {
     let named = commonjs_test("price");
@@ -96,7 +98,7 @@ fn an_export_name_bound_to_another_value_does_not_credit_the_declaration() -> Re
         (
             "rebound-esm-specifier",
             "mjs",
-            "export { flat as price, price as raw };",
+            "export { flat as price };",
             ESM_TEST,
         ),
     ] {
@@ -145,6 +147,21 @@ fn an_export_name_bound_to_the_declaration_still_credits_it() -> Result<(), Stri
             "js",
             "module.exports = { price, cost: flat };",
             named.as_str(),
+        ),
+        // A bare `exports.price` write after `module.exports` is reassigned
+        // lands on the orphaned object; the import still gets `price`.
+        (
+            "bound-detached-exports-write",
+            "js",
+            "module.exports = { price };\nexports.price = flat;",
+            named.as_str(),
+        ),
+        // A type-only export is erased and leaves the runtime default alone.
+        (
+            "bound-type-only-export",
+            "ts",
+            "export default price;\ntype Rate = number;\nexport type { Rate as price };",
+            DEFAULT_TS_TEST,
         ),
         (
             "bound-esm-specifier",

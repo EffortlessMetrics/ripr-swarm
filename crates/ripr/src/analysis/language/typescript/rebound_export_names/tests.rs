@@ -5,7 +5,9 @@ fn rebound(source: &str) -> Vec<String> {
     let parsed = oxc_parser::Parser::new(
         &allocator,
         source,
-        oxc_span::SourceType::default().with_module(true),
+        oxc_span::SourceType::default()
+            .with_module(true)
+            .with_typescript(true),
     )
     .parse();
     assert!(parsed.errors.is_empty(), "{source}: {:?}", parsed.errors);
@@ -27,6 +29,14 @@ fn a_slot_bound_to_its_own_name_is_not_rebound() {
         "export { price };\n",
         "export { price as price };\n",
         "function price() {}\n",
+        // A type-only export is erased; it never replaces the runtime value.
+        "export default price;\ntype Rate = number;\nexport type { Rate as price };\n",
+        "export default price;\ntype Rate = number;\nexport { type Rate as price };\n",
+        // After `module.exports` is reassigned, a bare `exports.N` write
+        // reaches only the orphaned object, before or after the reassignment.
+        "module.exports = { price };\nexports.price = flat;\n",
+        "exports.price = flat;\nmodule.exports = { price };\n",
+        "module.exports = { price };\nexports['price'] = flat;\n",
     ] {
         assert!(rebound(source).is_empty(), "{source}");
     }
@@ -43,7 +53,7 @@ fn a_slot_bound_to_another_value_is_rebound() {
         "module.exports = { price: (q) => 6 };\n",
         "exports.price = price;\nmodule.exports = { price: (q) => 6 };\n",
         "module.exports = { price: process.env.RAW ? price : cached };\n",
-        "export { flat as price, price as raw };\n",
+        "export { flat as price };\n",
         // Other spellings of the same write.
         "module.exports = { price() { return 6; } };\n",
         "module.exports = { get price() { return flat; } };\n",
@@ -51,10 +61,23 @@ fn a_slot_bound_to_another_value_is_rebound() {
         "exports.price = exports.cost = flat;\n",
         "module.exports.price = (flat);\n",
         "export { price } from './other';\n",
+        // `exports` re-pointed at the new object keeps bare writes live.
+        "exports = module.exports = { price };\nexports.price = flat;\n",
+        "module.exports = { price };\nexports = module.exports;\nexports.price = flat;\n",
+        // `module.exports.N` reaches the new object either way.
+        "module.exports = { price };\nmodule.exports.price = flat;\n",
+        // A runtime specifier beside a type-only one still counts.
+        "export { type Rate as cost, flat as price };\n",
     ] {
         let names = rebound(source);
         assert!(names.contains(&price[0]), "{source}: {names:?}");
     }
+    // An ES local still exported under another name stays reachable through
+    // that alias, so its own name is left to the existing rules (#19408).
+    assert_eq!(
+        rebound("export { price as raw, flat as price };\n"),
+        ["raw"]
+    );
     // Only the slots written with another value are named.
     assert_eq!(
         rebound("module.exports = { price: flat, raw: price, flat };\n"),

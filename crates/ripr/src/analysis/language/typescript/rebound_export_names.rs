@@ -27,8 +27,13 @@
 //!
 //! - CommonJS (no ES export statement): `module.exports = { ... }` object
 //!   entries, `exports.N = v`, `module.exports.N = v` and `exports['N'] = v`.
+//!   A bare `exports.N` write is skipped when `module.exports` is reassigned
+//!   and `exports` never re-pointed: it lands on an orphaned object.
 //! - ES modules: `export { local as N }` with `local != N`, and
 //!   `export { x as N } from '...'`, which binds `N` to another module's value.
+//!   Type-only exports are erased and never count. A local also exported
+//!   under another name (`export { price as raw, flat as price }`) is not
+//!   named: the marker would cut the alias's barrel and wrapper paths too.
 //!
 //! Out of scope (left as before): spread entries and computed keys in a
 //! whole-export object, `Object.assign` / `Object.defineProperty` writes, and
@@ -53,11 +58,20 @@ pub(super) fn rebound_export_names(statements: &[Statement<'_>]) -> BTreeSet<Str
         )
     });
     if es_module {
+        let mut aliased = BTreeSet::new();
         for statement in statements {
             let Statement::ExportNamedDeclaration(export) = statement else {
                 continue;
             };
-            for specifier in &export.specifiers {
+            // A type-only export is erased and never replaces a runtime value.
+            if export.export_kind.is_type() {
+                continue;
+            }
+            for specifier in export
+                .specifiers
+                .iter()
+                .filter(|specifier| !specifier.export_kind.is_type())
+            {
                 let (Some(local), Some(exported)) = (
                     super::owners::module_export_name_text(&specifier.local),
                     super::owners::module_export_name_text(&specifier.exported),
@@ -65,28 +79,80 @@ pub(super) fn rebound_export_names(statements: &[Statement<'_>]) -> BTreeSet<Str
                     continue;
                 };
                 if export.source.is_some() || local != exported {
+                    if export.source.is_none() && local != exported {
+                        aliased.insert(local);
+                    }
                     rebound.insert(exported);
                 }
             }
         }
+        // A declaration still exported under another name stays reachable
+        // through it, and the owner marker would also cut that alias's
+        // barrel and wrapper paths, so it is left unmarked (#19408).
+        rebound.retain(|name| !aliased.contains(name));
         return rebound;
     }
-    for statement in statements {
-        let Statement::ExpressionStatement(expression) = statement else {
-            continue;
-        };
-        let Expression::AssignmentExpression(assign) = &expression.expression else {
-            continue;
-        };
-        record_assignment_chain(assign, &mut rebound);
+    let assignments: Vec<&AssignmentExpression<'_>> = statements
+        .iter()
+        .filter_map(|statement| match statement {
+            Statement::ExpressionStatement(expression) => match &expression.expression {
+                Expression::AssignmentExpression(assign) => Some(&**assign),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    // Once `module.exports` is reassigned, a bare `exports.N` write lands on
+    // the orphaned original object and never reaches an importer, whether it
+    // comes before or after the reassignment, unless the module points
+    // `exports` back at the new object (`exports = module.exports = {...}`).
+    let bare_exports_detached = assignments
+        .iter()
+        .any(|assign| chain_writes(assign, |target| is_module_exports_target(target)))
+        && !assignments
+            .iter()
+            .any(|assign| chain_writes(assign, is_exports_identifier_target));
+    for assign in assignments {
+        record_assignment_chain(assign, bare_exports_detached, &mut rebound);
     }
     rebound
+}
+
+/// Whether `assign` or an assignment chained on its right side writes a
+/// target matching `matches`.
+fn chain_writes(
+    assign: &AssignmentExpression<'_>,
+    matches: impl Fn(&AssignmentTarget<'_>) -> bool,
+) -> bool {
+    let mut current = assign;
+    loop {
+        if current.operator == AssignmentOperator::Assign && matches(&current.left) {
+            return true;
+        }
+        match current.right.get_inner_expression() {
+            Expression::AssignmentExpression(inner) => current = inner,
+            _ => return false,
+        }
+    }
+}
+
+fn is_module_exports_target(target: &AssignmentTarget<'_>) -> bool {
+    matches!(target, AssignmentTarget::StaticMemberExpression(member) if is_module_exports(member))
+}
+
+fn is_exports_identifier_target(target: &AssignmentTarget<'_>) -> bool {
+    matches!(target, AssignmentTarget::AssignmentTargetIdentifier(identifier) if identifier.name == "exports")
 }
 
 /// Record every export slot written by `assign` and the assignments chained
 /// on its right side (`exports.a = exports.b = value`); each target holds the
 /// innermost value.
-fn record_assignment_chain(assign: &AssignmentExpression<'_>, rebound: &mut BTreeSet<String>) {
+/// A bare `exports.N` write is skipped when `bare_exports_detached`.
+fn record_assignment_chain(
+    assign: &AssignmentExpression<'_>,
+    bare_exports_detached: bool,
+    rebound: &mut BTreeSet<String>,
+) {
     let mut targets = vec![assign];
     let mut value = &assign.right;
     while let Expression::AssignmentExpression(inner) = value.get_inner_expression() {
@@ -109,12 +175,12 @@ fn record_assignment_chain(assign: &AssignmentExpression<'_>, rebound: &mut BTre
                 }
             }
             AssignmentTarget::StaticMemberExpression(member)
-                if is_exports_object(&member.object) =>
+                if is_exports_object(&member.object, bare_exports_detached) =>
             {
                 record_slot(member.property.name.as_str(), value_name, rebound);
             }
             AssignmentTarget::ComputedMemberExpression(member)
-                if is_exports_object(&member.object) =>
+                if is_exports_object(&member.object, bare_exports_detached) =>
             {
                 if let Expression::StringLiteral(key) = &member.expression {
                     record_slot(key.value.as_str(), value_name, rebound);
@@ -162,10 +228,10 @@ fn record_slot(slot: &str, value_name: Option<&str>, rebound: &mut BTreeSet<Stri
     }
 }
 
-/// `exports` or `module.exports`.
-fn is_exports_object(object: &Expression<'_>) -> bool {
+/// `exports` (unless detached from the module's exports) or `module.exports`.
+fn is_exports_object(object: &Expression<'_>, bare_exports_detached: bool) -> bool {
     match object.get_inner_expression() {
-        Expression::Identifier(object) => object.name == "exports",
+        Expression::Identifier(object) => !bare_exports_detached && object.name == "exports",
         Expression::StaticMemberExpression(inner) => is_module_exports(inner),
         _ => false,
     }
