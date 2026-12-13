@@ -158,12 +158,13 @@ fn nested_project_verify_runs_from_the_project_directory_on_every_surface() -> R
     let root_text = root.to_string_lossy();
     let verify = human
         .lines()
-        .find(|line| line.contains("verify (Bash):"))
+        .find_map(|line| line.trim().strip_prefix("verify (Bash): "))
         .ok_or_else(|| format!("no verify line:\n{human}"))?;
+    let unquoted = format!("(cd -P -- {root_text}/py && {command})");
+    let quoted = format!("(cd -P -- '{root_text}/py' && {command})");
     assert!(
-        verify.contains(&format!("cd -P -- {root_text}/py && {command}"))
-            || verify.contains(&format!("cd -P -- '{root_text}/py' && {command}")),
-        "{verify}"
+        verify == unquoted || verify == quoted,
+        "the printed Bash command must end at the executable command: {verify}"
     );
     assert!(
         !verify.contains("py/tests/test_price.py"),
@@ -230,11 +231,17 @@ fn root_level_project_keeps_the_root_relative_route_without_a_cwd() -> Result<()
     assert!(finding["python_repair_card"]["verify"].get("cwd").is_none());
 
     let human = check(&root, "human-full")?;
+    let root_text = root.to_string_lossy();
     let verify = human
         .lines()
-        .find(|line| line.contains("verify (Bash):"))
+        .find_map(|line| line.trim().strip_prefix("verify (Bash): "))
         .ok_or_else(|| format!("no verify line:\n{human}"))?;
-    assert!(verify.contains(&format!("&& {command})")), "{verify}");
+    let unquoted = format!("(cd -P -- {root_text} && {command})");
+    let quoted = format!("(cd -P -- '{root_text}' && {command})");
+    assert!(
+        verify == unquoted || verify == quoted,
+        "the printed Bash command must end at the executable command: {verify}"
+    );
     Ok(())
 }
 

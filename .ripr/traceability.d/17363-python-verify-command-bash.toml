@@ -1,0 +1,14 @@
+# Python human verify output keeps confidence outside the executable command (#17363).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/installed_python_typescript_journeys.rs::python_printed_module_verify_succeeds_while_bare_pytest_fails_in_flat_layout",
+  "crates/ripr/tests/installed_python_typescript_journeys.rs::python_real_pytest_replays_printed_verify_and_discriminates_boundary",
+  "crates/ripr/tests/installed_python_typescript_journeys.rs::python_printed_verify_runs_in_selected_root_from_foreign_cwd",
+  "crates/ripr/tests/pypi_consumer/project_environment.rs::installed_check_prints_a_verify_command_for_the_selected_project_environment",
+]
+code = [
+  "crates/ripr/src/output/human/sections.rs::render_finding_digest_block",
+  "crates/ripr/src/output/human/sections.rs::render_finding_block",
+  "crates/ripr/src/output/human/sections.rs::push_python_repair_card",
+]

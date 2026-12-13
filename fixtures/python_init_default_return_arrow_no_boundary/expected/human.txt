@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_lock.py
   Suggested test: test_default_lock_yields
   Test node: tests/test_lock.py::test_default_lock_yields
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_init_default_return_arrow_no_boundary/input && python -m pytest tests/test_lock.py::test_default_lock_yields) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_init_default_return_arrow_no_boundary/input && python -m pytest tests/test_lock.py::test_default_lock_yields)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `__init__`

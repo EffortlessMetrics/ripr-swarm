@@ -27,7 +27,8 @@ Start here:
   Suggested test file: tests/test_priority.py
   Suggested test: test_priority_amount
   Test node: tests/test_priority.py::test_priority_amount
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_broad_boolean_assertion/input && python -m pytest tests/test_priority.py::test_priority_amount) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_broad_boolean_assertion/input && python -m pytest tests/test_priority.py::test_priority_amount)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `amount == 100`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

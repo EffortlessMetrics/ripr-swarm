@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_ver.py
   Suggested test: test_bump_pre_empty_token
   Test node: tests/test_ver.py::test_bump_pre_empty_token
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_empty_token) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_class_instance_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_empty_token)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `bump_pre`
