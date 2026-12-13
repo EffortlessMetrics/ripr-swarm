@@ -396,45 +396,180 @@ fn getattr_dispatch_is_not_an_edge() -> Check {
 }
 
 #[test]
-fn reflection_in_another_workspace_file_refuses_every_file() -> Check {
-    let files = [
-        (
-            "src/pkg/a.py",
-            "def leaf():\n    return 1\n\n\ndef top():\n    return leaf()\n",
-        ),
-        (
-            "src/pkg/b.py",
-            "def peek(obj, name):\n    return getattr(obj, name)\n",
-        ),
-    ];
-    let enforced = graph(&files);
-    lacks(&enforced, "src/pkg/a.py::top", "src/pkg/a.py::leaf")?;
-    ensure(
-        enforced.stats.refused_files.get("src/pkg/a.py") == Some(&"workspace_reflection"),
-        || dump(&enforced),
-    )?;
-    let observed = graph_with(&files, GuardMode::Observe);
-    has(&observed, "src/pkg/a.py::top", "src/pkg/a.py::leaf")
+fn reflection_and_dunder_writes_refuse_only_their_own_file() -> Check {
+    for (change, reason) in [
+        ("getattr(obj, name)", "reflection"),
+        ("obj.__repr__ = replacement", "dunder_write"),
+    ] {
+        let dirty = format!(
+            "from .clean import leaf\n\ndef tamper(obj, name, replacement):\n    {change}\n    return leaf()\n"
+        );
+        let files = [
+            (
+                "src/pkg/clean.py",
+                "def leaf():\n    return 1\n\ndef top():\n    return leaf()\n",
+            ),
+            ("src/pkg/dirty.py", dirty.as_str()),
+            (
+                "src/pkg/use.py",
+                "from .dirty import tamper\n\ndef call():\n    return tamper(None, None, None)\n",
+            ),
+        ];
+        let enforced = graph(&files);
+        has(&enforced, "src/pkg/clean.py::top", "src/pkg/clean.py::leaf")?;
+        lacks(
+            &enforced,
+            "src/pkg/dirty.py::tamper",
+            "src/pkg/clean.py::leaf",
+        )?;
+        lacks(
+            &enforced,
+            "src/pkg/use.py::call",
+            "src/pkg/dirty.py::tamper",
+        )?;
+        ensure(
+            enforced.stats.refused_files.len() == 1
+                && enforced.stats.refused_files.get("src/pkg/dirty.py") == Some(&reason),
+            || dump(&enforced),
+        )?;
+        let observed = graph_with(&files, GuardMode::Observe);
+        ensure(
+            observed.stats.refused_files == enforced.stats.refused_files,
+            || dump(&observed),
+        )?;
+        has(
+            &observed,
+            "src/pkg/dirty.py::tamper",
+            "src/pkg/clean.py::leaf",
+        )?;
+        has(
+            &observed,
+            "src/pkg/use.py::call",
+            "src/pkg/dirty.py::tamper",
+        )?;
+    }
+    Ok(())
 }
 
 #[test]
-fn a_dunder_write_anywhere_refuses_the_workspace() -> Check {
+fn guarded_files_cannot_relay_a_reexport_or_inherited_method() -> Check {
     let files = [
         (
-            "src/pkg/a.py",
-            "def leaf():\n    return 1\n\n\ndef top():\n    return leaf()\n",
+            "src/pkg/clean.py",
+            "def leaf():\n    return 1\n\nclass Base:\n    def show(self):\n        return 1\n",
         ),
         (
-            "src/pkg/b.py",
-            "def tamper(cls):\n    cls.__class__ = dict\n",
+            "src/pkg/bridge.py",
+            "from .clean import leaf, Base\n\nclass Child(Base):\n    pass\n\ndef peek(obj, name):\n    return getattr(obj, name)\n",
+        ),
+        (
+            "src/pkg/use.py",
+            "from .bridge import leaf, Child\n\ndef call():\n    return leaf()\n\ndef render(page: Child):\n    return page.show()\n",
         ),
     ];
     let enforced = graph(&files);
-    lacks(&enforced, "src/pkg/a.py::top", "src/pkg/a.py::leaf")?;
+    let observed = graph_with(&files, GuardMode::Observe);
+    for (caller, callee) in [
+        ("src/pkg/use.py::call", "src/pkg/clean.py::leaf"),
+        ("src/pkg/use.py::render", "src/pkg/clean.py::Base.show"),
+    ] {
+        lacks(&enforced, caller, callee)?;
+        has(&observed, caller, callee)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reflective_writer_still_blocks_its_foreign_target() -> Check {
+    let files = [
+        (
+            "src/pkg/clean.py",
+            "def leaf():\n    return 1\n\ndef spare():\n    return 2\n\ndef top():\n    return leaf() + spare()\n",
+        ),
+        (
+            "src/pkg/dirty.py",
+            "def change(obj, replacement):\n    setattr(obj, 'leaf', replacement)\n",
+        ),
+    ];
+    let enforced = graph(&files);
+    has(
+        &enforced,
+        "src/pkg/clean.py::top",
+        "src/pkg/clean.py::spare",
+    )?;
+    lacks(&enforced, "src/pkg/clean.py::top", "src/pkg/clean.py::leaf")?;
+    refused(&enforced, "rebound_elsewhere")
+}
+
+#[test]
+fn a_rebound_import_alias_cannot_relay_a_clean_target() -> Check {
+    let files = [
+        ("src/pkg/clean.py", "def leaf():\n    return 1\n"),
+        ("src/pkg/bridge.py", "from .clean import leaf as exported\n"),
+        (
+            "src/pkg/use.py",
+            "from .bridge import exported\n\ndef call():\n    return exported()\n",
+        ),
+        (
+            "src/pkg/dirty.py",
+            "def change(obj, replacement):\n    setattr(obj, 'exported', replacement)\n",
+        ),
+    ];
+    let caller = "src/pkg/use.py::call";
+    let callee = "src/pkg/clean.py::leaf";
+    lacks(&graph(&files), caller, callee)?;
+    has(&graph_with(&files, GuardMode::Observe), caller, callee)
+}
+
+#[test]
+fn non_ascii_fstring_text_only_refuses_the_file_that_contains_it() -> Check {
+    let enforced = graph(&[
+        (
+            "src/pkg/clean.py",
+            "def leaf():\n    return 1\n\ndef top():\n    return leaf()\n",
+        ),
+        (
+            "src/pkg/labels.py",
+            "def decorate(name):\n    return f'│ {name} │ {name} │'\n",
+        ),
+    ]);
+    has(&enforced, "src/pkg/clean.py::top", "src/pkg/clean.py::leaf")?;
     ensure(
-        enforced.stats.refused_files.contains_key("src/pkg/a.py"),
+        enforced.stats.refused_files.get("src/pkg/labels.py") == Some(&"names_may_differ"),
         || dump(&enforced),
     )
+}
+
+#[test]
+fn code_slots_and_unstable_names_still_refuse_the_workspace() -> Check {
+    for (source, reason) in [
+        (
+            "def tamper(fn, other):\n    fn.__code__ = other.__code__\n",
+            "workspace_code_slot_write",
+        ),
+        ("π = 3\n", "workspace_names_may_differ"),
+        ("label = f'{π}'\n", "workspace_names_may_differ"),
+        ("label = f'{name:{π}}'\n", "workspace_names_may_differ"),
+        ("π = f'│ {name}'\n", "workspace_names_may_differ"),
+        (
+            "# coding: latin-1\nlabel = f'│ {name}'\n",
+            "workspace_names_may_differ",
+        ),
+    ] {
+        let enforced = graph(&[
+            (
+                "src/pkg/clean.py",
+                "def leaf():\n    return 1\n\ndef top():\n    return leaf()\n",
+            ),
+            ("src/pkg/dirty.py", source),
+        ]);
+        lacks(&enforced, "src/pkg/clean.py::top", "src/pkg/clean.py::leaf")?;
+        ensure(
+            enforced.stats.refused_files.get("src/pkg/clean.py") == Some(&reason),
+            || dump(&enforced),
+        )?;
+    }
+    Ok(())
 }
 
 #[test]

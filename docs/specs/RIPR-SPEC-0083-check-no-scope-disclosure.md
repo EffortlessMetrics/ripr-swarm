@@ -344,9 +344,14 @@ existing handling.
 A well-formed diff whose only sections are file-mode changes changes no
 byte. It is a complete empty scope that exits 0, with the stderr note that
 the diff changes only binary files or file modes, so the `ripr` pre-commit
-hook does not refuse a `chmod +x` commit (#17359). A well-formed diff whose
-only sections are binary or file-mode changes, with at least one binary
-section (no `@@` hunk), keeps the `malformed_diff` limitation token in JSON
+hook does not refuse a `chmod +x` commit (#17359). A changed asset that no
+language adapter routes (`logo.png`, a font, a `.bin`) is the same complete
+empty scope with the same stderr note, alone or beside mode changes (#17362),
+so an asset-only commit matches the same asset beside a README edit. A
+well-formed diff whose only sections are binary or file-mode changes, with at
+least one binary section of a routed source path (or a header that does not
+name one unrouted path on both sides; no `@@` hunk), keeps the
+`malformed_diff` limitation token in JSON
 for schema stability, with the detail `The diff is well formed but contains only binary
 or file-mode changes, so no text hunk was analyzed.` Its plain-word label in
 the human `check` limitation line, the editor incomplete-scope sentence and
@@ -459,6 +464,7 @@ parse label.
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_source_file_rendered_as_binary_makes_the_outcome_incomplete` (#15324: a binary-rendered `.rs` section, including a C-quoted name, makes the outcome incomplete with a typed limitation; a binary asset, a text-only diff, a binary source outside the `--path` scope or matched by an exact `--exclude` of its decoded name, and one under `target/ripr` stay complete)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_binary_rendered_copy_read_as_added_source_is_not_named_unread` (#15324: a copy destination read whole as added source is not named)
 - `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_not_labelled_unparseable` (#15862: real git mode-only and `--binary` patches keep the `malformed_diff` token and well-formed detail in JSON and read the binary/file-mode label in human output and stderr; an invalid-mode lookalike, a bare `GIT binary patch` marker, a size line followed by non-base85 text, a corrupt reverse block, an unfinished patch after a valid mode pair and garbage input keep the parse label)
+- `crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::a_mode_only_diff_is_a_complete_empty_scope` (#17359, #17362: a mode-only diff and a `logo.png` sentinel or `--binary` patch are complete `no_scope` with exit 0; the same patch on `src/blob.rs` keeps exit 2) and `crates/ripr/src/analysis/pipeline/tests.rs::non_text_shape_separates_binary_bytes_from_mode_only` (routed binary, unrouted assets, and fail-closed rename and ambiguous-header sections)
 - `crates/ripr/src/analysis/diff/path.rs::tests::prefixless_binary_sections_read_only_on_exact_agreement` (#15665: root-level, nested and quoted prefixless sections are read; prefixed, renamed, deleted and traversal sections are not)
 - `crates/ripr/src/analysis/diff/parse.rs::tests::binary_sections_record_their_own_decoded_path` (#15324: modified, added, quoted, renamed and mnemonic binary sections record their decoded path; deleted and text sections do not)
 - `crates/ripr/src/analysis/diff_intake_disclosure.rs::tests::only_unread_routed_sources_are_named` (#15324: routed source paths are named, assets and paths already read are not)

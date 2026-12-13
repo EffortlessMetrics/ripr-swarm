@@ -110,3 +110,87 @@ fn expression_bodied_arrow_owner_is_read_from_the_first_top_level_arrow() {
         assert!(!ts_owner_is_expression_bodied_arrow(source), "{source}");
     }
 }
+
+#[test]
+fn type_only_syntax_on_the_kept_operand_does_not_hide_a_dropped_operand() {
+    // #18980: `as T`, `satisfies T` and a non-null `!` have no runtime
+    // effect, so the conjunct is still the only runtime difference.
+    for (old, new, found) in [
+        (
+            "  return typeof id === 'string' && REGEX.test(id);",
+            "  return REGEX.test(id as string);",
+            Some(("&&", "typeof id === 'string'")),
+        ),
+        (
+            "  return typeof id === 'string' && REGEX.test(id);",
+            "  return REGEX.test(id!);",
+            Some(("&&", "typeof id === 'string'")),
+        ),
+        (
+            "  return ok && f(x);",
+            "  return f(x satisfies Input);",
+            Some(("&&", "ok")),
+        ),
+        (
+            "  return ok && f(x as unknown as Map<string, number[]>);",
+            "  return f(x);",
+            Some(("&&", "ok")),
+        ),
+        ("  return a && b!.c;", "  return b!.c;", Some(("&&", "a"))),
+        // A cast on both sides of a dropped operand changes nothing.
+        (
+            "  return a && (b as T);",
+            "  return (b as T);",
+            Some(("&&", "a")),
+        ),
+        // Only the cast changes: no operand is dropped.
+        ("  return a && b;", "  return a && (b as boolean);", None),
+        ("  return a && b;", "  return a && b!;", None),
+        // `!==`, `!=` and a prefix `!` are not type syntax.
+        (
+            "  return a !== b && c;",
+            "  return a !== b;",
+            Some(("&&", "c")),
+        ),
+        ("  return a && !b;", "  return !b;", Some(("&&", "a"))),
+        ("  return a && b;", "  return a !== b;", None),
+    ] {
+        assert_eq!(
+            ts_dropped_boolean_operand(old, new)
+                .map(|dropped| (dropped.operator, dropped.operand))
+                .as_ref()
+                .map(|(operator, operand)| (*operator, operand.as_str())),
+            found,
+            "{old} -> {new}"
+        );
+    }
+}
+
+#[test]
+fn type_only_syntax_erase_keeps_runtime_operators_and_unknown_types() {
+    for (line, erased) in [
+        ("f(x as string)", "f(x)"),
+        ("[1, 2] as const", "[1, 2]"),
+        ("'a' as const", "'a'"),
+        ("x as A | B", "x"),
+        ("x as unknown as T[]", "x"),
+        ("cfg satisfies Config;", "cfg;"),
+        ("x!.y + f()!", "x.y + f()"),
+        ("a[0]!;", "a[0];"),
+        // Runtime syntax stays.
+        ("a !== b", "a !== b"),
+        ("a!=b", "a!=b"),
+        ("!a && !!b", "!a && !!b"),
+        ("return !x", "return !x"),
+        ("return!x", "return!x"),
+        ("if (a)!b", "if (a)!b"),
+        ("'x as string'", "'x as string'"),
+        ("'hi'!", "'hi'!"),
+        ("import { a as b }", "import { a }"),
+        // A type the eraser cannot read leaves the line as written.
+        ("x as (A) && y as B", "x as (A) && y as B"),
+        ("x as () => void", "x as () => void"),
+    ] {
+        assert_eq!(ts_erase_type_only_syntax(line), erased, "{line}");
+    }
+}

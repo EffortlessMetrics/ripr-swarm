@@ -708,6 +708,7 @@ fn owner_from_function(
         route_returns_body,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -846,6 +847,7 @@ fn owner_from_class(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -895,6 +897,7 @@ pub(super) fn module_owner(
         route_returns_body: false,
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
+        route_app_aliases: Vec::new(),
     }
 }
 
@@ -939,7 +942,6 @@ pub(super) fn module_case_ids_unresolved(
             }
             continue;
         }
-        apply_definition_import(file, stmt, &mut imports);
         let current = ParametrizeScope {
             imports: &imports,
             ..scope
@@ -948,7 +950,10 @@ pub(super) fn module_case_ids_unresolved(
             Stmt::FunctionDef(function) => &function.decorator_list,
             Stmt::AsyncFunctionDef(function) => &function.decorator_list,
             Stmt::ClassDef(class) => &class.decorator_list,
-            _ => continue,
+            _ => {
+                apply_definition_import(file, stmt, &mut imports);
+                continue;
+            }
         };
         if super::parametrize::unresolved_case_id(decorators, current) {
             return true;
@@ -964,6 +969,7 @@ pub(super) fn module_case_ids_unresolved(
                 return true;
             }
         }
+        apply_definition_import(file, stmt, &mut imports);
     }
     false
 }
@@ -977,7 +983,11 @@ pub(super) struct TestImportContext<'a> {
     /// decorator may name (#10685).
     pub(super) module_values: &'a PythonModuleNames<'a>,
     pub(super) admission: &'a PythonAdmissionContext,
-    pub(super) standard_unittest_list: bool,
+    pub(super) standard_unittest_root: Option<&'static str>,
+    /// The stock TestCase root when no class statement can replace the bound
+    /// `assertAlmostEqual` (RIPR-SPEC-0238 rule 12). Wider than
+    /// `standard_unittest_root`, which also excludes hooks and helpers.
+    pub(super) almost_unittest_root: Option<&'static str>,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
@@ -986,15 +996,93 @@ pub(super) struct TestImportContext<'a> {
     pub(super) async_case: bool,
 }
 
+/// `@unittest.skip(...)`, `skipIf(...)` and `skipUnless(...)` decide whether
+/// the test runs (test activation reads that), not how its receiver binds,
+/// so they leave rule 12 intact. `expectedFailure` inverts the outcome and
+/// any other decorator may wrap the method, so both still withhold (#7567).
+fn receiver_neutral_skip(context: TestImportContext<'_>, decorator: &Expr) -> bool {
+    let Expr::Call(call) = decorator else {
+        return false;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    matches!(attribute.attr.as_str(), "skip" | "skipIf" | "skipUnless")
+        && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest")
+        && context.module_values.holds("unittest")
+        && context.definition.iter().any(|import| {
+            import.source_module.is_empty()
+                && import.imported == "unittest"
+                && import.alias == "unittest"
+        })
+}
+
+/// The spelling `cls` is a valid instance parameter. A classmethod or
+/// staticmethod cannot obtain TestCase's bound assertion through it or super().
+fn almost_receiver<'a>(
+    context: TestImportContext<'_>,
+    function: &'a ast::StmtFunctionDef,
+    source: &SourceText<'_>,
+) -> Option<&'a str> {
+    let root = context.almost_unittest_root?;
+    let text = source.get(std::ops::Range::<usize>::from(function.range))?;
+    if !context.module_values.holds(root)
+        || context.subclassed
+        || !function
+            .decorator_list
+            .iter()
+            .all(|decorator| receiver_neutral_skip(context, decorator))
+        || !text.contains("assertAlmostEqual")
+        || context.module_values.binds("super")
+    {
+        return None;
+    }
+    let mut positional = function.args.posonlyargs.iter().chain(&function.args.args);
+    let receiver = positional.next()?.def.arg.as_str();
+    if !matches!(receiver, "self" | "cls")
+        || positional.next().is_some()
+        || !function.args.kwonlyargs.is_empty()
+        || function.args.vararg.is_some()
+        || function.args.kwarg.is_some()
+    {
+        return None;
+    }
+    let bindings = super::module_constants::body_bound_names(&function.body)?;
+    if bindings
+        .iter()
+        .any(|name| name == receiver || name == "super")
+        || (text.contains(":=")
+            && [receiver, "super"]
+                .iter()
+                .any(|name| super::module_callees::own_scope_binds(&function.body, name)))
+        || super::module_constants::assigned_attribute_names(&function.body)
+            .iter()
+            .any(|name| {
+                matches!(
+                    name.as_str(),
+                    "assertAlmostEqual" | "fail" | "failureException" | "__class__"
+                )
+            })
+    {
+        return None;
+    }
+    Some(receiver)
+}
+
 /// Preserve each assertion's native byte position inside the exact test slice.
 fn test_assertions(
     statements: &[Stmt],
     source: &SourceText<'_>,
     test_range: TextRange,
     standard_unittest_list: bool,
+    almost_receiver: Option<&str>,
 ) -> Vec<super::PythonAssertion> {
-    let mut assertions =
-        collect_assertions_from_statements(statements, source, standard_unittest_list);
+    let mut assertions = collect_assertions_from_statements(
+        statements,
+        source,
+        standard_unittest_list,
+        almost_receiver,
+    );
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1065,7 +1153,9 @@ pub(super) fn collect_tests_from_statements(
     };
     let later_bindings = super::test_activation::LaterBindings::of(statements);
     for (index, stmt) in statements.iter().enumerate() {
-        apply_definition_import(file, stmt, &mut definition_imports);
+        if let Some(previous) = index.checked_sub(1) {
+            apply_definition_import(file, &statements[previous], &mut definition_imports);
+        }
         let first_pushed = out.len();
         match stmt {
             Stmt::FunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1113,11 +1203,12 @@ pub(super) fn collect_tests_from_statements(
                     &function.body,
                     source,
                     function.range,
-                    import_context.standard_unittest_list
+                    import_context.standard_unittest_root.is_some()
                         && super::oracles::unittest_list::eligible_method(
                             &function.args,
                             &function.decorator_list,
                         ),
+                    almost_receiver(import_context, function, source),
                 );
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
@@ -1190,6 +1281,15 @@ pub(super) fn collect_tests_from_statements(
                         ))
                         .chain(
                             (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
+                        .chain(
+                            (framework == PythonFramework::Pytest
                                 && super::parametrize::collection_error(
                                     &function.decorator_list,
                                     parametrize_scope,
@@ -1217,6 +1317,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    doctest_example: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1268,7 +1369,8 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let mut assertions = test_assertions(&function.body, source, function.range, false);
+                let mut assertions =
+                    test_assertions(&function.body, source, function.range, false, None);
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.
@@ -1340,6 +1442,15 @@ pub(super) fn collect_tests_from_statements(
                         ))
                         .chain(
                             (framework == PythonFramework::Pytest
+                                && super::parametrize::every_row_skipped(
+                                    source,
+                                    &function.decorator_list,
+                                    parametrize_scope,
+                                ))
+                            .then(super::test_activation::every_row_skipped_control),
+                        )
+                        .chain(
+                            (framework == PythonFramework::Pytest
                                 && super::parametrize::collection_error(
                                     &function.decorator_list,
                                     parametrize_scope,
@@ -1367,6 +1478,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    doctest_example: false,
                     assertions,
                     assertion_admission,
                     bare_sibling_modules: Vec::new(),
@@ -1397,11 +1509,27 @@ pub(super) fn collect_tests_from_statements(
                             definition: &definition_imports,
                             module_values: import_context.module_values,
                             admission,
-                            standard_unittest_list: class_context.is_none()
-                                && super::oracles::unittest_list::eligible_class(
+                            standard_unittest_root: if class_context.is_none() {
+                                super::oracles::unittest_list::eligible_class_root(
                                     class,
                                     &definition_imports,
-                                ),
+                                )
+                            } else {
+                                None
+                            },
+                            almost_unittest_root: if class_context.is_none() {
+                                source
+                                    .get(std::ops::Range::<usize>::from(class.range))
+                                    .and_then(|class_text| {
+                                        super::oracles::unittest_list::almost_class_root(
+                                            class,
+                                            &definition_imports,
+                                            class_text,
+                                        )
+                                    })
+                            } else {
+                                None
+                            },
                             subclassed: class_is_listed_as_base(statements, class_name),
                             async_case: names_isolated_async_case(class),
                         },
@@ -1432,7 +1560,8 @@ pub(super) fn collect_tests_from_statements(
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
                                 admission,
-                                standard_unittest_list: false,
+                                standard_unittest_root: None,
+                                almost_unittest_root: None,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,
@@ -1650,21 +1779,177 @@ pub(super) fn test_imports(
 /// Decorators execute when a declaration is reached. Later imports in its
 /// module/class must not retroactively change the decorator's identity.
 fn apply_definition_import(file: &Path, stmt: &Stmt, imports: &mut Vec<PythonImport>) {
-    if matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)) {
-        for mut import in collect_imports_from_statements(file, std::slice::from_ref(stmt)) {
-            // `import unittest.mock` binds `unittest`, unlike
-            // `import unittest.mock as helper`. Keep this declaration-only
-            // binding model separate from owner/module path identities.
-            if import.source_module.is_empty()
-                && import.alias == import.imported
-                && let Some((root, _)) = import.imported.split_once('.')
-            {
-                let root = root.to_string();
-                import.alias.clone_from(&root);
-                import.imported = root;
+    // An import in a literal branch runs before the following decorator.
+    // A try body also necessarily completed if every handler re-raises and
+    // execution reached the next declaration. Only read import-only suites.
+    let suite = match stmt {
+        Stmt::Import(_) | Stmt::ImportFrom(_) => std::slice::from_ref(stmt),
+        Stmt::If(branch) => {
+            match branch.test.as_ref() {
+                Expr::Constant(test) if matches!(test.value, Constant::Bool(true)) => &branch.body,
+                Expr::Constant(test) if matches!(test.value, Constant::Bool(false)) => &branch.orelse,
+                _ => return,
             }
-            imports.retain(|earlier| earlier.alias != import.alias);
-            imports.push(import);
+        }
+        Stmt::Try(block) if block.orelse.is_empty() && block.finalbody.is_empty()
+            && block.handlers.iter().all(|ast::ExceptHandler::ExceptHandler(handler)| {
+                matches!(handler.body.as_slice(), [Stmt::Raise(raise)] if raise.exc.is_none() && raise.cause.is_none())
+            }) => &block.body,
+        Stmt::Try(block) => {
+            let Some(suite) = runner_import_before_optional_dependency(block) else {
+                return;
+            };
+            suite
+        }
+        _ => return rebind_definition_names(stmt, imports),
+    };
+    if !suite
+        .iter()
+        .all(|s| matches!(s, Stmt::Import(_) | Stmt::ImportFrom(_)))
+    {
+        for stmt in suite {
+            rebind_definition_names(stmt, imports);
+        }
+        return;
+    }
+    for mut import in collect_imports_from_statements(file, suite) {
+        // `import unittest.mock` binds `unittest`, unlike
+        // `import unittest.mock as helper`. Keep this declaration-only
+        // binding model separate from owner/module path identities.
+        if import.source_module.is_empty()
+            && import.alias == import.imported
+            && let Some((root, _)) = import.imported.split_once('.')
+        {
+            let root = root.to_string();
+            import.alias.clone_from(&root);
+            import.imported = root;
+        }
+        imports.retain(|earlier| earlier.alias != import.alias);
+        imports.push(import);
+    }
+}
+
+/// A later missing dependency does not undo an earlier pytest import.
+/// The handler can only continue unchanged, and the optional import cannot
+/// replace the runner alias. More general recovering suites remain unknown.
+fn runner_import_before_optional_dependency(block: &ast::StmtTry) -> Option<&[Stmt]> {
+    let [runner, Stmt::Import(optional)] = block.body.as_slice() else {
+        return None;
+    };
+    if !block.orelse.is_empty()
+        || !block.finalbody.is_empty()
+        || block.handlers.is_empty()
+        || !block
+            .handlers
+            .iter()
+            .all(|ast::ExceptHandler::ExceptHandler(handler)| {
+                handler.name.is_none() && matches!(handler.body.as_slice(), [Stmt::Pass(_)])
+            })
+    {
+        return None;
+    }
+    let runner_alias = match runner {
+        Stmt::Import(import) => {
+            let [module] = import.names.as_slice() else {
+                return None;
+            };
+            if module.name.as_str() != "pytest" {
+                return None;
+            }
+            module.asname.as_ref().unwrap_or(&module.name).as_str()
+        }
+        Stmt::ImportFrom(import)
+            if import
+                .module
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "pytest")
+                && import.level.is_none_or(|level| level.to_usize() == 0) =>
+        {
+            let [mark] = import.names.as_slice() else {
+                return None;
+            };
+            if mark.name.as_str() != "mark" {
+                return None;
+            }
+            mark.asname.as_ref().unwrap_or(&mark.name).as_str()
+        }
+        _ => return None,
+    };
+    let replaces_runner = optional.names.iter().any(|name| {
+        name.asname.as_ref().map_or_else(
+            || name.name.as_str().split('.').next() == Some(runner_alias),
+            |alias| alias.as_str() == runner_alias,
+        )
+    });
+    (!replaces_runner).then_some(std::slice::from_ref(runner))
+}
+
+/// An assignment can replace an imported runner before the next decorator.
+/// Keep an explicit shadow for an unrecognized value: canonical decorator
+/// spellings otherwise fall back to their runner identity without an import.
+fn rebind_definition_names(stmt: &Stmt, imports: &mut [PythonImport]) {
+    if imports.is_empty() {
+        return;
+    }
+    let assignment = match stmt {
+        Stmt::Assign(a) => match a.targets.as_slice() {
+            [Expr::Name(target)] => Some((target.id.as_str(), a.value.as_ref())),
+            _ => None,
+        },
+        Stmt::AnnAssign(a) => match (a.target.as_ref(), a.value.as_deref()) {
+            (Expr::Name(target), Some(value)) => Some((target.id.as_str(), value)),
+            (_, None) => return,
+            _ => None,
+        },
+        // Mixed suites cannot establish a runner alias, but an import in
+        // the chosen suite still overwrites the name it binds.
+        Stmt::Import(_)
+        | Stmt::ImportFrom(_)
+        | Stmt::Delete(_)
+        | Stmt::AugAssign(_)
+        | Stmt::FunctionDef(_)
+        | Stmt::AsyncFunctionDef(_)
+        | Stmt::ClassDef(_) => None,
+        // An unknown condition, possibly empty loop, or recovering handler
+        // need not execute its writes. Preserve the prior possible guard.
+        _ => return,
+    };
+    let Some(names) = super::module_constants::class_scope_names(std::slice::from_ref(stmt)) else {
+        return;
+    };
+    let replacement = assignment.and_then(|(target, value)| {
+        let (root, attr) = match value {
+            Expr::Name(name) => (name.id.as_str(), None),
+            Expr::Attribute(a) => {
+                let Expr::Name(name) = a.value.as_ref() else {
+                    return None;
+                };
+                (name.id.as_str(), Some(a.attr.as_str()))
+            }
+            _ => return None,
+        };
+        let original = imports
+            .iter()
+            .rev()
+            .find(|i| i.alias == root && !i.imported.is_empty())?;
+        let mut binding = original.clone();
+        binding.alias = target.to_string();
+        if let Some(attr) = attr {
+            binding.imported.push('.');
+            binding.imported.push_str(attr);
+        }
+        Some(binding)
+    });
+    for binding in imports {
+        if names.contains(&binding.alias) {
+            if let Some(new) = &replacement
+                && new.alias == binding.alias
+            {
+                binding.clone_from(new);
+            } else {
+                binding.source_module.clear();
+                binding.imported.clear();
+            }
         }
     }
 }
@@ -1913,7 +2198,6 @@ impl<'a> LocalTestClasses<'a> {
         };
         let mut prefix = initial_imports.to_vec();
         for stmt in statements {
-            apply_definition_import(file, stmt, &mut prefix);
             if let Stmt::ClassDef(class) = stmt
                 && found.is_last_definition(class)
             {
@@ -1921,6 +2205,7 @@ impl<'a> LocalTestClasses<'a> {
                     .definition_imports
                     .insert(class.name.as_str(), prefix.clone());
             }
+            apply_definition_import(file, stmt, &mut prefix);
         }
         let mut own_unittest: BTreeSet<&'a str> = BTreeSet::new();
         let mut changed = true;
@@ -2307,6 +2592,17 @@ fn blocks_pytest_collection(class: &ast::StmtClassDef) -> bool {
                 || name.ends_with(".dataclass")
                 || matches!(name.as_str(), "attr.s" | "attr.attrs" | "attrs.define" | "attrs.frozen" | "define" | "frozen")
         })
+    })
+}
+
+/// Whether a base spelled `name` names a unittest case base the way class
+/// collection reads it: bare, or through any module.
+pub(super) fn names_unittest_case_base(name: &str) -> bool {
+    UNITTEST_CASE_BASES.iter().any(|case| {
+        name == *case
+            || name
+                .strip_suffix(case)
+                .is_some_and(|module| module.ends_with('.'))
     })
 }
 
