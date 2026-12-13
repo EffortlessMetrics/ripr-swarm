@@ -506,6 +506,33 @@ fn kani_probe_watchdog_stops_a_hung_probe_and_pipe_inheriting_descendant() -> Re
     Ok(())
 }
 
+/// The probe budget stops at ten seconds however large the lane budget is.
+/// Every other test here drives a one-second lane budget, and the watchdog
+/// test stops its 600-second run before the product deadline, so neither
+/// reads the ceiling (review comment 7662276431).
+#[test]
+fn kani_availability_probe_budget_stops_at_ten_seconds() -> Result<(), String> {
+    for mode in ["missing", "nonzero"] {
+        let fixture = Fixture::new(true)?;
+        let observed = fixture.drive(mode, false, 600, Duration::from_secs(6))?;
+        assert!(
+            !observed.watchdog_timed_out,
+            "{mode}: {:?}",
+            observed.elapsed
+        );
+        assert_eq!(
+            observed.output.status.code(),
+            Some(LANE_FAILURE_CODE),
+            "{mode}"
+        );
+        let probe = sole_preflight(&observed)?;
+        assert_eq!(probe["timeout_ms"], 10_000, "{mode}");
+        assert_eq!(probe["timed_out"], false, "{mode}");
+        assert_no_verified_row(&observed.report);
+    }
+    Ok(())
+}
+
 #[test]
 fn kani_empty_inventory_cannot_override_unavailable_tooling() -> Result<(), String> {
     for allow_empty in [false, true] {
