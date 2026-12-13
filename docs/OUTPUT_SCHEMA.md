@@ -1502,10 +1502,14 @@ next=ripr context ... --at SELECTOR
   is omitted, so no packet fact is dropped; absent when none were observed.
 - `next=` is the scope-bound `ripr context` command for this finding. It is
   omitted for an `open=` test-side gap that names no concrete missing
-  discriminator and has at most one related test: the packet then adds nothing
-  the record, `owner=` and `before=` did not print. Any other finding keeps it,
-  because the discriminator's reason, observed inputs, flow sink and further
-  related tests live only in the packet.
+  discriminator and has at most four related tests, all retained by the
+  producer: the remaining related tests then follow the record's own `tK` as
+  further `tK=` rows (#18836), and the packet adds nothing the record, those
+  rows, `owner=`, `before=` and `seen=` did not print. Any other finding keeps
+  it and prints only the record's own `tK`, because the discriminator's
+  reason, flow sink, and related tests past the cap or the producer's display
+  limit live only in the packet. An agent loop fetches the packet only under
+  `open=`; after `done=` or `stop=` no test-side work is offered.
 
 `ripr check --format human` is the bounded default terminal surface. It prints
 header and summary counts, then one `Start here:` triage block with a closed
