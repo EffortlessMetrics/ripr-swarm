@@ -1,3 +1,5 @@
+mod conditional_default;
+
 #[cfg(test)]
 mod property_tests;
 
@@ -400,6 +402,17 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // A comprehension with a literal false filter or empty iterable
+    // never evaluates its element, regardless of which callable it binds.
+    if no_behavior.sole_line_replacement
+        && !no_behavior.new_line_in_multiline_string
+        && !no_behavior.brackets.new_in
+        && !no_behavior.brackets.old_in
+        && let Some(old) = old_line_text
+        && super::closure_argument::skipped_comprehension_argument(old, line_text)
+    {
+        return None;
+    }
     // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
     // changed to `return x * 3` returns `0` both ways on every call, so the
     // edit has no behavior delta and no test could notice it.
@@ -1322,15 +1335,32 @@ fn classify_change_for_owner_inner<'a>(
     // `verbose=True` default change — the changed default is never exercised, so a
     // strong observing oracle does not discriminate it (#1289 trap 45). Block
     // `exposed` in that case and name the parameter(s) to test by omission.
-    let changed_default_override = changed_default_overridden_params(
+    let changed_defaults = super::no_behavior::changed_default_parameters(
         old_line_text,
         line_text,
         no_behavior.multi_line_def_header_line,
         owner,
-        &related_candidates,
-        &focus,
     );
-    let changed_default_exercised_ok = changed_default_override.is_none();
+    let changed_default_override = changed_defaults.as_deref().and_then(|params| {
+        changed_default_overridden_params(params, owner, &related_candidates, &focus)
+    });
+    let changed_default_not_overridden = changed_default_override.is_none();
+    // A call can omit a fallback yet return an item instead (#5573).
+    let static_limit = static_limit.or_else(|| {
+        if !changed_default_not_overridden
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !alignment.observes()
+        {
+            return None;
+        }
+        conditional_default::fallback_limit(
+            changed_defaults.as_deref()?,
+            owner,
+            owner_source?,
+            &related_candidates,
+            &focus,
+        )
+    });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
     // before, so an oracle on an ordinary call cannot tell the two apart. A
@@ -1576,6 +1606,7 @@ fn classify_change_for_owner_inner<'a>(
                 .or_else(|| {
                     owner_source.and_then(|source| {
                         super::closure_argument::python_inactive_closure_argument_evidence(
+                            line,
                             old,
                             line_text,
                             owner,
@@ -1706,6 +1737,29 @@ fn classify_change_for_owner_inner<'a>(
             })
             .flatten()
     });
+    // #19169: a test of an enclosing function can miss the nested call or
+    // discard its result. Keep the ordinary guard and observation reporting.
+    let nested_gap = (static_limit.is_none()
+        && guarded_arm_gap.is_none()
+        && boundary_gap.is_none()
+        && inactive_term.is_none())
+    .then(|| {
+        super::nested_result::python_nested_result_gap(
+            owner,
+            owners,
+            owner_source,
+            line_text,
+            old_line_text,
+            &related_candidates,
+            &focus,
+        )
+    })
+    .flatten();
+    let (guarded_arm_gap, nested_result_gap) = match nested_gap {
+        Some(super::nested_result::NestedGap::Inactive(gap)) => (Some(gap), None),
+        Some(super::nested_result::NestedGap::Discarded(gap)) => (None, Some(gap)),
+        None => (guarded_arm_gap, None),
+    };
     // #17847: Hypothesis `@example` rows are not every input a `@given`
     // test passes. An activation gap read off them (no example enters the
     // guard or sits on the boundary) abstains as `property_based_test` instead
@@ -1844,12 +1898,26 @@ fn classify_change_for_owner_inner<'a>(
         && !no_behavior.multi_line_def_header_line
         && exception_variants.is_empty()
     {
+        // Resolving an imported expectation requires both the framework
+        // and the owner's actual module identity. Plain pins need neither.
+        let alias_scope = if no_behavior.sole_line_replacement
+            && no_behavior.module_import_unshadowed
+            && no_behavior.pytest_import_unshadowed
+        {
+            owners
+                .iter()
+                .find(|candidate| candidate.is_module_owner() && candidate.file == owner.file)
+                .map(|module| (owner, module))
+        } else {
+            None
+        };
         super::exception_variant::stale_raised_type_pins(
             line_text,
             old_line_text,
             owner_source,
             &related_candidates,
             &focus,
+            alias_scope,
         )
     } else {
         Vec::new()
@@ -1880,22 +1948,9 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
             no_behavior.sole_line_replacement,
         )
-        .or_else(|| {
-            // A nested function whose result the enclosing body discards is
-            // reached by a call, not observed by a result (#12182).
-            matches!(family, ProbeFamily::ReturnValue)
-                .then(|| {
-                    super::nested_result::python_nested_result_gap(
-                        owner,
-                        line_text,
-                        old_line_text,
-                        &related_candidates,
-                    )
-                })
-                .flatten()
-        })
     })
-    .flatten();
+    .flatten()
+    .or_else(|| nested_result_gap.filter(|_| static_limit.is_none()));
     let mut table_downgraded = false;
     // An `approx` band that provably admits both the old and the new result
     // lets a strong assertion pass either way (#9546, RIPR-SPEC-0238 rule 21).
@@ -2148,7 +2203,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && changed_default_exercised_ok
+        && changed_default_not_overridden
         && default_keyword.is_none()
         && positional_only_gap.is_none()
         && connective_gap.is_none()
@@ -3041,14 +3096,15 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
-    if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
+    if matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(
+                owner,
                 &related,
                 &row_alignments,
                 &related_candidates,
             ));
-        } else {
+        } else if related.len() > 1 {
             surfaced_alignment.append_headline_observers(&related, &row_alignments, &mut evidence);
         }
     }
@@ -3248,11 +3304,24 @@ fn classify_change_for_owner_inner<'a>(
             ));
         }
         if candidate.relation.is_uncertain() {
-            evidence.push(format!(
+            // A heuristic namesake in another file must not veto this
+            // finding's exact observer. Preserve legacy evidence when the
+            // name alone is unique or a source path is not representable.
+            let mut item = format!(
                 "related_test_uncertain: {} ({})",
                 candidate.relation.as_str(),
                 test.name
-            ));
+            );
+            if related
+                .iter()
+                .filter(|row| row.name == test.name)
+                .nth(1)
+                .is_some()
+                && let Some(path) = test.file.to_str()
+            {
+                item.push_str(&format!(" at {}:{}", path.replace('\\', "/"), test.line));
+            }
+            evidence.push(item);
         }
         if let Some(control) = super::test_activation::never_runs(test) {
             evidence.push(format!(

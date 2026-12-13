@@ -864,6 +864,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         source,
         &module.body,
         &imports,
+        &module_values,
         !snapshot.tests.is_empty()
             && super::owners_tests::module_case_ids_unresolved(
                 file,
@@ -875,6 +876,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                     class_opaque: false,
                 },
             ),
+        &mut snapshot.tests,
+    );
+    super::test_activation::apply_local_stub_decorators(
+        &module.body,
+        &module_values,
         &mut snapshot.tests,
     );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
