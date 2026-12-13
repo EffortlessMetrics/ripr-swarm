@@ -307,8 +307,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    a different raise of the owner (a sibling `raise` whose
    `assertRaisesRegex` shares the owner, #16972) and counts with the
    non-discriminating patterns; this reading applies only when the raised
-   class is a builtin exception other than `KeyError` that neither the owner
-   module nor the owner's own scope binds, so `str()` of the exception is its
+   class is `BaseException` itself or another builtin exception other than
+   `KeyError`, and neither the owner
+   module nor the owner's own scope binds the name, so `str()` of the exception is its
    one message argument, and only when the owner's own body holds another
    `raise` and no `try` or `with` block that could re-raise the changed
    message wrapped in text the pattern matches (the owner must be a
@@ -316,12 +317,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    when no related test may rebind the class, since a rebound class can give
    `str()` other text. Only syntactic writes count: the test's file assigns
    that attribute anywhere (top level, `setUp` or the test,
-   `subject.ValueError = Tagged`); the test carries a `patch` decorator; or
+   `subject.ValueError = Tagged`), including in a file with a dynamic namespace
+   writer; the test carries a `patch` decorator; or
    its body or a requested fixture assigns the attribute or calls a writer
    whose own arguments name the class (`setattr(subject, "ValueError", ...)`,
    `monkeypatch.setattr("mod.ValueError", ...)`, `patch("mod.ValueError")`,
    `patch.object(subject, "ValueError", ...)`, `patch.multiple(subject,
-   ValueError=...)`, `vars(subject)["ValueError"] = ...`). A regex literal
+   ValueError=...)`, `vars(subject)["ValueError"] = ...`). Adjacent ordinary
+   string literals in these writes form one class name (`"Value" "Error"`,
+   #17068). A regex literal
    `"ValueError"`, a read such as `alias = builtins.ValueError`, a callee such
    as `dispatch` and a writer's name used as a message string (`msg="patch"`)
    are not writes. A writer call outside the test body and its requested
@@ -1568,7 +1572,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     run without the old line (repo mode). `py-bands-spread-band` pins the
     `**` spread abstention: a dict constant is mutable and its keys are
     not read.
-    A bare `approx(<expected>)` (one non-spread argument) is read the same
+    A bare `approx(<expected>)` (one non-spread argument, positional or
+    passed as `expected=`) is read the same
     way with pytest's default band, `rel=1e-6` and `abs=1e-12` (#17641):
     an edit it absorbs is `weakly_exposed` and an edit it rejects is
     `exposed`. Where the edit is outside the read shape, the bare form
