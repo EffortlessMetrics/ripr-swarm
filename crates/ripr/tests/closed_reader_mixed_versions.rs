@@ -148,18 +148,22 @@ fn class(old: (&str, &str), new: (&str, &str), pinned: u64) -> Result<ExposureCl
 }
 
 /// #19190: the real values are 5 then 3, so a pin of 5 passes before and
-/// fails after. Reading the old field line through the new `let k = 2;`
-/// computed 2, matched neither version and refused the credit.
+/// fails after. Main reads the old field line through the new `let k = 2;`
+/// (2), matches neither version and refuses. That refusal is kept on
+/// purpose (review round 12): crediting a pin main's reading refuses needs a
+/// proof that the whole old version passes the test, and every proof tried
+/// in rounds 8 to 11 leaked a pin that fails on both versions. A missed
+/// credit is the safe direction.
 #[test]
-fn a_pin_of_the_old_value_is_exposed_when_an_earlier_let_also_changed() -> Result<(), String> {
+fn a_pin_of_the_old_value_main_refused_stays_refused() -> Result<(), String> {
     assert_eq!(
         class(("let k = 5;", "k"), ("let k = 2;", "k + 1"), 5)?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     // Old 1 + 4 = 5, new 3.
     assert_eq!(
         class(("let k = 1;", "k + 4"), ("let k = 3;", "k"), 5)?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     // The new value is pinned: 3 fails before and passes after.
     assert_eq!(
@@ -695,10 +699,11 @@ index 1111111..2222222 100644
 /// the old literal must agree with the pin: a sibling the test pins wrongly
 /// (`major: 9` for argument 1), or one computed by an expression that
 /// panics on the call (`major: minor - 5`), fails the test on both
-/// versions. The honest pin (every sibling a shorthand parameter pinned to
-/// its argument) is still credited.
+/// versions. Round 12 withdrew the old-value credit altogether, so even the
+/// honest pin (every sibling a shorthand parameter pinned to its argument)
+/// keeps main's refusal.
 #[test]
-fn an_old_value_credit_needs_the_rest_of_the_old_literal_to_agree() -> Result<(), String> {
+fn an_old_value_pin_main_refused_stays_refused_whatever_the_siblings() -> Result<(), String> {
     let wrong_sibling = "assert_eq!(version(1, 2, 3), Version { major: 9, minor: 2, patch: 3 });";
     assert_eq!(
         class_round_8("major,", wrong_sibling)?,
@@ -708,7 +713,10 @@ fn an_old_value_credit_needs_the_rest_of_the_old_literal_to_agree() -> Result<()
         class_round_8("major: minor - 5,", &pin(2))?,
         ExposureClass::WeaklyExposed
     );
-    assert_eq!(class_round_8("major,", &pin(2))?, ExposureClass::Exposed);
+    assert_eq!(
+        class_round_8("major,", &pin(2))?,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
 
@@ -850,16 +858,16 @@ index 1111111..2222222 100644
 /// subset (`major.checked_sub(5).unwrap()`) panics for `version(1, 2, 3)`,
 /// so a pin of the exact old field value 2 still fails on the old version
 /// (and on the new, 5). Main's mixed reading refused it; the overturn credit
-/// now needs every old `let` to provably run, so it stays refused. With the
-/// `let` in the subset and running (`major + 5`) the honest credit holds.
+/// is withdrawn (round 12), so it stays refused, and so does the honest
+/// shape with the `let` in the subset and running (`major + 5`).
 #[test]
-fn an_old_value_credit_needs_every_old_let_to_run() -> Result<(), String> {
+fn an_old_value_pin_main_refused_stays_refused_whatever_the_old_lets() -> Result<(), String> {
     for (unchanged, expected) in [
         (
             "let j = major.checked_sub(5).unwrap();",
             ExposureClass::WeaklyExposed,
         ),
-        ("let j = major + 5;", ExposureClass::Exposed),
+        ("let j = major + 5;", ExposureClass::WeaklyExposed),
     ] {
         let lib = source(&format!("{unchanged}\n    let k = 5;"), "k", &pin(2));
         let patch = format!(

@@ -920,32 +920,6 @@ impl ClosedChange {
             && self.before.provably_differs(name, call, expected)
     }
 
-    /// See [`shorthand_siblings_match`]: the old owner's other literal fields
-    /// are shorthand parameters pinned to the call's arguments.
-    pub(super) fn old_siblings_are_call_arguments(
-        &self,
-        new_definition: &str,
-        old_definition: &str,
-        name: &str,
-        changed_line: usize,
-        field_ty: &str,
-        call: &str,
-        siblings: &[(String, String)],
-    ) -> bool {
-        call_arguments(call, name).is_some_and(|arguments| {
-            prefix_lets_all_run(old_definition, name, changed_line, field_ty, &arguments)
-                && shorthand_siblings_match(
-                    new_definition,
-                    old_definition,
-                    name,
-                    changed_line,
-                    &self.before.parameters,
-                    &arguments,
-                    siblings,
-                )
-        })
-    }
-
     /// #19190 review round 6: for an old version read exactly from the
     /// diff's old owner, a call the new version evaluates but the old one
     /// does not (a parameter count the call does not match, so the test
@@ -978,120 +952,12 @@ impl ClosedChange {
     }
 }
 
-/// #19190 review round 8: whether the struct literal around `changed_line` in
-/// `old_definition` holds, besides that line, only shorthand fields (`major,`)
-/// naming a parameter of `parameters`, and every sibling the test pins is one
-/// of them pinned to the call's argument for that parameter. Anything else
-/// (a computed sibling, an unknown or non-literal pin, a missing field) is
-/// no proof.
-///
-/// Review round 9: the old owner's prefix may differ from the new one only in
-/// its `let` lines (every other line, signature and literal opener included,
-/// is the new line at the same index, so the old literal is the one the test
-/// observes), and no old `let` may bind a sibling's name (a shorthand
-/// `major,` then reads the binding, not the parameter).
-fn shorthand_siblings_match(
-    new_definition: &str,
-    old_definition: &str,
-    name: &str,
-    changed_line: usize,
-    parameters: &[String],
-    arguments: &[i128],
-    siblings: &[(String, String)],
-) -> bool {
-    let masked = crate::analysis::extract::mask_comments_and_strings(old_definition);
-    let new_masked = crate::analysis::extract::mask_comments_and_strings(new_definition);
-    let lines: Vec<&str> = masked.lines().collect();
-    let new_lines: Vec<&str> = new_masked.lines().collect();
-    let Some(item) = masked.find(&format!("fn {name}")) else {
-        return false;
-    };
-    let signature_line = masked[..item].matches('\n').count();
-    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
-        return false;
-    };
-    let mut bound: Vec<&str> = Vec::new();
-    for at in 0..changed_line {
-        let text = lines.get(at).map_or("", |line| line.trim());
-        if let Some(binding) = text.strip_prefix("let ") {
-            let name = binding
-                .split_once('=')
-                .map_or(binding, |(name, _)| name)
-                .trim();
-            bound.push(name.strip_prefix("mut ").unwrap_or(name).trim());
-        } else if lines.get(at) != new_lines.get(at) {
-            return false;
-        }
-    }
-    if siblings
-        .iter()
-        .any(|(field, _)| bound.contains(&field.as_str()))
-    {
-        return false;
-    }
-    // The literal opens on the first line after the `let`s.
-    let Some(opener) = (open_line + 1..changed_line).find(|at| {
-        let text = lines[*at].trim();
-        !text.is_empty() && !text.starts_with("let ")
-    }) else {
-        return false;
-    };
-    if !lines[opener].trim_end().ends_with('{') {
-        return false;
-    }
-    // Review round 10: the literal checked must be the one holding the
-    // field: the changed line lies between the opener and its closing line,
-    // with no other brace, so a statement literal before the returned one
-    // (`touch(Pair {` .. `});`) is not mistaken for it. With every non-`let`
-    // prefix line equal to the new owner's and no line after the field
-    // changed, that literal is the new owner's returned one.
-    let mut shorthand: Vec<&str> = Vec::new();
-    let mut closed = false;
-    let mut holds_field = false;
-    for (at, text) in lines.iter().enumerate().skip(opener + 1) {
-        let text = text.trim();
-        if at == changed_line {
-            if text.contains(['{', '}', ';']) {
-                return false;
-            }
-            holds_field = true;
-            continue;
-        }
-        if text.is_empty() {
-            continue;
-        }
-        if text.starts_with('}') {
-            closed = true;
-            break;
-        }
-        let bare = text.strip_suffix(',').unwrap_or(text).trim();
-        if !is_identifier(bare) {
-            return false;
-        }
-        shorthand.push(bare);
-    }
-    closed
-        && holds_field
-        && shorthand.len() == siblings.len()
-        && siblings.iter().all(|(field, pinned)| {
-            let Some(position) = parameters.iter().position(|parameter| parameter == field) else {
-                return false;
-            };
-            shorthand.contains(&field.as_str())
-                && arguments.get(position).is_some_and(|argument| {
-                    pinned
-                        .trim()
-                        .parse::<i128>()
-                        .is_ok_and(|value| value == *argument)
-                })
-        })
-}
-
 /// #19190 review round 7: whether a straight-line `let` above `changed_line`
 /// in `definition` reads in the closed subset (as the field type, with the
 /// earlier `let`s substituted) and evaluates to nothing for `arguments`: the
 /// owner then panics (overflow, division by zero) before the field is built.
-/// A `let` outside the subset makes no claim here.
+/// A `let` outside the subset, or any other statement, ends the scan with no
+/// claim.
 fn prefix_let_fails(
     definition: &str,
     name: &str,
@@ -1099,45 +965,19 @@ fn prefix_let_fails(
     field_ty: &str,
     arguments: &[i128],
 ) -> bool {
-    prefix_let_runs(definition, name, changed_line, field_ty, arguments)
-        .is_some_and(|runs| runs.contains(&Some(false)))
-}
-
-/// #19190 review round 11: whether every straight-line `let` above
-/// `changed_line` provably runs for `arguments`: it reads in the closed
-/// subset and evaluates. A `let` outside the subset (`major.checked_sub(5)
-/// .unwrap()`, `check(major)?`) could panic or return early, so it is no
-/// proof; nor is a literal-only `let` other than one small integer, which
-/// Rust types as `i32` rather than the field's type.
-fn prefix_lets_all_run(
-    definition: &str,
-    name: &str,
-    changed_line: usize,
-    field_ty: &str,
-    arguments: &[i128],
-) -> bool {
-    prefix_let_runs(definition, name, changed_line, field_ty, arguments)
-        .is_some_and(|runs| runs.iter().all(|run| *run == Some(true)))
-}
-
-/// For each straight-line `let` above `changed_line` (up to the first other
-/// statement), `Some(runs)` when it reads in the closed subset and
-/// `None` when it does not; `None` overall when the owner is not read.
-fn prefix_let_runs(
-    definition: &str,
-    name: &str,
-    changed_line: usize,
-    field_ty: &str,
-    arguments: &[i128],
-) -> Option<Vec<Option<bool>>> {
     let masked = crate::analysis::extract::mask_comments_and_strings(definition);
-    let item = masked.find(&format!("fn {name}"))?;
-    let signature_end = masked[item..].find(')').map(|at| at + item)?;
+    let Some(item) = masked.find(&format!("fn {name}")) else {
+        return false;
+    };
+    let Some(signature_end) = masked[item..].find(')').map(|at| at + item) else {
+        return false;
+    };
     let lines: Vec<&str> = masked.lines().collect();
     let signature_line = masked[..item].matches('\n').count();
-    let open_line = (signature_line..lines.len()).find(|at| lines[*at].contains('{'))?;
+    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
+        return false;
+    };
     let mut bindings: Vec<(String, String)> = Vec::new();
-    let mut runs = Vec::new();
     for text in lines.get(open_line + 1..changed_line).unwrap_or_default() {
         let text = text.trim();
         if text.is_empty() {
@@ -1148,31 +988,23 @@ fn prefix_let_runs(
             .and_then(|binding| binding.split_once('='))
             .and_then(|(bound, expr)| Some((bound.trim(), expr.trim().strip_suffix(';')?.trim())))
         else {
-            break;
+            return false;
         };
         if !is_identifier(bound) || expr.is_empty() || expr.contains(['=', '{', ';']) {
-            runs.push(None);
-            break;
+            return false;
         }
-        let literal_only = !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '_');
-        let small_literal = expr
-            .parse::<i128>()
-            .is_ok_and(|value| (0..=i128::from(i32::MAX)).contains(&value));
         let expr = substitute(expr, &bindings);
         let source = format!(
             "{} ) -> {field_ty} {{ {expr} }}",
             masked[item..signature_end].trim_end()
         );
-        let run = ClosedOwner::read(&source, name).map(|owner| owner.run(arguments).is_some());
-        runs.push(if literal_only && !small_literal && run == Some(true) {
-            None
-        } else {
-            run
-        });
+        if ClosedOwner::read(&source, name).is_some_and(|owner| owner.run(arguments).is_none()) {
+            return true;
+        }
         bindings.retain(|(known, _)| known != bound);
         bindings.push((bound.to_string(), expr));
     }
-    Some(runs)
+    false
 }
 
 /// The owner `fn name(<its parameters>) -> field_ty { <initializer of field on

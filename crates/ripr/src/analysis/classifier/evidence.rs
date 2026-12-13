@@ -1208,7 +1208,6 @@ impl ClassifiedProbeEvidence {
                 pin.reading_old_owner(
                     context.owner_sole_change.is_some(),
                     context.owner_old_body.as_deref(),
-                    context.owner_suffix_unchanged,
                 )
             })
             .filter(|pin| {

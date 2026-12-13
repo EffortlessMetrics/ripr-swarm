@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — whole_value_earlier_let_old_pin (3)
+
+Reason:
+RIPR-SPEC-0225: #19190 main's refusal of an old-value pin is kept (decision 14, review round 12)
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_old_pin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

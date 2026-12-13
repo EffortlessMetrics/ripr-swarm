@@ -30,14 +30,16 @@ ripr check --root fixtures/whole_value_earlier_let_old_pin/input \
 
 ## Then
 
-The changed `minor:` field stays `exposed`: the pin passes on the old version
-and fails on the new one. Reading the old `minor: k` through the new
-`let k = 2;` gave 2, a value neither version returns, and refused the pin.
-
-This is the should-stay-`exposed` control for #19190.
+The changed `minor:` field stays `weakly_exposed`, as on main. The pin passes
+on the old version and fails on the new one, so it is an honest pin, but
+main's reading (the old `minor: k` through the new `let k = 2;`, giving 2)
+refuses it, and #19190 keeps every refusal main gives: crediting it would
+need a proof that the whole old version passes the test, and each proof
+tried leaked a pin that fails on both versions (RIPR-SPEC-0225 decision 14).
+This is the recorded missed credit of that decision.
 
 ## Must Not
 
-- Refuse a pin the old version computes because the old field line was read
-  through a `let` the diff also changed.
+- Credit a pin main's mixed reading refuses on the strength of the changed
+  field's exact old value alone.
 - Use mutation-runtime outcome vocabulary.
