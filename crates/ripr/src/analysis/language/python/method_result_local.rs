@@ -388,11 +388,15 @@ fn enclosing_callee(blank: &str, idx: usize) -> Option<&str> {
 /// Whether the test body can change `local` in place: a mutating method call,
 /// a subscript or attribute store, `del local[...]`, or passing it to a call
 /// outside an assertion line.
-pub(super) fn result_local_mutated(body: &str, local: &str) -> bool {
+pub(super) fn result_local_mutated(
+    body: &str,
+    local: &str,
+    builtin_shadowed: &dyn Fn(&str) -> bool,
+) -> bool {
     // Call arguments are read from the parsed body, so extra parentheses,
     // keywords and multi-line calls cannot hide a helper (#17695 review).
     // A body that does not parse counts every call argument as a change.
-    let parsed_calls = call_argument_may_change(body, local);
+    let parsed_calls = call_argument_may_change(body, local, builtin_shadowed);
     if parsed_calls == Some(true) {
         return true;
     }
@@ -478,10 +482,17 @@ const READ_ONLY_BUILTINS: &[&str] = &[
 /// Whether a call in the parsed `body` takes `local` itself as a positional,
 /// starred or keyword argument and may change it: every callee except a bare
 /// read-only builtin and a `self.assertX` unittest method. A user helper is
-/// never read-only, whatever its name (`assert_valid`, `obj.len`). `None`
-/// when the body does not parse.
-fn call_argument_may_change(body: &str, local: &str) -> Option<bool> {
-    use rustpython_parser::ast::{Expr, Mod};
+/// never read-only, whatever its name (`assert_valid`, `obj.len`), and a
+/// builtin name the test or its module rebinds is not the builtin (#18706).
+/// Binding the local to another name (`alias = result`, `a, b = result, 1`,
+/// a walrus) also counts: a change made through the alias is not traced
+/// (#18706). `None` when the body does not parse.
+fn call_argument_may_change(
+    body: &str,
+    local: &str,
+    builtin_shadowed: &dyn Fn(&str) -> bool,
+) -> Option<bool> {
+    use rustpython_parser::ast::{Expr, Mod, Stmt};
     use rustpython_parser::{Mode, parse};
     let module = parse(body, Mode::Module, "<python-test-body>")
         .or_else(|_| {
@@ -502,25 +513,43 @@ fn call_argument_may_change(body: &str, local: &str) -> Option<bool> {
         }
         _ => false,
     };
+    let aliases = |value: &Expr| match value {
+        Expr::Tuple(tuple) => tuple.elts.iter().any(is_local),
+        Expr::List(list) => list.elts.iter().any(is_local),
+        other => is_local(other),
+    };
     let mut changes = false;
-    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| {
-        let Expr::Call(call) = expr else {
-            return;
-        };
-        let passes_local = call.args.iter().any(is_local)
-            || call.keywords.iter().any(|keyword| is_local(&keyword.value));
-        if passes_local && !callee_reads_only(&call.func) {
+    super::module_constants::visit_statements(&module.body, &mut |stmt| match stmt {
+        Stmt::Assign(assign) if aliases(&assign.value) => changes = true,
+        Stmt::AnnAssign(assign) if assign.value.as_deref().is_some_and(aliases) => {
             changes = true;
         }
+        _ => {}
+    });
+    super::module_constants::visit_exprs_in_statements(&module.body, &mut |expr| match expr {
+        Expr::NamedExpr(named) if is_local(&named.value) => changes = true,
+        Expr::Call(call) => {
+            let passes_local = call.args.iter().any(is_local)
+                || call.keywords.iter().any(|keyword| is_local(&keyword.value));
+            if passes_local && !callee_reads_only(&call.func, builtin_shadowed) {
+                changes = true;
+            }
+        }
+        _ => {}
     });
     Some(changes)
 }
 
 /// A bare read-only builtin or a unittest `self.assertX` method.
-fn callee_reads_only(func: &rustpython_parser::ast::Expr) -> bool {
+fn callee_reads_only(
+    func: &rustpython_parser::ast::Expr,
+    builtin_shadowed: &dyn Fn(&str) -> bool,
+) -> bool {
     use rustpython_parser::ast::Expr;
     match func {
-        Expr::Name(name) => READ_ONLY_BUILTINS.contains(&name.id.as_str()),
+        Expr::Name(name) => {
+            READ_ONLY_BUILTINS.contains(&name.id.as_str()) && !builtin_shadowed(name.id.as_str())
+        }
         Expr::Attribute(attribute) => {
             matches!(attribute.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == "self")
                 && attribute

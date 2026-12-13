@@ -236,8 +236,11 @@ and [`crates/ripr/src/app.rs`](../crates/ripr/src/app.rs).
 Optional. Writes a repo-local `ripr.toml` at the selected workspace root that
 materializes the built-in defaults as repo policy so a team can review, commit,
 and tune them. `ripr.toml` is not required — missing config uses the same
-defaults. `[languages] enabled` starts at `["rust"]` and adds each Python or
-TypeScript project that `ripr init` detects. That includes TypeScript source
+defaults. `[languages] enabled` lists the languages `ripr init` detects: `rust` first
+when the repository has Rust, then each Python or TypeScript project found. A
+repository with no Rust gets only what was detected (for example
+`["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
+includes TypeScript source
 directly inside a child directory such as `web/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
@@ -1435,10 +1438,10 @@ result and an LSP Information diagnostic. The configured word itself is still
 printed in human output and JSON `severity`. A configured `warning` is shown
 at note level for base-side evidence or an unconfirmed test link (a
 `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
-established): `note` in human output, a GitHub `notice` annotation and a SARIF
-`note` result, so CI does not report an analyzer limit as a test gap
-(#17756). JSON `severity` keeps the configured word. In `ripr agent brief`
-seam ordering, `info` sorts ahead of `note`.
+established): `note` in human output, a GitHub `notice` annotation, a SARIF
+`note` result and an LSP Information diagnostic, so neither CI nor the editor
+reports an analyzer limit as a test gap (#17756). JSON `severity` keeps the
+configured word. In `ripr agent brief` seam ordering, `info` sorts ahead of `note`.
 
 | Key | Default |
 | --- | --- |
@@ -1539,7 +1542,7 @@ adapters:
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
-| `handwritten_files` | array of exact paths | `[]` | Repository-relative files to analyze even though a path component matches the adapter's built-in excluded-directory conventions (`.git`, `target`, `node_modules`, virtualenvs, `site-packages`, caches, and build-output names such as `build/`, `dist/` and, for TypeScript, `out/`). Python declarations must name `.py` files; TypeScript declarations must name one of the routed TypeScript/JavaScript extensions (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs`). Exact paths only — globs are rejected. Generated-name conventions still exclude a declared path. The override applies to diff checks; repo-scope exposure remains convention-scoped. |
+| `handwritten_files` | array of exact paths | `[]` | Repository-relative files to analyze even though a path component matches the adapter's built-in excluded-directory conventions (`.git`, `target`, `node_modules`, virtualenvs, `site-packages`, caches, and build-output names such as `build/`, `dist/` and, for TypeScript, `out/`), and past the diff-only non-product rules: TypeScript `docs/` and tool configuration scripts; Python Sphinx `docs/conf.py`, `typing_tests/` and the repository-root `setup.py`/`noxfile.py` (a nested one, such as a package module named `setup.py`, stays a finding subject). Python declarations must name `.py` files; TypeScript declarations must name one of the routed TypeScript/JavaScript extensions (`.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs`, `.cjs`). Exact paths only — globs are rejected. Generated-name conventions still exclude a declared path. The override applies to diff checks; repo-scope exposure remains convention-scoped. |
 | `excluded_file_patterns` | array of strings | `[]` | Additional repository-relative globs omitted from preview-language indexing during diff checks (#5380). Uses the same `/`-separated glob dialect as `[languages.rust] generated_file_patterns`. Files it leaves out are named in a `requested_scope_excluded` scope note on a complete outcome. Parse-budget refusals on paths that look like fixture or data files point here instead of advising a source rewrite. |
 
 For example, a project that keeps hand-written Python source under a `build/`

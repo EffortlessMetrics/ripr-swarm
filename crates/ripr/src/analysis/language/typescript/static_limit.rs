@@ -201,6 +201,15 @@ pub(crate) fn owner_extraction_partial_limitation(
     }
 }
 
+/// The recovery line for a changed line inside an owner shape the extractor
+/// does not index (#17565). No static finding exists for that line, so the
+/// action the user can take now is to run the tests that cover it.
+pub(crate) fn owner_extraction_partial_recovery(shape: &str) -> String {
+    format!(
+        "ripr cannot trace into this {shape}, so the changed line has no static finding. Run the tests that cover it to check the change."
+    )
+}
+
 /// Collect `typescript_relative_import_unresolved` limitations from tests
 /// whose RELATIVE import name-matches the owner but resolves to no workspace
 /// file (#4104-C).
@@ -328,15 +337,8 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
         && let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
     {
-        let rewrite_targets: &[&str] = match ext {
-            "js" => &["ts", "tsx"],
-            "jsx" => &["tsx"],
-            "mjs" => &["mts"],
-            "cjs" => &["cts"],
-            _ => &[],
-        };
         let parent = base.parent().unwrap_or(Path::new(""));
-        for target in rewrite_targets {
+        for target in typescript_rewrite_targets(ext) {
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
