@@ -323,6 +323,27 @@ matcher does not take, indexes nothing for
 that arm, because rustc would match a different arm. A row group is the same:
 `edge(10,)` does not fit `($v:expr)`.
 
+A one-row matcher is the table row without the repetition (#18064), heck's
+`($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>
+"camel-case");`: `$name:fragment` variables with exactly one literal `,`, `;`,
+`:` or `=>` between each pair and at least one that is not a comma (a
+comma-only matcher is the plain arm above). It is read with the table row's
+rules, an `expr` directly followed by `:` is refused, and its last `expr` takes
+the rest of the invocation, which must be exactly that one row with no
+top-level `;` or `,` left in it. Its transcriber is the
+plain body, substituted once, and it keeps the arrow-row refusals: the
+expansion must be exactly one assertion-only `#[test] fn` that declares no
+scope word. A leading, trailing or doubled separator, a group, any other
+literal token, or an invocation that does not split exactly indexes nothing
+for the whole generator rather than trying a later arm.
+
+Every generated test is also refused when a non-test `fn` of the file (other
+than a file-root item) could shadow a name its expansion calls (#9967). An
+`impl` or `trait` member shadows only a path call of its name
+(`Probe::gate(..)`), because a bare-name call never resolves to one, and a
+method-call name (`$s1.shout()`) is not a call of a free `fn` at all
+(#18064).
+
 Each metavariable is replaced by its argument's source text and `$crate` by
 `crate`; an `expr` or `literal` argument of more than one element (`-1`) is
 wrapped in parentheses. Substitution is textual and ignores hygiene, so a
@@ -851,6 +872,20 @@ open model/relational acceptance of #6643.
     rule) keeps the prior evidence, and no edge forms for an owner named only
     in a string literal, a caller that binds a local or parameter of the
     owner's name, or a second invocation site.
+15. **Flat bin module identity** (#19001): with `[[bin]] path =
+    "src/bin/cli.rs"` and `autobins = false`, `mod pricing; mod other;` in
+    `cli.rs` mount `src/bin/pricing.rs` and `src/bin/other.rs` as modules
+    `pricing` and `other` of the `cli` crate. A test in `cli.rs` calling
+    `crate::other::owner(100)` is not a direct owner call of the changed
+    `pricing::owner` and binds no input to it, as in the library crate; the
+    same test calling `crate::pricing::owner(100)` keeps `direct_owner_call`.
+    A file Cargo also roots as a bin target (`autobins` on, or a `[[bin]]`
+    named for it with an inferred path), named by another target, the
+    library or the build script, declared by several roots or remapped with
+    `#[path]` keeps the prior reading, as does any file whose root is not an
+    explicit `[[bin]] path` beside it. A nested module of a
+    mounted file (`src/bin/pricing/sub.rs`) keeps its prior placement, which
+    can only refuse credit.
 
 In examples 9 to 12 the bare owner call inside the generated test resolves
 through the owner's call identity at the invoking file. A `#[path = ".."]` in
@@ -881,6 +916,7 @@ unresolved rather than credited.
 
 ## Test Mapping
 
+- `crates/ripr/tests/flat_bin_module_identity.rs::flat_bin_sibling_module_call_is_not_a_direct_owner_call`
 - `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::macro_rules_definition_lines_seed_one_static_unknown_not_expression_probes`
 - `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::removed_macro_rules_lines_do_not_seed_expression_probes`
 - `crates/ripr/src/analysis/probes/diff.rs::source_currentness_tests::same_named_macro_definitions_each_seed_their_own_unknown`

@@ -31,6 +31,7 @@ use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
+use std::collections::HashMap;
 
 /// Why a guarded changed line never executes under any observed input.
 pub(super) struct GuardedArmGap {
@@ -566,30 +567,27 @@ pub(super) fn guarding_conditions(
 /// `if`/`elif` chain such as `for`/`while`/`try` `else`, or an unrecognized
 /// dedented line).
 fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Option<GuardWalk> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
     let changed_index = changed_line.checked_sub(1)?;
     if owner.start_line == 0 || changed_index >= lines.len() {
         return None;
     }
-    let changed = lines.get(changed_index)?;
+    let changed = lines.line(changed_index)?;
     if changed.trim().is_empty() {
         return None;
     }
-    let mut threshold = leading_whitespace(changed);
+    let mut threshold = lines.indent(changed_index)?;
     let mut conditions = Vec::new();
     let mut else_chains = Vec::new();
     // Docstring text that reads like `else:` / `if X:` is not a branch.
-    let scan = scan_triple_quotes(&lines);
     let body_start = owner_body_start(owner_source, owner);
     for index in (body_start..changed_index).rev() {
-        let (masked, starts_in_code) = scan[index];
-        let raw = lines[index];
-        let trimmed = raw.trim();
+        let (masked, starts_in_code) = lines.triple(index)?;
+        let trimmed = lines.line(index)?.trim();
+        let indent = lines.indent(index)?;
         // A header that opens a multi-line string cannot be read or skipped:
         // stepping over it would attach an earlier sibling's guard.
-        if masked_header_opens_string(trimmed, masked, starts_in_code)
-            && leading_whitespace(raw) < threshold
-        {
+        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent < threshold {
             return None;
         }
         if masked {
@@ -598,7 +596,6 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent >= threshold {
             // A body line (or this guard's own continuation): the nesting
             // question lives further up.
@@ -666,31 +663,27 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
 /// else (`for`/`while`/`try` `else`, or a source shape this reader does not
 /// expect), which fails open.
 fn else_chain_conditions(
-    lines: &[&str],
+    lines: &super::line_index::LineIndex,
     else_index: usize,
     body_start: usize,
 ) -> Option<Vec<(usize, String)>> {
-    let scan = scan_triple_quotes(lines);
-    let in_string: Vec<bool> = scan.iter().map(|(inside, _)| *inside).collect();
-    let else_indent = leading_whitespace(lines.get(else_index)?);
+    let else_indent = lines.indent(else_index)?;
     let mut chain = Vec::new();
     for index in (body_start..else_index).rev() {
-        let raw = lines[index];
-        let trimmed = raw.trim();
+        let trimmed = lines.line(index)?.trim();
+        let (masked, starts_in_code) = lines.triple(index)?;
+        let indent = lines.indent(index)?;
         // A sibling header that opens a multi-line string (a `for`/`while`
         // whose `else` this is) is unreadable and must not be stepped over.
-        if masked_header_opens_string(trimmed, scan[index].0, scan[index].1)
-            && leading_whitespace(raw) <= else_indent
-        {
+        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent <= else_indent {
             return None;
         }
-        if in_string[index] {
+        if masked {
             continue;
         }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent > else_indent {
             continue;
         }
@@ -707,7 +700,7 @@ fn else_chain_conditions(
         // A real arm header opens an indented block. A same-indent line that
         // merely looks like a header (a bracket continuation, a header whose
         // body is missing) cannot join the chain, so it is never bridged.
-        if !header_opens_deeper_block(lines, &in_string, index, else_indent, else_index) {
+        if !header_opens_deeper_block(lines, index, else_indent, else_index) {
             return None;
         }
         chain.push((index, condition.to_string()));
@@ -721,28 +714,20 @@ fn else_chain_conditions(
 /// Whether the first code line after the header at `header_index` (skipping
 /// blank lines, comments and string text) is indented deeper than the chain.
 fn header_opens_deeper_block(
-    lines: &[&str],
-    in_string: &[bool],
+    lines: &super::line_index::LineIndex,
     header_index: usize,
     chain_indent: usize,
     limit: usize,
 ) -> bool {
     (header_index + 1..=limit)
-        .filter(|index| !in_string[*index])
-        .map(|index| (index, lines[index].trim()))
+        .filter(|index| lines.triple(*index).is_some_and(|(masked, _)| !masked))
+        .filter_map(|index| Some((index, lines.line(index)?.trim())))
         .find(|(_, trimmed)| !trimmed.is_empty() && !trimmed.starts_with('#'))
-        .is_some_and(|(index, _)| leading_whitespace(lines[index]) > chain_indent)
-}
-
-/// Per line, whether it starts inside (or is wholly part of) a triple-quoted
-/// string, so docstring text that looks like `if X:` / `return` is not read as
-/// code. A line that closes a string and then holds code counts as inside;
-/// the callers only skip such lines, which fails open.
-fn lines_inside_triple_quotes(lines: &[&str]) -> Vec<bool> {
-    scan_triple_quotes(lines)
-        .into_iter()
-        .map(|(inside, _)| inside)
-        .collect()
+        .is_some_and(|(index, _)| {
+            lines
+                .indent(index)
+                .is_some_and(|indent| indent > chain_indent)
+        })
 }
 
 /// A masked line that begins in code (not inside a string a prior line opened)
@@ -776,7 +761,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
 }
 
 /// Per line: whether it is masked, and whether it begins in code.
-fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
+pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     let mut open: Option<&str> = None;
     let mut mask = Vec::with_capacity(lines.len());
     for line in lines {
@@ -831,33 +816,37 @@ fn early_exit_conditions(
     owner_source: &str,
     changed_line: usize,
 ) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
+    let in_string = |index: usize| lines.triple(index).map(|(masked, _)| masked);
     let Some(changed_index) = changed_line.checked_sub(1) else {
         return Vec::new();
     };
-    let Some(changed) = lines.get(changed_index) else {
+    let (Some(changed), Some(block_indent)) =
+        (lines.line(changed_index), lines.indent(changed_index))
+    else {
         return Vec::new();
     };
     if owner.start_line == 0 || changed.trim().is_empty() {
         return Vec::new();
     }
-    let block_indent = leading_whitespace(changed);
-    let in_string = lines_inside_triple_quotes(&lines);
-    if in_string.get(changed_index).copied().unwrap_or(true) {
+    if in_string(changed_index).unwrap_or(true) {
         return Vec::new();
     }
     let mut found = Vec::new();
     for index in (owner_body_start(owner_source, owner)..changed_index).rev() {
-        if in_string[index] {
+        let (Some(masked), Some(raw), Some(indent)) =
+            (in_string(index), lines.line(index), lines.indent(index))
+        else {
+            continue;
+        };
+        if masked {
             // Docstring or multi-line string text is not code.
             continue;
         }
-        let raw = lines[index];
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent < block_indent {
             // Left the changed line's block; enclosing levels are not read.
             break;
@@ -871,10 +860,13 @@ fn early_exit_conditions(
         else {
             continue;
         };
-        let mut body: Vec<&str> = Vec::new();
+        let mut body: Vec<(&str, usize)> = Vec::new();
         let mut chain_continues = false;
-        for (offset, line) in lines[index + 1..].iter().enumerate() {
-            if in_string.get(index + 1 + offset).copied().unwrap_or(false) {
+        for next in index + 1..lines.len() {
+            let (Some(line), Some(line_indent)) = (lines.line(next), lines.indent(next)) else {
+                break;
+            };
+            if in_string(next).unwrap_or(false) {
                 // String text is not a statement: a closing line that reads
                 // `return ..."""` neither ends the body nor exits it.
                 continue;
@@ -883,8 +875,8 @@ fn early_exit_conditions(
             if t.is_empty() || t.starts_with('#') {
                 continue;
             }
-            if leading_whitespace(line) > block_indent {
-                body.push(line);
+            if line_indent > block_indent {
+                body.push((line, line_indent));
                 continue;
             }
             chain_continues = t.starts_with("elif ") || t.starts_with("else");
@@ -893,9 +885,9 @@ fn early_exit_conditions(
         // The last body statement must sit at the body's own top level; a
         // nested `return` under an inner `if` does not always exit.
         let terminates = match (body.first(), body.last()) {
-            (Some(first), Some(last)) => {
+            (Some((_, first_indent)), Some((last, last_indent))) => {
                 let t = last.trim();
-                leading_whitespace(first) == leading_whitespace(last)
+                first_indent == last_indent
                     && (t == "return"
                         || t.starts_with("return ")
                         || t == "raise"
@@ -1183,6 +1175,51 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
+/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
+/// character in code (outside comments and strings; a fullwidth low line
+/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// identifiers by NFKC, so such a spelling may bind a parameter without
+/// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
+/// binds `kind`). A reader that only refuses on a rebinding takes such a
+/// line as one (#13769); a reader that reports a gap on a rebinding must
+/// not, so this stays out of [`owner_binding_lines`]. A non-ASCII docstring,
+/// string or comment is not code and binds nothing. When the string reader
+/// cannot follow the text to its end (an f-string whose quote pairing it
+/// cannot prove), a non-ASCII character it took for string text counts as
+/// code: a missed rebinding here is a wrong gap.
+fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+    if source.is_ascii() || lines.is_empty() {
+        return false;
+    }
+    // Most non-ASCII text is a docstring or comment elsewhere in the module;
+    // only a range that holds some pays for the string reader.
+    if source
+        .lines()
+        .skip(lines.start)
+        .take(lines.len())
+        .all(str::is_ascii)
+    {
+        return false;
+    }
+    let mut hidden = super::related_tests::PythonHiddenCode::new(source);
+    let mut hidden_in_range = false;
+    let mut line = 0usize;
+    for (idx, ch) in source.char_indices() {
+        if ch == '\n' {
+            line += 1;
+            if line >= lines.end {
+                break;
+            }
+        } else if !ch.is_ascii() && line >= lines.start {
+            if !hidden.hides(idx) {
+                return true;
+            }
+            hidden_in_range = true;
+        }
+    }
+    hidden_in_range && hidden.hides_unproven_rest()
+}
+
 /// Leading-whitespace width of `raw`, so a guard nested inside a loop can be
 /// told apart from the loop header that encloses it.
 fn indent_width(raw: &str) -> usize {
@@ -1229,6 +1266,9 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
+    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
+        return true;
+    }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
         let trimmed = raw.trim();
         if line_rebinds_parameter(trimmed, name) {
@@ -1310,6 +1350,21 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
     (!earlier_definition && header_end > start_line && header_end < end_line).then_some(header_end)
 }
 
+/// True when the owner body may bind `name`: [`name_rebound_in_owner`], or
+/// a non-ASCII character in the body's code, which may spell `name` by NFKC
+/// (#13769). Only for a reader whose every use of a rebinding is a refusal.
+pub(super) fn name_may_be_rebound_in_owner(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> bool {
+    name_rebound_in_owner(owner_source, owner, name)
+        || non_ascii_code_in_lines(
+            owner_source,
+            owner_body_start(owner_source, owner)..owner.end_line,
+        )
+}
+
 /// Every owner-body line (zero-based index into `owner_source`, trimmed text)
 /// that binds `name`, by the same over-refusing reading as
 /// [`name_rebound_in_owner`].
@@ -1318,31 +1373,195 @@ pub(super) fn owner_binding_lines<'a>(
     owner: &PythonOwner,
     name: &str,
 ) -> Vec<(usize, &'a str)> {
+    // Each changed line of one large function asks about the same operands.
+    // Rescanning the whole owner per line made such diffs quadratic (#16443),
+    // so the last owner's answers are kept by name as byte ranges of its own
+    // source text, and rebuilt as slices of the caller's identical text.
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is its whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
+    LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry)
+                if entry.start_line == owner.start_line
+                    && entry.end_line == owner.end_line
+                    && entry.source == prefix =>
+            {
+                entry
+            }
+            _ => last.insert(OwnerBindings {
+                source: prefix.to_owned(),
+                start_line: owner.start_line,
+                end_line: owner.end_line,
+                by_name: HashMap::new(),
+            }),
+        };
+        let ranges = entry
+            .by_name
+            .entry(name.to_owned())
+            .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
+        ranges
+            .iter()
+            .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
+            .collect()
+    })
+}
+
+struct OwnerBindings {
+    source: String,
+    start_line: usize,
+    end_line: usize,
+    by_name: HashMap<String, Vec<(usize, std::ops::Range<usize>)>>,
+}
+
+thread_local! {
+    static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
+    #[cfg(test)]
+    pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
+}
+
+fn scan_owner_binding_lines(
+    owner_source: &str,
+    owner: &PythonOwner,
+    name: &str,
+) -> Vec<(usize, std::ops::Range<usize>)> {
+    #[cfg(test)]
+    OWNER_BINDING_SCANS.with(|count| count.set(count.get() + 1));
     // A multi-line signature's continuation lines (`    max_age: int | None =
     // None,`) read like annotated assignments, so the scan starts after the
     // whole header (#15292). The shared header owner gives no span for a
     // one-line or unrecognized header, which keeps the over-refusing reading
     // from the line after `owner.start_line`.
     let body_start = owner_header_end(owner_source, owner).unwrap_or(owner.start_line);
+    let mut offset = 0;
     owner_source
-        .lines()
+        .split_inclusive('\n')
+        .map(|raw| {
+            // Same lines as `str::lines`; the offset keeps each trimmed
+            // text's byte range for the cache.
+            let start = offset + (raw.len() - raw.trim_start().len());
+            offset += raw.len();
+            (start, raw.trim())
+        })
         .enumerate()
         .skip(body_start)
         .take(owner.end_line.saturating_sub(body_start))
-        .map(|(index, line)| (index, line.trim()))
-        .filter(|(_, line)| {
+        .filter(|(_, (_, line))| {
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
-            // can bind inside one.
+            // can bind inside one. A one-line suite after the header
+            // (`if gnu: n = 0`) is a statement and binds as usual
+            // (review on #18214).
             let condition = ["if ", "elif ", "while "]
                 .iter()
                 .any(|keyword| line.starts_with(keyword));
             if condition && !line.contains(":=") {
-                return false;
+                // A header whose `:` is not on this line (`if (` continued
+                // below) binds nothing here; its closing line is read as a
+                // statement of its own, and a rule that needs the complete
+                // answer confirms it against the syntax tree.
+                return inline_suite(line).is_some_and(|suite| {
+                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                });
             }
-            line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
+            line_rebinds_parameter(line, name)
+                || for_target_rebinds(line, name)
+                || import_binds(line, name)
+                || inline_suite(line).is_some_and(|suite| import_binds(suite, name))
         })
+        .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()
+}
+
+/// Whether an `import` statement in `text` binds `name`: `import a.b` binds
+/// `a`, `import a as n` and `from m import x as n` bind `n`, and
+/// `from m import n` binds `n` (review on #18214). A star import, or a
+/// parenthesized name list that continues on later lines, may bind any name
+/// and counts as a binding (fail closed). `;`-separated statements are read
+/// one by one.
+fn import_binds(text: &str, name: &str) -> bool {
+    text.split(';').any(|statement| {
+        let statement = statement.trim();
+        if let Some(names) = statement.strip_prefix("import ") {
+            return names.split(',').any(|item| {
+                let item = item.trim();
+                let bound = match item.split_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.split('.').next().unwrap_or(item).trim(),
+                };
+                bound == name
+            });
+        }
+        let Some(names) = statement
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import "))
+            .map(|(_, names)| names.trim())
+        else {
+            return false;
+        };
+        if names == "*" || (names.contains('(') && !names.contains(')')) {
+            return true;
+        }
+        names
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .any(|item| {
+                let item = item.trim();
+                let bound = item
+                    .split_once(" as ")
+                    .map_or(item, |(_, alias)| alias.trim());
+                bound == name
+            })
+    })
+}
+
+/// The text after a compound header's `:` on the same line, trimmed:
+/// `Some("")` for a header that ends the line (a comment counts as empty),
+/// None when the header's `:` cannot be found outside brackets and strings,
+/// which is a header continued on a later line.
+fn inline_suite(line: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            // `lambda x: ..` in the condition has its own colon.
+            ':' if depth == 0 && !line[..at].contains("lambda") => {
+                let suite = line[at + 1..].trim();
+                return Some(if suite.starts_with('#') { "" } else { suite });
+            }
+            '#' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One `left <op> right` comparison under a row's literal bindings, or None
@@ -1451,6 +1670,14 @@ fn is_integer_literal(text: &str) -> bool {
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
+/// Whether the integer literal's magnitude is at most 2**53, the range in
+/// which every integer is an exact f64. An unparsed literal is not.
+fn integer_literal_is_exact_f64(text: &str) -> bool {
+    const EXACT_F64_INTEGER_LIMIT: i128 = 1 << 53;
+    text.parse::<i128>()
+        .is_ok_and(|value| (-EXACT_F64_INTEGER_LIMIT..=EXACT_F64_INTEGER_LIMIT).contains(&value))
+}
+
 /// Compare two resolved literal values with `op`. Equality uses Python
 /// scalar semantics via [`guard_literals_equal`] (`True == 1`, `None != 0`);
 /// ordering parses the canonical decimals and never orders across kinds (a
@@ -1491,6 +1718,18 @@ pub(super) fn compare_literal_values(left: &str, op: &str, right: &str) -> Optio
                     ">" => left > right,
                     _ => left >= right,
                 });
+            }
+            // An int against a float: Python orders them exactly, and an
+            // integer beyond 2**53 has no exact f64, so the rounded
+            // comparison can read the wrong side (`9007199254740993 >
+            // 9007199254740992.0` holds, but both round to the same f64).
+            // Refuse (fail open) there; a smaller integer is exact in f64,
+            // so the parsed comparison matches the runtime (#13769).
+            if [left_text, right_text]
+                .iter()
+                .any(|text| is_integer_literal(text) && !integer_literal_is_exact_f64(text))
+            {
+                return None;
             }
             let left: f64 = left.parse().ok()?;
             let right: f64 = right.parse().ok()?;

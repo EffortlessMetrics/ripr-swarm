@@ -403,6 +403,11 @@ Malformed history:
 
 ## Test Mapping
 
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_single_snapshot_marks_trends_unknown`
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_detects_waiver_pressure_regression`
+- `crates/ripr/src/output/policy_history/tests.rs::policy_history_marks_preview_boundary_still_advisory`
+- `crates/ripr/src/cli/commands/tests.rs::policy_history_out_jsonl_is_opt_in_and_feeds_non_null_trend`
+
 Current implementation coverage includes:
 
 - CLI option parsing tests for `ripr policy history`.

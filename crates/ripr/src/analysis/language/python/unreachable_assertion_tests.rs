@@ -179,6 +179,45 @@ fn given_an_empty_parametrize_table_then_the_test_is_activation_controlled() {
     assert_eq!(activation_control(&first(filled)), None);
 }
 
+/// #17845 follow-up: a table whose every row carries an unconditional
+/// `pytest.mark.skip` runs no case (pytest reports `2 skipped`), so the test is
+/// activation-controlled like a skipped test. A table with any row that runs,
+/// or with an xfail row (its body still runs), is not.
+#[test]
+fn given_a_table_whose_every_row_is_skipped_then_the_test_is_activation_controlled() {
+    let skip = "pytest.param(3, 7, 21, marks=pytest.mark.skip)";
+    let skip_reason = "pytest.param(2, 2, 4, marks=pytest.mark.skip(reason='later'))";
+    for rows in [
+        format!("[{skip}]"),
+        format!("[{skip}, {skip_reason}]"),
+        format!("({skip}, pytest.param(1, 1, 1, marks=[pytest.mark.slow, pytest.mark.skip]))"),
+    ] {
+        let source = format!(
+            "import pytest\n\n@pytest.mark.parametrize('a,b,want', {rows})\ndef test_x(a, b, want):\n    assert a * b == want\n"
+        );
+        assert!(activation_control(&first(&source)).is_some(), "{rows}");
+        let method = format!(
+            "import pytest\n\n\nclass TestX:\n    @pytest.mark.parametrize('a,b,want', {rows})\n    def test_x(self, a, b, want):\n        assert a * b == want\n"
+        );
+        assert!(
+            activation_control(&first(&method)).is_some(),
+            "method {rows}"
+        );
+    }
+    for rows in [
+        format!("[{skip}, (2, 2, 4)]"),
+        format!("[{skip}, pytest.param(2, 2, 4, marks=pytest.mark.xfail)]"),
+        "[pytest.param(2, 2, 4, marks=pytest.mark.xfail)]".to_string(),
+        "[pytest.param(2, 2, 4, marks=pytest.mark.skipif(X, reason='r'))]".to_string(),
+        format!("[{skip}, ROW]"),
+    ] {
+        let source = format!(
+            "import pytest\n\n@pytest.mark.parametrize('a,b,want', {rows})\ndef test_x(a, b, want):\n    assert a * b == want\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{rows}");
+    }
+}
+
 #[test]
 fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlled() {
     for header in [
@@ -200,6 +239,237 @@ fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlle
             "{header}"
         );
     }
+}
+
+#[test]
+fn an_import_error_skip_is_conditional_for_every_test_in_the_module() {
+    for (import, dependency, error, skip) in [
+        (
+            "import pytest",
+            "import optional_backend",
+            "ImportError",
+            "pytest.skip",
+        ),
+        (
+            "import pytest as pt",
+            "from backend import optional",
+            "ImportError",
+            "pt.skip",
+        ),
+        (
+            "from pytest import skip as omit",
+            "import backend",
+            "ModuleNotFoundError",
+            "omit",
+        ),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {skip}('off', allow_module_level=True)\n\ndef test_a():\n    assert 1\n\ndef test_b():\n    assert 2\n"
+        );
+        let tests = parse(&source);
+        assert_eq!(tests.len(), 2, "{source}");
+        for test in tests {
+            assert_eq!(
+                activation_control(&test),
+                Some("pytest.skip on optional import failure"),
+                "{source}"
+            );
+            assert_eq!(super::test_activation::never_runs(&test), None, "{source}");
+        }
+    }
+}
+
+#[test]
+fn only_a_direct_runner_skip_on_an_optional_import_controls_collection() {
+    let skip = "pytest.skip('off', allow_module_level=True)";
+    for (import, dependency, error, action) in [
+        ("import pytest", "import os", "ImportError", skip),
+        ("import pytest", "import backend", "ImportError", "pass"),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "if False:\n        pytest.skip('off', allow_module_level=True)",
+        ),
+        ("import pytest", "import backend", "KeyError", skip),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "pytest.skip('off', allow_module_level=False)",
+        ),
+        (
+            "import other as pytest",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\npytest = other",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\nImportError = OSError",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        ("import pytest", "setup()", "ImportError", skip),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {action}\n\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{source}");
+    }
+}
+
+fn controlled(source: &str) -> Vec<bool> {
+    parse(source)
+        .iter()
+        .map(|test| activation_control(test).is_some())
+        .collect()
+}
+
+#[test]
+fn a_local_decorator_returning_a_stub_controls_only_the_replaced_test() {
+    for body in ["pass", "return", "return None"] {
+        let source = format!(
+            "def disabled(fn):\n    def inner():\n        {body}\n    return inner\n\n\n@disabled\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        let test = first(&source);
+        assert_eq!(
+            activation_control(&test),
+            Some("local decorator returning a no-op function"),
+            "{body}"
+        );
+        // The replacement is collected. It is not an unconditional skip.
+        assert_eq!(super::test_activation::never_runs(&test), None);
+        let sibling = "\n\ndef test_active():\n    assert price(2) == 6\n";
+        assert_eq!(controlled(&(source + sibling)), vec![true, false]);
+    }
+}
+
+#[test]
+fn forwarding_identity_and_ambiguous_decorators_keep_the_existing_reading() {
+    let stub = "def wrap(fn):\n    def inner():\n        pass\n    return inner\n";
+    let test = "\n@wrap\ndef test_price():\n    assert price(2) == 6\n";
+    for prefix in [
+        stub.replace("pass", "return fn()"),
+        stub.replace("return inner", "return fn"),
+        stub.replace("inner()", "inner(value=fn())"),
+        stub.replace("inner()", "inner() -> fn()"),
+        stub.replace("def inner", "@register(fn)\n    def inner"),
+        format!("@register\n{stub}"),
+        format!("{stub}\nif enabled:\n    wrap = lambda fn: fn\n"),
+        format!("{stub}\nfrom other import wrap\n"),
+        "from helpers import wrap\n".to_string(),
+        "def wrap(fn):\n    return fn\n".to_string(),
+    ] {
+        assert_eq!(
+            controlled(&format!("{prefix}{test}")),
+            vec![false],
+            "{prefix}"
+        );
+    }
+    for decorator in ["@wrap()", "@module.wrap", "@other\n@wrap", "@other"] {
+        let source = format!("{stub}{}", test.replace("@wrap", decorator));
+        assert_eq!(controlled(&source), vec![false], "{decorator}");
+    }
+}
+
+#[test]
+fn a_skip_mark_behind_a_module_name_controls_the_tests_it_decorates() {
+    for (alias, decorator) in [
+        ("needs = pytest.mark.skipif(not HAS, reason='no')", "@needs"),
+        ("needs = pytest.mark.skip(reason='no')", "@needs"),
+        ("needs = pytest.mark.skip", "@needs"),
+        ("needs = pytest.mark.xfail(reason='no')", "@needs"),
+        ("needs = unittest.skip('slow')", "@needs"),
+        ("needs = unittest.skipUnless(HAS, 'no')", "@needs"),
+    ] {
+        let source = format!(
+            "import pytest\nimport unittest\n{alias}\n\n\n{decorator}\ndef test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n"
+        );
+        assert_eq!(controlled(&source), vec![true, false], "{alias}");
+    }
+}
+
+#[test]
+fn a_named_skip_mark_on_a_class_method_or_pytestmark_controls_its_tests() {
+    let header = "import pytest\nneeds = pytest.mark.skipif(not HAS, reason='no')\n\n\n";
+    // On the class: both methods. On one method: that method only.
+    assert_eq!(
+        controlled(&format!(
+            "{header}@needs\nclass TestP:\n    def test_a(self):\n        assert 1 == 1\n\n    def test_b(self):\n        assert 2 == 2\n\n\ndef test_c():\n    assert 3 == 3\n"
+        )),
+        vec![true, true, false]
+    );
+    assert_eq!(
+        controlled(&format!(
+            "{header}class TestP:\n    @needs\n    def test_a(self):\n        assert 1 == 1\n\n    def test_b(self):\n        assert 2 == 2\n"
+        )),
+        vec![true, false]
+    );
+    // Module `pytestmark` naming the alias, alone or in a list.
+    for mark in [
+        "pytestmark = needs",
+        "pytestmark = [needs]",
+        "pytestmark = (needs,)",
+    ] {
+        assert_eq!(
+            controlled(&format!(
+                "{header}{mark}\n\n\ndef test_a():\n    assert 1 == 1\n\n\ndef test_b():\n    assert 2 == 2\n"
+            )),
+            vec![true, true],
+            "{mark}"
+        );
+    }
+    // A class-body `pytestmark`, inline or through the alias, controls that class only.
+    for mark in [
+        "pytestmark = pytest.mark.skip(reason='no')",
+        "pytestmark = [pytest.mark.skipif(not HAS, reason='no')]",
+        "pytestmark = needs",
+    ] {
+        assert_eq!(
+            controlled(&format!(
+                "{header}class TestP:\n    {mark}\n\n    def test_a(self):\n        assert 1 == 1\n\n\nclass TestQ:\n    def test_b(self):\n        assert 2 == 2\n"
+            )),
+            vec![true, false],
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn a_name_that_is_not_one_skip_mark_controls_nothing() {
+    for alias in [
+        // Not a skip mark.
+        "needs = pytest.mark.slow",
+        "needs = pytest.mark.parametrize('n', [1])",
+        "needs = functools.wraps(helper)",
+        // A literal condition that never triggers.
+        "needs = pytest.mark.skipif(False, reason='no')",
+        // Bound twice: which mark the decorator names is not established.
+        "needs = pytest.mark.skip(reason='no')\nneeds = pytest.mark.slow",
+        "needs = pytest.mark.slow\nif HAS:\n    needs = pytest.mark.skip(reason='no')",
+        // Not a plain single-name binding.
+        "needs, other = pytest.mark.skip, pytest.mark.slow",
+        "marks.needs = pytest.mark.skip(reason='no')",
+    ] {
+        let source = format!(
+            "import functools\nimport pytest\n{alias}\n\n\n@needs\ndef test_a():\n    assert 1 == 1\n"
+        );
+        assert_eq!(controlled(&source), vec![false], "{alias}");
+    }
+    // A class-body `pytestmark` that is not a skip mark.
+    assert_eq!(
+        controlled(
+            "import pytest\n\n\nclass TestP:\n    pytestmark = pytest.mark.slow\n\n    def test_a(self):\n        assert 1 == 1\n"
+        ),
+        vec![false]
+    );
 }
 
 #[test]
@@ -647,4 +917,74 @@ fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() ->
         assert_eq!(finding.class, expected, "{kind}: {body}: {finding:?}");
     }
     Ok(())
+}
+
+#[test]
+fn decorators_use_imports_that_reached_the_definition() {
+    let extract = |imports: &str| {
+        first(&format!(
+            "{imports}\n@guarded_mark.skip(reason='blocked')\ndef test_fee():\n    assert fee(10) == 30\n"
+        ))
+    };
+    for imports in [
+        "if True:\n    from pytest import mark as guarded_mark",
+        "if False:\n    pass\nelse:\n    from pytest import mark as guarded_mark",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise",
+        "from pytest import mark as guarded_mark\nif True:\n    from custom import marks as other\n    x = 1",
+        "from pytest import mark as guarded_mark\nif False:\n    import custom as guarded_mark\n    x = 1",
+        "import pytest\nfrom pytest import mark as guarded_mark\nif True:\n    from functools import wraps as guarded_mark\nguarded_mark = pytest.mark",
+        "if True:\n    from pytest import mark as guarded_mark\ntry:\n    import optional\nexcept ImportError:\n    guarded_mark = Running()",
+        "if True:\n    from pytest import mark as guarded_mark\nif enabled:\n    guarded_mark = Running()",
+        "try:\n    from pytest import mark as guarded_mark\n    import optional_dependency\nexcept ImportError:\n    pass",
+    ] {
+        assert!(activation_control(&extract(imports)).is_some(), "{imports}");
+    }
+    for imports in [
+        "from custom import marks as guarded_mark\nif False:\n    from pytest import mark as guarded_mark",
+        "from custom import marks as guarded_mark\nif enabled:\n    from pytest import mark as guarded_mark",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    from custom import marks as guarded_mark",
+        "try:\n    import optional_dependency\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    pass",
+        "try:\n    from pytest import mark as guarded_mark\n    import other as guarded_mark\nexcept ImportError:\n    pass",
+        "try:\n    from .pytest import mark as guarded_mark\n    import optional_dependency\nexcept ImportError:\n    pass",
+        "if True:\n    from pytest import mark as guarded_mark\n    guarded_mark = custom_mark",
+        "from pytest import mark as guarded_mark\nif True:\n    from custom import marks as guarded_mark\n    x = 1",
+        "from pytest import mark as guarded_mark\ntry:\n    x = 1\n    import custom as guarded_mark\nexcept ImportError:\n    raise",
+        "if True:\n    from pytest import mark as guarded_mark\nfrom custom import marks as guarded_mark",
+        "if True:\n    from pytest import mark as guarded_mark\nguarded_mark = Running()",
+        "try:\n    from pytest import mark as guarded_mark\nexcept ImportError:\n    raise\nguarded_mark = Running()",
+    ] {
+        assert!(activation_control(&extract(imports)).is_none(), "{imports}");
+    }
+}
+
+#[test]
+fn an_optional_import_at_test_entry_withholds_only_that_tests_credit() {
+    let module = "import pytest as pt\nfrom pytest import importorskip as optional\n";
+    for (body, gated) in [
+        ("pt.importorskip('optional_dep')", true),
+        ("m = optional('optional_dep')", true),
+        ("pt.importorskip('os')", false),
+        ("pt.importorskip('os', reason='needs stdlib')", false),
+        ("optional('pytest')", false),
+        ("pt.importorskip('pytest', minversion='999')", true),
+        ("optional('optional_dep', reason='needs dependency')", true),
+        ("if False:\n        pt.importorskip('optional_dep')", false),
+        (
+            "assert answer() == 1\n    pt.importorskip('optional_dep')",
+            false,
+        ),
+        ("pt = shim\n    pt.importorskip('optional_dep')", false),
+    ] {
+        let tests = parse(&format!(
+            "{module}\ndef test_one():\n    {body}\n    assert answer() == 2\n\ndef test_control():\n    assert answer() == 2\n"
+        ));
+        assert_eq!(activation_control(&tests[0]).is_some(), gated, "{body}");
+        assert!(activation_control(&tests[1]).is_none());
+    }
+    for declaration in ["pt = Shim()", "from shim import runner as pt"] {
+        let test = first(&format!(
+            "import pytest as pt\n{declaration}\ndef test_fee():\n    pt.importorskip('missing')\n    assert fee(10) == 30\n"
+        ));
+        assert!(activation_control(&test).is_none(), "{declaration}");
+    }
 }
