@@ -7122,7 +7122,9 @@ fn proximity_test_constant_token_cannot_confirm_a_return_value_beside_a_reaching
         &[(&constant, RelationReason::SameTestFile)],
         &|_| true,
     );
-    assert_eq!(alone.state, StageState::Yes, "{}", alone.summary);
+    // #17712: the history-sync join keeps the #12010 identity gate, so a
+    // same-file test alone reads `Weak` (identity_unresolved; main: `Yes`).
+    assert_eq!(alone.state, StageState::Weak, "{}", alone.summary);
     // The owner-calling test's own constant assertion keeps its credit.
     let (_, called, _) = reveal_evidence(&probe, &[(&constant, RelationReason::DirectOwnerCall)]);
     assert_eq!(called.state, StageState::Yes, "{}", called.summary);
@@ -7166,9 +7168,12 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
         ],
         &|_| true,
     );
+    // #17712: same-file credit is withheld by the #12010 identity gate on the
+    // join (main: `Yes`); the constant-token withholding is still not the reason.
+    assert_ne!(lower_beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
     assert_eq!(
         lower_beside.state,
-        StageState::Yes,
+        StageState::Weak,
         "{}",
         lower_beside.summary
     );
@@ -7187,9 +7192,12 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
         ],
         &|_| true,
     );
+    // #17712: same-file credit is withheld by the #12010 identity gate on the
+    // join (main: `Yes`); the constant-token withholding is still not the reason.
+    assert_ne!(opaque_beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
     assert_eq!(
         opaque_beside.state,
-        StageState::Yes,
+        StageState::Weak,
         "{}",
         opaque_beside.summary
     );
@@ -7205,9 +7213,12 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
         ],
         &|_| true,
     );
+    // #17712: same-file credit is withheld by the #12010 identity gate on the
+    // join (main: `Yes`); the constant-token withholding is still not the reason.
+    assert_ne!(macro_beside.summary, PROXIMITY_TOKEN_CONFIRMATION_WITHHELD);
     assert_eq!(
         macro_beside.state,
-        StageState::Yes,
+        StageState::Weak,
         "{}",
         macro_beside.summary
     );
