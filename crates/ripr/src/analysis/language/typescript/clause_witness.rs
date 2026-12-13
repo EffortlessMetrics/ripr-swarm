@@ -582,6 +582,9 @@ impl CallFacts<'_> {
             };
             return Some(value ^ (negations % 2 == 1));
         }
+        if let Some(value) = self.number_predicate(rest) {
+            return Some(value ^ (negations % 2 == 1));
+        }
         if negations != 0 {
             return None;
         }
@@ -593,6 +596,39 @@ impl CallFacts<'_> {
         let literal = parse_literal(tail.get(operator.len()..)?.trim())?;
         let argument = self.read_operand(rest.get(..at)?.trim())?;
         compare(&argument, operator, &literal)
+    }
+
+    /// `Number.isInteger(name)` and its siblings at a parameter's literal
+    /// argument. None of them coerces, so a string or boolean argument is
+    /// `false`. `None` when the owner text may rebind `Number`.
+    fn number_predicate(&self, clause: &str) -> Option<bool> {
+        let call = clause.strip_prefix("Number.")?;
+        let (function, argument) = call.strip_suffix(')')?.split_once('(')?;
+        let argument = argument.trim();
+        if !is_identifier(argument) {
+            return None;
+        }
+        let source = self.owner_source?;
+        let (code, closed) = lex_code(source);
+        if !closed || name_written(&code, "Number", false) {
+            return None;
+        }
+        let Literal::Number(value) = self.argument_for(argument)? else {
+            return matches!(
+                function,
+                "isInteger" | "isSafeInteger" | "isFinite" | "isNaN"
+            )
+            .then_some(false);
+        };
+        // Literal arguments are finite (`parse_literal`).
+        const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+        match function {
+            "isInteger" => Some(value.fract() == 0.0),
+            "isSafeInteger" => Some(value.fract() == 0.0 && value.abs() <= MAX_SAFE),
+            "isFinite" => Some(true),
+            "isNaN" => Some(false),
+            _ => None,
+        }
     }
 
     /// The value of a clause operand at the call: a parameter's literal
@@ -631,7 +667,7 @@ impl CallFacts<'_> {
         }
         if self.owner_source.is_none_or(|source| {
             let (code, closed) = lex_code(source);
-            !closed || parameter_written(&code, name)
+            !closed || name_written(&code, name, true)
         }) {
             return None;
         }
@@ -700,11 +736,13 @@ fn compare(argument: &Literal, operator: &str, literal: &Literal) -> Option<bool
 /// or a destructuring pattern that names it (`[name] = ..`, `{ name } of ..`).
 /// The owner's own signature (the first copy of the name) is not a rebinding.
 /// Over-reports on a few reads (`name in table`), which only withholds credit.
-fn parameter_written(source: &str, name: &str) -> bool {
+/// `signature_first` skips the first copy (the owner's own parameter); a
+/// global such as `Number` passes `false`, so every copy is read.
+fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
     let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
     let bytes = source.as_bytes();
     let mut from = 0usize;
-    let mut first = true;
+    let mut first = signature_first;
     while let Some(found) = source.get(from..).and_then(|rest| rest.find(name)) {
         let start = from + found;
         let end = start + name.len();

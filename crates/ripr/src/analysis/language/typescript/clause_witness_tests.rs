@@ -677,15 +677,58 @@ fn each_line_read_alone_still_sees_a_join_the_whole_text_scan_misses() {
 fn keyword_named_properties_divide_and_long_open_patterns_withhold() {
     // `o.of` is a property: the `/` after it divides, so nothing is lost.
     assert!(permits_after("  const r = o.of / 2;", &["5", "true"]));
-    assert!(permits_after(
-        "  const r = o.return / 2;",
-        &["5", "true"]
-    ));
+    assert!(permits_after("  const r = o.return / 2;", &["5", "true"]));
     // A destructuring pattern still open past the scan window withholds even
     // when its names are not plain parameter text.
     let targets = vec!["o.a"; 1_000].join(", ");
     assert!(!permits_after(
         &format!("  [enabled, {targets}] = rows"),
         &["5", "true"]
+    ));
+}
+
+#[test]
+fn number_predicates_read_a_literal_argument() {
+    let line = "  if (!Number.isInteger(size) || size <= 0) throw new Error('bad');";
+    let params = ["arr", "size"];
+    let s0 = ("size", "0");
+    assert!(permits(line, s0, &params, &["[1, 2, 3]", "0"]));
+    assert!(!permits(line, s0, &params, &["[1, 2, 3]", "0.5"]));
+    assert!(!permits(line, s0, &params, &["[1, 2, 3]", "'0'"]));
+    assert!(!permits(line, s0, &params, &["[1, 2, 3]", "n"]));
+    // Without the `!` the predicate holds at 0, so under `||` it decides.
+    assert!(!permits(
+        "  if (Number.isInteger(size) || size <= 0) throw new Error('bad');",
+        s0,
+        &params,
+        &["[1, 2, 3]", "0"]
+    ));
+    assert!(permits(
+        "  if (Number.isFinite(size) && size <= 0) throw new Error('bad');",
+        s0,
+        &params,
+        &["[1, 2, 3]", "0"]
+    ));
+    assert!(!permits(
+        "  if (Number.isNaN(size) && size <= 0) throw new Error('bad');",
+        s0,
+        &params,
+        &["[1, 2, 3]", "0"]
+    ));
+    // An unknown predicate or a rebound `Number` is unknown.
+    assert!(!permits(
+        "  if (!Number.isWhole(size) || size <= 0) throw new Error('bad');",
+        s0,
+        &params,
+        &["[1, 2, 3]", "0"]
+    ));
+    let owner = format!("function pick(arr, size) {{\n  const Number = fake;\n{line}\n}}");
+    assert!(!other_clauses_permit(
+        line,
+        "size",
+        "0",
+        &strings(&["[1, 2, 3]", "0"]),
+        &strings(&params),
+        Some(&owner)
     ));
 }

@@ -592,7 +592,9 @@ clause is statically known to hold at that call, and a clause of a top-level
 is known from a literal argument at an owner parameter's position: a bare
 boolean parameter or its `!` negation with a `true` or `false` argument, or a
 parameter, its `typeof` or the `.length` of a string argument compared with a
-number, string or boolean literal of the same kind. A clause wrapped whole in
+number, string or boolean literal of the same kind, or
+`Number.isInteger`, `isSafeInteger`, `isFinite` or `isNaN` of such a parameter
+when the owner text does not rebind `Number`. A clause wrapped whole in
 parentheses is read as the clause. Everything else is unknown and withholds the
 witness: a mixed `&&` / `||` condition, a group around several clauses, a
 conditional expression whose test holds a join, `??`, a template or comment
@@ -609,7 +611,8 @@ joined condition that is not the test of an `if` / `while` or the value of a
 `return` or expression arrow. A single-clause condition is unchanged: `&&` or `||`
 spelled only inside a string, comment, regex literal or the branch of a
 conditional expression is not a join. The scan is textual, so a rebinding it
-cannot read (a comment between the name and `=`) and a `return a && b` value,
+cannot read (a comment between the name and `=`, a non-null, `as` or
+`satisfies` target, a unicode-escaped name, `eval`) and a `return a && b` value,
 which is not a predicate boundary, keep the reading they have without this
 rule.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
