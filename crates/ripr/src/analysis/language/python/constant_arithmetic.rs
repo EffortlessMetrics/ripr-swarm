@@ -320,8 +320,10 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The code of those files outside their test functions (module scope,
 ///   class bodies, `setUp`, helpers) names neither the owner nor any other
 ///   function of the run (`outside_test_names`).
-/// - No test anywhere in the run calls a source caller of the owner, same
-///   module or one cross-module hop (`helper_owner_call_candidates`), and
+/// - No test that can run anywhere in the run calls a source caller of the
+///   owner, same module or one cross-module hop
+///   (`helper_owner_call_candidates`; a test `never_runs` proves inactive
+///   passes no input and is not counted), and
 ///   that walk followed every caller: one a bound left unfollowed may have a
 ///   test of its own (`helper_caller_chain_cut`,
 ///   `cross_module_callers_exceed_cap`, #18927).
@@ -437,7 +439,12 @@ pub(super) fn owner_paths_enumerated(
                     .any(|candidate| candidate.test.file == test.file)
             })
             .all(plain)
-        && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+        // A test that provably never runs passes no input at all, so it is
+        // not another path (Devin review of #19080); a conditionally active
+        // one may run and keeps the verdict.
+        && helper_owner_call_candidates(owner, owners, all_tests)
+            .iter()
+            .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
         && !helper_caller_chain_cut(owner, owners)
         && !cross_module_callers_exceed_cap(owner, owners)
 }

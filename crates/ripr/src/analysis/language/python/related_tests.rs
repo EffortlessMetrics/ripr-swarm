@@ -841,8 +841,25 @@ fn module_function_caller_chain<'o>(
                 break;
             }
             followed.insert(position);
-            // Only a top-level function is callable by bare name again.
-            if top_level_function(caller) {
+            // Only a top-level function is callable by bare name again, and
+            // only while its name still resolves to it: a second `def` of
+            // that name or a later module-level binding replaces it, so a
+            // caller of the name runs the replacement, which need not reach
+            // the owner (Devin review of #19080).
+            let bound_once = !caller
+                .class_facts
+                .module_rebound_names
+                .iter()
+                .any(|name| name == "*" || name == &caller.name)
+                && by_file
+                    .get(caller.file.as_path())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|position| owners.get(*position))
+                    .filter(|other| top_level_function(other) && other.name == caller.name)
+                    .count()
+                    == 1;
+            if top_level_function(caller) && bound_once {
                 next.push((
                     caller.file.as_path(),
                     caller.name.as_str(),

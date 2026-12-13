@@ -344,6 +344,42 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
     .ok_or_else(|| "a literal change should classify".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
 
+    // The same six-call test under an unconditional skip passes no input, so
+    // it is not another path and the missing input is named (Devin review of
+    // #19080); a `skipif` may run and keeps the verdict.
+    for (mark, class) in [
+        (
+            "@pytest.mark.skip(reason='slow')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "@pytest.mark.skipif(FLAG, reason='slow')",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let mut tests = extract_tests(
+            Path::new("tests/test_lib.py"),
+            "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+        );
+        tests.extend(extract_tests(
+            Path::new("tests/test_deep.py"),
+            &format!(
+                "import pytest\nfrom src.lib import f6\n\nFLAG = True\n\n\n{mark}\ndef test_deep():\n    assert f6(137) == 5\n"
+            ),
+        ));
+        let finding = classify_change_with_source(
+            Path::new("src/lib.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(&new_source),
+        )
+        .ok_or_else(|| "a literal change should classify".to_string())?;
+        assert_eq!(finding.class, class, "{mark}");
+    }
+
     // More functions of other modules call the owner than the walk follows,
     // and a test of one passes the separating input.
     let new_source = MONTHS.replacen("30.5", "30.4", 1);

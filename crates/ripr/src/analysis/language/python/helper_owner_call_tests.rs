@@ -1304,3 +1304,32 @@ fn given_a_two_hop_caller_test_without_an_assertion_then_the_row_shows_none() ->
     );
     Ok(())
 }
+
+#[test]
+fn given_a_rebound_function_mid_chain_then_the_walk_stops_at_it() -> Result<(), String> {
+    // Devin review of #19080: `f4(1)` runs the second `def f1`, which never
+    // calls `leaf`, so a test of `f4` does not reach the changed line.
+    let tests = "from src.version import f4\n\n\ndef test_top():\n    assert f4(1) == True\n";
+    let chain = caller_chain(4);
+    assert_eq!(
+        helper_relations(&chain, tests, "leaf")?,
+        vec!["test_top via f4 as helper_owner_call".to_string()]
+    );
+
+    let redefined = format!("{chain}\n\ndef f1(x):\n    return True\n");
+    assert_eq!(
+        helper_relations(&redefined, tests, "leaf")?,
+        Vec::<String>::new()
+    );
+    let finding = chain_finding(&redefined, tests)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+
+    // A later module-level binding replaces the function the same way.
+    let rebound = format!("{chain}\n\nf2 = lambda x: True\n");
+    assert_eq!(
+        helper_relations(&rebound, tests, "leaf")?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
