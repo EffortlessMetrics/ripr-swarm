@@ -645,9 +645,6 @@ fn inventory_classified_seams_report_collect(
     if let Some((key, portable_inputs)) =
         fingerprint_cached_key_and_portable_inputs(root, &inputs, fingerprint.as_deref())
     {
-        // Fold now, beside the key, so an in-root configuration edit during
-        // the run cannot make the identity describe a newer tree (#10166).
-        let portable_workspace_identity = portable_inputs.fold(root);
         trace_latency_phase(
             "collect_workspace_state",
             "fingerprint",
@@ -671,7 +668,9 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
-                    portable_workspace_identity,
+                    // No analysis runs between this key and the hit, so
+                    // folding here describes the bytes the key hashed (#10166).
+                    portable_workspace_identity: portable_inputs.fold(root),
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
