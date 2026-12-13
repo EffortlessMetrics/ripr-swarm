@@ -135,10 +135,12 @@ fn conditional_registration_named(
     TypeScriptNamedLimitation {
         name: "typescript_conditional_registration",
         sample_source: format!("{}:{}", normalized_path(file), line),
-        why_not_actionable: format!(
+        // #17986: a file the `node --test` script leaves out has its own text.
+        why_not_actionable: super::node_test_selection::why_not_actionable(file, condition)
+            .unwrap_or_else(|| format!(
             "the recognized test file `{}` registers a test under the unevaluated condition or loop `{condition}` (e.g. a platform or environment guard, or a loop over data static analysis cannot enumerate); static analysis cannot tell whether, or how many times, that registration runs, so the test is indexed for reach but its assertions earn no credit",
             normalized_path(file),
-        ),
+        )),
         repair_route: "analysis/typescript-conditional-registration",
     }
 }
@@ -199,6 +201,15 @@ pub(crate) fn owner_extraction_partial_limitation(
         ),
         repair_route: "analysis/typescript-owner-extraction-shapes",
     }
+}
+
+/// The recovery line for a changed line inside an owner shape the extractor
+/// does not index (#17565). No static finding exists for that line, so the
+/// action the user can take now is to run the tests that cover it.
+pub(crate) fn owner_extraction_partial_recovery(shape: &str) -> String {
+    format!(
+        "ripr cannot trace into this {shape}, so the changed line has no static finding. Run the tests that cover it to check the change."
+    )
 }
 
 /// Collect `typescript_relative_import_unresolved` limitations from tests
@@ -328,15 +339,8 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
         && let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
     {
-        let rewrite_targets: &[&str] = match ext {
-            "js" => &["ts", "tsx"],
-            "jsx" => &["tsx"],
-            "mjs" => &["mts"],
-            "cjs" => &["cts"],
-            _ => &[],
-        };
         let parent = base.parent().unwrap_or(Path::new(""));
-        for target in rewrite_targets {
+        for target in typescript_rewrite_targets(ext) {
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
@@ -866,7 +870,11 @@ pub(crate) fn named_limitations_for_oracle_candidates(
                 limitations.push(TypeScriptNamedLimitation {
                     name: "typescript_snapshot_discriminator_unresolved",
                     sample_source: sample,
-                    why_not_actionable: "the test uses toMatchSnapshot/toMatchInlineSnapshot; the available snapshot evidence does not establish an expected value for the changed behavior, which may not be caught by a stale snapshot".to_string(),
+                    why_not_actionable: if assertion.matcher == "snapshot" {
+                        "the test uses AVA t.snapshot; the stored snapshot is not read, so it does not establish an expected value for the changed behavior".to_string()
+                    } else {
+                        "the test uses toMatchSnapshot/toMatchInlineSnapshot; the available snapshot evidence does not establish an expected value for the changed behavior, which may not be caught by a stale snapshot".to_string()
+                    },
                     repair_route: "analysis/typescript-snapshot-oracle-hardening",
                 });
                 saw_snapshot = true;

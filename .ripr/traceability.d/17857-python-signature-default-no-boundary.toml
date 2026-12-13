@@ -1,0 +1,12 @@
+# A signature line with a return annotation arrow names no equality boundary (#17857), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::a_signature_default_with_a_return_arrow_names_no_boundary_equality",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/discriminators.rs",
+]
+fixtures = [
+  "fixtures/python_init_default_return_arrow_no_boundary",
+]

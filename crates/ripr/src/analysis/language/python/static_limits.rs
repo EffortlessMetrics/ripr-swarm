@@ -361,12 +361,7 @@ pub(super) fn static_limit_for_focused_change(
         });
     }
     if related_candidates_have_property_based_test_limit(related_candidates, focus) {
-        return Some(PythonStaticLimit {
-            kind: StaticLimitKind::PropertyBasedTest,
-            evidence: "static_limit property_based_test: related test uses generated inputs"
-                .to_string(),
-            missing: "Static limit `property_based_test`: a related Python test uses property-based generated inputs such as `@given(...)`; syntax-first preview evidence cannot prove whether the generated cases include the changed discriminator.".to_string(),
-        });
+        return Some(property_based_test_limit());
     }
     if related_candidates_have_unresolved_pytest_fixture_limit(owner, related_candidates) {
         return Some(PythonStaticLimit {
@@ -394,7 +389,7 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: related test compares through an `approx` tolerance band"
                 .to_string(),
-            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(..., rel=..., abs=...)`; the preview adapter does not evaluate the tolerance band, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
+            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
         });
     }
     // #15250: for a logging-only edit the selection keeps a result-pin shape
@@ -436,6 +431,14 @@ pub(super) fn static_limit_for_focused_change(
         });
     }
     if related_candidates_have_opaque_custom_assertion_limit(owner, related_candidates, focus) {
+        if opaque_helpers_are_doctest_examples(related_candidates) {
+            return Some(PythonStaticLimit {
+                kind: StaticLimitKind::OpaqueCustomAssertionHelper,
+                evidence: "static_limit opaque_custom_assertion_helper: related doctest example is not evaluated"
+                    .to_string(),
+                missing: "Static limit `opaque_custom_assertion_helper`: a related doctest example calls this code and compares its printed output; the Python preview adapter does not run that example, so it cannot tell whether the edit changes the output. Run the doctest to check.".to_string(),
+            });
+        }
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::OpaqueCustomAssertionHelper,
             evidence: "static_limit opaque_custom_assertion_helper: related test uses an opaque custom assertion helper"
@@ -896,7 +899,7 @@ pub(super) fn single_line_fstring_is_ambiguous(literal: impl Iterator<Item = cha
 
 pub(super) fn contains_metaprogramming(text: &str) -> bool {
     text.contains("__getattr__")
-        || contains_call_at_name_boundary(text, "type")
+        || contains_class_creating_type_call(text)
         || contains_call_at_name_boundary(text, "setattr")
         || contains_metaclass_declaration(text)
 }
@@ -914,6 +917,70 @@ fn contains_call_at_name_boundary(text: &str, name: &str) -> bool {
             .is_some_and(is_python_identifier_char)
             && text[idx + name.len()..].trim_start().starts_with('(')
     })
+}
+
+/// A `type(...)` call that may create a class (#18824). Only the
+/// one-argument form is ruled out: `type(x)` reads the class of `x`, as in
+/// `f"... not {type(x).__name__}"` or `type(x) is int`, and creates nothing.
+/// The limit stays for every other spelling: two or more arguments
+/// (`type(name, bases, ns)`), a starred argument (`type(*args)`), no
+/// argument, a call left open on the line, and a call of the result
+/// (`type(x)(...)`, which constructs an object of a class the line does not
+/// name).
+fn contains_class_creating_type_call(text: &str) -> bool {
+    text.match_indices("type").any(|(idx, name)| {
+        if text[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(is_python_identifier_char)
+        {
+            return false;
+        }
+        let Some(arguments) = text[idx + name.len()..].trim_start().strip_prefix('(') else {
+            return false;
+        };
+        !is_single_plain_argument_call(arguments)
+    })
+}
+
+/// Whether `arguments` (the text after a call's opening paren) closes on
+/// this line around exactly one positional, unstarred argument, and the call
+/// result is not called again. Quotes and nested brackets are skipped; an
+/// unclosed quote or bracket is not a closed call.
+fn is_single_plain_argument_call(arguments: &str) -> bool {
+    if arguments.trim_start().starts_with('*') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut chars = arguments.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '"' | '\'' => {
+                let mut closed = false;
+                while let Some((_, inner)) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == ch {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return false;
+                }
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' => {
+                return !arguments[..idx].trim().is_empty()
+                    && !arguments[idx + 1..].trim_start().starts_with('(');
+            }
+            ']' | '}' => return false,
+            ',' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn contains_metaclass_declaration(text: &str) -> bool {
@@ -1064,6 +1131,35 @@ pub(super) fn is_imported_functools_memoization_decorator(
         .iter()
         .any(|import| import.alias == decorator && import.source_module != "functools");
     from_functools && !competing_alias
+}
+
+/// A deleted decorator line of a function owner (#18097). Removing a
+/// decorator changes how every call reaches the owner (a permission check, a
+/// retry, a cache), which syntax-first evidence does not resolve, so the
+/// record abstains whatever decorators the owner keeps and whatever its
+/// related tests assert. No exposure credit is read for it.
+pub(super) fn removed_decorator_limit(
+    removed_decorator: bool,
+    line_text: &str,
+    owner: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    if !removed_decorator {
+        return None;
+    }
+    let name = line_text
+        .trim()
+        .strip_prefix('@')?
+        .trim_start()
+        .split(|ch: char| ch == '(' || ch == '#' || ch.is_whitespace())
+        .next()?;
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::DecoratorIndirection,
+        evidence: format!("static_limit decorator_indirection: removed `{name}`"),
+        missing: format!(
+            "Static limit `decorator_indirection`: the deleted line removed decorator `{name}` from `{}`; syntax-first preview evidence does not resolve how calls reach the owner without it.",
+            owner.qualified_name
+        ),
+    })
 }
 
 /// A changed line that is itself a static route decorator (`@app.get("/a")`).
@@ -1283,6 +1379,30 @@ fn http_client_receiver(before: &str) -> bool {
     })
 }
 
+fn property_based_test_limit() -> PythonStaticLimit {
+    PythonStaticLimit {
+        kind: StaticLimitKind::PropertyBasedTest,
+        evidence: "static_limit property_based_test: related test uses generated inputs"
+            .to_string(),
+        missing: "Static limit `property_based_test`: a related Python test uses property-based generated inputs such as `@given(...)`; syntax-first preview evidence cannot prove whether the generated cases include the changed discriminator.".to_string(),
+    }
+}
+
+/// The `property_based_test` limit for an activation gap read off Hypothesis
+/// `@example` rows (#17847). The rows are the explicit cases only: the
+/// generate phase feeds the same parameters strategy values, so "no observed
+/// input reaches the changed line" is not established when an oracle-bearing
+/// related test binds a generated input through its examples. A row that does
+/// reach the line is still credited; only the negative reading abstains.
+pub(super) fn example_rows_leave_generated_inputs_open(
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    related_candidates
+        .iter()
+        .any(|candidate| candidate.relation.uses_oracle() && has_example_rows(candidate.test))
+        .then(property_based_test_limit)
+}
+
 fn related_candidates_have_property_based_test_limit(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
@@ -1290,10 +1410,13 @@ fn related_candidates_have_property_based_test_limit(
     related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .any(|candidate| {
-            test_uses_property_based_inputs(candidate.test)
-                && property_inputs_hide_the_discriminator(candidate.test, focus)
-        })
+        .any(|candidate| property_inputs_limit(candidate.test, focus))
+}
+
+/// Whether `test`'s generated inputs earn it the `property_based_test` limit
+/// for this change.
+pub(super) fn property_inputs_limit(test: &PythonTest, focus: &PythonAssertionFocus) -> bool {
+    test_uses_property_based_inputs(test) && property_inputs_hide_the_discriminator(test, focus)
 }
 
 /// Whether the assertion the rows select for this test is a strong oracle.
@@ -1345,6 +1468,9 @@ fn test_uses_property_based_inputs(test: &PythonTest) -> bool {
             || decorator == "hypothesis.given"
             || decorator == "example"
             || decorator.ends_with(".example")
+            // An aliased import (`from hypothesis import given as g`, #17846).
+            || super::hypothesis::is_hypothesis_decorator(decorator, "given", &test.imports)
+            || super::hypothesis::is_hypothesis_decorator(decorator, "example", &test.imports)
     })
 }
 
@@ -1788,6 +1914,32 @@ fn collect_caplog_membership_literals(
     }
 }
 
+/// Whether every oracle-eligible related test that uses an unknown custom
+/// helper is a doctest example kept as an opaque comparison (#13869, #17649),
+/// so the limit can name the doctest instead of a custom helper.
+fn opaque_helpers_are_doctest_examples(related_candidates: &[PythonRelatedCandidate<'_>]) -> bool {
+    let mut opaque =
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .filter(|candidate| {
+                candidate.test.assertions.iter().any(|assertion| {
+                    assertion.oracle_shape == PythonOracleShape::UnknownCustomHelper
+                })
+            })
+            .peekable();
+    opaque.peek().is_some()
+        && opaque.all(|candidate| {
+            candidate.test.assertions.iter().all(|assertion| {
+                assertion.oracle_shape != PythonOracleShape::UnknownCustomHelper
+                    || assertion
+                        .text
+                        .trim_start()
+                        .starts_with(super::doctest_tests::OPAQUE_DOCTEST_HELPER)
+            })
+        })
+}
+
 fn related_candidates_have_opaque_custom_assertion_limit(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -2109,7 +2261,12 @@ pub(super) fn heuristic_only_relation_limit(
             ),
         });
     }
+    // A test that reaches a function reading the changed table (#16975) is
+    // reach evidence, so the name-proximity abstention does not apply.
     if owner.qualified_name == "<module>"
+        && !related_candidates
+            .iter()
+            .any(|candidate| candidate.relation == PythonRelationKind::HelperOwnerCall)
         && related_candidates
             .iter()
             .any(|candidate| test_imports_owner_module(candidate.test, owner))

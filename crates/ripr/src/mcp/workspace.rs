@@ -523,7 +523,11 @@ pub(crate) enum SourceCustody {
     /// A committed snapshot: unchanged contract, no worktree custody claim.
     NotApplicable,
     /// A worktree snapshot whose producers were not shown to agree.
-    NotEstablished { reason: String },
+    /// `source_moved` is set only when the saved source or `HEAD` changed
+    /// between the findings pass and the seam inventory pass: the snapshot
+    /// then describes no single saved state, so it is not fresh for the
+    /// working tree and a refresh, not a producer fact, settles it.
+    NotEstablished { reason: String, source_moved: bool },
     /// A committed snapshot taken over a checkout whose tracked source or test
     /// files carry uncommitted edits: the findings read HEAD content while the
     /// seam inventory and cards read the live files, and the two were not
@@ -675,6 +679,22 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// The withheld-custody reason when this worktree snapshot's saved source
+    /// or `HEAD` changed between its findings and seam inventory passes, so
+    /// reads route the agent to refresh again instead of to a producer fact.
+    pub(crate) fn source_moved_during_refresh(&self) -> Option<&str> {
+        match &self.custody {
+            SourceCustody::NotEstablished {
+                reason,
+                source_moved: true,
+            } => Some(reason),
+            SourceCustody::NotEstablished { .. }
+            | SourceCustody::NotApplicable
+            | SourceCustody::CommittedOverUncommitted { .. }
+            | SourceCustody::Established { .. } => None,
+        }
+    }
+
     /// Bind one completed analysis output into a snapshot. Closed incomplete
     /// outcomes (`unsupported_input`, `analysis_failed`) stay failures and
     /// never become snapshots; partial outcomes commit with their typed
@@ -689,6 +709,7 @@ impl Snapshot {
             RefreshSource::Committed => SourceCustody::NotApplicable,
             RefreshSource::Worktree => SourceCustody::NotEstablished {
                 reason: "no producer agreement on consumed source bytes was evaluated".to_string(),
+                source_moved: false,
             },
         };
         Self::from_output_with_custody(output, root_identity, admission, source, custody)
@@ -1952,7 +1973,7 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
             "note": format!(
                 "this snapshot analyzed saved staged and unstaged tracked edits as the producer read them during the refresh; unsaved editor buffers and gitignored files are outside it, and untracked files are never analyzed as findings. The consumed source bytes of the findings and the seam inventory were not shown to agree{}, so edits after the refresh are not detected (refresh again) and repair cards and repair readiness are withheld",
                 match &snapshot.custody {
-                    SourceCustody::NotEstablished { reason } => format!(" ({reason})"),
+                    SourceCustody::NotEstablished { reason, .. } => format!(" ({reason})"),
                     SourceCustody::Established { .. }
                     | SourceCustody::NotApplicable
                     | SourceCustody::CommittedOverUncommitted { .. } => String::new(),
@@ -2306,8 +2327,8 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
             .map(|snapshot| tag_source(json!({ "snapshot_id": snapshot.snapshot_id }), snapshot)),
         "claim_boundary": "One bounded static analysis attempt over the workspace diff. The server never edits source, executes verification or mutation commands, or loads project-local provider configuration.",
         "limitations": [
-            "an attempt runs to a terminal state; MCP cancellation of the request does not roll back a running attempt and never manufactures a snapshot",
-            "a cancelled refresh attempt still commits as a completed snapshot when it finishes; only transport teardown abandons an attempt before it commits",
+            "an attempt runs to a terminal state and never manufactures a snapshot; a client cancellation of the running refresh, or stdin EOF during it, aborts the analysis through the bounded cancellation a termination signal uses",
+            "a cancelled refresh attempt settles as a failed attempt (analysis cancelled) that commits nothing and keeps the last-known-good snapshot; a following ripr_workspace_status reports it",
         ],
     });
     // Top-level currentness so an agent need not parse `scope`: `true` only
@@ -2315,12 +2336,21 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     // had no uncommitted edits outside the analysis; `false` after a failed
     // attempt or with edits the analysis cannot see; `null` with no snapshot
     // (audit finding 2).
+    // A snapshot whose saved source moved while it ran, or a committed one
+    // whose producers saw uncommitted bytes, describes no single saved state
+    // of the working tree, so it is never fresh for it (#17764).
     document["fresh_for_working_tree"] = match (&session.last_good, &session.last_failure) {
         (None, _) => Value::Null,
         (Some(_), Some(_)) => json!(false),
-        (Some(snapshot), None) => {
-            json!(snapshot.source == RefreshSource::Worktree || !snapshot.scope.uncommitted_edits)
-        }
+        (Some(snapshot), None) => json!(
+            snapshot.source_moved_during_refresh().is_none()
+                && !matches!(
+                    snapshot.custody,
+                    SourceCustody::CommittedOverUncommitted { .. }
+                )
+                && (snapshot.source == RefreshSource::Worktree
+                    || !snapshot.scope.uncommitted_edits)
+        ),
     };
     // The re-check follows the analysed subject: the retained snapshot's base,
     // else the caller's latest request (#13196).
@@ -2508,11 +2538,39 @@ pub(crate) fn mcp_git_timeout() -> Result<Option<std::time::Duration>, String> {
 /// config file is loaded, and a config-less root keeps built-in defaults
 /// (with the zero-config marker-based language auto-enable), so a
 /// Python-enabled workspace analyzes identically over MCP and CLI.
+#[cfg(test)]
 pub(crate) fn run_check(
     root: &Path,
     root_identity: Option<&str>,
     base: Option<&str>,
     source: RefreshSource,
+) -> Result<Snapshot, AttemptFailure> {
+    run_check_cancellable(root, root_identity, base, source, None)
+}
+
+/// The token one MCP refresh attempt runs under: it observes the server's
+/// termination-signal flag where one is installed, and the transport cancels
+/// it directly for `notifications/cancelled` and stdin EOF (#18022).
+pub(crate) fn new_attempt_token() -> crate::analysis::cancellation::AnalysisCancellationToken {
+    #[cfg(unix)]
+    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
+        return crate::analysis::cancellation::AnalysisCancellationToken::with_server_interrupt(
+            interrupted,
+        );
+    }
+    crate::analysis::cancellation::AnalysisCancellationToken::new()
+}
+
+/// [`run_check`] under a caller-owned cancellation token. A token cancelled
+/// before or during the attempt aborts it through the bounded cancellation a
+/// termination signal uses, and a cancel recorded by the terminal boundary
+/// refuses an otherwise successful result: a cancelled attempt never commits.
+pub(crate) fn run_check_cancellable(
+    root: &Path,
+    root_identity: Option<&str>,
+    base: Option<&str>,
+    source: RefreshSource,
+    explicit_token: Option<&crate::analysis::cancellation::AnalysisCancellationToken>,
 ) -> Result<Snapshot, AttemptFailure> {
     // Config refusal is a terminal attempt too: install its context before
     // loading configuration so a pending signal cannot poison later retries.
@@ -2618,29 +2676,51 @@ pub(crate) fn run_check(
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
         Ok(snapshot)
     };
+    use crate::analysis::cancellation::{
+        self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
+    };
     #[cfg(unix)]
-    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
-        use crate::analysis::cancellation::{
-            self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
-        };
-        let token = AnalysisCancellationToken::with_server_interrupt(interrupted.clone());
-        let result = cancellation::with_token(&token, attempt);
-        // This exchange is the terminal boundary. A signal observed even after
-        // the final child/checkpoint refuses success; a later signal remains
-        // pending for the next attempt. Preserve a prior diagnostic on errors.
-        return crate::cli::interrupt::settle_server_attempt(&interrupted, result, || {
-            check_failure(
-                &AnalysisCancellation {
-                    kind: AnalysisAbortKind::Cancelled,
-                }
-                .into(),
-                root,
-                base,
-                source,
-            )
-        });
+    let interrupted = crate::cli::interrupt::server_interrupt_flag();
+    #[cfg(unix)]
+    let own_token = match (explicit_token, &interrupted) {
+        (None, Some(interrupted)) => Some(AnalysisCancellationToken::with_server_interrupt(
+            interrupted.clone(),
+        )),
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let own_token: Option<AnalysisCancellationToken> = None;
+    let Some(token) = explicit_token.or(own_token.as_ref()) else {
+        return attempt();
+    };
+    let result = cancellation::with_token(token, attempt);
+    let cancelled = || {
+        check_failure(
+            &AnalysisCancellation {
+                kind: AnalysisAbortKind::Cancelled,
+            }
+            .into(),
+            root,
+            base,
+            source,
+        )
+    };
+    // This exchange is the terminal boundary. A signal observed even after
+    // the final child/checkpoint refuses success; a later signal remains
+    // pending for the next attempt. Preserve a prior diagnostic on errors.
+    #[cfg(unix)]
+    let result = match &interrupted {
+        Some(interrupted) => {
+            crate::cli::interrupt::settle_server_attempt(interrupted, result, cancelled)
+        }
+        None => result,
+    };
+    // A cancel the transport recorded after the last checkpoint also refuses
+    // success (#18022): the client asked for the attempt not to commit.
+    match (result, token.abort_kind()) {
+        (Ok(_), Some(AnalysisAbortKind::Cancelled)) => Err(cancelled()),
+        (result, _) => result,
     }
-    attempt()
 }
 
 /// The saved tracked-worktree refresh (#7357): the shared worktree check
@@ -2683,7 +2763,10 @@ fn run_worktree_check(
     // A cancelled attempt still fails; any other inventory failure degrades.
     let custody = match custody {
         Err(Err(failure)) => return Err(failure),
-        Err(Ok(reason)) => Err(reason),
+        Err(Ok(reason)) => Err(CustodyMiss {
+            reason,
+            source_moved: false,
+        }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),
     };
@@ -2708,7 +2791,10 @@ fn run_worktree_check(
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
             return Ok(snapshot);
         }
-        Err(reason) => {
+        Err(CustodyMiss {
+            reason,
+            source_moved,
+        }) => {
             let admission = super::repair_admission::SeamAdmission::withheld(
                 &output.findings,
                 super::repair_admission::SEAM_WORKTREE_SOURCE,
@@ -2719,13 +2805,23 @@ fn run_worktree_check(
                 root_identity,
                 &admission,
                 RefreshSource::Worktree,
-                SourceCustody::NotEstablished { reason },
+                SourceCustody::NotEstablished {
+                    reason,
+                    source_moved,
+                },
             )?
         }
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
     Ok(snapshot)
+}
+
+/// Why a worktree refresh did not establish custody, and whether the cause is
+/// the saved source (or `HEAD`) changing while the refresh ran.
+struct CustodyMiss {
+    reason: String,
+    source_moved: bool,
 }
 
 /// Compare what the findings producer and the seam inventory consumed.
@@ -2736,12 +2832,15 @@ fn worktree_custody(
     output: &crate::app::CheckOutput,
     findings_sources: &crate::analysis::consumed_source::ConsumedRustSources,
     inventory: &super::repair_card::SeamInventory,
-) -> Result<String, String> {
+) -> Result<String, CustodyMiss> {
+    use crate::analysis::consumed_source::CustodyRefusal;
     if output.findings.is_empty() {
-        return Err(
-            "the refresh produced no findings, so no consumed-source claim was needed or bound"
-                .to_string(),
-        );
+        return Err(CustodyMiss {
+            reason:
+                "the refresh produced no findings, so no consumed-source claim was needed or bound"
+                    .to_string(),
+            source_moved: false,
+        });
     }
     // The card binds the head the inventory resolved; the producer observed
     // its own. A head the producer did not observe, or one that moved between
@@ -2751,17 +2850,23 @@ fn worktree_custody(
         .as_ref()
         .and_then(|revisions| revisions.head_commit.as_deref());
     if producer_head != Some(inventory.repository_head.as_str()) {
-        return Err(
-            "the repository head the findings producer observed does not match the head the seam inventory bound, or was not observed"
+        return Err(CustodyMiss {
+            reason: "the repository head the findings producer observed does not match the head the seam inventory bound, or was not observed"
                 .to_string(),
-        );
+            // An observed head that differs moved during the refresh; an
+            // unobserved one is a missing fact, not a race.
+            source_moved: producer_head.is_some(),
+        });
     }
     crate::analysis::consumed_source::ConsumedRustSources::establish_agreement(
         findings_sources,
         &inventory.consumed_sources,
     )
     .map(|commitment| commitment.as_str().to_string())
-    .map_err(|refusal| refusal.describe())
+    .map_err(|refusal| CustodyMiss {
+        reason: refusal.describe(),
+        source_moved: matches!(refusal, CustodyRefusal::Moved(_)),
+    })
 }
 
 /// Why a committed refresh cannot vouch that its findings (committed content)

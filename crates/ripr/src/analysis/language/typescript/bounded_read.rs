@@ -178,7 +178,7 @@ pub(crate) fn read_workspace_sources_capped(
         }
         match outcome {
             Ok(source) => {
-                sources.insert(relative.clone(), source);
+                sources.insert(relative.clone(), normalize_crlf(source));
             }
             Err(err) => match err {
                 CappedReadError::OverFileLimit { .. } => {
@@ -197,6 +197,21 @@ pub(crate) fn read_workspace_sources_capped(
         sources,
         limits,
         io_failures,
+    }
+}
+
+/// Fold CRLF line endings to LF so every line-oriented reader sees one
+/// spelling of a line break. JavaScript and TypeScript treat both as the same
+/// line terminator, and line numbers and in-line columns are unchanged. Many
+/// downgrade witnesses refuse text that contains `\r`; without this a CRLF
+/// checkout lost those witnesses and kept a stronger verdict than the same
+/// LF file got (a skipped `typeof` guard read `exposed` instead of
+/// `reachable_unrevealed`).
+pub(crate) fn normalize_crlf(text: String) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text
     }
 }
 
@@ -222,7 +237,30 @@ fn committed_source_capped(
         return Err(CappedReadError::OverWorkspaceBudget { remaining });
     }
     String::from_utf8(bytes)
+        .map(without_utf8_bom)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))
+}
+
+/// Drop a leading UTF-8 byte-order mark. It is encoding metadata, not source:
+/// the diff parser already drops it from line-1 changed text, so keeping it in
+/// the read text put `\u{feff}` before the first token and demoted or
+/// mis-credited findings (#18315). Every TypeScript path that reads file text
+/// decodes through this (or [`decode_source_bytes`]) so the BOM goes once.
+pub(crate) fn without_utf8_bom(text: String) -> String {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }
+}
+
+/// UTF-8 decode of committed or working-tree bytes with the BOM dropped.
+pub(crate) fn decode_source_bytes(bytes: Vec<u8>) -> Option<String> {
+    String::from_utf8(bytes).ok().map(without_utf8_bom)
+}
+
+/// `std::fs::read_to_string` with the BOM dropped.
+pub(crate) fn read_source_text(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(without_utf8_bom)
 }
 
 /// Bounded read mirroring `edit_cage.rs`: metadata check → regular-file open
@@ -260,6 +298,7 @@ fn read_source_capped(
         return Err(CappedReadError::OverFileLimit { limit: file_limit });
     }
     let text = String::from_utf8(bytes)
+        .map(without_utf8_bom)
         .map_err(|err| CappedReadError::Io(format!("decode {}: {err}", path.display())))?;
     if let Some(remaining) = budget {
         *remaining = remaining.saturating_sub(text.len() as u64);

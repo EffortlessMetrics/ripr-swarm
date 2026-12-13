@@ -45,6 +45,8 @@ pub(crate) struct CommonJsReExports {
     pub(crate) own_names: Vec<String>,
     /// The reported own names cover every export of a plain class module.
     pub(crate) names_complete: bool,
+    /// Export names that collide with a class declaration but bind another class.
+    pub(crate) class_aliases: Vec<(String, String)>,
 }
 
 /// One forwarded value: the `require()` source and the member picked off it
@@ -142,6 +144,13 @@ pub(super) fn commonjs_reexports(
     let mut whole: Vec<(Option<Forward>, usize)> = Vec::new();
     // References to `module`/`exports` the recognized statements account for.
     let mut accounted = 0usize;
+    // The whole write `exports = module.exports = value;` (#18084) also
+    // points the bare `exports` at the new value, so a later bare
+    // `exports.NAME` write lands on the module's exports.
+    let mut exports_rebound_at: Option<usize> = None;
+    // `Object.assign` is the builtin only when the file never binds or
+    // writes `Object`.
+    let object_is_builtin = !uses.bindings.contains_key("Object") && !writes.contains("Object");
     for (position, statement) in body.iter().enumerate() {
         // TypeScript `export = value;` compiles to `module.exports = value;`
         // (#16365): the same whole write, naming neither root, so it adds
@@ -160,49 +169,52 @@ pub(super) fn commonjs_reexports(
                 if assign.operator != AssignmentOperator::Assign {
                     continue;
                 }
-                (export_target(&assign.left), &assign.right)
+                if let Some(value) = rebinding_whole_write(assign) {
+                    // `exports` here; `module` is counted by the whole write.
+                    accounted += 1;
+                    exports_rebound_at = Some(position);
+                    (Some(ExportTarget::Whole), value)
+                } else {
+                    (export_target(&assign.left), &assign.right)
+                }
             }
             _ => continue,
         };
         match target {
             Some(ExportTarget::Whole) => {
+                // A Proxy controls reads and writes even for statically named keys.
+                if proxy_export_target(right) {
+                    return out;
+                }
                 if !matches!(statement, Statement::TSExportAssignment(_)) {
                     accounted += 1;
                 }
                 match right.get_inner_expression() {
                     Expression::ObjectExpression(object) => {
                         whole.push((None, position));
-                        if object.properties.iter().any(|property| {
-                            matches!(property, ObjectPropertyKind::SpreadProperty(_))
-                        }) {
-                            // A spread can overwrite or add any key.
-                            named.push((String::new(), None, false, position));
-                            continue;
-                        }
-                        for property in &object.properties {
-                            let ObjectPropertyKind::ObjectProperty(property) = property else {
-                                continue;
-                            };
-                            let key = match &property.key {
-                                PropertyKey::StaticIdentifier(identifier) if !property.computed => {
-                                    identifier.name.to_string()
+                        push_object_keys(object, position, &forward_of, &mut named);
+                    }
+                    // `Object.assign(target, { NAME: value, ... })` (#18084)
+                    // returns `target` with each literal key written onto it
+                    // in order, so the keys are named writes of the whole
+                    // value. Whatever `target` holds is no forward. A
+                    // non-literal later argument may hold any key.
+                    Expression::CallExpression(call)
+                        if object_is_builtin && is_object_assign(call) =>
+                    {
+                        whole.push((None, position));
+                        for argument in call.arguments.iter().skip(1) {
+                            match argument {
+                                oxc_ast::ast::Argument::ObjectExpression(object) => {
+                                    push_object_keys(object, position, &forward_of, &mut named);
                                 }
-                                PropertyKey::StringLiteral(literal) => literal.value.to_string(),
-                                _ => {
-                                    named.push((String::new(), None, false, position));
-                                    continue;
-                                }
-                            };
-                            // A `default` key is an ordinary property, not the
-                            // module's whole value.
-                            if key == "default" {
-                                named.push((String::new(), None, false, position));
-                                continue;
+                                _ => named.push((String::new(), None, false, position)),
                             }
-                            let value = (property.kind == PropertyKind::Init && !property.method)
-                                .then(|| forward_of(&property.value, position))
-                                .flatten();
-                            named.push((key, value, false, position));
+                        }
+                        if call.arguments.is_empty()
+                            || matches!(call.arguments[0], oxc_ast::ast::Argument::SpreadElement(_))
+                        {
+                            named.push((String::new(), None, false, position));
                         }
                     }
                     other => whole.push((forward_of(other, position), position)),
@@ -235,7 +247,9 @@ pub(super) fn commonjs_reexports(
     // overlays it. Bare `exports.NAME` never reaches the module's exports
     // once `module.exports` is reassigned.
     named.retain(|(name, _, bare, position)| {
-        name.is_empty() || whole_at.is_none_or(|at| !*bare && *position >= at)
+        name.is_empty()
+            || whole_at
+                .is_none_or(|at| (!*bare || exports_rebound_at == Some(at)) && *position >= at)
     });
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for (name, _, _, _) in &named {
@@ -270,10 +284,14 @@ pub(super) fn commonjs_reexports(
         .map(|(name, _)| (*name).to_string())
         .collect();
     out.own_names.sort();
-    out.names_complete = counts
+    if counts
         .iter()
         .all(|(name, count)| !name.is_empty() && *name != "__proto__" && *count == 1)
-        && plain_class_export(body);
+        && let Some(aliases) = plain_class_aliases(body)
+    {
+        out.names_complete = true;
+        out.class_aliases = aliases;
+    }
     let mut seen: HashSet<&str> = HashSet::new();
     for (name, value, _, _) in &named {
         if name.is_empty() || counts.get(name.as_str()) != Some(&1) {
@@ -312,56 +330,173 @@ pub(super) fn commonjs_reexports(
     out
 }
 
-/// Positive re-export facts alone cannot rule out another key. For absence,
-/// recognize a closed module body: an inert class declaration followed by
-/// one write of the class, or of a plain object whose values are that class.
-/// Any additional statement, computed key, decorator or class initializer
-/// could run code during module evaluation.
-fn plain_class_export(body: &[Statement<'_>]) -> bool {
-    let [
-        Statement::ClassDeclaration(class),
-        Statement::ExpressionStatement(write),
-    ] = body
-    else {
-        return false;
+/// A Proxy can ignore a later property write or replace a value on read.
+/// Object.assign writes through its target's traps too.
+fn proxy_export_target(value: &Expression<'_>) -> bool {
+    let target = match value.get_inner_expression() {
+        Expression::CallExpression(call)
+            if matches!(call.callee.get_inner_expression(), Expression::StaticMemberExpression(member)
+                if member.property.name == "assign"
+                    && matches!(member.object.get_inner_expression(), Expression::Identifier(id) if id.name == "Object")) =>
+        {
+            call.arguments.first().and_then(|arg| arg.as_expression())
+        }
+        value => Some(value),
     };
-    let Some(id) = &class.id else { return false };
-    if class.declare
-        || class.super_class.is_some()
-        || !class.decorators.is_empty()
-        || !class.body.body.iter().all(|element| {
-            matches!(element, oxc_ast::ast::ClassElement::MethodDefinition(method)
-                if !method.computed && method.decorators.is_empty()
-                    && method.value.params.items.iter().all(|param| param.decorators.is_empty())
-                    && method.value.params.rest.as_ref().is_none_or(|rest| rest.decorators.is_empty()))
+    target.is_some_and(|target| matches!(target.get_inner_expression(), Expression::NewExpression(new)
+        if matches!(new.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "Proxy")))
+}
+
+/// Only inert class declarations followed by one plain export write establish
+/// every class binding. Function declarations around them are inert too: a
+/// declaration only binds its name, and nothing at module scope calls it. A
+/// computed key, decorator or initializer can run code.
+fn plain_class_aliases(body: &[Statement<'_>]) -> Option<Vec<(String, String)>> {
+    let mut functions = Vec::new();
+    let mut rest = Vec::new();
+    for statement in body {
+        match statement {
+            Statement::FunctionDeclaration(function) if function.declare => return None,
+            Statement::FunctionDeclaration(function) => {
+                functions.push(function.id.as_ref()?.name.as_str());
+            }
+            statement => rest.push(statement),
+        }
+    }
+    let (Statement::ExpressionStatement(write), declarations) = rest.split_last()? else {
+        return None;
+    };
+    let mut classes = HashMap::new();
+    for declaration in declarations {
+        let Statement::ClassDeclaration(class) = declaration else {
+            return None;
+        };
+        if class.declare
+            || class.super_class.is_some()
+            || !class.decorators.is_empty()
+            || !class.body.body.iter().all(|element| {
+                matches!(element, oxc_ast::ast::ClassElement::MethodDefinition(method)
+                    if !method.computed && method.decorators.is_empty()
+                        && method.value.params.items.iter().all(|param| param.decorators.is_empty())
+                        && method.value.params.rest.as_ref().is_none_or(|rest| rest.decorators.is_empty()))
+            })
+        {
+            return None;
+        }
+        classes.insert(class.id.as_ref()?.name.as_str(), class);
+    }
+    // A declared function named like the CommonJS wrapper bindings or a
+    // class rebinds what the export write reads, so the body is not closed.
+    if functions
+        .iter()
+        .any(|name| matches!(*name, "exports" | "module" | "require") || classes.contains_key(name))
+    {
+        return None;
+    }
+    let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else {
+        return None;
+    };
+    if classes.is_empty()
+        || assign.operator != AssignmentOperator::Assign
+        || !matches!(assign.left, AssignmentTarget::StaticMemberExpression(_))
+    {
+        return None;
+    }
+    let mut aliases = Vec::new();
+    let mut record = |key: &str, value: &Expression<'_>| {
+        let Expression::Identifier(local) = value.get_inner_expression() else {
+            return None;
+        };
+        let target = classes.get(local.name.as_str())?;
+        if key != local.name.as_str() && classes.contains_key(key) && plain_class_receiver(target) {
+            aliases.push((key.to_owned(), local.name.to_string()));
+        }
+        Some(())
+    };
+    match (
+        export_target(&assign.left)?,
+        assign.right.get_inner_expression(),
+    ) {
+        (ExportTarget::Named { name, .. }, value) => record(&name, value)?,
+        (ExportTarget::Whole, Expression::ObjectExpression(object)) => {
+            for property in &object.properties {
+                let ObjectPropertyKind::ObjectProperty(prop) = property else {
+                    return None;
+                };
+                if prop.computed || prop.method || prop.kind != PropertyKind::Init {
+                    return None;
+                }
+                record(&prop.key.static_name()?, &prop.value)?;
+            }
+        }
+        _ => return None,
+    }
+    Some(aliases)
+}
+
+/// A constructor can return another class, rewrite the instance's prototype,
+/// or pass the receiver to code that does either. Follow the class value for
+/// default construction and constructors that only initialize plain fields.
+fn plain_class_receiver(class: &oxc_ast::ast::Class<'_>) -> bool {
+    use oxc_ast::ast::{ClassElement, MethodDefinitionKind};
+
+    let Some(constructor) = class.body.body.iter().find_map(|element| match element {
+        ClassElement::MethodDefinition(method)
+            if method.kind == MethodDefinitionKind::Constructor =>
+        {
+            Some(&method.value)
+        }
+        _ => None,
+    }) else {
+        return true;
+    };
+    let params = &constructor.params;
+    if params.rest.is_some()
+        || params.items.iter().any(|param| {
+            param.initializer.is_some()
+                || !matches!(param.pattern, BindingPattern::BindingIdentifier(_))
         })
     {
         return false;
     }
-    let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression() else {
+    let Some(body) = &constructor.body else {
         return false;
     };
-    if assign.operator != AssignmentOperator::Assign
-        || !matches!(assign.left, AssignmentTarget::StaticMemberExpression(_))
-    {
-        return false;
-    }
-    let is_class = |value: &Expression<'_>| matches!(value.get_inner_expression(), Expression::Identifier(binding) if binding.name == id.name);
-    match (
-        export_target(&assign.left),
-        assign.right.get_inner_expression(),
-    ) {
-        (Some(ExportTarget::Named { .. }), value) => is_class(value),
-        (Some(ExportTarget::Whole), Expression::ObjectExpression(object)) => {
-            object.properties.iter().all(|property| {
-                matches!(property,
-                ObjectPropertyKind::ObjectProperty(prop)
-                    if !prop.computed && !prop.method && prop.kind == PropertyKind::Init
-                        && is_class(&prop.value))
+    for statement in &body.statements {
+        let Statement::ExpressionStatement(write) = statement else {
+            return false;
+        };
+        let Expression::AssignmentExpression(assign) = write.expression.get_inner_expression()
+        else {
+            return false;
+        };
+        let AssignmentTarget::StaticMemberExpression(member) = &assign.left else {
+            return false;
+        };
+        let key = member.property.name.as_str();
+        if assign.operator != AssignmentOperator::Assign
+            || !matches!(
+                member.object.get_inner_expression(),
+                Expression::ThisExpression(_)
+            )
+            || key == "__proto__"
+            || class.body.body.iter().any(|element| {
+                matches!(element, ClassElement::MethodDefinition(method)
+                    if !method.r#static && method.key.static_name().as_deref() == Some(key))
             })
+        {
+            return false;
         }
-        _ => false,
+        match assign.right.get_inner_expression() {
+            Expression::Identifier(rhs) if params.items.iter().any(|param| {
+                matches!(&param.pattern, BindingPattern::BindingIdentifier(id) if id.name == rhs.name)
+            }) => {}
+            Expression::StringLiteral(_) | Expression::NumericLiteral(_) |
+            Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => {}
+            _ => return false,
+        }
     }
+    true
 }
 
 /// Whether a top-level statement reads `this` outside any function or class
@@ -427,6 +562,82 @@ fn export_target(target: &AssignmentTarget<'_>) -> Option<ExportTarget> {
     };
     let bare = matches!(object.get_inner_expression(), Expression::Identifier(identifier) if identifier.name == "exports");
     (bare || is_module_exports(object)).then_some(ExportTarget::Named { name, bare })
+}
+
+/// The value of `exports = module.exports = value;` (#18084): one statement
+/// that replaces the module's exports and points the bare `exports` at the
+/// same new value. Only that exact order is read; any other write to
+/// `exports` stays unaccounted and refuses the file.
+fn rebinding_whole_write<'b, 'a>(
+    assign: &'b oxc_ast::ast::AssignmentExpression<'a>,
+) -> Option<&'b Expression<'a>> {
+    let AssignmentTarget::AssignmentTargetIdentifier(target) = &assign.left else {
+        return None;
+    };
+    if target.name != "exports" {
+        return None;
+    }
+    let Expression::AssignmentExpression(inner) = assign.right.get_inner_expression() else {
+        return None;
+    };
+    (inner.operator == AssignmentOperator::Assign
+        && matches!(export_target(&inner.left), Some(ExportTarget::Whole)))
+    .then_some(&inner.right)
+}
+
+/// `Object.assign(...)` with a static member callee.
+fn is_object_assign(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(
+        call.callee.get_inner_expression(),
+        Expression::StaticMemberExpression(member)
+            if member.property.name == "assign"
+                && matches!(&member.object, Expression::Identifier(object) if object.name == "Object")
+    ) && !call.optional
+}
+
+/// Each key of an object literal written onto the module's exports, with the
+/// value it forwards. A spread, computed or `default` key may be any name,
+/// so it is recorded as an unreadable (empty) name.
+fn push_object_keys(
+    object: &oxc_ast::ast::ObjectExpression<'_>,
+    position: usize,
+    forward_of: &dyn Fn(&Expression<'_>, usize) -> Option<Forward>,
+    named: &mut Vec<(String, Option<Forward>, bool, usize)>,
+) {
+    if object
+        .properties
+        .iter()
+        .any(|property| matches!(property, ObjectPropertyKind::SpreadProperty(_)))
+    {
+        // A spread can overwrite or add any key.
+        named.push((String::new(), None, false, position));
+        return;
+    }
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) if !property.computed => {
+                identifier.name.to_string()
+            }
+            PropertyKey::StringLiteral(literal) => literal.value.to_string(),
+            _ => {
+                named.push((String::new(), None, false, position));
+                continue;
+            }
+        };
+        // A `default` key is an ordinary property, not the module's whole
+        // value.
+        if key == "default" {
+            named.push((String::new(), None, false, position));
+            continue;
+        }
+        let value = (property.kind == PropertyKind::Init && !property.method)
+            .then(|| forward_of(&property.value, position))
+            .flatten();
+        named.push((key, value, false, position));
+    }
 }
 
 fn is_module_exports_member(member: &oxc_ast::ast::StaticMemberExpression<'_>) -> bool {
