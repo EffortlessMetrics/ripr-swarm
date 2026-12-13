@@ -5613,6 +5613,17 @@ impl ClosedFieldInput {
         )
         .map(Box::new)
     }
+
+    /// Whether the field's new version reads in the closed subset.
+    fn after_reads(&self) -> bool {
+        super::owner_value::ClosedChange::field_after_reads(
+            &self.definition,
+            &self.name,
+            self.changed_line,
+            &self.field,
+            &self.field_ty,
+        )
+    }
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5945,8 +5956,9 @@ impl OwnerReturnPin {
     /// is one version only when the field line is the owner's only change.
     /// When the diff changes the owner elsewhere (`sole_change` is false) the
     /// old statements come from `old_owner`, the owner with every changed
-    /// line restored. When that old owner is not shown (`None`) or does not
-    /// read, a pin that had a closed reading is refused outright
+    /// line up to the field line restored. When that old owner is not shown (`None`) and the new
+    /// field line reads in the closed subset, or the old owner is shown but
+    /// does not read where the mixed reading did, the pin is refused outright
     /// (`old_owner_unknown`): the reading is the gate's only refusal, so
     /// dropping it would turn a refusal into a credit. Every other gate is
     /// unchanged.
@@ -5963,9 +5975,20 @@ impl OwnerReturnPin {
             gate.closed = old_owner
                 .zip(gate.closed_input.as_ref())
                 .and_then(|(old, input)| input.read(old));
-            // Only a pin whose closed reading existed (and could have
-            // refused) loses its credit when the exact old owner is missing.
-            gate.old_owner_unknown = had_reading && gate.closed.is_none();
+            gate.old_owner_unknown = gate.closed.is_none()
+                && match old_owner {
+                    // The old owner is shown: only a pin whose mixed reading
+                    // existed (and could have refused) loses its credit.
+                    Some(_) => had_reading,
+                    // Not shown: any field whose new side reads could have
+                    // had a reading, including one whose old line names a
+                    // `let` only the old owner has (the mixed reading then
+                    // fails too, so `had_reading` cannot tell).
+                    None => gate
+                        .closed_input
+                        .as_ref()
+                        .is_some_and(ClosedFieldInput::after_reads),
+                };
         }
         self
     }

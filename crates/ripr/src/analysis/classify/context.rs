@@ -111,11 +111,12 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
-    /// #19190: the owner's text before the diff, rebuilt by putting each
-    /// added line of the owner back to the removed line it replaces. `None`
-    /// when the diff is not at hand or the owner has an added line with no
-    /// positional replacement or a removed line that replaces nothing, so
-    /// its old text is not shown.
+    /// #19190: the owner's text before the diff up to the probe's line, rebuilt
+    /// by putting each added line there back to the removed line it replaces;
+    /// later lines keep their new text. `None` when the diff is not at hand,
+    /// the probe's line is the owner's only change, or that prefix has an
+    /// added line with no positional replacement or a removed line that
+    /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule

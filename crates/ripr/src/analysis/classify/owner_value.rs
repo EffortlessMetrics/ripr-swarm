@@ -603,8 +603,9 @@ impl ClosedChange {
     }
 
     /// [`Self::read_field`] where the old version's earlier statements come
-    /// from `old_definition`, the owner with every changed line restored to
-    /// its old text (#19190). Taking them from the new `definition` mixes
+    /// from `old_definition`, the owner with every changed line up to the
+    /// field line restored to its old text (#19190; nothing after that line
+    /// is read). Taking them from the new `definition` mixes
     /// versions when the diff also changes a `let` above the field: the old
     /// field line would read through the new binding. The two definitions
     /// must have the same line count, so `changed_line` names one line in both.
@@ -644,6 +645,35 @@ impl ClosedChange {
                 field_ty,
             )?,
         })
+    }
+
+    /// #19190: whether the new version of the changed field line reads in the
+    /// closed subset, the half of [`Self::read_field_over`] that needs no old
+    /// owner. A field whose new side reads could have had a closed reading,
+    /// so a caller that cannot form the old side must not treat the missing
+    /// reading as no refusal.
+    pub(super) fn field_after_reads(
+        definition: &str,
+        name: &str,
+        changed_line: usize,
+        field: &str,
+        field_ty: &str,
+    ) -> bool {
+        definition
+            .lines()
+            .nth(changed_line)
+            .is_some_and(|after_line| {
+                scalar_field_owner(
+                    definition,
+                    name,
+                    changed_line,
+                    after_line,
+                    true,
+                    field,
+                    field_ty,
+                )
+                .is_some()
+            })
     }
 
     /// #12808: both versions of a one-field integer tuple struct owner whose

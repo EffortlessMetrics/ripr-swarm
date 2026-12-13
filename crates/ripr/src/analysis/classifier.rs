@@ -450,9 +450,11 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // Only a diff that changes the owner beyond the probe's line reads it.
     context.owner_old_body = changed_file
         .zip(owner_fn)
-        .and_then(|(changed, owner)| owner_old_body(changed, owner));
+        .filter(|_| context.owner_sole_change.is_none())
+        .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -1209,55 +1211,66 @@ fn owner_sole_change(
     (added.new_side_line == line && std::ptr::eq(paired, removed)).then(|| removed.text.clone())
 }
 
-/// #19190: `owner`'s text before the diff, when the diff shows all of it:
-/// every added line inside the owner replaces one removed line (the diff's
-/// positional pairing) and no removed line inside it replaces nothing. Each
-/// added line is put back to its removed text; other lines are kept. `None`
-/// when a line was only added or only removed, since the old owner then has a
-/// different shape than the new.
+/// #19190: `owner`'s text before the diff, as far as the closed field reader
+/// reads it: the owner's lines up to and including `line` (the changed field
+/// line), which hold the signature and the earlier `let`s. Every added line in
+/// that prefix must replace one removed line (the diff's positional pairing),
+/// and every removed line placed in it must be one an added line of the owner
+/// replaces; each such added line is put back to its removed text. Lines after
+/// `line` keep their new text: the reader never looks past the field line, so a
+/// change there neither shifts the prefix nor makes the old owner unknown.
+/// `None` when a prefix line was only added or only removed, since the old
+/// owner then has a different shape than the new.
+///
+/// A restored signature line carries its whole removed text (`pub fn ..`),
+/// which can put text before the `fn` token on the body's first line; the
+/// reader finds the item by `fn {name}`, so that prefix is harmless.
 fn owner_old_body(
     changed: &crate::analysis::diff::ChangedFile,
     owner: &crate::analysis::rust_index::FunctionSummary,
+    line: usize,
 ) -> Option<String> {
     let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
-    let added = changed
-        .added_lines
-        .iter()
-        .filter(|added| inside(added.new_side_line))
-        .count();
-    let removed = changed
-        .removed_lines
-        .iter()
-        .filter(|removed| inside(removed.new_side_line))
-        .count();
-    if added != removed {
+    let in_prefix = |at: usize| (owner.start_line..=line).contains(&at);
+    if !inside(line) {
         return None;
     }
+    // One pass over the file builds every positional pairing.
+    let counterparts = changed.replacement_counterparts();
     let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
-    let mut paired: Vec<&crate::analysis::diff::ChangedLine> = Vec::new();
+    let mut paired: std::collections::BTreeSet<*const crate::analysis::diff::ChangedLine> =
+        std::collections::BTreeSet::new();
     for added in changed
         .added_lines
         .iter()
         .filter(|added| inside(added.new_side_line))
     {
-        let old = changed.replaced_line_counterpart(added.new_side_line)?;
+        let Some(old) = counterparts.get(&added.new_side_line).copied() else {
+            // An added line after the field line may be an insertion; one in
+            // the prefix leaves the old owner unknown.
+            if in_prefix(added.new_side_line) {
+                return None;
+            }
+            continue;
+        };
         // The paired old line must itself sit in the owner's span, and no
         // other added line may claim it.
         if old.text.contains('\n')
             || !inside(old.new_side_line)
-            || paired.iter().any(|seen| std::ptr::eq(*seen, old))
+            || !paired.insert(std::ptr::from_ref(old))
         {
             return None;
         }
-        paired.push(old);
-        *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
+        if in_prefix(added.new_side_line) {
+            *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
+        }
     }
-    // Exactly the removed lines attributed to the owner were paired.
+    // Every removed line placed in the prefix was paired with an added line.
     if !changed
         .removed_lines
         .iter()
-        .filter(|removed| inside(removed.new_side_line))
-        .all(|removed| paired.iter().any(|seen| std::ptr::eq(*seen, removed)))
+        .filter(|removed| in_prefix(removed.new_side_line))
+        .all(|removed| paired.contains(&std::ptr::from_ref(removed)))
     {
         return None;
     }

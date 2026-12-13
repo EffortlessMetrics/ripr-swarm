@@ -3,6 +3,7 @@ id = "RIPR-SPEC-0225"
 tests = [
   "crates/ripr/tests/closed_reader_mixed_versions.rs",
   "fixtures/whole_value_earlier_let_mixed_pin",
+  "fixtures/whole_value_earlier_let_old_only_let",
   "fixtures/whole_value_earlier_let_old_pin",
   "fixtures/whole_value_earlier_let_unshown_old_pin",
 ]
@@ -16,6 +17,7 @@ code = [
 id = "RIPR-SPEC-0108"
 tests = [
   "fixtures/whole_value_earlier_let_mixed_pin",
+  "fixtures/whole_value_earlier_let_old_only_let",
   "fixtures/whole_value_earlier_let_old_pin",
   "fixtures/whole_value_earlier_let_unshown_old_pin",
 ]

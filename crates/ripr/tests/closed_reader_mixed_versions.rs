@@ -206,6 +206,9 @@ fn an_equal_valued_rewrite_is_classed_as_the_single_line_equal_rewrite() -> Resu
     let mixed = class(("let k = 1;", "k + 1"), ("let k = 2;", "k"), 2)?;
     let single = class(("let k = 2;", "k * 1"), ("let k = 2;", "k"), 2)?;
     assert_eq!(mixed, single);
+    // The credit rests on the pin's grip on the new line, not on telling the
+    // old value from the new one (pre-existing policy, recorded in the spec).
+    assert_eq!(mixed, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -273,5 +276,77 @@ fn an_honest_pin_on_an_unshown_old_owner_is_not_credited() -> Result<(), String>
         class_unequal(("let k = 5;", "k"), "k + 1", 5)?,
         ExposureClass::WeaklyExposed
     );
+    Ok(())
+}
+
+/// Review of #19190 (round 2): the old field line names `j`, a `let` only the
+/// old owner has, and the diff does not show the old owner. The mixed reading
+/// fails too (`j` is unbound in the new owner), so the refusal cannot key on
+/// it: before `1 + 1` and after `2` are both 2, and pin 9 fails on both.
+#[test]
+fn an_old_only_let_on_an_unshown_old_owner_is_refused() -> Result<(), String> {
+    for pinned in [9, 2] {
+        assert_eq!(
+            class_unequal(("let j = 1;", "j + 1"), "k", pinned)?,
+            ExposureClass::WeaklyExposed,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}
+
+/// The class of the `minor:` field for `k + 1` -> `k` under an unchanged
+/// `let k = 2;`, when the diff also inserts `inserted` after `patch,`
+/// (after the field line, which the reader never reads past).
+fn class_with_later_insertion(inserted: &str, pinned: u64) -> Result<ExposureClass, String> {
+    let lib = source("let k = 2;", "k", &pin(pinned)).replacen(
+        "        patch,\n",
+        &format!("        patch,\n{inserted}\n"),
+        1,
+    );
+    let patch = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,8 @@ pub struct Version {{
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {{
+     let k = 2;
+     Version {{
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
++{inserted}
+     }}
+"
+    );
+    let repo = TempRepo::create(&lib, &patch)?;
+    let field = repo.field()?;
+    assert_eq!(
+        field.probe.expression, "minor: k",
+        "premise: the subject is the changed field line: {field:?}"
+    );
+    Ok(field.class)
+}
+
+/// Review of #19190 (round 2): a line inserted after the field line leaves
+/// the owner's prefix (signature and earlier `let`s) exact, so the old value
+/// (3) is still credited as main credits it, and a pin neither version
+/// computes (7) is still refused.
+#[test]
+fn a_line_inserted_after_the_field_keeps_the_exact_reading() -> Result<(), String> {
+    for inserted in ["        // note", ""] {
+        assert_eq!(
+            class_with_later_insertion(inserted, 3)?,
+            ExposureClass::Exposed,
+            "inserted {inserted:?}"
+        );
+        assert_eq!(
+            class_with_later_insertion(inserted, 7)?,
+            ExposureClass::WeaklyExposed,
+            "inserted {inserted:?}"
+        );
+    }
     Ok(())
 }

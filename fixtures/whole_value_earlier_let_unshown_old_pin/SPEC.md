@@ -40,6 +40,6 @@ rather than credited and the finding stays `weakly_exposed`.
 
 ## Must Not
 
-- Credit a whole-value field pin when the diff changes other owner lines and
-  does not show the old owner.
+- Credit a whole-value field pin when the diff changes owner lines above the
+  field line and does not show their old text.
 - Use mutation-runtime outcome vocabulary.

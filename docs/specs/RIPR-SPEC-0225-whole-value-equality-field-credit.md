@@ -578,12 +578,19 @@ rejected alternative. Any can be reversed later without touching the rest.
     passes the old version and fails the new one, matched neither and was
     refused. Adopted: when the field line is not the owner's only changed
     line, the old `let`s come from the old owner, rebuilt by putting every
-    changed line of the owner back to the removed line it replaces. When the
-    diff does not show the whole old owner (an added or removed line with no
-    positional replacement, a paired old line outside the owner, or a removed
-    line of the owner left unpaired) the closed reading cannot be formed from
-    one version, and it is the gate's only refusal, so the whole-value field
-    pin is refused: not credited, for every pinned value. This deliberately
+    changed line of the owner up to the field line back to the removed line
+    it replaces. The reader never reads past the field line, so changes after
+    it (an added comment, blank line or field) are ignored and keep the
+    exact reading. When the diff does not show that old prefix (an added or
+    removed line in it with no positional replacement, a paired old line
+    outside the owner, or a removed line in it left unpaired) and the new
+    field line reads in the closed subset, the closed reading cannot be
+    formed from one version, and it is the gate's only refusal, so the
+    whole-value field pin is refused: not credited, for every pinned value.
+    The refusal does not depend on the mixed reading existing: an old field
+    line naming a `let` only the old owner has (`let j = 1; minor: j + 1` to
+    `let k = 2; let _unused = 0; minor: k`) reads nothing mixed and is
+    refused too (review round 2). This deliberately
     over-refuses: `let k = 1; minor: k + 1` to `let k = 2; let _unused = 0;
     minor: k` stays `weakly_exposed` for pins 9, 1 and 3, and also for pin 2
     (equal on both versions), and an honest pin (before 5, after 3, pin 5)
@@ -723,11 +730,15 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (three
-  public-path tests with a negative experiment that restores the mixed
-  reading), `an_old_field_line_reads_through_the_old_let` in
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (seven
+  public-path tests: old-value credit, refused unpinned values, the
+  equal-valued rewrite's class, unshown old owners including an old-only
+  `let`, and a line inserted after the field keeping the exact reading;
+  disabling the unshown refusal or the prefix limit makes its own test
+  fail), `an_old_field_line_reads_through_the_old_let` in
   `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
-  `fixtures/whole_value_earlier_let_mixed_pin` (must not promote) and
+  `fixtures/whole_value_earlier_let_mixed_pin` and
+  `fixtures/whole_value_earlier_let_unshown_old_pin` (must not promote) and
   `fixtures/whole_value_earlier_let_old_pin` (stays `exposed`), with their
   honesty-corpus rows.
 - Planned: oracle classifier unit tests for braces outside struct-literal
