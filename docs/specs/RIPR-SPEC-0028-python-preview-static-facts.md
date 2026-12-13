@@ -2817,6 +2817,13 @@ literal rule (#16973) and uses the same gates.
   related call binds the parameter to such a string literal, and every way a
   test reaches the owner is a direct call the row reader enumerates.
 - Both chains give the same text for every one of those inputs.
+- No other function of the owner's module calls the owner, so no helper can
+  re-enter the changed line with an input the rows do not show.
+- Some string the chains themselves name is transformed differently by the
+  two versions. When a later step undoes the edit
+  (`.replace("_", "-").replace("+", "-")` against
+  `.replace("_", "+").replace("+", "-")`), no such string is found and the
+  rule does not apply.
 - Each chain has at most 32 steps, and the input and every intermediate text
   stay within 64 KiB. The size of a replacement is computed before it is
   built, so a chain of growing replacements is refused without building its

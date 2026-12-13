@@ -368,3 +368,45 @@ fn a_searched_string_that_needs_an_escape_names_no_example() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// A later step that undoes the edit leaves no input the two versions treat
+/// differently, so the rule asks for none and the other rules keep the
+/// verdict.
+#[test]
+fn an_edit_a_later_step_undoes_asks_for_no_input() -> Result<(), String> {
+    let finding = classify_edit(
+        "def f(s):\n    return s.replace(\"_\", \"-\").replace(\"+\", \"-\")\n",
+        2,
+        "    return s.replace(\"_\", \"+\").replace(\"+\", \"-\")",
+        "def test_it():\n    assert f(\"a_b\") == \"a-b\"\n",
+    )?;
+    assert!(
+        !names_a_differing_input(&finding),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
+
+/// A helper of the owner's module that calls the owner back can reach the
+/// changed line with an input no test row spells (`canonicalize("")` returns
+/// `default_name()`, which calls `canonicalize("_")`), so the direct rows do
+/// not decide the edit.
+#[test]
+fn a_module_function_that_calls_the_owner_back_is_not_decided_by_the_string_rule()
+-> Result<(), String> {
+    let finding = classify_edit(
+        "def canonicalize(name):\n    value = name.lower().replace(\"_\", \"-\")\n    if not value:\n        return default_name()\n    return value\n\n\ndef default_name():\n    return canonicalize(\"_\")\n",
+        2,
+        "    value = name.lower().replace(\"_\", \"+\")",
+        "def test_it():\n    assert canonicalize(\"\") == \"+\"\n",
+    )?;
+    // The verdict comes from the other rules; the string rule adds no
+    // request for a differing input.
+    assert!(
+        !names_a_differing_input(&finding),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}

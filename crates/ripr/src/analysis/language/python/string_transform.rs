@@ -26,6 +26,7 @@ use super::boundary::strong_owner_call_values;
 use super::call_variant::{PythonCallVariantEvidence, spellings};
 use super::constant_arithmetic::{runs_on_every_call, statement_expression};
 use super::discriminators::python_string_literal_value;
+use super::module_callees::calls_own_name;
 use super::related_tests::PythonRelatedCandidate;
 use crate::domain::OwnerKind;
 use rustpython_parser::Tok;
@@ -69,6 +70,14 @@ pub(super) fn python_string_transform_evidence(
     {
         return None;
     }
+    // A function of the owner's module that calls the owner (a fallback the
+    // owner itself calls, say) can re-enter the changed line with an input no
+    // test row spells, so the rows are not every input the test drives. The
+    // check is textual over the module and fails closed; without the module
+    // source the rule does not apply.
+    if !owner_source.is_some_and(|source| !calls_own_name(source, &owner.name)) {
+        return None;
+    }
     let ChangedChain {
         param,
         old_steps,
@@ -96,12 +105,19 @@ pub(super) fn python_string_transform_evidence(
             return None;
         }
     }
-    // A named input is a repair target only when every call runs the line,
-    // as in the numeric rule.
+    // The finding asks for an input the two chains transform differently, so
+    // one must be known to exist: a later step can undo the edit
+    // (`.replace("_", "-").replace("+", "-")` against
+    // `.replace("_", "+").replace("+", "-")`), and then no input separates the
+    // versions. Without a witness the verdict stays with the other rules.
+    let witness = first_difference(&old_steps, &new_steps)?;
+    // The witness is named as a repair target only when every call runs the
+    // line, as in the numeric rule, and only when it reads back as the same
+    // string inside the quoted hint.
     let example = owner_source
         .is_some_and(|source| runs_on_every_call(source, owner, line))
-        .then(|| first_difference(&old_steps, &new_steps))
-        .flatten();
+        .then_some(witness)
+        .filter(|candidate| shown_verbatim(candidate));
     Some(PythonCallVariantEvidence {
         discriminator: format!(
             "`{param}` with a value that `{old_text}` and `{new_text}` evaluate differently{}",
@@ -268,8 +284,8 @@ fn apply(steps: &[Step], input: &str, budget: ChainBudget) -> Option<String> {
     Some(value)
 }
 
-/// A string the two chains transform differently, tried from the strings the
-/// chains themselves name (`"_"` for a changed `.replace("_", ...)`).
+/// A string both chains evaluate within budget and transform differently,
+/// tried from the strings the chains themselves name (`"_"` for a changed `.replace("_", ...)`).
 fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
     old.iter()
         .chain(new)
@@ -289,11 +305,13 @@ fn first_difference(old: &[Step], new: &[Step]) -> Option<String> {
                 _ => false,
             }
         })
-        // The example is shown as a double-quoted Python literal inside a
-        // backtick span. A quote, a backslash or a backtick would need an
-        // escape there (`\n` printed bare reads as a newline), so such a
-        // candidate names no example.
-        .filter(|candidate| !candidate.contains(['"', '\\', '`']))
+}
+
+/// Whether `text` printed as a double-quoted Python literal inside a backtick
+/// span reads back as itself. A quote, a backslash or a backtick would need
+/// an escape there (`\n` printed bare reads as a newline).
+fn shown_verbatim(text: &str) -> bool {
+    !text.contains(['"', '\\', '`'])
 }
 
 /// The value a one-statement chain line gives `input`, for the tests.
