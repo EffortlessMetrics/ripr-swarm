@@ -2742,7 +2742,11 @@ mod python_eval_sweep_refresh {
             let host = root.join(format!("{name}-host.gitconfig"));
             std::fs::write(&host, host_config).map_err(|error| format!("write host: {error}"))?;
             let host_text = host.to_str().ok_or("temp root is not UTF-8")?;
-            let environment = [("GIT_CONFIG_GLOBAL", host_text)];
+            // No system config: only the stand-in host file decides line endings.
+            let environment = [
+                ("GIT_CONFIG_GLOBAL", host_text),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+            ];
 
             let plain = root.join(format!("{name}-plain"));
             let output = capture_output_with_timeout(

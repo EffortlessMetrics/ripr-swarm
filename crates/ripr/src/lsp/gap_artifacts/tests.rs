@@ -269,8 +269,9 @@ fn bind_portable_command_decides_every_root_spelling() -> Result<(), String> {
         "ripr agent verify --root=sub --json".to_string(),
         "ripr agent verify --root=./ --json".to_string(),
         "ripr agent verify '--root=./' --json".to_string(),
-        // Rendered as the product renders it: a bare Windows path loses its
-        // backslashes to the console tokenizer (#19516).
+        // A native absolute path, quoted with the product's `shell_arg`: a bare
+        // Windows path would lose its backslashes to the console tokenizer
+        // (#19516). The product itself binds slash-form roots (`bound_root`).
         format!(
             "ripr agent verify --root {} --json",
             crate::agent::loop_commands::shell_arg(&inside.to_string_lossy())
