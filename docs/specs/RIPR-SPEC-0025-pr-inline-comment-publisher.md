@@ -503,7 +503,11 @@ make comment publishing required for merge.
 
 ## Test Mapping
 
-Follow-up fixtures and tests should cover:
+- `crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_matches_fixture_corpus`
+- `crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_blocks_missing_dedupe_and_placement`
+- `xtask/src/tests.rs::pr_inline_comment_publisher_fixture_corpus_guard_reports_contract_drift`
+
+The test plan also covers the following publisher cases.
 
 - publishable changed-line comments;
 - summary-only exclusion;
@@ -524,7 +528,10 @@ Follow-up fixtures and tests should cover:
 
 ## Implementation Mapping
 
-Follow-up implementation belongs to Campaign 26:
+- `crates/ripr/src/output/pr_inline_comment_publish_plan.rs` builds the
+  plan without posting a comment.
+
+Campaign 26 separated the plan from publication.
 
 - `fixtures/pr-inline-comment-publisher-corpus` pins the publishable,
   summary-only, capped, dedupe/upsert, stale-existing, fork or no-token, and

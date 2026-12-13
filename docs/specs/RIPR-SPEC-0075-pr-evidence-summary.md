@@ -232,7 +232,7 @@ summary neither parses nor validates their shell syntax.
 
 ## Required Evidence
 
-- Unit tests in `crates/ripr/src/app/pr_summary/json.rs`:
+- Unit tests in `crates/ripr/src/app/pr_summary/json/tests.rs`:
   - `generated_reproduction_commands_preserve_hostile_refs_in_bash` (Unix Bash argv control)
   - `generated_reproduction_commands_keep_base_authority_and_carried_commands`
   - `root_bound_reproduction_commands_name_the_selected_repository`
@@ -256,7 +256,7 @@ summary neither parses nor validates their shell syntax.
   - `verify_failed_receipts_zero_when_attempt_ledger_all_passed` (honest-zero case)
   - `verify_failed_receipts_not_available_when_no_attempt_ledger` (honest-absent case)
   - `is_verify_failure_result_matches_expected_tokens`
-- Unit test in `crates/ripr/src/output/gap_decision_ledger.rs` (#1130 honesty guard):
+- Unit test in `crates/ripr/src/output/gap_decision_ledger/tests.rs` (#1130 honesty guard):
   - `ledger_summary_does_not_emit_fabricated_receipt_state_counts`
 - CLI integration coverage includes
   `crates/ripr/tests/cli_smoke.rs::pr_summary_help_exits_cleanly`; the command
@@ -298,15 +298,15 @@ integer values computed from the before/after snapshots.
 
 ## Test Mapping
 
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::missing_all_artifacts_yields_unknown_run_status`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::present_top_gap_populates_top_repair`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::gap_ledger_counts_are_surfaced`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::repo_exposure_limitations_are_aggregated`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::missing_all_artifacts_yields_unknown_run_status`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::present_top_gap_populates_top_repair`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::gap_ledger_counts_are_surfaced`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::repo_exposure_limitations_are_aggregated`
 - `xtask/src/reports/pr_evidence_summary/json.rs::tests::compatibility_route_does_not_promote_repo_status_without_diff_artifact`
-- `xtask/src/reports/pr_evidence_summary::tests::parse_accepts_baseline_path`
-- `xtask/src/reports/pr_evidence_summary::tests::parse_rejects_baseline_without_path`
-- `xtask/src/reports/pr_evidence_summary::tests::evidence_summary_pair_missing_all_shows_explicit_states`
-- `xtask/src/reports/pr_evidence_summary::tests::evidence_summary_pair_present_top_gap_is_copyable`
+- `xtask/src/reports/pr_evidence_summary.rs::parse_accepts_baseline_path`
+- `xtask/src/reports/pr_evidence_summary.rs::parse_rejects_baseline_without_path`
+- `xtask/src/reports/pr_evidence_summary.rs::evidence_summary_pair_missing_all_shows_explicit_states`
+- `xtask/src/reports/pr_evidence_summary.rs::evidence_summary_pair_present_top_gap_is_copyable`
 
 ## Implementation Mapping
 

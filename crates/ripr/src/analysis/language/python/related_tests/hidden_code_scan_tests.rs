@@ -6,7 +6,8 @@ use super::super::static_limits::single_line_fstring_is_ambiguous;
 use super::super::{PrefixScan, python_prefix_hides_code};
 use super::{
     PythonHiddenCode, fstring_field_scan, is_python_identifier_char, python_text_hides_code,
-    single_line_fstring_offset_is_code, single_line_string_len, string_prefix_is_f_string,
+    single_line_fstring_len, single_line_fstring_offset_is_code, single_line_string_len,
+    string_prefix_is_f_string,
 };
 
 /// `python_prefix_hides_code` as it was: one pass over the whole prefix.
@@ -161,9 +162,7 @@ fn reference_inside_triple_quoted_string(text: &str, idx: usize) -> bool {
             } else if formatted && rest.starts_with("{{") {
                 cursor += 2;
             } else if formatted && rest.starts_with('{') {
-                // A field the scanner cannot prove closed (unterminated, a
-                // comment, or the string's own delimiter nested inside it)
-                // hides the rest of the text: a miss, never an invented call.
+                // An incomplete field hides the rest of the text.
                 let Some(field) = fstring_field_scan(rest, delimiter, idx - cursor, 0) else {
                     return true;
                 };
@@ -186,16 +185,14 @@ fn reference_inside_triple_quoted_string(text: &str, idx: usize) -> bool {
             triple = Some((delimiter, string_prefix_is_f_string(text, cursor)));
             cursor += 3;
         } else if rest.starts_with('#') || rest.starts_with('"') || rest.starts_with('\'') {
-            // A single-line f-string whose quote pairing cannot be followed
-            // (3.12 same-quote nesting in a field, a newline in a field)
-            // hides the rest of the text: a miss, never an invented call
-            // (#9230).
             let formatted = !rest.starts_with('#') && string_prefix_is_f_string(text, cursor);
-            if formatted && single_line_fstring_is_ambiguous(rest.chars()) {
-                return true;
-            }
             let len = if rest.starts_with('#') {
                 rest.find('\n').unwrap_or(rest.len())
+            } else if formatted {
+                let Some(len) = single_line_fstring_len(rest) else {
+                    return true;
+                };
+                len
             } else {
                 single_line_string_len(rest)
             };
