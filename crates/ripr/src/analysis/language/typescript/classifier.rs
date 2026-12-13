@@ -1,9 +1,14 @@
 //! Change classifier for the TypeScript preview adapter.
 
+mod changed_constant;
+
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
+use changed_constant::{
+    TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
+};
 
 mod nullish_param_guard;
 
@@ -4747,6 +4752,11 @@ pub(crate) struct TsBoundaryRowContext<'a> {
     /// (`import { discount as d } from '../src'`) witnesses as the owner's
     /// relation reads it (#16470). `None` reads no re-export spelling.
     pub(crate) reexport_index: Option<&'a ReExportIndex>,
+    /// #18978: the literals a call input must carry to witness a
+    /// constant-only comparison edit, in place of the comparison's own
+    /// literal (at which the old and new code agree). `None` reads the
+    /// comparison's literals.
+    pub(crate) witness_literals: Option<&'a [String]>,
 }
 
 /// One related test's activation of the changed predicate boundary (#5527).
@@ -4828,6 +4838,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         pin_facts,
         equality_negation,
         reexport_index,
+        witness_literals,
     } = *context;
     let (left, right, nullish_boundary) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
@@ -4914,10 +4925,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
     // simply leaves the no-literal path below in charge.
     let (effective_left, effective_right) =
         resolve_owner_module_boundary_constants(left, right, owner, workspace_root);
-    let literals: Vec<&str> = [effective_left.as_str(), effective_right.as_str()]
-        .into_iter()
-        .filter(|operand| is_boundary_literal(operand))
-        .collect();
+    let literals: Vec<&str> = match witness_literals {
+        Some(witness) => witness.iter().map(String::as_str).collect(),
+        None => [effective_left.as_str(), effective_right.as_str()]
+            .into_iter()
+            .filter(|operand| is_boundary_literal(operand))
+            .collect(),
+    };
 
     // The boundary input reached an observed owner call, but an
     // expected-side guard refused the assertion: present, not discriminated.
@@ -8918,6 +8932,10 @@ fn boundary_literal_reaches_read_argument(
         right
     };
     if let Some((base, field)) = operand.split_once('.') {
+        // #18978: a plain array literal pins its own element count.
+        if field == "length" && array_argument_pins_length(owner, base, arguments, literal) {
+            return true;
+        }
         // A single static member can read an object pin at its base
         // parameter's position. A standalone scalar cannot pin that field.
         return oxc_syntax::identifier::is_identifier_name(field)
@@ -11424,7 +11442,39 @@ fn classify_resolved_owner_once(
     let boundary_text =
         typescript_changed_boundary_text(file, &probe_shape.family, old_line_text, line_text);
     let boundary_text = boundary_text.as_ref();
-    let predicate_boundary = ts_predicate_boundary(&probe_shape, boundary_text);
+    // #18978: when the edit changes only a comparison's constant, the old
+    // and new code agree at the new constant; the discriminating input
+    // comes from both constants, or the boundary is withheld.
+    // Another edit in the file (a changed branch result) can make the input
+    // between the constants answer alike: name it only for a lone edit.
+    let changed_constant = typescript_changed_constant(
+        file,
+        &probe_shape.family,
+        old_line_text,
+        line_text,
+        boundary_text,
+    )
+    .map(|change| {
+        if context.single_line_replacement {
+            change
+        } else {
+            TsChangedConstant::Underived
+        }
+    });
+    let label_text = changed_constant
+        .as_ref()
+        .map_or(boundary_text, TsChangedConstant::boundary_text);
+    let witness_literals = changed_constant
+        .as_ref()
+        .and_then(TsChangedConstant::witness_literals);
+    let adjust_fact = |fact: Option<TypeScriptBoundaryFact>| match &changed_constant {
+        Some(change) => fact.and_then(|fact| change.adjust_fact(fact)),
+        None => fact,
+    };
+    let predicate_boundary = match &changed_constant {
+        Some(TsChangedConstant::Underived) => TsPredicateBoundary::Unparsed,
+        _ => ts_predicate_boundary(&probe_shape, boundary_text),
+    };
     // #12281: the negation sends every input down the other branch only when
     // every call evaluates the guard, so it must also be the first statement
     // of the owner's own body.
@@ -11454,6 +11504,7 @@ fn classify_resolved_owner_once(
             pin_facts: Some(&pin_facts),
             equality_negation: boundary_is_equality_negation,
             reexport_index: Some(reexport_index),
+            witness_literals,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };
@@ -11479,8 +11530,13 @@ fn classify_resolved_owner_once(
         // context and line identity the narrowed label text does not carry,
         // so narrowed label text here would make every boundary-input and
         // parameters fact inert on compound lines (#10399 sweep review).
-        let fact =
-            ts_boundary_fact_for_change(&probe_shape, line, line_text, owner, workspace_root);
+        let fact = adjust_fact(ts_boundary_fact_for_change(
+            &probe_shape,
+            line,
+            line_text,
+            owner,
+            workspace_root,
+        ));
         if let Some(fact) = &fact {
             for row in &mut row_evidence {
                 if row.activation == TypeScriptPredicateActivation::Unresolved {
@@ -11565,6 +11621,10 @@ fn classify_resolved_owner_once(
             workspace_root,
             !pin_facts.is_empty() || lookup_change.is_some(),
         );
+    // #18978: past the boundary readers above, a changed constant's label
+    // and missing-discriminator readers name the discriminating comparison
+    // (or none), not the edited line's own comparison.
+    let boundary_text = label_text;
     // #17554: a changed field of a literal handed to a call outside the
     // workspace (`fetch(url, { headers })`) goes to that callee, not into the
     // owner's return; an exact assertion on the return does not observe it.
@@ -12947,7 +13007,13 @@ fn classify_resolved_owner_once(
         && let Some(fact) = boundary_fact.unwrap_or_else(|| {
             // Full changed source line, as above: the narrowed label text
             // cannot pass the module gates (#10399 sweep review).
-            ts_boundary_fact_for_change(&probe_shape, line, line_text, owner, workspace_root)
+            adjust_fact(ts_boundary_fact_for_change(
+                &probe_shape,
+                line,
+                line_text,
+                owner,
+                workspace_root,
+            ))
         })
     {
         evidence.push(fact.evidence_line());
