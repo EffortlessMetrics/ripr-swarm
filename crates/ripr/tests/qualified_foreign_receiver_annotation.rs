@@ -195,6 +195,13 @@ fn a_qualified_foreign_let_annotation_leaves_the_receiver_untyped() -> Result<()
         "&std::path::Path",
         "&mut std::path::Path",
         "::std::path::Path",
+        // Every reference layer is peeled, each with its lifetime and `mut`,
+        // and `r#std` denotes `std`.
+        "& &std::path::Path",
+        "&&std::path::Path",
+        "&'static &'static mut std::path::Path",
+        "&r#std::path::Path",
+        "r#core::path::Path",
         "core::path::Path",
         "alloc::path::Path",
         "other::Path",
@@ -391,6 +398,16 @@ fn a_module_or_alias_bound_to_the_workspace_keeps_the_receiver_typed() -> Result
         ("use mycrate::nested::{self, Path as _};\n", "nested::Path"),
         ("mod nested;\n", "nested::Path"),
         (inline_module, "nested::Path"),
+        // `mod r#nested` declares `nested`, and `r#std` is the file's own
+        // `std` binding.
+        (
+            "mod r#nested {\n    pub use mycrate::nested::Path;\n}\n",
+            "nested::Path",
+        ),
+        ("use mycrate::nested as r#std;\n", "&r#std::Path"),
+        ("use mycrate::nested as std;\n", "& &r#std::Path"),
+        ("", "& &mycrate::Path"),
+        ("", "&r#mycrate::nested::Path"),
         ("", "::mycrate::Path"),
         ("", "::mycrate::nested::Path"),
     ] {

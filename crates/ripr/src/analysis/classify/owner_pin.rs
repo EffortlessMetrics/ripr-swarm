@@ -19566,6 +19566,8 @@ fn workspace_module_names(index: &RustIndex) -> BTreeSet<String> {
         let masked = mask_comments_and_strings(&facts.source);
         for offset in whole_word_offsets(&masked, "mod") {
             let rest = masked[offset + "mod".len()..].trim_start();
+            // `mod r#nested` declares `nested`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let end = rest
                 .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
                 .unwrap_or(rest.len());
@@ -19775,20 +19777,27 @@ fn named_or_slice(
 /// qualifier (a single segment has none; the import and shadow gates of
 /// `named_or_slice` own it).
 fn annotation_first_segment(type_text: &str) -> Option<&str> {
-    let path = type_text.split('<').next().unwrap_or(type_text).trim();
-    let path = path.trim_start_matches('&').trim_start();
-    let path = match path.strip_prefix('\'') {
-        Some(lifetime) => lifetime.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_'),
-        None => path,
+    let mut path = type_text.split('<').next().unwrap_or(type_text).trim();
+    // Peel every reference layer (`& &'a mut std::path::Path`), each with an
+    // optional lifetime and `mut`.
+    while let Some(rest) = path.strip_prefix('&') {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('\'') {
+            Some(lifetime) => lifetime
+                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start(),
+            None => rest,
+        };
+        path = rest
+            .strip_prefix("mut")
+            .filter(|after| after.starts_with(char::is_whitespace))
+            .map_or(rest, str::trim_start);
     }
-    .trim_start();
-    let path = path
-        .strip_prefix("mut")
-        .filter(|rest| rest.starts_with(char::is_whitespace))
-        .map_or(path, str::trim_start);
     let path = path.strip_prefix("::").map_or(path, str::trim_start);
     let (first, _) = path.split_once("::")?;
-    Some(first.trim())
+    let first = first.trim();
+    // `r#std` denotes `std`.
+    Some(first.strip_prefix("r#").unwrap_or(first))
 }
 
 /// #19560: whether a multi-segment type annotation's path qualifier is SHOWN
@@ -19851,7 +19860,7 @@ impl FileNameBindings {
             let root = segments.first().copied().unwrap_or_default();
             bindings
                 .roots
-                .entry(bound.to_string())
+                .entry(bound.strip_prefix("r#").unwrap_or(bound).to_string())
                 .or_default()
                 .push(root.to_string());
         }
@@ -19873,12 +19882,14 @@ impl FileNameBindings {
             };
             bindings
                 .roots
-                .entry(bound.to_string())
+                .entry(bound.strip_prefix("r#").unwrap_or(bound).to_string())
                 .or_default()
                 .push(name.to_string());
         }
         for offset in whole_word_offsets(&masked, "mod") {
             let rest = masked[offset + "mod".len()..].trim_start();
+            // `mod r#nested` declares `nested`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let end = rest
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                 .unwrap_or(rest.len());
@@ -19890,6 +19901,7 @@ impl FileNameBindings {
     }
 
     fn is_foreign(&self, name: &str, index: &RustIndex, depth: usize) -> bool {
+        let name = name.strip_prefix("r#").unwrap_or(name);
         if matches!(name, "" | "crate" | "self" | "super" | "Self")
             || index.root_library_name.as_deref() == Some(name)
             || index

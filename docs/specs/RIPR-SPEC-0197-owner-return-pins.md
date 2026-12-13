@@ -758,8 +758,10 @@ wrong credits.
      named type must be a struct, enum or union declared in the workspace,
      and a multi-segment annotation (`let q: T`, `q: &T`, a test parameter)
      is read by its last segment unless its qualifier is shown foreign
-     (#19560). With FIRST the first path segment (after an optional leading
-     `::`, `&`, lifetime and `mut`), the qualifier is shown foreign when FIRST
+     (#19560). With FIRST the first path segment (after every `&` layer with
+     its optional lifetime and `mut`, and an optional leading `::`; a raw
+     `r#` spelling of FIRST, a `mod` name or a binding denotes the same
+     name), the qualifier is shown foreign when FIRST
      is `std`, `core` or `alloc` and the file neither binds nor declares
      that name; when the test's file binds FIRST by a `use`
      or `extern crate` whose path root (through `as` aliases and brace groups)
