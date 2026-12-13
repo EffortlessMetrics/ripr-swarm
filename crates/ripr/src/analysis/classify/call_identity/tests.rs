@@ -3264,10 +3264,9 @@ fn a_local_value_item_withholds_only_the_bare_calls_it_binds() {
         (
             "a call in a struct field initializer outside the block",
             "    use super::*;\n    struct S { f: i32 }",
-            format!(
-                "{{ const render: fn(i32) -> i32 = other; let _ = render(1); }} \
-                 let s = S {{ f: render(2) }}; assert_eq!(s.f, 3);"
-            ),
+            "{ const render: fn(i32) -> i32 = other; let _ = render(1); } \
+             let s = S { f: render(2) }; assert_eq!(s.f, 3);"
+                .to_string(),
         ),
         (
             "an associated const of the name is not in lexical scope",
