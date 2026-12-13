@@ -27,20 +27,27 @@ pub(super) struct ImportFacts {
     /// (see [`PathEdit`]).
     pub(super) path_edits: Vec<PathEdit>,
     /// The code names Django settings for the process (#17400): a plain
-    /// `"DJANGO_SETTINGS_MODULE"` string literal (an `os.environ` write or
-    /// `setdefault`) or a `settings.configure(` call. Counted only where
-    /// importing the module runs it (#18643): at module level or in a class
-    /// body, or in a function a module-level statement calls by its bare
-    /// name. A function nobody calls on import and an
+    /// `"DJANGO_SETTINGS_MODULE"` string literal at a write position (see
+    /// [`writes_environ_key`]) or a `settings.configure(` call. A read such
+    /// as `os.environ["DJANGO_SETTINGS_MODULE"]` or `os.getenv(...)`, or the
+    /// name inside a message, configures nothing (#17837). Counted only
+    /// where importing the module runs it (#18643): at module level or in a
+    /// class body, or in a module-level function such code calls by its bare
+    /// name. A function nothing calls on import, a method, and an
     /// `if __name__ == "__main__":` suite do not configure an imported module.
     pub(super) django_settings: bool,
     /// As [`Self::django_settings`], with the `__main__` guard's suite also
     /// run: what the module does when it is the script (`python manage.py`).
     pub(super) django_settings_as_script: bool,
-    /// As [`Self::django_settings`], with every top-level `pytest_*` function
-    /// also run: pytest calls a `conftest.py`'s hook functions
+    /// As [`Self::django_settings`], with every module-level `pytest_*`
+    /// function also run: pytest calls a `conftest.py`'s hook functions
     /// (`pytest_configure`, `pytest_sessionstart`) before it runs a test.
     pub(super) django_settings_as_conftest: bool,
+    /// The code calls `django.setup(` (#17837), which loads the installed
+    /// apps. Plain `python -m unittest` never does that on its own. Counted
+    /// only where importing the module runs it, as for
+    /// [`Self::django_settings`] (#18643).
+    pub(super) django_setup: bool,
 }
 
 /// The directory a `sys.path` edit adds, rebuilt lexically from the call.
@@ -127,8 +134,8 @@ pub(super) fn scan_with_local_imports(
                 kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
                 ..
             } => {
-                if value == "DJANGO_SETTINGS_MODULE" {
-                    regions.names_settings(at);
+                if value == "DJANGO_SETTINGS_MODULE" && writes_environ_key(&tokens, at) {
+                    regions.states(at, DjangoFact::Settings);
                 }
                 at + 1
             }
@@ -141,13 +148,25 @@ pub(super) fn scan_with_local_imports(
                         }
                     }
                     "sys" => edits.push(at + 1),
+                    "django" => {
+                        if matches!(
+                            (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
+                            (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
+                                if name == "setup"
+                        ) && !matches!(
+                            at.checked_sub(1).map(|before| &tokens[before]),
+                            Some(Tok::Dot)
+                        ) {
+                            regions.states(at, DjangoFact::Setup);
+                        }
+                    }
                     "settings" => {
                         if matches!(
                             (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
                             (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
                                 if name == "configure"
                         ) {
-                            regions.names_settings(at);
+                            regions.states(at, DjangoFact::Settings);
                         }
                     }
                     _ => {}
@@ -166,9 +185,10 @@ pub(super) fn scan_with_local_imports(
             imports.push(start);
         }
     }
-    facts.django_settings = regions.runs_settings(Loaded::Imported);
-    facts.django_settings_as_script = regions.runs_settings(Loaded::Script);
-    facts.django_settings_as_conftest = regions.runs_settings(Loaded::Conftest);
+    facts.django_settings = regions.runs(Loaded::Imported, DjangoFact::Settings);
+    facts.django_settings_as_script = regions.runs(Loaded::Script, DjangoFact::Settings);
+    facts.django_settings_as_conftest = regions.runs(Loaded::Conftest, DjangoFact::Settings);
+    facts.django_setup = regions.runs(Loaded::Imported, DjangoFact::Setup);
     if !edits.is_empty() {
         let vars = read_path_vars(&tokens, &imports);
         for edit in edits {
@@ -202,8 +222,17 @@ enum Region {
     Function(usize),
 }
 
+/// Which Django fact a token states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DjangoFact {
+    /// A settings write or `settings.configure(` call.
+    Settings,
+    /// A `django.setup(` call.
+    Setup,
+}
+
 /// One outermost function: its name, the bare names its body calls, and
-/// whether its body names Django settings.
+/// which Django facts its body states.
 #[derive(Debug, Default)]
 struct FunctionBody {
     name: String,
@@ -211,6 +240,16 @@ struct FunctionBody {
     top_level: bool,
     calls: Vec<String>,
     settings: bool,
+    setup: bool,
+}
+
+impl FunctionBody {
+    fn states(&self, fact: DjangoFact) -> bool {
+        match fact {
+            DjangoFact::Settings => self.settings,
+            DjangoFact::Setup => self.setup,
+        }
+    }
 }
 
 /// The region of every token, plus the bare-name calls made on import and
@@ -226,6 +265,8 @@ struct ImportRegions {
     guard_calls: Vec<String>,
     import_settings: bool,
     guard_settings: bool,
+    import_setup: bool,
+    guard_setup: bool,
 }
 
 impl ImportRegions {
@@ -300,18 +341,38 @@ impl ImportRegions {
         read
     }
 
-    /// The token at `at` names Django settings.
-    fn names_settings(&mut self, at: usize) {
-        match self.regions.get(at) {
-            Some(Region::Function(function)) => self.functions[*function].settings = true,
-            Some(Region::MainGuard) => self.guard_settings = true,
-            Some(Region::Import) | None => self.import_settings = true,
+    /// The token at `at` states `fact`.
+    fn states(&mut self, at: usize, fact: DjangoFact) {
+        let (function, guard, import) = match self.regions.get(at) {
+            Some(Region::Function(function)) => (Some(*function), false, false),
+            Some(Region::MainGuard) => (None, true, false),
+            Some(Region::Import) | None => (None, false, true),
+        };
+        match fact {
+            DjangoFact::Settings => {
+                if let Some(function) = function {
+                    self.functions[function].settings = true;
+                }
+                self.guard_settings |= guard;
+                self.import_settings |= import;
+            }
+            DjangoFact::Setup => {
+                if let Some(function) = function {
+                    self.functions[function].setup = true;
+                }
+                self.guard_setup |= guard;
+                self.import_setup |= import;
+            }
         }
     }
 
-    /// Whether loading the module the given way names Django settings.
-    fn runs_settings(&self, loaded: Loaded) -> bool {
-        if self.import_settings || (loaded == Loaded::Script && self.guard_settings) {
+    /// Whether loading the module the given way runs code stating `fact`.
+    fn runs(&self, loaded: Loaded, fact: DjangoFact) -> bool {
+        let (on_import, under_guard) = match fact {
+            DjangoFact::Settings => (self.import_settings, self.guard_settings),
+            DjangoFact::Setup => (self.import_setup, self.guard_setup),
+        };
+        if on_import || (loaded == Loaded::Script && under_guard) {
             return true;
         }
         let mut pending: Vec<&str> = self.import_calls.iter().map(String::as_str).collect();
@@ -330,7 +391,7 @@ impl ImportRegions {
             for (index, function) in self.functions.iter().enumerate() {
                 // A bare name reaches a module-level function, never a method.
                 if function.top_level && function.name == called && !seen[index] {
-                    if function.settings {
+                    if function.states(fact) {
                         return true;
                     }
                     seen[index] = true;
@@ -373,6 +434,67 @@ fn is_main_guard(after_if: &[Tok]) -> bool {
     test.is_some_and(|(left, right)| {
         (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
     })
+}
+
+/// Whether the string literal at `at` is the key of a process-environment
+/// write (#17837):
+///
+/// - `environ["KEY"] = ...` (an `os.environ` subscript assignment);
+/// - `environ.setdefault("KEY", ...)`;
+/// - `"KEY": ...` in the dict literal passed straight to `environ.update(`.
+///
+/// A read (`environ["KEY"]`, `environ.get("KEY")`, `getenv("KEY")`,
+/// `"KEY" in environ`) or any other position is not a write. Neither is
+/// `os.putenv("KEY", ...)`: it changes the process environment without
+/// updating `os.environ`, which is what Django reads. Aliased
+/// receivers (`env = os.environ`) are not followed, so they keep the lower
+/// confidence.
+fn writes_environ_key(tokens: &[Tok], at: usize) -> bool {
+    let name_is = |index: Option<usize>, wanted: &str| matches!(index.and_then(|index| tokens.get(index)), Some(Tok::Name { name }) if name == wanted);
+    let before = |back: usize| at.checked_sub(back);
+    let after = |ahead: usize| tokens.get(at + ahead);
+    // environ["KEY"] = value
+    if matches!(before(1).map(|index| &tokens[index]), Some(Tok::Lsqb))
+        && name_is(before(2), "environ")
+        && matches!(after(1), Some(Tok::Rsqb))
+        && matches!(after(2), Some(Tok::Equal))
+    {
+        return true;
+    }
+    let receiver_method = |lpar: Option<usize>, method: &str| {
+        matches!(lpar.map(|index| &tokens[index]), Some(Tok::Lpar))
+            && name_is(lpar.and_then(|index| index.checked_sub(1)), method)
+            && matches!(
+                lpar.and_then(|index| index.checked_sub(2))
+                    .map(|index| &tokens[index]),
+                Some(Tok::Dot)
+            )
+            && name_is(lpar.and_then(|index| index.checked_sub(3)), "environ")
+    };
+    // environ.setdefault("KEY", value)
+    if matches!(after(1), Some(Tok::Comma)) && receiver_method(before(1), "setdefault") {
+        return true;
+    }
+    // environ.update({"KEY": value, ...}): the innermost open bracket is the
+    // dict brace, opened directly inside the update call.
+    if !matches!(after(1), Some(Tok::Colon)) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for index in (0..at).rev() {
+        match &tokens[index] {
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth += 1,
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace if depth > 0 => depth -= 1,
+            Tok::Lbrace => {
+                return (index + 1 == at
+                    || matches!(tokens[index + 1..at].last(), Some(Tok::Comma)))
+                    && receiver_method(index.checked_sub(1), "update");
+            }
+            Tok::Lpar | Tok::Lsqb | Tok::Newline => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Recognize literal writes to the current module's plugin attribute. Aliased

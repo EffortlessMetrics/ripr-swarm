@@ -222,13 +222,14 @@ fn routes_without_django_manage_py_evidence_stay_unittest() -> Result<(), String
         "{}",
         plain.finding
     );
-    // A Django test module that configures settings itself already runs
-    // under unittest; manage.py beside it does not rewrite or downgrade it.
+    // A Django test module that names settings and calls `django.setup()`
+    // already runs under unittest; manage.py beside it does not rewrite or
+    // downgrade it.
     let configured = run(
         Some(MANAGE_PY),
         &DJANGO_TEST.replace(
             "from django.test import TestCase\n",
-            "import os\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\nfrom django.test import TestCase\n",
+            "import os\n\nimport django\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\ndjango.setup()\n\nfrom django.test import TestCase\n",
         ),
     )?;
     assert_eq!(
@@ -236,6 +237,25 @@ fn routes_without_django_manage_py_evidence_stay_unittest() -> Result<(), String
         (Some(unittest), Some("high".to_string()), None),
         "{}",
         configured.finding
+    );
+    // Naming settings without `django.setup()` leaves the app registry
+    // unloaded under plain unittest (#17837); manage.py test loads it.
+    let settings_only = run(
+        Some(MANAGE_PY),
+        &DJANGO_TEST.replace(
+            "from django.test import TestCase\n",
+            "import os\n\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\nfrom django.test import TestCase\n",
+        ),
+    )?;
+    assert_eq!(
+        route(&settings_only.finding),
+        (
+            Some(format!("python manage.py test {LABEL}")),
+            Some("medium".to_string()),
+            Some("manage_py".to_string()),
+        ),
+        "{}",
+        settings_only.finding
     );
     Ok(())
 }
@@ -305,7 +325,7 @@ fn settings_write_in_code_that_never_runs_is_not_configuration() -> Result<(), S
     let unittest = format!("python -m unittest {LABEL}");
     let uncalled = DJANGO_TEST.replace(
         "from django.test import TestCase\n",
-        "import os\n\n\ndef configure():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\n\nfrom django.test import TestCase\n",
+        "import os\n\nimport django\n\n\ndef configure():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"proj.settings\")\n\n\ndjango.setup()\n\nfrom django.test import TestCase\n",
     );
     assert_ne!(uncalled, DJANGO_TEST, "the fixture edit applied");
     let never_run = run(None, &uncalled)?;
@@ -320,10 +340,8 @@ fn settings_write_in_code_that_never_runs_is_not_configuration() -> Result<(), S
         never_run.finding
     );
     // The same function called at module level does run on import.
-    let called = uncalled.replace(
-        "from django.test import TestCase\n",
-        "configure()\nfrom django.test import TestCase\n",
-    );
+    let called = uncalled.replace("django.setup()\n", "configure()\ndjango.setup()\n");
+    assert_ne!(called, uncalled, "the fixture edit applied");
     let runs = run(None, &called)?;
     assert_eq!(
         route(&runs.finding),

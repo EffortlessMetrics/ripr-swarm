@@ -630,7 +630,8 @@ changed line, not its strongest assertion overall (#5572):
    effects admit every shape, with one exception (#17974): when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
-   `yield` or `await` in that text, and the statement is not inside a loop,
+   unpacking target such as `a, b = value`, `yield` or `await` in that text,
+   and the statement is not inside a loop,
    `try`, `with` or `match`), an exception assertion pins a raise that ended
    the call before the changed statement ran, and is not kept. A changed
    line outside a function, or source that does not parse, keeps every
@@ -917,3 +918,14 @@ change to the witness rules (such as the owner-call spellings in state 2,
 - `trust.self_contradictions` (dx-scoreboard rule R3): target 0.
 - Share of gap findings whose listed tests carry a reason: 141 of 195 on the
   fast tier at this slice.
+
+## Abstaining headline for an exposed finding (#17145)
+
+When an exposed finding's headline abstains because no single row is
+identified as the observer, the report must not say that no discriminating
+test was identified, because the exposed class comes from related-test
+evidence. It states that the exposed verdict rests on related-test evidence
+but that the retained rows do not say which test observes the change, or that
+the retained rows are only name or file matches. Findings of any other class keep the
+`No discriminating test identified` wording. Class and JSON fields are
+unchanged.

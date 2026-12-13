@@ -58,6 +58,8 @@ Linked issues:
 - #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
 - #17137 (a value keyword shared by the changed value and an unrelated call
   argument is not a changed token)
+- #17417 (an added input-conditional alternative needs a tested input that
+  activates it)
 
 Linked PRs:
 
@@ -1073,8 +1075,10 @@ Candidates come from the first non-empty tier:
    or array; #13592) is a node of the same graph: an exported function, or a
    same-module helper it calls within 3 hops, reaches it when every mention of
    the name in the reading function is a read-only use (`X.test(`, `X.exec(`,
-   `X.source`, `X[key]`, `obj[X]`, or the first argument of `replace`,
-   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin).
+   `X.source`, `X[key]`, `obj[X]`, the first argument of `replace`,
+   `replaceAll`, `match`, `matchAll`, `split`, `search`, `includes` and kin, a
+   bare interpolation `${X}` of an untagged template literal, or an operand of
+   a binary `+`; #12950).
    A parameter, local, destructured or callback binding of the name, an
    alias, a spread, a shorthand property, a returned or passed-along value,
    an assignment, update or mutating method call (`X.lastIndex = 0`,
@@ -1086,9 +1090,14 @@ Candidates come from the first non-empty tier:
    name outside its own declaration must itself be an allowlisted read, so a
    module-level alias, a value passed to another function and `export { X }`
    also leave no edge, and an `export const` value is never followed because
-   another module may mutate it. A `let` or `var` value is followed under the
-   same module-wide scan, so any later write of it, including a second `var`
-   declaration, leaves no edge (#17783). Limits: an exported value, a value mutated
+   another module may mutate it, except an `export const` whose initializer is
+   a primitive literal (string, number, bigint, boolean, `null`, or a template
+   without interpolation), which holds no state to mutate and cannot be
+   reassigned through an import (#12950). A `let` or `var` value is followed
+   under the same module-wide scan, so any later write of it, including a
+   second `var` declaration, leaves no edge (#17783). A tagged template
+   (``tag`${X}` ``), `X += s`, `X++` and a bare `return X` are not reads.
+   Limits: any other exported value, a value mutated
    through an alias held by another module, and a keyword-prefixed index
    (`const[X]`, `for (const[X] of ...)`, which is a pattern, not a read) are
    not read edges; the scan is textual, so a mutation hidden behind dynamic
@@ -1099,8 +1108,10 @@ Candidates come from the first non-empty tier:
    limit can hide a gap but cannot produce a repair start. Fail-closed misses
    (no edge): a computed-key write `o[X] = v` elsewhere in the module, a
    chained call result (`X.map(f).join(...)`, `X.filter(g).length`),
-   optional-chained call results and template-literal interpolation
-   (`${X}`).
+   optional-chained call results and a template interpolation that is more
+   than the bare name and not a `+` operand (`${f(X)}`, `${X.length}` is a
+   member read and keeps its edge; `${X + 1}` keeps its edge as a `+`
+   concatenation operand).
    The relation is the same `ModuleEntryCall` and keeps all its limits: no
    direct test of the value, never `exposed`, and a test that never calls a
    reading function stays `no_static_path`. Reach through a factory const's
@@ -2111,6 +2122,50 @@ operators over boolean values, the rule 18 `Math` helpers and the `String` /
 literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
+
+**An added input-conditional alternative needs a tested input that activates
+it (#17417).** When the new changed line is the old one with one inserted span,
+and that span is either a plain string element of an array literal that a
+search method reads (`some`, `includes`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `indexOf`, `lastIndexOf`; for the four index-returning
+searches only an element appended at the end, because a leading or middle
+element shifts the position every later element returns, #18678), or one
+whole appended
+`.replace(pattern, value)` / `.replaceAll(pattern, value)` call, the change
+alters the owner's result only for an input the added alternative matches:
+`["./", "../"]` gaining `".../"` before `.some((p) => s.startsWith(p))` matters
+only for an input holding `.../`, and an appended `.replace(/~/g, "&#126;")`
+only for an input holding `~`. An exact assertion on any other input passes on
+both versions, so an `exposed` value-seam result reads `weakly_exposed` and the
+missing evidence names the added alternative and the activating text, unless a
+related strong assertion of an oracle relation calls the owner with an
+activating input. The activating text is the added element's content, a string
+pattern's content, a regex body of literal characters (escaped punctuation
+allowed, matched case-insensitively under `i`), or any one character of a
+single literal character class; any other pattern (`/\s+/`, a range, a
+quantifier) has no readable activating text and is never witnessed. The
+witness is a read owner-call argument that holds the activating text; when an
+argument is not a closed literal (a table row such as `t.input`, a variable)
+or the call's arguments are not read, a test file that holds the activating
+text outside its import and `require` lines also witnesses it, since a table
+row may supply it. Owner calls whose arguments are all closed literals and
+none holds the text are no witness. The withdrawn finding names no
+changed-value target shape and withholds the repair packet: another exact
+assertion on a tested input would not tell the versions apart. Only additions
+are read: a dropped element or replace is observed by any tested input it
+matched, which is a different witness. An element that is not a plain string
+literal, an array that is returned or mapped rather than searched, an
+appended call that is not a replace, and an added `&&` / `||` operand (the
+#16969 rule) keep the ladder verdict. A callback search (`some`, `find`,
+`findIndex`, `findLast`, `findLastIndex`) is read only when the callback is a
+one-parameter arrow whose body is `X.startsWith(p)`, `X.endsWith(p)`,
+`X.includes(p)`, `X === p` or `p === X`, with `X` a name or member path that
+does not mention the element `p`: only then is the callback true for an
+element just when the input holds it. A reversed test (`(p) =>
+p.startsWith(s)`), a call on the input (`s.toLowerCase().includes(p)`) or any
+other callback can let the added element win for an input that does not hold
+it, where an existing assertion already tells the versions apart, so those
+keep the ladder verdict. The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -3555,6 +3610,13 @@ keys); do not take the next number.
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
 
+- #12950 (module string constant read through `${X}` or `+`):
+  `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
+  `weakly_exposed` reading for the template and concatenation shapes, the
+  full-value assertions (never unreached), and the `no_static_path` controls
+  for an uncalled private reader, a tagged template, a compound assignment and
+  an exported object or `let`.
+
 - #15928 (built values and function references): `tests/built_value_entry_tests.rs`
   pins the constructing entry, the class's callees, the arrow form, the
   parameter, local, passed-along and unconstructed refusals, module-level
@@ -3769,11 +3831,15 @@ keys); do not take the next number.
   longer unresolve the table; a text that does not parse keeps the
   whole-word check, which refuses them anywhere. A computed member key
   (`globalThis["eval"]`, `globalThis["eval" + ""]`) is a route when a string
-  or template text inside it holds one of the words. `for...of` tables keep
-  the raw-text statement-list and loop-body guards (#12572). Unit
-  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`; fixture
-  `ts_table_row_quoted_words_credited` pins a credited quoted-word title and a
-  refused real `this`.
+  or template text inside it holds one of the words. `for...of` tables parse
+  the test-body statement list and loop-body block when the text parses, with
+  the same whole-word backstop when it does not (#12572). Unit
+  `row_text_guard_refuses_hidden_mutation_routes_outside_quotes`,
+  `statement_list_guard_ignores_quoted_with_and_refuses_real_routes`, and
+  `table_loop_tests::loop_title_quoting_with_resolves_rows`; fixtures
+  `ts_table_row_quoted_words_credited` and
+  `ts_table_loop_quoted_words_credited` pin credited quoted words and refused
+  real routes.
 
 - #9683 (rule 11, empty table): `tests/table_loop_tests.rs` pins that an empty
   `const` table holds no assertions and a `let` table does not. Corpus row
@@ -4259,6 +4325,23 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #17417 (added input-conditional alternative):
+  `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
+  pins the reader (appended, leading and middle elements, literal regex,
+  character-class and string replace patterns, the unreadable pattern, and
+  the returned, mapped, non-literal, dropped, non-replace and `||` refusals);
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on the
+  issue shapes (an added search element and an appended replace), each
+  `weakly_exposed` and not packet-ready with no activating input and `exposed`
+  with an activating literal, and on a table test whose rows do and do not
+  hold the added text. Fixtures
+  `typescript_vitest_added_search_element_unactivated`,
+  `typescript_vitest_appended_replace_unactivated` and the controls
+  `typescript_vitest_added_search_element_activated_control` and
+  `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
+  in an `indexOf` search keeps `exposed` under an exact index assertion) pin
+  the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
   pins the reader (both kept arms, argument and arrow positions, nested
@@ -4404,6 +4487,12 @@ keys); do not take the next number.
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
+- #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
+  reads the added alternative (`ts_added_alternative`) and its witness
+  (`ts_added_alternative_witnessed`); `ts_apply_post_ladder_rules` in
+  `classifier.rs` withdraws the credit and marks the verdict
+  `input_not_shown`, which leaves `missing_discriminators` empty so the
+  repair packet stays withheld.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 
