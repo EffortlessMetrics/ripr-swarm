@@ -184,6 +184,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         FamilySelection,
         1,
     ),
+    (
+        "python_isinstance_guard_container_input_no_exposed_credit",
+        Direct,
+        1,
+    ),
     ("python_len_local_boundary_repair_gap", Direct, 1),
     (
         "python_literal_value_inside_longer_number",
