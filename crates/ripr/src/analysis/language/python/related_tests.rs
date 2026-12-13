@@ -867,11 +867,14 @@ fn module_function_caller_chain<'o>(
             // the owner (Devin review of #19080). The caller itself stays
             // recorded, as on main: a test that calls it by name is still
             // related.
+            // A module whose bindings cannot be enumerated (`*`: a star
+            // import, say) is no evidence that this name was replaced, so
+            // its functions are followed as before.
             let bound_once = !caller
                 .class_facts
                 .module_rebound_names
                 .iter()
-                .any(|name| name == "*" || name == &caller.name)
+                .any(|name| name == &caller.name)
                 && by_file
                     .get(caller.file.as_path())
                     .into_iter()
