@@ -1530,7 +1530,7 @@ fn abstaining_headline_does_not_deny_an_observer_for_an_exposed_finding() {
         "{exposed}"
     );
     assert!(
-        !exposed.contains("No discriminating test identified"),
+        !exposed.contains("ripr found no test that checks this change"),
         "{exposed}"
     );
     assert!(exposed.contains("(2 matched)"), "{exposed}");
