@@ -973,7 +973,18 @@ fn unique_temp_workspace(label: &str) -> PathBuf {
         .unwrap_or(0);
     let pid = std::process::id();
     let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+    checkout_temp_dir().join(format!("ripr-{label}-{stamp}-{pid}-{counter}"))
+}
+
+/// The checkout's `target/`, where these fixtures have always been created.
+/// They read the enclosing checkout: doctor needs a Git work tree above the
+/// root, and the repair commands look for one. Cargo now honours a caller's
+/// own temp directory (#13964), which can sit outside every Git work tree,
+/// so the fixtures name this directory instead of inheriting the placement.
+fn checkout_temp_dir() -> PathBuf {
+    let dir = workspace_root().join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// A copy of a committed fixture under its own configuration boundary.
@@ -15232,9 +15243,6 @@ fn doctor_source_build_preflight_warns_on_linker_temp_redirect() -> Result<(), S
         }
     }
     let _cleanup = TempWorkspaceGuard(&workspace);
-    // A caller-selected temp root can sit outside every Git work tree, and
-    // doctor fails without one. The checkout fallback used to hide that.
-    run_git(&workspace, &["init", "-q"])?;
     std::fs::create_dir_all(workspace.join(".cargo")).map_err(|e| format!("create .cargo: {e}"))?;
     std::fs::write(
         workspace.join(".cargo/config.toml"),
