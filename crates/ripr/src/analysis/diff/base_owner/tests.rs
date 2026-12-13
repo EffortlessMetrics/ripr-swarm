@@ -1403,6 +1403,64 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     Ok(())
 }
 
+/// A changed file's gate reading asks `select` (which may walk the node's
+/// ancestors and their attributes) only of nodes that could hold a gate, not
+/// of every node: asking it of every node made reading a large changed file
+/// cost its node count times its nesting (about 2.5 s on a 20-commit bevy
+/// diff). A plain file of functions has no gate candidate, so `select` is
+/// never asked; a file that also holds `use`/`mod` items asks only of those,
+/// and its reading is unchanged.
+#[test]
+fn gate_reading_asks_select_only_of_gate_candidates() -> Result<(), String> {
+    let plain: String = (0..200)
+        .map(|n| {
+            format!("pub fn f{n}(x: u32) -> u32 {{\n    if x > {n} {{ x + 1 }} else {{ x }}\n}}\n")
+        })
+        .collect();
+    let parse = crate::analysis::syntax::parse_clean_source_file(&plain)
+        .ok_or("fixture premise: plain source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    assert!(
+        root.descendants().count() > 5_000,
+        "fixture premise: a large file"
+    );
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert_eq!(
+        asked.get(),
+        0,
+        "select asked of a file with no gate candidate"
+    );
+    assert!(!gates.binds_sysroot && !gates.shadows_sysroot && !gates.defines_concat);
+
+    // A `use` and a `mod` named `core` are candidates: asked, and still read.
+    let binding = format!("use crate::paths as core;\nmod std {{}}\n{plain}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&binding)
+        .ok_or("fixture premise: binding source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert!(
+        gates.binds_sysroot,
+        "a use renamed to core binds a sysroot name"
+    );
+    assert!(
+        (1..=4).contains(&asked.get()),
+        "select asked {} times, not only of the two candidates",
+        asked.get()
+    );
+    // Rejected by `select`, the same candidates bind nothing.
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| false);
+    assert!(!gates.binds_sysroot);
+    Ok(())
+}
+
 /// #11738: a touched attribute on an enclosing item gates the unchanged
 /// `use` under it (#15035 round-7 review), and the gate reads each item's
 /// attributes once: asking every node's ancestors for a touched attribute
