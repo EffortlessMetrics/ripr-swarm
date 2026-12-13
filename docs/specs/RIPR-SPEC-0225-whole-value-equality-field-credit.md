@@ -613,7 +613,14 @@ rejected alternative. Any can be reversed later without touching the rest.
     there, as main's mixed reading refused it (review round 6); "cannot run"
     includes any straight-line `let` above the field that reads in the
     closed subset and fails for the call, whether or not the field names it
-    (review round 7). Only the exact reading may say this.
+    (review round 7). Only the exact reading may say this. The scan reads
+    each `let` in the parameters' integer range. The exact reading checks
+    only the changed field, so where main's mixed reading refused a pin and
+    the exact one would credit it, the credit also needs every other field
+    of the old literal to be a shorthand parameter pinned to the call's
+    argument, with no owner line after the field changed; otherwise the pin
+    stays refused (review round 8: a sibling pinned wrongly, or computed by
+    an expression that panics on the call, fails the test on both versions).
     This deliberately
     over-refuses: `let k = 1; minor: k + 1` to `let k = 2; let _unused = 0;
     minor: k` stays `weakly_exposed` for pins 9, 1 and 3, and also for pin 2
@@ -754,13 +761,13 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (fifteen
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (sixteen
   public-path tests: old-value credit, refused unpinned values, the
   equal-valued rewrite's class, unshown old owners including an old-only
   `let` and a pure deletion above the field, a wrapped old initializer (also
   over a renamed `let`), an old signature the call does not fit and an old
   version that panics on the call (also in a `let` the field does not
-  name), and
+  name), an old-value credit whose sibling fields disagree with the pin, and
   lines inserted after the field, directly under it, or deleted above the
   signature keeping the exact reading; disabling any one of the unshown
   refusal, the prefix limit, the unpaired-removal check, the source-line

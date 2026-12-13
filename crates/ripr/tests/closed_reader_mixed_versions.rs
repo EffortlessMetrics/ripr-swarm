@@ -659,3 +659,55 @@ index 1111111..2222222 100644
     }
     Ok(())
 }
+
+/// The diff of review round 8: `let k = 1;` -> `let k = 5;` and
+/// `minor: k + 1,` -> `minor: k,` (old 2, new 5), with `major` initialized
+/// by `major_init` on both sides and the test's assertion `assertion`.
+fn class_round_8(major_init: &str, assertion: &str) -> Result<ExposureClass, String> {
+    let lib = source("let k = 5;", "k", assertion).replacen(
+        "        major,\n",
+        &format!("        {major_init}\n"),
+        1,
+    );
+    let patch = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ pub struct Version {{
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {{
+-    let k = 1;
++    let k = 5;
+     Version {{
+         {major_init}
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }}
+"
+    );
+    class_of(&lib, &patch, 12, "minor: k")
+}
+
+/// Review of #19190 (round 8): the exact reading checks only the changed
+/// field. Where main's mixed reading (old `k + 1` through the new `let`: 6)
+/// refused the old value 2 and the exact one would credit it, the rest of
+/// the old literal must agree with the pin: a sibling the test pins wrongly
+/// (`major: 9` for argument 1), or one computed by an expression that
+/// panics on the call (`major: minor - 5`), fails the test on both
+/// versions. The honest pin (every sibling a shorthand parameter pinned to
+/// its argument) is still credited.
+#[test]
+fn an_old_value_credit_needs_the_rest_of_the_old_literal_to_agree() -> Result<(), String> {
+    let wrong_sibling = "assert_eq!(version(1, 2, 3), Version { major: 9, minor: 2, patch: 3 });";
+    assert_eq!(
+        class_round_8("major,", wrong_sibling)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        class_round_8("major: minor - 5,", &pin(2))?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(class_round_8("major,", &pin(2))?, ExposureClass::Exposed);
+    Ok(())
+}

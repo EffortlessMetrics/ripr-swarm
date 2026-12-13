@@ -920,6 +920,28 @@ impl ClosedChange {
             && self.before.provably_differs(name, call, expected)
     }
 
+    /// See [`shorthand_siblings_match`]: the old owner's other literal fields
+    /// are shorthand parameters pinned to the call's arguments.
+    pub(super) fn old_siblings_are_call_arguments(
+        &self,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        call: &str,
+        siblings: &[(String, String)],
+    ) -> bool {
+        call_arguments(call, name).is_some_and(|arguments| {
+            shorthand_siblings_match(
+                old_definition,
+                name,
+                changed_line,
+                &self.before.parameters,
+                &arguments,
+                siblings,
+            )
+        })
+    }
+
     /// #19190 review round 6: for an old version read exactly from the
     /// diff's old owner, a call the new version evaluates but the old one
     /// does not (a parameter count the call does not match, so the test
@@ -950,6 +972,72 @@ impl ClosedChange {
                 || prefix_let_fails(old_definition, name, changed_line, field_ty, &arguments))
             && self.after.provably_differs(name, call, expected)
     }
+}
+
+/// #19190 review round 8: whether the struct literal around `changed_line` in
+/// `old_definition` holds, besides that line, only shorthand fields (`major,`)
+/// naming a parameter of `parameters`, and every sibling the test pins is one
+/// of them pinned to the call's argument for that parameter. Anything else
+/// (a computed sibling, an unknown or non-literal pin, a missing field) is
+/// no proof.
+fn shorthand_siblings_match(
+    old_definition: &str,
+    name: &str,
+    changed_line: usize,
+    parameters: &[String],
+    arguments: &[i128],
+    siblings: &[(String, String)],
+) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(old_definition);
+    let lines: Vec<&str> = masked.lines().collect();
+    let Some(item) = masked.find(&format!("fn {name}")) else {
+        return false;
+    };
+    let signature_line = masked[..item].matches('\n').count();
+    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
+        return false;
+    };
+    // The literal opens on the first line after the `let`s.
+    let Some(opener) = (open_line + 1..changed_line).find(|at| {
+        let text = lines[*at].trim();
+        !text.is_empty() && !text.starts_with("let ")
+    }) else {
+        return false;
+    };
+    if !lines[opener].trim_end().ends_with('{') {
+        return false;
+    }
+    let mut shorthand: Vec<&str> = Vec::new();
+    let mut closed = false;
+    for (at, text) in lines.iter().enumerate().skip(opener + 1) {
+        let text = text.trim();
+        if at == changed_line || text.is_empty() {
+            continue;
+        }
+        if text.starts_with('}') {
+            closed = true;
+            break;
+        }
+        let bare = text.strip_suffix(',').unwrap_or(text).trim();
+        if !is_identifier(bare) {
+            return false;
+        }
+        shorthand.push(bare);
+    }
+    closed
+        && shorthand.len() == siblings.len()
+        && siblings.iter().all(|(field, pinned)| {
+            let Some(position) = parameters.iter().position(|parameter| parameter == field) else {
+                return false;
+            };
+            shorthand.contains(&field.as_str())
+                && arguments.get(position).is_some_and(|argument| {
+                    pinned
+                        .trim()
+                        .parse::<i128>()
+                        .is_ok_and(|value| value == *argument)
+                })
+        })
 }
 
 /// #19190 review round 7: whether a straight-line `let` above `changed_line`

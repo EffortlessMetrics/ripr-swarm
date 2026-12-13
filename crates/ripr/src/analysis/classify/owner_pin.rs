@@ -5590,6 +5590,14 @@ struct WholeValueField {
     /// from it (not the mixed or sole-change reading), so an old version that
     /// cannot run the call is a real fact about the old code.
     closed_exact_old: Option<String>,
+    /// #19190 review round 8: main's mixed reading, kept when the exact one
+    /// replaces it. Where the mixed reading refuses a pin and the exact one
+    /// does not, the credit is new relative to main and is only given when
+    /// the rest of the old literal provably agrees with the pin.
+    closed_mixed: Option<Box<super::owner_value::ClosedChange>>,
+    /// No line of the owner after the field line changed, so the rebuilt old
+    /// owner's later lines (kept in their new text) are the old ones too.
+    suffix_unchanged: bool,
 }
 
 /// The inputs of one [`super::owner_value::ClosedChange::read_field`].
@@ -5996,12 +6004,15 @@ impl OwnerReturnPin {
         mut self,
         sole_change: bool,
         old_owner: Option<&str>,
+        suffix_unchanged: bool,
     ) -> Self {
         if sole_change {
             return self;
         }
         if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
             let had_reading = gate.closed.is_some();
+            gate.closed_mixed = gate.closed.take();
+            gate.suffix_unchanged = suffix_unchanged;
             gate.closed = old_owner
                 .zip(gate.closed_input.as_ref())
                 .and_then(|(old, input)| input.read_old_owner(old));
@@ -6675,6 +6686,8 @@ impl OwnerReturnPin {
                 closed_input,
                 old_owner_unknown: false,
                 closed_exact_old: None,
+                closed_mixed: None,
+                suffix_unchanged: false,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -8024,7 +8037,14 @@ impl OwnerReturnPin {
                             self.polled_call_text(&call),
                             &pinned,
                         )
-                    }))
+                    })
+                || gate.overturns_main_unverified(
+                    closed,
+                    &self.name,
+                    self.polled_call_text(&call),
+                    &pinned,
+                    expected,
+                ))
         {
             return false;
         }
@@ -11873,6 +11893,79 @@ fn returns_other_variant(exit: &ast::ReturnExpr, wrapper: &str) -> bool {
 impl WholeValueField {
     /// The source text a literal `expected` gives the field (`3` for
     /// `Ok(Config { retries: 3 })`), when [`Self::admits`] reads it.
+    /// #19190 review round 8: whether the exact old reading lets through a
+    /// pin that main's mixed reading refused, without proof that the rest
+    /// of the old literal agrees with the pin. The exact reading checks only
+    /// the changed field, so a sibling field the old version computes
+    /// differently (or panics on) would leave a test that fails on both
+    /// versions credited. Such a credit needs every other old field to be a
+    /// shorthand parameter whose pinned literal is the call's argument, and
+    /// no owner line after the field to have changed.
+    fn overturns_main_unverified(
+        &self,
+        closed: &super::owner_value::ClosedChange,
+        name: &str,
+        call: &str,
+        pinned: &str,
+        expected: &str,
+    ) -> bool {
+        let (Some(mixed), Some(old_owner), Some(input)) = (
+            self.closed_mixed.as_deref(),
+            self.closed_exact_old.as_deref(),
+            self.closed_input.as_ref(),
+        ) else {
+            return false;
+        };
+        if !mixed.provably_unpinned(name, call, pinned) {
+            return false;
+        }
+        !(self.suffix_unchanged
+            && self.pinned_sibling_texts(expected).is_some_and(|siblings| {
+                closed.old_siblings_are_call_arguments(
+                    old_owner,
+                    name,
+                    input.changed_line,
+                    call,
+                    &siblings,
+                )
+            }))
+    }
+
+    /// Every field of `expected`'s literal other than this gate's field, as
+    /// (name, pinned text). `None` when the literal cannot be read.
+    fn pinned_sibling_texts(&self, expected: &str) -> Option<Vec<(String, String)>> {
+        let parse = parse_clean_source_file(&format!("fn ripr_expected() {{ ({expected}); }}"))?;
+        let mut value = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::ParenExpr::cast)?
+            .expr()?;
+        if self.wrapper.is_some() {
+            let ast::Expr::CallExpr(call) = value else {
+                return None;
+            };
+            value = call.arg_list()?.args().next()?;
+        }
+        let ast::Expr::RecordExpr(literal) = value else {
+            return None;
+        };
+        let list = literal.record_expr_field_list()?;
+        if list.spread().is_some() {
+            return None;
+        }
+        let mut siblings = Vec::new();
+        for candidate in list.fields() {
+            let field = candidate.field_name()?;
+            let field = field.text().trim_start_matches("r#").to_string();
+            if field == self.field {
+                continue;
+            }
+            siblings.push((field, candidate.expr()?.syntax().text().to_string()));
+        }
+        Some(siblings)
+    }
+
     fn pinned_field_text(&self, expected: &str) -> Option<String> {
         let parse = parse_clean_source_file(&format!("fn ripr_expected() {{ ({expected}); }}"))?;
         let mut value = parse
