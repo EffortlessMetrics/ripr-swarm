@@ -463,7 +463,7 @@ fn check_default_help_does_not_spray_progress() -> Result<(), String> {
     let flat = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains("--quiet"));
     assert!(flat.contains("percentage or ETA"), "{flat}");
-    assert!(flat.contains("no speed claim"), "{flat}");
+    assert!(flat.contains("nor a speed claim"), "{flat}");
     assert!(flat.contains("ripr check --help --all"));
     Ok(())
 }
