@@ -98,7 +98,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_bool_owner_mock_result_escape", NoStrongOracle, 1),
     ("python_bool_owner_parameter_patch", NoStrongOracle, 1),
     ("python_bool_owner_patched_callee", NoStrongOracle, 1),
-    ("python_bound_receiver_replaced_method_no_exposed_credit", Orthogonal, 1),
+    (
+        "python_bound_receiver_replaced_method_no_exposed_credit",
+        Orthogonal,
+        1,
+    ),
     ("python_boundary_float_coercion", Direct, 1),
     ("python_boundary_gap", NoStrongOracle, 1),
     ("python_broad_boolean_assertion", NoStrongOracle, 1),
