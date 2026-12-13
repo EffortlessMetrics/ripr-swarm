@@ -259,7 +259,14 @@ a `cfg` or `cfg_attr` may compile the function out or swap it for a twin. A
 claim that sees that gate does not credit the function, so a test that runs a
 twin, or a function that no build compiles, never reads `exposed`,
 `weakly_exposed` or `reachable_unrevealed` with propagation credited from the
-changed body. The identity reports a gate when any of these holds:
+changed body. Throughout, a `cfg_attr` counts only when it may change code:
+one whose conditional attributes are all plain lint levels (`allow`, `warn`,
+`deny`, `forbid`, `expect`), `doc`, `no_std`, `deprecated`, `must_use`,
+`inline` or `cold` is no gate, so a crate root's
+`#![cfg_attr(not(feature = "std"), no_std)]` keeps its functions comparable
+(#15274). A `cfg`, `derive`, `path`, nested `cfg_attr`, path-qualified or
+unlisted attribute, or a raw `r#cfg_attr` still gates. The
+identity reports a gate when any of these holds:
 
 - a `cfg`/`cfg_attr` on the function, an enclosing item or the owner file, or
   an inner attribute of the function's own body (`fn f() { #![cfg(..)] .. }`),

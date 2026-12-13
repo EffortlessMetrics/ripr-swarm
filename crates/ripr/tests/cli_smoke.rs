@@ -41,6 +41,8 @@ mod baseline_path_values;
 mod binary_alias_authority;
 #[path = "../src/build_commit_record.rs"]
 mod build_commit_record;
+#[path = "cli_smoke/build_source_identity.rs"]
+mod build_source_identity;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/candidate_config_recovery.rs"]
 mod candidate_config_recovery;
@@ -50,6 +52,9 @@ mod check_artifact_stdin;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/check_budget_refusals.rs"]
 mod check_budget_refusals;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/check_output_paths.rs"]
+mod check_output_paths;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/check_work_budget.rs"]
 mod check_work_budget;
@@ -113,6 +118,8 @@ mod human_full_shared;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/implicit_git_root.rs"]
 mod implicit_git_root;
+#[path = "cli_smoke/implicit_inputs.rs"]
+mod implicit_inputs;
 #[path = "cli_smoke/init_ci_guidance.rs"]
 mod init_ci_guidance;
 #[cfg(feature = "lang-rust")]
@@ -181,6 +188,9 @@ mod pilot_wall_budget;
 #[cfg(all(feature = "lang-rust", feature = "lang-python"))]
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
+#[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_related_miss.rs"]
+mod python_related_miss;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_source_admission.rs"]
 mod python_source_admission;
@@ -1953,7 +1963,7 @@ fn expected_version_line() -> String {
     let Some(head) = git_stdout(&["rev-parse", "--verify", "HEAD"]) else {
         return format!("ripr {version}\n");
     };
-    let Some(status) = git_stdout(&[
+    let mut inputs = vec![
         "--no-optional-locks",
         "status",
         "--porcelain",
@@ -1962,10 +1972,15 @@ fn expected_version_line() -> String {
         "src",
         "Cargo.toml",
         "build.rs",
+        "vendor",
         ":(top)Cargo.toml",
         ":(top)Cargo.lock",
         ":(top).cargo",
-    ]) else {
+    ];
+    if crate_dir.join("../ripr-contract/Cargo.toml").is_file() {
+        inputs.extend(["../ripr-contract/src", "../ripr-contract/Cargo.toml"]);
+    }
+    let Some(status) = git_stdout(&inputs) else {
         return format!("ripr {version}\n");
     };
     let suffix = if status.is_empty() { "" } else { "-dirty" };
@@ -17007,6 +17022,26 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
              [workspace]\nmembers = [\".\"]\n",
             "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
         ),
+        // Cargo builds `src/bin/tool.rs` without a `[[bin]]` entry, so the
+        // package has production code although its only explicit target is
+        // a test: it keeps the credit.
+        (
+            "auto-discovered-bin",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+        // With `autobins = false` Cargo does not build `src/bin/tool.rs`, so
+        // only the test remains and the crate beside it is credited.
+        (
+            "autobins-off",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             autobins = false\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
     ];
     let mut failures = Vec::new();
     for (label, nested, expected) in cases {
@@ -17015,7 +17050,8 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
             for dir in [
                 "core/src",
                 "core/fuzz/fuzz_targets",
-                "core/fuzz/src",
+                "core/fuzz/src/bin",
+                "core/fuzz/tests",
                 "scripts",
             ] {
                 std::fs::create_dir_all(workspace.join(dir))
@@ -17030,13 +17066,24 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
                 ("core/fuzz/Cargo.toml", nested),
                 ("scripts/tool.py", "def f():\n    return 1\n"),
             ];
-            if label == "cargo-fuzz-harness" {
-                files.push((
+            match label {
+                "cargo-fuzz-harness" => files.push((
                     "core/fuzz/fuzz_targets/fuzz_target_1.rs",
                     "#![no_main]\nfn main() {}\n",
-                ));
-            } else {
-                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                )),
+                "production-workspace-named-fuzz" => {
+                    files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                }
+                _ => {
+                    files.push((
+                        "core/fuzz/src/bin/tool.rs",
+                        "fn main() {\n    println!(\"{}\", 2);\n}\n",
+                    ));
+                    files.push((
+                        "core/fuzz/tests/smoke.rs",
+                        "#[test]\nfn smoke() {\n    assert_eq!(2, 2);\n}\n",
+                    ));
+                }
             }
             for (path, body) in files {
                 std::fs::write(workspace.join(path), body)
@@ -18907,6 +18954,9 @@ fn init_agents_without_mcp_offers_copyable_client_setup() -> Result<(), String> 
     assert!(!workspace.join(".mcp.json").exists());
     assert!(!workspace.join(".cursor/mcp.json").exists());
     assert!(!workspace.join("docs/AGENT_QUICKSTART.md").exists());
+    // #17342: agent wiring alone does not create repo policy that would pin
+    // every built-in default.
+    assert!(!workspace.join("ripr.toml").exists());
     for file in ["CLAUDE.md", "AGENTS.md", ".cursor/rules/ripr.mdc"] {
         let instructions =
             std::fs::read_to_string(workspace.join(file)).map_err(|e| e.to_string())?;
@@ -22045,14 +22095,27 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
         }
         std::fs::copy(source.join(relative), &target).map_err(|e| format!("copy {path}: {e}"))?;
     }
-    run_git(&root, &["-c", "init.templateDir=", "init", "-q"])?;
+    commit_clean_fixture(&root, None)?;
+    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+}
+
+/// Commit the copied inputs so repair checks have a fixture-owned Git root.
+/// With `until`, every Git launch is held to that batch deadline and no
+/// launch is attempted after it; without it each launch gets the usual
+/// fixture allowance.
+fn commit_clean_fixture(root: &Path, until: Option<std::time::Instant>) -> Result<(), String> {
+    let run_git = |root: &Path, args: &[&str]| match until {
+        Some(until) => common::fixture_git::fixture_git_ok_until(root, args, until),
+        None => run_git(root, args),
+    };
+    run_git(root, &["-c", "init.templateDir=", "init", "-q"])?;
     std::fs::create_dir_all(root.join(".git/info"))
         .map_err(|e| format!("create .git/info: {e}"))?;
     std::fs::write(root.join(".git/info/exclude"), "/target/\n")
         .map_err(|e| format!("write exclude: {e}"))?;
-    run_git(&root, &["add", "-A"])?;
+    run_git(root, &["add", "-A"])?;
     run_git(
-        &root,
+        root,
         &[
             "-c",
             "user.name=RIPR test",
@@ -22065,8 +22128,7 @@ fn clean_fixture_repo(label: &str, fixture: &str) -> Result<PathBuf, String> {
             "-m",
             "fixture",
         ],
-    )?;
-    std::fs::canonicalize(&root).map_err(|e| format!("canonicalize {}: {e}", root.display()))
+    )
 }
 
 #[test]
@@ -30271,13 +30333,13 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     .map_err(|err| format!("write alpha manifest: {err}"))?;
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 1 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 1 }\n",
     )
     .map_err(|err| format!("write alpha lib.rs: {err}"))?;
     std::fs::write(
         root.join(".gitignore"),
         "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
-crates/alpha/src/proto_out.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
+crates/alpha/src/proto_out.rs\ncrates/alpha/src/stray.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
 src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
@@ -30308,6 +30370,14 @@ src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
         "pub fn built() -> u8 { 3 }\n",
     )
     .map_err(|err| format!("write bgen.rs: {err}"))?;
+    // #17747: an ignored Rust file that sits beside the crate root and that
+    // the root never declares is not part of the crate, so the note must not
+    // name it. `ignored_gen.rs` and `proto_out.rs` are declared in `lib.rs`.
+    std::fs::write(
+        root.join("crates/alpha/src/stray.rs"),
+        "pub fn stray() -> u8 { 5 }\n",
+    )
+    .map_err(|err| format!("write stray.rs: {err}"))?;
     // #17747: an ignored file whose header says a tool generated it is build
     // output (hatch-vcs / setuptools-scm `_version.py`, prost `@generated`),
     // so the `git add -f` advice must not name it. A file that only mentions
@@ -30397,6 +30467,14 @@ __version__ = version = '1.0'\n",
             ));
         }
     }
+    if ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+    {
+        return Err(format!(
+            "JSON must not name an ignored Rust file no module declares; got:\n{report}"
+        ));
+    }
     for generated in [
         "src/pkg/_version.py",
         "crates/alpha/src/proto_out.rs",
@@ -30463,7 +30541,7 @@ __version__ = version = '1.0'\n",
     // working-tree diff rather than the committed-history one.
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 2 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 2 }\n",
     )
     .map_err(|err| format!("dirty alpha lib.rs: {err}"))?;
     let dirty = human(&["check", "--root", &root_str, "--worktree"]);
@@ -30513,6 +30591,15 @@ __version__ = version = '1.0'\n",
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
             ));
         }
+    }
+    if dirty_ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+        || dirty.contains("stray.rs")
+    {
+        return Err(format!(
+            "worktree read must not name an ignored Rust file no module declares; got:\n{dirty_report}"
+        ));
     }
     for generated in [
         "src/pkg/_version.py",
@@ -37931,9 +38018,13 @@ fn repo_config_perl_executable_runs_only_with_user_opt_in() -> Result<(), Box<dy
         !marker.exists(),
         "ripr doctor ran repository code without opt-in\nstdout:\n{stdout}"
     );
+    let configured_refusal = concat!(
+        "ignoring [perl].executable `sh` from ripr.toml (not run)\n",
+        "  set RIPR_ALLOW_REPO_PERL_EXECUTABLE=1 to trust it"
+    );
     assert!(
-        stdout.contains("ignoring [perl].executable `sh` from ripr.toml (not run)"),
-        "doctor must say the executable was not run: {stdout}"
+        stdout.contains(configured_refusal),
+        "doctor must bind the opt-in route to the configured-executable refusal: {stdout}"
     );
 
     let trusted = run_command_with_env(bin, &root, &["check", "--base", "HEAD"], &[(opt_in, "1")])?;
@@ -39803,6 +39894,61 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
         "doctor must name the configured languages: {line}"
     );
     let _ = std::fs::remove_dir_all(&repo);
+    Ok(())
+}
+
+/// #17751: `ripr init` lists only the detected languages when the repository
+/// has no Rust, keeps `rust` first when it does, and keeps `["rust"]` when
+/// nothing is detected.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_dry_run_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 4] = [
+        (
+            "ts-only",
+            &[
+                ("tsconfig.json", "{}\n"),
+                ("package.json", "{}\n"),
+                ("src/a.ts", "export const f = (x: number) => x;\n"),
+            ],
+            "enabled = [\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "enabled = [\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "enabled = [\"rust\", \"python\"]",
+        ),
+        ("empty", &[], "enabled = [\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let repo = unique_temp_workspace(&format!("init-detected-{label}"));
+        std::fs::create_dir_all(&repo).map_err(|e| format!("mkdir: {e}"))?;
+        for (path, body) in files {
+            let target = repo.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {path}: {e}"))?;
+            }
+            std::fs::write(&target, body).map_err(|e| format!("write {path}: {e}"))?;
+        }
+        let root = repo.display().to_string();
+        let output = run_ripr(&["init", "--root", &root, "--dry-run"]);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| line.trim() == expected),
+            "{label}: expected `{expected}` in:\n{stdout}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
     Ok(())
 }
 

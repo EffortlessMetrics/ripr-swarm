@@ -1947,10 +1947,13 @@ fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> boo
 /// display names the selected workspace instead: `--root .` becomes the bound
 /// root and a relative redirect target is anchored under it, like every other
 /// editor command (#3948). A command that is not a safe payload, or carries
-/// no top-level `--root .`, is returned unchanged so the validator still sees
-/// it as written. A `--root .` route that cannot be bound, including a
-/// mixed-quote spelling `command_tokens` still reads as `--root .`, is
-/// withheld (`None`) rather than shown portable, since a pasted portable
+/// no `--root` at all, is returned unchanged so the validator still sees it
+/// as written (producer commands without `--root` are workspace-relative test
+/// runners or `ripr outcome`). `--root ./` binds like `--root .`; any other
+/// root (`./sub`, `sub`, a foreign absolute path) and any `--root=<path>`
+/// spelling is withheld (#17999). A `--root .` route that cannot be bound,
+/// including a mixed-quote spelling `command_tokens` still reads as
+/// `--root .`, is withheld (`None`) rather than shown portable, since a pasted portable
 /// route analyzes whatever directory the terminal is in.
 pub(super) fn bind_portable_command(root: &Path, command: &str) -> Option<String> {
     bind_portable_command_for(root, command, cfg!(windows))
@@ -1994,6 +1997,12 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         return Some(command.to_string());
     }
     let (body, redirect) = split_producer_stdout_redirect(trimmed)?;
+    // Any root other than the portable `.` / `./` or the selected workspace
+    // root itself (a re-read bound command) would run a pasted command against
+    // a different directory, so the route is withheld (#17999).
+    if command_names_foreign_root(root, body, windows) {
+        return None;
+    }
     // Only a top-level `--root .` pair is the route's root; the same text
     // inside a quoted argument (a recorded `--verify-command '...'`) is data.
     // A whole token written `'.'` is the same root once the shell unquotes it.
@@ -2014,7 +2023,7 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
             .any(|form| body.contains(form))
             || command_tokens_for(body, windows)
                 .windows(2)
-                .any(|pair| pair[0] == "--root" && pair[1] == ".");
+                .any(|pair| pair[0] == "--root" && is_portable_root_value(&pair[1]));
         return (!portable).then(|| command.to_string());
     }
     let spans = top_level_token_spans(body);
@@ -2028,11 +2037,14 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         let flag = &body[pair[0].clone()];
         let value = &body[pair[1].clone()];
         if !token_unquotes_to_for(flag, "--root", windows)
-            || !token_unquotes_to_for(value, ".", windows)
+            || !(token_unquotes_to_for(value, ".", windows)
+                || token_unquotes_to_for(value, "./", windows))
         {
             continue;
         }
-        if literal_token(flag) == Some("--root") && literal_token(value) == Some(".") {
+        if literal_token(flag) == Some("--root")
+            && literal_token(value).is_some_and(is_portable_root_value)
+        {
             dots.push(pair[1].clone());
         } else {
             unreadable_portable_root = true;
@@ -2088,6 +2100,33 @@ fn bind_portable_command_for(root: &Path, command: &str, windows: bool) -> Optio
         probe.push_str(&anchored);
     }
     command_payload_is_safe_for(root, &probe, windows).then_some(display)
+}
+
+/// The two spellings of the portable root a producer's command may carry.
+fn is_portable_root_value(value: &str) -> bool {
+    matches!(value, "." | "./")
+}
+
+/// Whether the command's top-level tokens name a root the binder must not
+/// pass through: a `--root=<path>` spelling (never rewritten; the CLI takes
+/// `--root <path>`), or a `--root <path>` value that is neither the portable
+/// `.` / `./` nor the selected workspace root (`./sub`, `sub`, another
+/// absolute path). A pasted command would analyze that other directory while
+/// the editor display claims the selected workspace (#17999). A command with
+/// no `--root` is workspace-relative by producer contract (test runners,
+/// `ripr outcome`) and is not a foreign root.
+fn command_names_foreign_root(root: &Path, body: &str, windows: bool) -> bool {
+    let tokens = command_tokens_for(body, windows);
+    tokens.iter().enumerate().any(|(index, token)| {
+        if token.starts_with("--root=") {
+            return true;
+        }
+        token == "--root"
+            && tokens.get(index + 1).is_some_and(|value| {
+                !is_portable_root_value(value)
+                    && normalize_path(Path::new(value)) != normalize_path(root)
+            })
+    })
 }
 
 /// Whether a command read back from editor data is safe to offer: either a

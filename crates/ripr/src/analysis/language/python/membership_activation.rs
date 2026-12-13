@@ -63,6 +63,7 @@ use super::source_utils::{SourceText, text_for_range};
 use super::truthiness_swap::strip_trailing_comment;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged};
+use std::cell::OnceCell;
 use std::path::Path;
 
 /// A scalar literal as Python compares it inside a membership test.
@@ -147,11 +148,39 @@ enum Rebinding {
     Unmodelled,
 }
 
+/// Membership comparisons in one file in one run (#19109). Failures and
+/// modules without comparisons are as reusable as positive results.
+#[derive(Default)]
+pub(super) struct MembershipSites {
+    current: Revision,
+    previous: Revision,
+}
+
+#[derive(Default)]
+struct Revision(OnceCell<Option<Vec<Site>>>);
+
+impl Revision {
+    fn on_line(&self, source: &str, line: usize) -> Option<Vec<&Site>> {
+        let sites = self.0.get_or_init(|| parse_sites(source)).as_ref()?;
+        Some(
+            sites
+                .iter()
+                .filter(|site| site.lines.0 <= line && line <= site.lines.1)
+                .collect(),
+        )
+    }
+}
+
 /// Evidence that a changed literal-collection membership comparison is not
 /// discriminated by any strong related call input. The rule only withholds
 /// `exposed`; it never credits. None when the change is not that shape or
 /// when every altered member is hit.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "file sites, paired lines, owner and oracle inputs"
+)]
 pub(super) fn python_membership_member_gap(
+    sites: &MembershipSites,
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
@@ -165,9 +194,33 @@ pub(super) fn python_membership_member_gap(
     {
         return None;
     }
-    let new_sites = sites_on_line(owner_source, changed_line)?;
+    let new_sites = sites.current.on_line(owner_source, changed_line)?;
+    // Both pairing and the fallback need a new comparison. Most literal
+    // rows belong to ordinary data tables, so never restore those lines.
+    if new_sites.is_empty() {
+        return None;
+    }
+    if let [new] = new_sites.as_slice()
+        && element_line(line_text).is_some()
+        && let Some(old) = restored_display(new, owner_source, changed_line, old_line_text)
+    {
+        if changed_pair(&[&old], &new_sites).is_none() {
+            return element_line_fallback(owner, &new_sites, line_text, old_line_text);
+        }
+        return member_gap(
+            owner,
+            owner_source,
+            (&old, new),
+            false,
+            related_candidates,
+            focus,
+        );
+    }
+    // A restored line is its own synthetic revision, not the previous
+    // file: other edits to this comparison must stay on their new side.
     let old_source = replace_line(owner_source, changed_line, old_line_text)?;
-    let old_sites = sites_on_line(&old_source, changed_line);
+    let restored = Revision::default();
+    let old_sites = restored.on_line(&old_source, changed_line);
     let paired = old_sites
         .as_ref()
         .and_then(|old_sites| changed_pair(old_sites, &new_sites));
@@ -197,6 +250,7 @@ pub(super) fn python_membership_member_gap(
     reason = "old and new sources, both coordinates and the oracle inputs"
 )]
 pub(super) fn python_membership_deleted_gap(
+    sites: &MembershipSites,
     owner: &PythonOwner,
     old_source: &str,
     old_line: usize,
@@ -207,7 +261,7 @@ pub(super) fn python_membership_deleted_gap(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let removed = element_line(removed_text)?;
-    let old_sites = sites_on_line(old_source, old_line)?;
+    let old_sites = sites.previous.on_line(old_source, old_line)?;
     let old = old_sites.iter().find(|site| {
         site.display_lines.0 < old_line
             && old_line < site.display_lines.1
@@ -231,12 +285,14 @@ pub(super) fn python_membership_deleted_gap(
     {
         return None;
     }
-    let mut candidates: Vec<Site> = sites_on_line(new_source, new_line)
+    let mut candidates: Vec<&Site> = sites
+        .current
+        .on_line(new_source, new_line)
         .into_iter()
         .chain(
             new_line
                 .checked_sub(1)
-                .and_then(|line| sites_on_line(new_source, line)),
+                .and_then(|line| sites.current.on_line(new_source, line)),
         )
         .flatten()
         .filter(|site| {
@@ -439,6 +495,30 @@ fn element_line(line: &str) -> Option<Vec<String>> {
     literal_elements(&format!("[{text}]")).filter(|elements| !elements.is_empty())
 }
 
+/// A change strictly inside one literal display cannot change the subject
+/// or surrounding statement. Parse just that display, with only this line
+/// restored. A delimiter change or ambiguous shape takes the full path.
+fn restored_display(new: &Site, source: &str, line: usize, old: &str) -> Option<Site> {
+    use rustpython_parser::Parse;
+
+    let (first, last) = new.display_lines;
+    if !(first < line && line < last) || element_line(old).is_none() {
+        return None;
+    }
+    let display = source.get(new.display.0..new.display.1)?;
+    let restored = replace_line(display, line - first + 1, old)?;
+    let op = if new.negated { "not in" } else { "in" };
+    let expression = format!("{} {op} {restored}", new.subject);
+    if super::parse_budget::nesting_budget_reason(&expression).is_some() {
+        return None;
+    }
+    let Expr::Compare(compare) = Expr::parse(&expression, "owner.py").ok()? else {
+        return None;
+    };
+    let old = site(&SourceText::new(&expression), &compare)?;
+    (old.display.1 == expression.len()).then_some(old)
+}
+
 fn replace_line(source: &str, line: usize, text: &str) -> Option<String> {
     let mut lines: Vec<&str> = source.split('\n').collect();
     let slot = lines.get_mut(line.checked_sub(1)?)?;
@@ -463,8 +543,15 @@ fn replace_line(source: &str, line: usize, text: &str) -> Option<String> {
     Some(joined)
 }
 
-/// The membership comparisons whose lines include `line`, in source order.
-fn sites_on_line(source: &str, line: usize) -> Option<Vec<Site>> {
+#[cfg(test)]
+thread_local! {
+    pub(super) static SITE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The membership comparisons in one revision, in source order.
+fn parse_sites(source: &str) -> Option<Vec<Site>> {
+    #[cfg(test)]
+    SITE_PARSES.with(|count| count.set(count.get() + 1));
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("owner.py"), source) else {
         return None;
     };
@@ -473,8 +560,6 @@ fn sites_on_line(source: &str, line: usize) -> Option<Vec<Site>> {
     visit_exprs_in_statements(&module.body, &mut |expr| {
         if let Expr::Compare(compare) = expr
             && let Some(site) = site(&text, compare)
-            && site.lines.0 <= line
-            && line <= site.lines.1
         {
             sites.push(site);
         }
@@ -567,18 +652,22 @@ fn subject(expr: &Expr) -> Option<(String, Transform)> {
 
 /// The one old/new comparison pair whose members differ, with every other
 /// comparison on the line unchanged and the same subject and operator.
-fn changed_pair<'a>(old: &'a [Site], new: &'a [Site]) -> Option<(&'a Site, &'a Site)> {
+fn changed_pair<'a>(old: &[&'a Site], new: &[&'a Site]) -> Option<(&'a Site, &'a Site)> {
     if old.len() != new.len() || new.is_empty() {
         return None;
     }
-    let mut changed = old.iter().zip(new).filter(|(old, new)| {
-        old.members.len() != new.members.len()
-            || old
-                .members
-                .iter()
-                .zip(&new.members)
-                .any(|(left, right)| !left.same(right))
-    });
+    let mut changed = old
+        .iter()
+        .copied()
+        .zip(new.iter().copied())
+        .filter(|(old, new)| {
+            old.members.len() != new.members.len()
+                || old
+                    .members
+                    .iter()
+                    .zip(&new.members)
+                    .any(|(left, right)| !left.same(right))
+        });
     let (old_site, new_site) = changed.next()?;
     if changed.next().is_some()
         || old_site.parameter != new_site.parameter
@@ -614,7 +703,7 @@ fn outside_display(source: &str, line: usize, display: (usize, usize)) -> Option
 /// whose old side could not be paired: withhold `exposed`.
 fn element_line_fallback(
     owner: &PythonOwner,
-    new_sites: &[Site],
+    new_sites: &[&Site],
     line_text: &str,
     old_line_text: &str,
 ) -> Option<PythonBoundaryEvidence> {

@@ -150,3 +150,79 @@ fn a_tuple_tail_that_transforms_or_repeats_the_binding_is_not_a_flow() {
         );
     }
 }
+
+const SPLIT: &str = "pub fn split(byte: u8) -> Pair {\n    let high = (byte & 0xf0) >> 4;\n    let low = byte & 0x0f;\n\n    TAIL\n}\n";
+
+#[test]
+fn a_binding_that_is_one_struct_tail_field_is_a_struct_field_flow() -> Result<(), String> {
+    for (tail, expression, return_line) in [
+        ("Pair { high, low }", "Pair { high, low }", 14),
+        ("Pair { low: low, high }", "Pair { low: low, high }", 14),
+        ("Point { x: high, y: low }", "Point { x: high, y: low }", 14),
+        // Several lines: the flow is the whole literal, at its first line.
+        (
+            "Pair {\n        high,\n        low,\n    }",
+            "Pair { high, low, }",
+            14,
+        ),
+    ] {
+        let body = SPLIT.replace("TAIL", tail);
+        let flow = resolve(&body, "low", 2).ok_or(format!("expected a flow for {tail}"))?;
+        assert_eq!(flow.kind, ReturnFlowKind::StructField, "{tail}");
+        assert_eq!(flow.return_expression, expression, "{tail}");
+        assert_eq!(flow.return_line, return_line, "{tail}");
+    }
+    assert_eq!(
+        struct_literal_fields("Point { x: high, y: low, }"),
+        Some(("Point", vec![("x", "high"), ("y", "low")]))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_struct_tail_that_transforms_repeats_or_updates_the_binding_is_not_a_flow() {
+    for tail in [
+        "Pair { high, low: low + 1 }",
+        "Pair { high: low, low }",
+        "Pair { high, low: wrap(low) }",
+        "Pair { low, ..base }",
+        "Pair { high, ..Pair { high: 0, low } }",
+        "crate::Pair { high, low }",
+        "Self { high, low }.checked()",
+        "Some(Pair { high, low })",
+        "Pair { high }",
+        "Pair {}",
+        // Not a struct literal: a block keyword, and a match on the binding.
+        "unsafe { low }.max(high)",
+        "match low {\n        0 => high,\n        _ => low,\n    }",
+        "loop {\n        low\n    }",
+    ] {
+        let body = SPLIT.replace("TAIL", tail);
+        let flow = resolve(&body, "low", 2);
+        assert!(
+            !flow.is_some_and(|flow| flow.kind == ReturnFlowKind::StructField),
+            "{tail}"
+        );
+    }
+    // A statement between the `let` and a multi-line literal that mentions
+    // the binding still blocks the flow.
+    let used = SPLIT.replace(
+        "\n    TAIL",
+        "    log(low);\n    Pair {\n        high,\n        low,\n    }",
+    );
+    assert_eq!(resolve(&used, "low", 2), None);
+}
+
+#[test]
+fn a_tail_spread_over_lines_that_is_not_a_struct_literal_reads_as_before() {
+    // Only a `Name {` opening joins lines; every other multi-line tail still
+    // reads its last line, which is not a flow.
+    for tail in [
+        "if high > 0 {\n        low\n    } else {\n        low\n    }",
+        "unsafe {\n        low\n    }",
+        "{\n        low\n    }",
+    ] {
+        let body = SPLIT.replace("TAIL", tail);
+        assert_eq!(resolve(&body, "low", 2), None, "{tail}");
+    }
+}
