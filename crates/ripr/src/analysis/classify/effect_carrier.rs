@@ -1733,9 +1733,12 @@ fn free_self_argument_call(expression: &str) -> Option<(String, Vec<String>)> {
     }
 }
 
-/// The owner's receiver use with the probe call's own tokens removed, so the
-/// lend itself (`&mut self.low`, a bare `self`) is not counted as a read.
-/// `None` when the owner has no parsable body or the call is not found in it.
+/// The owner's receiver use after the probe call (the call's own tokens,
+/// such as `&mut self.low`, are not counted): only a later read can carry
+/// the call's write into another field within one invocation. In an owner
+/// with a loop an earlier read may run after the call too, so the whole body
+/// apart from the call counts. `None` when the owner has no parsable body or
+/// the call is not found in it.
 fn owner_field_use_outside(owner: &FunctionSummary, expression: &str) -> Option<FieldUse> {
     let (_, body) = split_signature(owner)?;
     let call = tokenize(expression.trim().trim_end_matches(';').trim_end());
@@ -1745,7 +1748,14 @@ fn owner_field_use_outside(owner: &FunctionSummary, expression: &str) -> Option<
     let at = body
         .windows(call.len())
         .position(|window| window == call.as_slice())?;
-    let mut rest = body[..at].to_vec();
+    let loops = body.iter().any(|token| {
+        matches!(token, Tok::Ident(word) if matches!(word.as_str(), "loop" | "while" | "for"))
+    });
+    let mut rest = if loops {
+        body[..at].to_vec()
+    } else {
+        Vec::new()
+    };
     rest.extend_from_slice(&body[at + call.len()..]);
     Some(scan_field_use(&rest, "self"))
 }
@@ -1781,13 +1791,11 @@ fn receiver_lends(expression: &str) -> Option<Vec<Option<String>>> {
     if open == 0 || !matches!(tokens.first(), Some(Tok::Ident(_))) {
         return None;
     }
-    // Only a free or path-qualified call (`f(..)`, `a::b::f(..)`): a method on
-    // another binding (`sink.record(self)`) is not a free function and its
-    // receiver's own state may record the effect (#6753 review).
-    if !tokens[..open]
-        .iter()
-        .all(|token| matches!(token, Tok::Ident(_) | Tok::Punct(':')))
-    {
+    // A method on another binding (`sink.record(self)`) is not a free
+    // function and its receiver's own state may record the effect; a
+    // turbofish (`f::<T>(self)`) or macro wrapper (`dbg!(f(self))`) still is
+    // a free call (#6753 review).
+    if tokens[..open].contains(&Tok::Punct('.')) {
         return None;
     }
     let mut lends = Vec::new();

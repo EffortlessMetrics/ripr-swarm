@@ -1703,6 +1703,11 @@ mod tests {
             open.is_none(),
             "an owner read after an unbounded lend keeps Part C"
         );
+
+        // A read before the call cannot carry its write within one call.
+        let index = fixture("if self.low { return; } util::elsewhere(self);", "");
+        let (_, open) = carriers(&index, call);
+        assert!(open.is_some_and(|carrier| carrier.unbounded));
     }
 
     #[test]
@@ -1751,6 +1756,8 @@ mod tests {
             "f(&mut self.low, 1);",
             "util::f(1, self);",
             "self::f(self);",
+            "f::<u32>(self);",
+            "dbg!(f(&mut *self));",
         ] {
             assert!(hands_receiver_mutably(call), "{call}");
         }
