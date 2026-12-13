@@ -502,14 +502,43 @@ fn store_changes(
     if old_store.attr != store.attr {
         return None;
     }
-    Some(vec![StoreChange {
+    // The old store read its parameter in the same `__init__`: a rebinding
+    // there makes the old value something other than what the call bound.
+    let old = Stored::of(old_store.value)?;
+    if old
+        .parameter()
+        .is_some_and(|parameter| !parameter_keeps_its_binding(parameter, init, receiver))
+    {
+        return None;
+    }
+    let mut changes = vec![StoreChange {
         attr: store.attr.to_string(),
-        class_names,
-        old: Stored::of(old_store.value)?,
+        class_names: class_names.clone(),
+        old,
         new: Stored::of(store.value)?,
         old_signature: new_signature.clone(),
-        new_signature,
-    }])
+        new_signature: new_signature.clone(),
+    }];
+    // The stores the edit leaves alone keep one value on both sides. They
+    // flip nothing; they let an earlier assertion of the test be read.
+    changes.extend(
+        stores
+            .iter()
+            .filter(|other| other.attr != store.attr)
+            .filter(|other| store_always_runs(other, init, class, receiver, source))
+            .filter_map(|other| {
+                let stored = Stored::of(other.value)?;
+                Some(StoreChange {
+                    attr: other.attr.to_string(),
+                    class_names: class_names.clone(),
+                    old: stored.clone(),
+                    new: stored,
+                    old_signature: new_signature.clone(),
+                    new_signature: new_signature.clone(),
+                })
+            }),
+    );
+    Some(changes)
 }
 
 fn target_name(target: &Expr) -> Option<String> {
@@ -611,42 +640,10 @@ fn store_always_runs(
     if writes_of(&init.body) != 1 {
         return false;
     }
-    if let Some(parameter) = Stored::of(store.value).as_ref().and_then(Stored::parameter) {
-        // The receiver is not a parameter the call binds. A statement that
-        // can bind a name without a store target (a nested scope, an import,
-        // a handler, `global`, `del`, `match`) keeps the value unknown.
-        let mut opaque = parameter == receiver;
-        visit_statements(&init.body, &mut |stmt| {
-            opaque |= !matches!(
-                stmt,
-                Stmt::Assign(_)
-                    | Stmt::AnnAssign(_)
-                    | Stmt::AugAssign(_)
-                    | Stmt::Expr(_)
-                    | Stmt::Pass(_)
-                    | Stmt::If(_)
-                    | Stmt::For(_)
-                    | Stmt::While(_)
-                    | Stmt::With(_)
-                    | Stmt::Raise(_)
-                    | Stmt::Assert(_)
-            );
-        });
-        if opaque {
-            return false;
-        }
-        let mut rebinds = 0usize;
-        visit_exprs_in_statements(&init.body, &mut |expr| {
-            if let Expr::Name(name) = expr
-                && name.id.as_str() == parameter
-                && name.ctx != ExprContext::Load
-            {
-                rebinds += 1;
-            }
-        });
-        if rebinds != 0 {
-            return false;
-        }
+    if let Some(parameter) = Stored::of(store.value).as_ref().and_then(Stored::parameter)
+        && !parameter_keeps_its_binding(parameter, init, receiver)
+    {
+        return false;
     }
     // `__init__` hands its instance to nothing that could write the
     // attribute after the store: it uses the receiver only to read or write
@@ -679,13 +676,58 @@ fn store_always_runs(
     !refused && receiver_names == receiver_attributes
 }
 
+/// Whether `parameter` still holds the value the call bound when a store of
+/// `__init__` reads it: `__init__` never rebinds it and has no statement that
+/// can bind a name without a store target (a nested scope, an import, a
+/// handler, `global`, `del`, `match`). The receiver is not a parameter the
+/// call binds.
+fn parameter_keeps_its_binding(
+    parameter: &str,
+    init: &ast::StmtFunctionDef,
+    receiver: &str,
+) -> bool {
+    let mut opaque = parameter == receiver;
+    visit_statements(&init.body, &mut |stmt| {
+        opaque |= !matches!(
+            stmt,
+            Stmt::Assign(_)
+                | Stmt::AnnAssign(_)
+                | Stmt::AugAssign(_)
+                | Stmt::Expr(_)
+                | Stmt::Pass(_)
+                | Stmt::If(_)
+                | Stmt::For(_)
+                | Stmt::While(_)
+                | Stmt::With(_)
+                | Stmt::Raise(_)
+                | Stmt::Assert(_)
+        );
+    });
+    visit_exprs_in_statements(&init.body, &mut |expr| {
+        if let Expr::Name(name) = expr
+            && name.id.as_str() == parameter
+            && name.ctx != ExprContext::Load
+        {
+            opaque = true;
+        }
+    });
+    !opaque
+}
+
 /// Whether module code may rebind the class, write an attribute on it, hand
-/// it to a call, or name a dynamic writer.
+/// it to a call, load it for anything but a construction, or name a dynamic
+/// writer.
 fn module_may_rewrite_class(module: &[Stmt], class_name: &str) -> bool {
     let is_class = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == class_name);
     let mut refused = false;
+    // Every load of the class name is the callee of a construction: any
+    // other load (`k = Lock`, `[Lock]`, `Lock.attr`) can hand the class to
+    // code that writes it under another name.
+    let mut loads = 0usize;
+    let mut constructions = 0usize;
     visit_exprs_in_statements(module, &mut |expr| match expr {
         Expr::Name(name) => {
+            loads += usize::from(name.id.as_str() == class_name);
             if DYNAMIC_WRITERS.contains(&name.id.as_str())
                 || (name.id.as_str() == class_name && name.ctx != ExprContext::Load)
             {
@@ -697,15 +739,14 @@ fn module_may_rewrite_class(module: &[Stmt], class_name: &str) -> bool {
                 refused = true;
             }
         }
-        Expr::Call(call)
-            if call.args.iter().any(is_class)
-                || call.keywords.iter().any(|keyword| is_class(&keyword.value)) =>
-        {
-            refused = true;
+        Expr::Call(call) => {
+            constructions += usize::from(is_class(&call.func));
+            refused |= call.args.iter().any(is_class)
+                || call.keywords.iter().any(|keyword| is_class(&keyword.value));
         }
         _ => {}
     });
-    refused
+    refused || loads != constructions
 }
 
 /// Whether code that runs when the module is imported names the class
@@ -805,6 +846,18 @@ fn flipped_assertions(
     let (Some(class_import), None) = (class_imports.next(), class_imports.next()) else {
         return None;
     };
+    // Importing any other module can run code that patches the class before
+    // the test does: the test file imports the class and, at most, pytest.
+    let imports_pytest = |import: &super::PythonImport| {
+        import.source_module.is_empty() && import.imported == "pytest" && import.alias == "pytest"
+    };
+    if test
+        .imports
+        .iter()
+        .any(|import| !std::ptr::eq(import, class_import) && !imports_pytest(import))
+    {
+        return None;
+    }
     if class_import.alias != class
         || class_import.imported != class
         || !owner_modules.contains(&class_import.source_module)
@@ -850,26 +903,52 @@ fn flipped_assertions(
         let Some(call) = construction_before(prefix, body, &read, class, class_names) else {
             continue;
         };
-        let flips = changes
-            .iter()
-            .filter(|change| change.attr == read.attr)
-            .filter(|change| !rebinding.assigns_attribute(&change.attr))
-            .any(|change| {
-                let old = change.old.value(&change.old_signature, call);
-                let new = change.new.value(&change.new_signature, call);
-                match (old, new) {
-                    (Some(old), Some(new)) => read
-                        .holds(&old)
-                        .zip(read.holds(&new))
-                        .is_some_and(|(before, after)| before != after),
-                    _ => false,
-                }
-            });
+        // An earlier assertion that already fails before the edit ends the
+        // test on both sides: each one must be a literal comparison of a
+        // changed attribute on the same instance that holds for the old value.
+        let earlier_pass = body.iter().take(index).all(|earlier| {
+            if !matches!(earlier, Stmt::Assert(_)) {
+                return true;
+            }
+            literal_comparison(earlier, class).is_some_and(|before| {
+                same_instance(before.instance, read.instance)
+                    && changes.iter().any(|change| {
+                        change.attr == before.attr
+                            && change
+                                .old
+                                .value(&change.old_signature, call)
+                                .and_then(|old| before.holds(&old))
+                                == Some(true)
+                    })
+            })
+        });
+        let flips = earlier_pass
+            && changes
+                .iter()
+                .filter(|change| change.attr == read.attr)
+                .filter(|change| !rebinding.assigns_attribute(&change.attr))
+                .any(|change| {
+                    let old = change.old.value(&change.old_signature, call);
+                    let new = change.new.value(&change.new_signature, call);
+                    match (old, new) {
+                        (Some(old), Some(new)) => read
+                            .holds(&old)
+                            .zip(read.holds(&new))
+                            .is_some_and(|(before, after)| before != after),
+                        _ => false,
+                    }
+                });
         if flips && let Some(text) = text_of(&source, ast::Ranged::range(stmt)) {
             flipped.push(text.trim().to_string());
         }
     }
     Some(flipped)
+}
+
+/// Both reads go through the same bound local. An inline `Cls(...)` read
+/// builds its own instance, so it shares one with no other read.
+fn same_instance(left: &Expr, right: &Expr) -> bool {
+    matches!((left, right), (Expr::Name(left), Expr::Name(right)) if left.id == right.id)
 }
 
 /// `assert <instance>.<attr> <op> <literal>` (either side).

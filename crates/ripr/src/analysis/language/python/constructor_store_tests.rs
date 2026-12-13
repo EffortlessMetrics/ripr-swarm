@@ -238,11 +238,7 @@ fn a_changed_constructor_store_read_through_the_instance_is_exposed() -> Result<
     )?;
     expect_exposed(
         "a function body that names the class",
-        &store_edit(
-            &[],
-            "\n\ndef make() -> Lock:\n    return Lock()\n",
-            &BOUND_LIMIT,
-        )?,
+        &store_edit(&[], "\n\ndef make():\n    return Lock()\n", &BOUND_LIMIT)?,
     )?;
     expect_exposed(
         "later statements that leave the attribute alone",
@@ -606,4 +602,119 @@ fn a_test_that_may_change_the_instance_first_keeps_the_prior_reading() -> Result
         expect_kept(case, &finding)?;
     }
     Ok(())
+}
+
+const HEADER_NEW: &str = "    def __init__(self, fast=True):";
+const HEADER_OLD: &str = "    def __init__(self, fast=False):";
+
+/// The default edit `fast=False` -> `True` read through `self.yields = not
+/// fast`, in an owner module with `rest` after the class.
+fn default_flip(rest: &str, test_src: &str) -> Result<Finding, String> {
+    classify(
+        &class_source("self, fast=True", &["self.yields = not fast"], rest),
+        HEADER_NEW,
+        HEADER_OLD,
+        test_src,
+    )
+}
+
+/// Rows from the review of #19482: each passes (or fails) on both sides
+/// under pytest and was credited before its guard existed.
+#[test]
+fn a_shape_pytest_reads_alike_on_both_sides_keeps_the_prior_reading() -> Result<(), String> {
+    let bound = test_module(&BOUND_YIELDS);
+    expect_credit("the base default flip", &default_flip("", &bound)?)?;
+    // `__init__` rebinds the parameter the old store read, so the old value
+    // is the rebound `2`, not the default `1`.
+    let rebound = classify(
+        "class Lock:\n    def __init__(self, n=1, m=2):\n        n = 2\n        self.yields = m\n",
+        "        self.yields = m",
+        "        self.yields = n",
+        &test_module(&["lock = Lock()", "assert lock.yields == 2"]),
+    )?;
+    expect_kept("the old store's parameter is rebound", &rebound)?;
+    // Without the rebinding the same edit flips `== 2`.
+    let unbound = classify(
+        "class Lock:\n    def __init__(self, n=1, m=2):\n        self.yields = m\n",
+        "        self.yields = m",
+        "        self.yields = n",
+        &test_module(&["lock = Lock()", "assert lock.yields == 2"]),
+    )?;
+    expect_credit("the old store's parameter keeps its default", &unbound)?;
+    for (case, rest) in [
+        (
+            "a function aliases the class and replaces `__init__` at import",
+            "\n\ndef _alt(self, fast=False):\n    self.yields = True\n\n\ndef _install():\n    k = Lock\n    k.__init__ = _alt\n\n\n_install()\n",
+        ),
+        (
+            "a function body loads the class into a list",
+            "\n\ndef kinds():\n    return [Lock]\n",
+        ),
+        (
+            "an annotation loads the class",
+            "\n\ndef make() -> Lock:\n    return Lock()\n",
+        ),
+    ] {
+        expect_kept(case, &default_flip(rest, &bound)?)?;
+    }
+    expect_credit(
+        "a function body that only constructs the class",
+        &default_flip("\n\ndef make():\n    return Lock()\n", &bound)?,
+    )?;
+    // A second import of the test file can patch the class when it loads.
+    let body = "def test_lock():\n    lock = Lock()\n    assert lock.yields is True\n";
+    expect_kept(
+        "the test file imports a sibling module",
+        &default_flip(
+            "",
+            &format!("from kwlib.core import Lock\nimport patches\n\n\n{body}"),
+        )?,
+    )?;
+    expect_kept(
+        "the test file imports a name from a sibling module",
+        &default_flip(
+            "",
+            &format!("from kwlib.core import Lock\nfrom patches import install\n\n\n{body}"),
+        )?,
+    )?;
+    expect_credit(
+        "the test file imports pytest",
+        &default_flip(
+            "",
+            &format!("import pytest\nfrom kwlib.core import Lock\n\n\n{body}"),
+        )?,
+    )?;
+    // An earlier assertion that fails before the edit ends the test first.
+    expect_kept(
+        "an earlier assertion of the same attribute is red on both sides",
+        &default_flip(
+            "",
+            &test_module(&[
+                "lock = Lock()",
+                "assert lock.yields == 7",
+                "assert lock.yields is True",
+            ]),
+        )?,
+    )?;
+    let two_stores = "class Lock:\n    def __init__(self, fast=False):\n        self.name = 'x'\n        self.yields = fast\n";
+    let store_flip = |earlier: &str| {
+        classify(
+            two_stores,
+            "        self.yields = fast",
+            "        self.yields = not fast",
+            &test_module(&["lock = Lock()", earlier, "assert lock.yields is True"]),
+        )
+    };
+    expect_kept(
+        "an earlier assertion of another attribute is red on both sides",
+        &store_flip("assert lock.name == 'y'")?,
+    )?;
+    expect_kept(
+        "an earlier assertion this pass cannot evaluate",
+        &store_flip("assert lock.name")?,
+    )?;
+    expect_credit(
+        "an earlier assertion of another attribute that holds",
+        &store_flip("assert lock.name == 'x'")?,
+    )
 }

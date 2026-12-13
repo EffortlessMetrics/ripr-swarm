@@ -4408,6 +4408,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_value_the_assertion_cannot_tell_apart_keeps_the_prior_reading",
   "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_store_that_may_not_reach_the_instance_keeps_the_prior_reading",
   "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_test_that_may_change_the_instance_first_keeps_the_prior_reading",
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_shape_pytest_reads_alike_on_both_sides_keeps_the_prior_reading",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_instance_built_by_a_class_method_when_getitem_changes_then_the_finding_abstains",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_a_raises_block_over_a_class_method_built_local_then_the_finding_abstains",
   "crates/ripr/src/analysis/language/python/dunder_class_method_relation_tests.rs::given_an_alias_or_module_spelling_of_the_class_then_the_class_method_call_relates",

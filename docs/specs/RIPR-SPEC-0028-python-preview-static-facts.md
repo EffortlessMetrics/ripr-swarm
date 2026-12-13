@@ -1818,13 +1818,16 @@ read-out: the boolean the classifier uses is derived from the surfaced
   leaves to a literal default (`None`, `bool`, `int`, `str`; identity only
   against `None`, `True`, `False`). The store is a one-line top-level
   statement, the only write of the attribute in `__init__`, with no `return`
-  above it and no rebinding of the parameter; `__init__` uses its receiver
+  above it and no rebinding of the parameter either side of the edit reads;
+  `__init__` uses its receiver
   only for plain instance attributes (no method call, property read or bare
   use); the class is plain, has no base, decorator, metaclass, attribute hook
   or class-level name for the attribute, and the module neither writes on the
-  class nor hands it to a call. Up to the assertion the test names the class
-  only to construct it and touches the instance only through plain attribute
-  reads; a fixture, a parameter the call passes, an equal value (`1` ->
+  class, hands it to a call, nor loads its name for anything but a
+  construction. The test file imports the class and at most `pytest`. Up to
+  the assertion the test names the class only to construct it and touches
+  the instance only through plain attribute reads, and every earlier
+  assertion is a literal comparison that holds before the edit; a fixture, a parameter the call passes, an equal value (`1` ->
   `True` under `==`), an assertion both values satisfy, or any doubt keeps
   the prior reading (#17857).
   `strong_oracle_observes_changed_effect_channel` (`direct`) credits a
