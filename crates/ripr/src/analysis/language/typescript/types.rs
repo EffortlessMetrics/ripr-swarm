@@ -207,7 +207,7 @@ pub(crate) struct TypeScriptTest {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) body_text: String,
-    /// Reach-only source with unreferenced local function values masked.
+    /// Execution view with unused functions masked and direct callees normalized.
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
@@ -375,6 +375,12 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// Use the same call spelling for relation discovery and for confirming
+    /// an imported alias or reading call arguments after that discovery.
+    pub(crate) fn execution_body(&self) -> &str {
+        self.reach_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Relation decisions use the admitted execution surface without changing
     /// the source/oracle object retained in a related-test candidate.
     pub(crate) fn reach_view(&self) -> Option<Self> {
@@ -397,10 +403,9 @@ pub(crate) struct TypeScriptScopeBinding {
     /// tests), is only declared, or anything else in the file could rebind
     /// the name or the class.
     pub(crate) constructed_by: Option<String>,
-    /// The namespace import locals whose same-named member `name` holds on
-    /// each iteration, when `name` is a loop header's shorthand destructure
-    /// from a file-level table of namespace imports (#13592, unjs/ohash):
-    /// `for (const [, { digest }] of Object.entries({ js: cryptoJS }))`.
+    /// The namespace imports supplying this same-named destructured binding:
+    /// a direct ES namespace pick, an enumerated string tag selecting between
+    /// two imports (#18985), or a namespace implementation table (#13592).
     /// Empty for every other binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) namespace_member_of: Vec<String>,

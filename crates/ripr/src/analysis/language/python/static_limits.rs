@@ -1410,10 +1410,13 @@ fn related_candidates_have_property_based_test_limit(
     related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .any(|candidate| {
-            test_uses_property_based_inputs(candidate.test)
-                && property_inputs_hide_the_discriminator(candidate.test, focus)
-        })
+        .any(|candidate| property_inputs_limit(candidate.test, focus))
+}
+
+/// Whether `test`'s generated inputs earn it the `property_based_test` limit
+/// for this change.
+pub(super) fn property_inputs_limit(test: &PythonTest, focus: &PythonAssertionFocus) -> bool {
+    test_uses_property_based_inputs(test) && property_inputs_hide_the_discriminator(test, focus)
 }
 
 /// Whether the assertion the rows select for this test is a strong oracle.
@@ -2258,7 +2261,12 @@ pub(super) fn heuristic_only_relation_limit(
             ),
         });
     }
+    // A test that reaches a function reading the changed table (#16975) is
+    // reach evidence, so the name-proximity abstention does not apply.
     if owner.qualified_name == "<module>"
+        && !related_candidates
+            .iter()
+            .any(|candidate| candidate.relation == PythonRelationKind::HelperOwnerCall)
         && related_candidates
             .iter()
             .any(|candidate| test_imports_owner_module(candidate.test, owner))

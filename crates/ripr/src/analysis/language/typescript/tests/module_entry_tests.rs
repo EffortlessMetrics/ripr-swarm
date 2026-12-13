@@ -689,10 +689,10 @@ fn generic_owner_call_bound_to_a_local_reads_like_the_plain_call() -> Result<(),
 }
 
 /// Type arguments spread over several lines are no call for the relation
-/// arm: the local-binding reader reads one initializer line, so the bound
-/// call's arguments would stay unread and the pinned boundary would read as
-/// a ready repair (#18650 round 2). The finding keeps main's reading, with
-/// no owner-call relation and no ready packet.
+/// arm (#18650 round 2). The finding keeps main's reading, with no
+/// owner-call relation and no ready packet. The local-binding reader now
+/// reads a wrapped initializer whole (#19354), but the generic relation arm
+/// still requires the call on one line.
 #[test]
 fn multi_line_generic_call_bound_to_a_local_starts_no_repair() -> Result<(), String> {
     for (label, body) in [
@@ -733,5 +733,226 @@ fn assert_multi_line_starts_no_repair(label: &str, body: &str) -> Result<(), Str
         "{label}: a pinned boundary is no repair: {:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+/// A boundary argument the runtime reads as `2` is read as `2` when the call
+/// wraps over several lines or the argument carries redundant parentheses.
+/// On main every row below read `weakly_exposed` with a ready repair packet
+/// asking for the `x == 2` check the test already makes.
+#[test]
+fn split_or_parenthesized_boundary_argument_reads_like_the_plain_call() -> Result<(), String> {
+    for (label, body) in [
+        ("ts-paren-inline", "expect(pick((2))).toBe(0);"),
+        (
+            "ts-paren-local",
+            "const r = pick((2));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-twice-local",
+            "const r = pick(((2)));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-split-arguments-local",
+            "const r = pick(\n    2,\n  );\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-split-callback-local",
+            "const r = pick(2, () => {\n    return 1;\n  });\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-const-local",
+            "const b = 2;\n  const r = pick((b));\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-paren-const-inline",
+            "const b = 2;\n  expect(pick((b))).toBe(0);",
+        ),
+        (
+            "ts-split-const-local",
+            "const b = 2;\n  const r = pick(\n    b,\n  );\n  expect(r).toBe(0);",
+        ),
+        // A `;` inside a string no longer cuts the initializer short.
+        (
+            "ts-string-semicolon-local",
+            "const r = pick(2, \";\" as any);\n  expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            !finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("repair_packet_ready: true")),
+            "{label}: a pinned boundary is no repair: {:?}",
+            finding.evidence
+        );
+    }
+    // Off the boundary, and through a comma expression no reader evaluates,
+    // the same spellings keep the weak reading.
+    for (label, body) in [
+        (
+            "ts-paren-far-local",
+            "const r = pick((9));\n  expect(r).toBe(1);",
+        ),
+        (
+            "ts-split-far-local",
+            "const r = pick(\n    9,\n  );\n  expect(r).toBe(1);",
+        ),
+        ("ts-paren-comma-inline", "expect(pick((9, 2))).toBe(0);"),
+        (
+            "ts-paren-shadowed-const",
+            "const b = 2;\n  {\n    const b = 9;\n    expect(pick((b))).toBe(0);\n  }",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+/// The local's value continues on the next line, so the assertion does not
+/// observe the bare owner call. Main cut the initializer at the newline and
+/// read `const r = pick(2)\n  * 0` as `exposed`, though no edit of `pick` can
+/// change `r`.
+#[test]
+fn initializer_continued_on_the_next_line_is_not_the_owner_call() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "ts-continued-times-zero",
+            "const r = pick(2)\n    * 0;\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-continued-after-block-comment",
+            "const r = pick(2)\n    /* c */ * 0;\n  expect(r).toBe(0);",
+        ),
+        (
+            "ts-continued-after-line-comment",
+            "const r = pick(2)\n    // c\n    * 0;\n  expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    // Statements without semicolons still end at the newline.
+    let finding = pick_finding(
+        "ts-no-semicolon-local",
+        "const r = pick(2)\n  expect(r).toBe(0)",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// A matching call in the initializer cannot witness a boundary after
+/// the test has replaced the binding, even when the same value is asserted.
+#[test]
+fn a_replaced_local_result_never_pins_the_owner_boundary() -> Result<(), String> {
+    let mut credited = Vec::new();
+    for (label, rewrite) in [
+        ("object", "({r} = {r: 0});"),
+        ("renamed", "({x: r} = {x: 0});"),
+        ("array", "[r] = [0];"),
+        ("loop", "for (r of [0]) {}"),
+        ("typed", "(r as number) = 0;"),
+        ("nested", "[r!] = [0];"),
+        ("eval", "eval('r=0');"),
+        ("grouped-eval", "(eval)('r=0');"),
+        ("simple", "r = 0;"),
+        ("compound", "r %= 1;"),
+        ("closed-over", "const clear = () => { r = 0; }; clear();"),
+    ] {
+        for call in ["pick(2)", "pick((2))", "pick(\n    2,\n  )"] {
+            let body = format!("let r = {call}; {rewrite} expect(r).toBe(0);");
+            let finding = pick_finding(label, &body)?;
+            if finding.class == ExposureClass::Exposed {
+                credited.push((label, call));
+            }
+        }
+    }
+    for (label, body) in [
+        (
+            "shadow",
+            "let r = pick(2); { const {r} = {r: 0}; expect(r).toBe(0); }",
+        ),
+        ("var", "var r = pick(2); [r] = [0]; expect(r).toBe(0);"),
+        (
+            "comment",
+            "let r = pick(2) /* keep */\n * 0; expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    assert!(credited.is_empty(), "{credited:?}");
+    Ok(())
+}
+
+#[test]
+fn a_property_write_does_not_replace_the_asserted_local() -> Result<(), String> {
+    for (label, body) in [
+        ("unchanged", "let r = pick((2)); expect(r).toBe(0);"),
+        (
+            "comment",
+            "let r = pick(\n /*;*/ 2,\n ); expect(r).toBe(0);",
+        ),
+        ("var", "var r = pick(2); expect(r).toBe(0);"),
+        (
+            "property",
+            "const o = {r: 0}; let r = pick((2)); o.r = 1; expect(r).toBe(0);",
+        ),
+        (
+            "index",
+            "const a = [0, 0]; let r = pick((2)); a[r] = 1; expect(r).toBe(0);",
+        ),
+        (
+            "method",
+            "const o = {eval() {}}; let r = pick((2)); o.eval(); expect(r).toBe(0);",
+        ),
+    ] {
+        let finding = pick_finding(label, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inner_binding_cannot_borrow_an_outer_result() -> Result<(), String> {
+    for (label, inner) in [
+        ("object", "{ const {r} = {r: 0}; expect(r).toBe(0); }"),
+        ("alias", "{ const {x: r} = {x: 0}; expect(r).toBe(0); }"),
+        ("catch", "try { throw 0; } catch (r) { expect(r).toBe(0); }"),
+        ("callback", "[0].forEach((r) => { expect(r).toBe(0); });"),
+        ("loop", "for (const [r] of [[0]]) { expect(r).toBe(0); }"),
+        ("escaped", r"{ const \u0072 = 0; expect(r).toBe(0); }"),
+    ] {
+        for call in ["pick(2)", "pick(\n  2,\n)"] {
+            let body = format!("const r = {call};\n  {inner}");
+            let finding = pick_finding(label, &body)?;
+            assert_ne!(finding.class, ExposureClass::Exposed, "{label}: {call}");
+        }
+    }
+    let body = "const r = pick(2); { const {k} = {k: 0}; expect(r).toBe(0); }";
+    assert_eq!(pick_finding("other", body)?.class, ExposureClass::Exposed);
     Ok(())
 }
