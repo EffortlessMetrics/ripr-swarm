@@ -889,6 +889,10 @@ fn classify_change_for_owner_inner<'a>(
             .and_then(|credit| module_constant.string_pin(credit.assertion))
             .map(|pin| &pin.sink)
     });
+    let membership_sites = related
+        .as_deref_mut()
+        .map(|memo| memo.membership_sites(file))
+        .unwrap_or_default();
     let memo = related;
     let mut related = related_tests_for_candidates(&related_candidates, Some(&focus));
     // A class-only exception assertion is exact only for this raised-type
@@ -1427,6 +1431,7 @@ fn classify_change_for_owner_inner<'a>(
             || match (owner_source.zip(old_line_text), deleted_membership) {
                 (Some((source, old)), _) => {
                     super::membership_activation::python_membership_member_gap(
+                        &membership_sites,
                         owner,
                         source,
                         line,
@@ -1437,6 +1442,7 @@ fn classify_change_for_owner_inner<'a>(
                     )
                 }
                 (None, Some(view)) => super::membership_activation::python_membership_deleted_gap(
+                    &membership_sites,
                     owner,
                     view.old_source,
                     view.old_line,
