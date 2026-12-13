@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0279"
+tests = [
+  "crates/ripr/tests/doctest_owner_rows.rs::a_doc_example_call_through_the_crate_name_supplies_its_row",
+  "crates/ripr/tests/doctest_owner_rows.rs::a_renamed_library_is_named_by_its_lib_name_in_a_doc_example",
+  "crates/ripr/tests/doctest_owner_rows.rs::a_doc_example_call_that_does_not_name_the_library_supplies_no_row",
+]

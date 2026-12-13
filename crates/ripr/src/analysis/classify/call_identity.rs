@@ -1302,6 +1302,16 @@ impl OwnerCallIdentity {
         if let Some(scopes) = index.proptest_name_scopes(test) {
             return Some(scopes);
         }
+        // A doc example's scopes are its own synthetic crate's, not those of
+        // the file that holds the comment (#19478).
+        if let Some(source) = index.doctest_source(test) {
+            return crate::analysis::syntax::name_scopes_for_fn(
+                source,
+                test.start_line,
+                crate::analysis::facts::DOCTEST_FUNCTION_NAME,
+            )
+            .map(Arc::new);
+        }
         index
             .source_syntax
             .get(index, &test.file)?
@@ -1313,7 +1323,9 @@ impl OwnerCallIdentity {
         // `crate::`, `self::`, `super::` and local modules name the owner's
         // modules only from the owner's own crate: same package, same crate
         // within it.
+        // A doc example is its own crate even though its file is the owner's.
         let same_crate = self.owner_crate.is_some()
+            && index.doctest_source(test).is_none()
             && self.layout.class(index, &test.file) == self.owner_crate
             && package_key_in(index, &test.file) == self.owner_package;
         TestScope {
@@ -3851,7 +3863,13 @@ fn own_crate_names_of(
     let test_package = package_key_in(index, &test.file);
     let same_package = test_package.as_deref() == owner_package;
     let mut names = BTreeSet::new();
-    if same_package && !integration_test_root(index, &test.file) {
+    // rustdoc compiles a doc example as its own crate that depends on the
+    // library, so it names the library through its import names, as an
+    // integration test does, though its file is under `src/` (#19478).
+    if same_package
+        && !integration_test_root(index, &test.file)
+        && index.doctest_source(test).is_none()
+    {
         return names;
     }
     // An integration test of the owner's own package names that package's
@@ -5461,8 +5479,11 @@ fn qualified_call_names_owner(
         // `crate` names the test's own crate target: it is the owner's only
         // when the test file belongs to the owner's target (a `main.rs` or
         // `src/bin` test is another crate).
+        // A doc example is another crate: `crate::` there names the example
+        // itself, never the library (#19478).
         Some((first, rest)) if first == "crate" => (
-            package_key_in(index, &test.file) == owner_package
+            index.doctest_source(test).is_none()
+                && package_key_in(index, &test.file) == owner_package
                 && !under_tests_dir(&test.file)
                 && !under_tests_dir(&owner.file)
                 && layout.class(index, &test.file).as_deref() == Some(owner_crate.as_str()),
@@ -5470,9 +5491,14 @@ fn qualified_call_names_owner(
         ),
         Some((first, rest)) => (
             names.contains(first)
-                && !index.files().get(&test.file).is_some_and(|facts| {
-                    mentions_word(&facts.data().source, &format!("mod {first}"))
-                }),
+                && !index.doctest_source(test).map_or_else(
+                    || {
+                        index.files().get(&test.file).is_some_and(|facts| {
+                            mentions_word(&facts.data().source, &format!("mod {first}"))
+                        })
+                    },
+                    |source| mentions_word(source, &format!("mod {first}")),
+                ),
             rest,
         ),
         None => (false, qualifier),

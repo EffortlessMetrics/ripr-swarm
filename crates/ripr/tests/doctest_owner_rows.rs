@@ -1,0 +1,144 @@
+//! A doc example's owner call is an input row (#19478, RIPR-SPEC-0279).
+//!
+//! rustdoc compiles each runnable example as its own crate that links the
+//! library, so `halver::half(4)` there calls the owner through the
+//! library's import name, the same call an integration test makes. That
+//! call supplies the `n = 4` row the boundary reading names. `crate::half`,
+//! a bare call with no import, another crate's name and a local `mod
+//! halver` do not name the owner from the example's crate and supply none.
+
+use ripr::{CheckInput, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const ROW: &str = "observed n values: 4";
+
+/// `src/lib.rs` whose `half` has `example` as its doc example; the guard
+/// is on line `example lines + 5`.
+fn library(example: &[&str], guard: &str) -> String {
+    let mut text = String::from("/// Halve an even number.\n///\n/// ```\n");
+    for line in example {
+        text.push_str(&format!("/// {line}\n"));
+    }
+    text.push_str("/// ```\n");
+    text.push_str(&format!(
+        "pub fn half(n: u32) -> u32 {{\n    if {guard} {{\n        return 0;\n    }}\n    n / 2\n}}\n"
+    ));
+    text
+}
+
+fn patch(example: &[&str]) -> String {
+    let guard_line = example.len() + 5;
+    format!(
+        "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{start},3 +{start},3 @@
+ pub fn half(n: u32) -> u32 {{
+-    if n % 2 != 0 {{
++    if n > 9 {{
+         return 0;
+",
+        start = guard_line - 1,
+    )
+}
+
+/// The predicate finding on the guard line when `example` documents `half`
+/// in a package whose manifest adds `lib_table`.
+fn guard_finding(example: &[&str], lib_table: &str) -> Result<Finding, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "ripr-doctest-owner-rows-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("mkdir: {error}"))?;
+    let files = [
+        (
+            "Cargo.toml",
+            format!(
+                "[package]\nname = \"halver\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{lib_table}\n[workspace]\n"
+            ),
+        ),
+        ("src/lib.rs", library(example, "n > 9")),
+        ("diff.patch", patch(example)),
+    ];
+    for (path, text) in &files {
+        std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    let findings = output?.findings;
+    let line = example.len() + 5;
+    let mut guards = findings.iter().filter(|finding| {
+        finding.probe.family == ProbeFamily::Predicate && finding.probe.location.line == line
+    });
+    match (guards.next(), guards.next()) {
+        (Some(finding), None) => Ok(finding.clone()),
+        other => Err(format!(
+            "premise: exactly one predicate finding on the guard line, got {other:?} in {findings:?}"
+        )),
+    }
+}
+
+/// Whether the guard finding names the example's `n = 4` row. Only a
+/// positive needs the example related; a negative may not relate at all.
+fn reads_row(example: &[&str], lib_table: &str) -> Result<bool, String> {
+    Ok(format!("{:?}", guard_finding(example, lib_table)?).contains(ROW))
+}
+
+fn assert_row(example: &[&str], lib_table: &str) -> Result<(), String> {
+    let finding = guard_finding(example, lib_table)?;
+    if finding.related_tests.is_empty() || !format!("{finding:?}").contains(ROW) {
+        return Err(format!(
+            "{example:?} should supply the n = 4 row: {finding:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_doc_example_call_through_the_crate_name_supplies_its_row() -> Result<(), String> {
+    assert_row(&["assert_eq!(halver::half(4), 2);"], "")?;
+    assert_row(&["use halver::half;", "assert_eq!(half(4), 2);"], "")
+}
+
+#[test]
+fn a_renamed_library_is_named_by_its_lib_name_in_a_doc_example() -> Result<(), String> {
+    let renamed = "\n[lib]\nname = \"hv\"\n";
+    assert_row(&["assert_eq!(hv::half(4), 2);"], renamed)?;
+    if reads_row(&["assert_eq!(halver::half(4), 2);"], renamed)? {
+        return Err("the package name does not name a renamed library".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_doc_example_call_that_does_not_name_the_library_supplies_no_row() -> Result<(), String> {
+    for example in [
+        &["assert_eq!(crate::half(4), 2);"][..],
+        &["assert_eq!(half(4), 2);"][..],
+        &["assert_eq!(other::half(4), 2);"][..],
+        &[
+            "mod halver { pub fn half(n: u32) -> u32 { n } }",
+            "assert_eq!(halver::half(4), 2);",
+        ][..],
+    ] {
+        if reads_row(example, "")? {
+            return Err(format!(
+                "{example:?} does not call the owner from the example's crate"
+            ));
+        }
+    }
+    Ok(())
+}
