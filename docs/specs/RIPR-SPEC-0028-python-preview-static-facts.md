@@ -1451,7 +1451,30 @@ values defined in RIPR-SPEC-0026:
   inlining amendment below)
 - `property_based_test` (e.g., a related test uses Hypothesis `@given(...)`
   generated inputs whose concrete discriminator coverage is not statically
-  known)
+  known). It is also the limit for a registered generated Hypothesis
+  state-machine test (#10761): a changed owner with no related test that the
+  class of a module-level `Name = Machine.TestCase` registration calls (a call
+  the related-test matching accepts, in a test file whose imports reach the
+  owner module) reads `static_unknown`, and the limit names the registration,
+  the machine class and the test file. `Machine` must be a top-level class
+  whose only base is `RuleBasedStateMachine` resolved through a top-level
+  import of `hypothesis.stateful` (`from hypothesis.stateful import ...`, an
+  `as` alias, `import hypothesis.stateful as m` or `from hypothesis import
+  stateful`), with no decorator, keyword or class-body `TestCase`; the
+  registration, machine and import names are each bound once at module level.
+  The registration name starts with `Test` (pytest's default class pattern;
+  another name keeps the prior reading even where a unittest runner would
+  collect it), and no top-level statement or the class body writes
+  `__test__` on the registration or the machine. The owner is matched by the
+  name the machine class spells, so a renamed import (`import increment as
+  inc`) keeps the prior reading. Collection settings (`collect_ignore`,
+  `python_files`, `python_classes`) are not read (accepted: the limit only
+  withdraws a confident claim).
+  The generated test runs rules ripr does not analyze, so the limit grants no
+  relation, oracle credit or repair card and names no rule, invariant, input
+  or pytest node id. Any other shape, a comment or string mention, a machine
+  that does not name the owner, `run_state_machine_as_test(...)` in a plain
+  test, and an owner with an ordinary related test keep their prior reading.
 - `unresolved_pytest_fixture` (e.g., a related pytest test uses fixture-sourced
   input or expected values whose concrete discriminator coverage is not
   statically known)
