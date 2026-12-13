@@ -4020,7 +4020,7 @@ pub(crate) fn module_entry_owner(
             decorated: false,
             class_default_export: member.default_export,
             exported_as_default: false,
-            default_object_member: false,
+            default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
