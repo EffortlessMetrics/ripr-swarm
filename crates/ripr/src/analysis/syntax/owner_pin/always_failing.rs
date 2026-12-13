@@ -19,12 +19,19 @@
 //!
 //! The scan stops at the first top-level statement that can leave the test
 //! early (`return`, `?`, `let ... else`, `break`/`continue`, a `return` or `?`
-//! token inside a macro): a later statement may never run. A statement under
-//! `#[cfg]`/`#[cfg_attr]` is not counted as failing. `None.unwrap()` is not
-//! read when the file declares or imports its own `None`.
+//! token inside a macro, a macro outside the standard non-exiting set, a call
+//! named `exit` or `abort`, a call of a same-file `-> !` function): a later
+//! statement may never run. A statement under `#[cfg]`/`#[cfg_attr]` is not
+//! counted as failing. `None.unwrap()` is not read when the file declares or
+//! imports its own `None`.
 //!
-//! `debug_assert*` is not read (a release test build drops it). A rebound
-//! macro name is refused by the shared binding authority at admission.
+//! The reading matches macro names as text, so nothing is read in a file that
+//! could bind one of those names to something else: a file with any
+//! `macro_rules!`/`macro` definition, a `macro_use` or `no_implicit_prelude`
+//! token, or an import that binds one of the read macro names. A rebinding
+//! from another file is refused earlier by the shared binding authority.
+//!
+//! `debug_assert*` is not read: whether it runs depends on the build profile.
 use super::operand_tokens;
 use ra_ap_syntax::{
     AstNode, SyntaxKind,
@@ -34,9 +41,121 @@ use std::collections::BTreeSet;
 
 /// The text of the first top-level statement of `body` that always fails.
 pub(super) fn always_failing_statement(body: &ast::BlockExpr) -> Option<String> {
+    scan_statements(body).filter(|_| !file_may_rebind_read_macro(body.syntax()))
+}
+
+/// The macro names this reading matches as text.
+const READ_MACRO_NAMES: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "vec",
+];
+
+/// Standard macros that never leave the enclosing function except by
+/// panicking. Any other macro may expand to a `return`.
+const NON_EXITING_MACROS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "vec",
+    "format",
+    "println",
+    "eprintln",
+    "print",
+    "eprint",
+    "dbg",
+    "matches",
+    "write",
+    "writeln",
+];
+
+/// Whether the file holding `node` could bind one of [`READ_MACRO_NAMES`] to
+/// something other than the standard macro. Deliberately wide: any macro
+/// definition, any `macro_use`/`no_implicit_prelude` token, an import binding
+/// a read name, or a `use` without a tree. A binding that arrives from
+/// another file is the shared binding authority's question at admission,
+/// which runs before this reading.
+fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    root.descendants_with_tokens().any(|element| match element {
+        ra_ap_syntax::NodeOrToken::Token(token) => {
+            token.kind() == SyntaxKind::MACRO_KW
+                || matches!(
+                    token.text().trim_start_matches("r#"),
+                    "macro_rules" | "macro_use" | "no_implicit_prelude"
+                ) && !token.kind().is_trivia()
+                    && !matches!(token.kind(), SyntaxKind::STRING | SyntaxKind::BYTE_STRING)
+        }
+        ra_ap_syntax::NodeOrToken::Node(node) => {
+            if ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()) {
+                return true;
+            }
+            let Some(import) = ast::Use::cast(node) else {
+                return false;
+            };
+            let Some(tree) = import.use_tree() else {
+                return true;
+            };
+            tree.syntax()
+                .descendants()
+                .filter_map(ast::UseTree::cast)
+                .any(|item| {
+                    let bound = match item.rename() {
+                        Some(rename) => rename.name().map(|name| name.text().to_string()),
+                        None if item.use_tree_list().is_none() => item
+                            .path()
+                            .and_then(|path| path.segment())
+                            .and_then(|segment| segment.name_ref())
+                            .map(|name| name.text().to_string()),
+                        None => None,
+                    };
+                    bound.is_some_and(|name| {
+                        READ_MACRO_NAMES.contains(&name.trim_start_matches("r#"))
+                    })
+                })
+        }
+    })
+}
+
+/// The same-file functions declared `-> !`.
+fn never_returning_functions(node: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    root.descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function
+                .ret_type()
+                .and_then(|ret| ret.ty())
+                .is_some_and(|ty| matches!(ty, ast::Type::NeverType(_)))
+        })
+        .filter_map(|function| function.name())
+        .map(|name| name.text().to_string())
+        .collect()
+}
+
+fn scan_statements(body: &ast::BlockExpr) -> Option<String> {
+    // Both file walks are skipped for a body that cannot need them.
+    let body_text = body.syntax().text().to_string();
+    let diverging = if body_text.contains('(') {
+        never_returning_functions(body.syntax())
+    } else {
+        BTreeSet::new()
+    };
     let list = body.stmt_list()?;
     let mut empties: BTreeSet<String> = BTreeSet::new();
-    let none_is_option = !file_shadows_none(body.syntax());
+    let none_is_option = body_text.contains("None") && !file_shadows_none(body.syntax());
     for statement in list.statements() {
         let cfg_gated = has_cfg_attribute(statement.syntax());
         let expression = match &statement {
@@ -80,7 +199,7 @@ pub(super) fn always_failing_statement(body: &ast::BlockExpr) -> Option<String> 
             return Some(statement_text(statement.syntax()));
         }
         // Anything after a possible early exit may never run.
-        if can_exit_early(statement.syntax()) {
+        if can_exit_early(statement.syntax(), &diverging) {
             return None;
         }
     }
@@ -89,10 +208,42 @@ pub(super) fn always_failing_statement(body: &ast::BlockExpr) -> Option<String> 
         .then(|| statement_text(tail.syntax()))
 }
 
-/// Whether `node` holds a `return`, `?`, `break`, `continue`, a `let ... else`
-/// or a macro token tree with a `return` or `?` token. Deliberately wide.
-fn can_exit_early(node: &ra_ap_syntax::SyntaxNode) -> bool {
+/// Whether `node` holds a `return`, `?`, `break`, `continue`, a `let ... else`,
+/// a macro token tree with a `return` or `?` token, a macro outside
+/// [`NON_EXITING_MACROS`], a call or method call named `exit` or `abort`, or a
+/// call of a same-file `-> !` function. Deliberately wide.
+fn can_exit_early(node: &ra_ap_syntax::SyntaxNode, diverging: &BTreeSet<String>) -> bool {
     node.descendants_with_tokens().any(|element| {
+        if let Some(node) = element.as_node() {
+            if let Some(call) = ast::MacroCall::cast(node.clone()) {
+                let path = call.path().map(|path| path.syntax().text().to_string());
+                if !path.is_some_and(|path| NON_EXITING_MACROS.contains(&path.as_str())) {
+                    return true;
+                }
+            }
+            if let Some(call) = ast::CallExpr::cast(node.clone()) {
+                let callee = match call.expr() {
+                    Some(ast::Expr::PathExpr(path)) => path
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .map(|name| name.text().to_string()),
+                    // A callee that is not a plain path is not resolved.
+                    _ => return true,
+                };
+                if callee.is_none_or(|name| {
+                    matches!(name.as_str(), "exit" | "abort") || diverging.contains(&name)
+                }) {
+                    return true;
+                }
+            }
+            if ast::MethodCallExpr::cast(node.clone())
+                .and_then(|call| call.name_ref())
+                .is_some_and(|name| name.text() == "exit" || name.text() == "abort")
+            {
+                return true;
+            }
+        }
         matches!(
             element.kind(),
             SyntaxKind::RETURN_EXPR
@@ -111,7 +262,11 @@ fn has_cfg_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
     node.descendants().filter_map(ast::Attr::cast).any(|attr| {
         let text = attr.syntax().text().to_string();
         let text = text.trim_start_matches(['#', '!', '[', ' ']);
-        text.starts_with("cfg(") || text.starts_with("cfg_attr(") || text.starts_with("cfg ")
+        let name: String = text
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        matches!(name.as_str(), "cfg" | "cfg_attr")
     })
 }
 
@@ -283,7 +438,7 @@ fn literal(tokens: &[ra_ap_syntax::SyntaxToken]) -> Option<Literal> {
         ["false"] => Some(Literal::Bool(false)),
         [text] if tokens[0].kind() == SyntaxKind::STRING => {
             let inner = text.strip_prefix('"')?.strip_suffix('"')?;
-            (!inner.contains(['\\', '"'])).then(|| Literal::Text(inner.to_string()))
+            (!inner.contains(['\\', '"', '\r', '\n'])).then(|| Literal::Text(inner.to_string()))
         }
         [text] if tokens[0].kind() == SyntaxKind::INT_NUMBER => Some(Literal::Int(integer(text)?)),
         ["-", text] if tokens[1].kind() == SyntaxKind::INT_NUMBER => {

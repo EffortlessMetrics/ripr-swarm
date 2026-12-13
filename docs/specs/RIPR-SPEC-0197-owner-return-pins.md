@@ -3078,15 +3078,19 @@ never an `if`, loop, closure or nested block, and only these literal forms:
   reading and its own note);
 - `assert_eq!(a, b)` over two unequal plain literals, `assert_ne!(a, b)` over
   two equal ones, `assert!(false)` and `assert!(!true)` (`debug_assert*` is not
-  read: a release test build drops it);
+  read: whether it runs depends on the build profile);
 - `None.unwrap()` and `None.expect(..)`;
 - indexing `vec![]` or `[]` by an integer literal, directly or through an
   immutable top-level `let` of that literal no later `let` rebinds.
 
 The scan follows control flow conservatively. It stops at the first top-level
 statement that can leave the test early: a `return`, a `?`, a `let ... else`,
-a `break` or `continue`, or a macro token tree holding a `return`, `?`, `break`
-or `continue` token. A failing statement before that point still runs and
+a `break` or `continue`, a macro token tree holding a `return`, `?`, `break`
+or `continue` token, a macro outside the standard non-exiting set (the
+assertion, panic, formatting and printing macros, `vec!`, `dbg!`, `matches!`),
+a call or method call named `exit` or `abort`, a call of a function the same
+file declares `-> !`, or a call whose callee is not a plain path. A failing
+statement before that point still runs and
 counts; one after it may never run and does not (`return; assert_eq!(1, 2);`
 and `if cond { return; } assert_eq!(1, 2);` stay `exposed`). A statement under
 `#[cfg(..)]` or `#[cfg_attr(..)]` is never counted as failing, because the
@@ -3095,6 +3099,17 @@ build may drop it (`#[cfg(any())] assert_eq!(1, 2);` stays `exposed`).
 enum variant, `const`, `static` or `fn` named `None`, or imports a `None`
 through any `use`; the name may then not be `Option::None`. A `None` brought in
 from another file by a glob import is not visible to this reading.
+
+The forms are matched by macro name as text. A test whose file rebinds one of
+those names keeps the earlier macro-binding refusal, which names the macro
+and not a test defect; a local macro that can return keeps the hidden-expansion
+refusal. As a second guard this reading is skipped in a file that holds any
+`macro_rules!` or `macro` definition, a `macro_use` or `no_implicit_prelude`
+token, or an import that binds one of the read names. A string literal that
+spans lines is not compared. A function in another file that never returns
+without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
+is not visible to the scan; that shape still reads the always-failing refusal
+and is a known boundary.
 
 The next step for this refusal names a test defect, not a placement problem:
 remove or fix the statement that fails on every run so the test can pass when

@@ -181,6 +181,46 @@ const CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
         false,
     ),
     // An expected panic is read as before (attribute refusal).
+    // Review round 2. Each of these tests passes on the old source and fails
+    // on the changed one, so none may be named an always-failing test. The
+    // first three keep the earlier macro-binding and hidden-expansion
+    // refusals (which name the macro, not a test defect); the exit cases stop
+    // the scan, so the pin keeps its credit.
+    (
+        "rebound_panic_is_not_read",
+        "macro_rules! panic { ($($t:tt)*) => {}; }\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        panic!(\"x\");",
+        ExposureClass::ReachableUnrevealed,
+        false,
+    ),
+    (
+        "rebound_todo_is_not_read",
+        "macro_rules! todo { ($($t:tt)*) => {}; }\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        todo!();",
+        ExposureClass::ReachableUnrevealed,
+        false,
+    ),
+    (
+        "local_returning_macro_then_failing",
+        "macro_rules! bail { () => { return; }; }\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        bail!();\n        assert_eq!(1, 2);",
+        ExposureClass::ReachableUnrevealed,
+        false,
+    ),
+    (
+        "process_exit_then_failing",
+        "#[test]",
+        "assert_eq!(weight(4), 12);\n        std::process::exit(0);\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "never_returning_function_then_failing",
+        "fn stop() -> ! { std::process::exit(0) }\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        stop();\n        assert_eq!(1, 2);",
+        ExposureClass::Exposed,
+        false,
+    ),
     (
         "should_panic_trailing_panic",
         "#[test]\n    #[should_panic]",
@@ -236,14 +276,24 @@ fn an_always_failing_top_level_statement_is_not_a_discriminator() -> Result<(), 
             })
             .collect();
         assert_eq!(changed.len(), 1, "{case}: one changed return value");
-        assert_eq!(&changed[0].class, expected, "{case}: {:?}", changed[0]);
+        assert_eq!(
+            &changed[0].class, expected,
+            "{case}: {:?}",
+            changed[0].evidence
+        );
         // Static credit never outruns the compiled test: an `exposed` case
         // passes on the old source and fails on the changed one; the
         // always-failing cases fail on both; an expected panic passes on both.
         let expects_panic = attribute.contains("should_panic");
         let old = source(attribute, body).replace("x * 3 + 1", "x * 3");
-        // `?` needs a `Result` test signature the shared harness lacks.
-        if case.contains("question_mark") {
+        // `?` needs a `Result` test signature the shared harness lacks, and
+        // `std::process::exit(0)` ends the test binary before libtest prints
+        // the summary the harness counts (review ran both by hand: exit 0 on
+        // the old source, 101 on the changed one).
+        if case.contains("question_mark")
+            || case.contains("process_exit")
+            || case.contains("never_returning")
+        {
             continue;
         }
         source_runtime_control(
