@@ -38,6 +38,18 @@ runs:
           return 0
         }
         unknown() { report unknown "$1"; exit 0; }
+        json_without_duplicate_keys() {
+          jq --stream -se '
+            reduce .[] as $item ({closed: {}, valid: true};
+              $item[0] as $path |
+              if ($item | length) == 2 then
+                . as $state |
+                if any(range(0; ($path | length) + 1);
+                  . as $depth | $state.closed[($path[:$depth] | tojson)] == true)
+                then .valid = false else .closed[($path | tojson)] = true end
+              else .closed[($path[:-1] | tojson)] = true end) | .valid
+          ' >/dev/null 2>&1
+        }
         [ "${QUEUE_EVENT:-}" = merge_group ] || { report not_applicable non_queue_event; exit 0; }
         [ "${QUEUE_ACTION:-}" = checks_requested ] || unknown native_action
         [ -n "${GH_TOKEN:-}" ] || unknown missing_native_token
@@ -85,16 +97,7 @@ runs:
           ' >/dev/null 2>&1 || unknown incomplete_or_invalid_headers
         fi
         # Detect duplicate keys before ordinary JSON parsing drops earlier values.
-        printf '%s' "$body" | jq --stream -se '
-          reduce .[] as $item ({closed: {}, valid: true};
-            $item[0] as $path |
-            if ($item | length) == 2 then
-              . as $state |
-              if any(range(0; ($path | length) + 1);
-                . as $depth | $state.closed[($path[:$depth] | tojson)] == true)
-              then .valid = false else .closed[($path | tojson)] = true end
-            else .closed[($path[:-1] | tojson)] = true end) | .valid
-        ' >/dev/null 2>&1 || unknown ambiguous_ref_json
+        printf '%s' "$body" | json_without_duplicate_keys || unknown ambiguous_ref_json
         observed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || observed_at=
         # Validate the complete queue namespace before using it as a timestamped
         # provider observation of the exact ref. Exact absence or replacement is
@@ -154,6 +157,7 @@ runs:
         [ "$bytes" -le 65536 ] || unknown response_too_large
         iconv -f UTF-8 -t UTF-8 "$frame" >/dev/null 2>&1 || unknown response_encoding
         jq -Rse 'contains("\u0000") | not' "$frame" >/dev/null 2>&1 || unknown response_encoding
+        json_without_duplicate_keys < "$frame" || unknown ambiguous_main_ref_json
         main=$(jq -r --arg repo "$QUEUE_REPOSITORY" '
           if type == "object" and .ref == "refs/heads/main" and
             .url == ("https://api.github.com/repos/" + $repo + "/git/refs/heads/main") and

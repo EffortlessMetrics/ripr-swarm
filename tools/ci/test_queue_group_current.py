@@ -308,6 +308,22 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
 
+    def test_duplicate_main_object_sha_keys_are_unknown_before_stale_descendant_proof(self):
+        f, _ahead, _middle = self.descendant()
+        f.respond([f.row()])
+        main = f.main.read_text()
+        f.main.write_text(main.replace('"sha":', '"sha": "' + "d" * 40 + '", "sha":', 1))
+        self.assertIsInstance(json.loads(f.main.read_text()), dict)
+        result = f.run()
+        self.assert_continues(f, result)
+        self.assertIn("reason=ambiguous_main_ref_json", result.stdout)
+
+    def test_landed_immediate_predecessor_is_not_ahead(self):
+        f, ahead, _middle = self.descendant()
+        f.set_main(ahead)
+        f.respond([f.row()])
+        self.assert_continues(f, f.run(), "current")
+
     def test_predecessor_already_in_main_is_not_ahead(self):
         f, ahead, middle = self.descendant()
         f.set_main(middle)
