@@ -133,7 +133,8 @@ bind:
   a test that enters the branch read as excluded. `owner_binding_lines`,
   which the gap-reporting readers use, is unchanged. Still missed: a capture
   or `for` target on a continuation line of a multi-line header
-  (`case (` / `    name,` / `):`).
+  (`case (` / `    name,` / `):`), and an import line with a trailing
+  comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).

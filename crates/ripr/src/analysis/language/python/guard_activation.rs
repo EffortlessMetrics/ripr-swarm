@@ -1294,6 +1294,9 @@ pub(super) fn parameter_rebound_before(
 /// starts with `case` counts (a value the pattern's guard reads, a call
 /// statement `case(name)`, `case = name`), as does ` as name` in a string.
 fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
     if let Some(rest) = trimmed.strip_prefix("async ")
         && for_target_rebinds(rest.trim_start(), name)
     {
@@ -1321,9 +1324,9 @@ fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
         let before = trimmed[..start].trim_end();
         let direct = before.len() != trimmed[..start].len() && ends_with_word_as(before);
         let bracketed = [" as (", " as [", " as("].iter().any(|opener| {
-            before.rfind(opener).is_some_and(|at| {
-                !before[at + opener.len()..].contains([')', ']', ':'])
-            })
+            before
+                .rfind(opener)
+                .is_some_and(|at| !before[at + opener.len()..].contains([')', ']', ':']))
         });
         if direct || bracketed {
             return true;
