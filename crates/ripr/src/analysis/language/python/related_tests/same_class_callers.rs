@@ -226,6 +226,15 @@ fn chain_may_be_replaced(
     if route_replaced(&owner.name) {
         return true;
     }
+    // A patch writer aimed at the owner's class with a name ripr cannot read
+    // (`patch.object(Gauge, name)`, `setattr(Gauge, "_" + "x", ...)`,
+    // `vars(Gauge)[...]`) may replace any route method, so the reach is
+    // withheld (#18946 review).
+    if (aliased_patch_import || has_patch_writer(body))
+        && writes_into_class(body, owner_class_name(owner))
+    {
+        return true;
+    }
     if same_class_method_callers(owner, owners)
         .iter()
         .any(|method| method.name != entry.name && route_replaced(&method.name))
@@ -241,6 +250,43 @@ fn chain_may_be_replaced(
         return true;
     }
     parsed_replaces_name(body, &entry.name)
+}
+
+fn owner_class_name(owner: &PythonOwner) -> &str {
+    owner.class_path.rsplit('.').next().unwrap_or_default()
+}
+
+fn has_patch_writer(body: &str) -> bool {
+    [
+        "patch",
+        "setattr",
+        "monkeypatch",
+        "mocker",
+        "vars(",
+        "__dict__",
+    ]
+    .iter()
+    .any(|writer| body.contains(writer))
+}
+
+/// Whether `body` (whitespace ignored) passes the class itself to a writer or
+/// names it inside a dotted patch-target string.
+fn writes_into_class(body: &str, class: &str) -> bool {
+    if class.is_empty() {
+        return false;
+    }
+    let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+    [
+        format!("object({class},"),
+        format!("setattr({class},"),
+        format!("vars({class})"),
+        format!("{class}.__dict__"),
+        format!("\"{class}."),
+        format!("'{class}."),
+        format!(".{class}."),
+    ]
+    .iter()
+    .any(|pattern| compact.contains(pattern.as_str()))
 }
 
 /// Whether `body` holds `name` as a quoted patch target: `"name"`, `'name'`,

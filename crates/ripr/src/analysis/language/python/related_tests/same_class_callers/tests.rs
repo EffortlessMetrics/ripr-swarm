@@ -61,3 +61,30 @@ fn parsed_replacement_ignores_a_patch_word_and_reads_assignments() {
     assert!(parsed_replaces_name("g.show = lambda v: 6\n", "show"));
     assert!(parsed_replaces_name("x = (show\n", "show"));
 }
+
+#[test]
+fn class_writer_with_an_unread_name_is_seen() {
+    // #18946 review: a dynamic or indirect name on a writer aimed at the
+    // class may replace any route method.
+    for body in [
+        "patch.object(Gauge, name)",
+        "mocker.patch.object( Gauge , NAME)",
+        "monkeypatch.setattr(Gauge, \"_\" + \"clamp\", stub)",
+        "setattr(Gauge, attr, None)",
+        "vars(Gauge)[key] = 1",
+        "Gauge.__dict__",
+        "mocker.patch(\"src.gauge.Gauge.\" + n)",
+        "patch('Gauge.' + n)",
+    ] {
+        assert!(writes_into_class(body, "Gauge"), "{body}");
+    }
+    for body in [
+        "patch(\"os.getcwd\")",
+        "Gauge().show()",
+        "patch.object(Other, name)",
+        "GaugeFactory.__dict__",
+    ] {
+        assert!(!writes_into_class(body, "Gauge"), "{body}");
+    }
+    assert!(!writes_into_class("patch.object(Gauge, n)", ""));
+}
