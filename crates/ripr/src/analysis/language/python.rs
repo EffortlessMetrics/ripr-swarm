@@ -294,6 +294,12 @@ mod python_identity_review_controls;
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
 const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod patch_scope;` in `bool_oracle.rs`, file `bool_oracle/patch_scope.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod approx_band;
 mod arm_activation;
 mod bool_oracle;
@@ -322,6 +328,7 @@ mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
 mod later_raise;
+mod line_index;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -362,6 +369,7 @@ mod exception_variant_tests;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
+mod method_result_local;
 mod module_constants;
 mod nested_result;
 mod no_behavior;
@@ -373,12 +381,14 @@ mod package_aliases;
 mod param_fixtures;
 mod parametrize;
 mod parse_budget;
+mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
 mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod route_apps;
 mod route_client;
 mod row_discriminator_coverage;
 #[cfg(test)]
@@ -511,7 +521,19 @@ pub(in crate::analysis::language::python) fn publish_production_finding(
 /// the one shared headline pick can prefer them. Nothing is stamped when the
 /// ranked anchor already is in a changed file or no eligible anchor exists.
 /// Display evidence only: row order, class and oracle strength are untouched.
-fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BTreeSet<PathBuf>) {
+///
+/// A doctest prompt's row names the file holding the prompt, which for a
+/// docstring is the changed owner module itself. That file being in the diff
+/// says nothing about the example, so `doctest_prompts` rows never count as
+/// changed tests (#18140).
+fn stamp_related_tests_changed_in_diff(
+    finding: &mut Finding,
+    changed_files: &BTreeSet<PathBuf>,
+    doctest_prompts: &BTreeSet<(PathBuf, usize)>,
+) {
+    let changed = |file: &PathBuf, line: usize| {
+        changed_files.contains(file) && !doctest_prompts.contains(&(file.clone(), line))
+    };
     // The headline anchors on the ranked headline row (#14483 observation
     // tier first), not on row 0, so the skip asks whether that anchor is
     // already in a changed file. Reading row 0 here let a changed, non-observing row 0
@@ -520,7 +542,7 @@ fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BT
     if changed_files.is_empty()
         || finding
             .headline_related_test()
-            .is_none_or(|anchor| changed_files.contains(&anchor.file))
+            .is_none_or(|anchor| changed(&anchor.file, anchor.line))
     {
         return;
     }
@@ -528,7 +550,7 @@ fn stamp_related_tests_changed_in_diff(finding: &mut Finding, changed_files: &BT
         finding
             .related_tests
             .iter()
-            .filter(|row| changed_files.contains(&row.file))
+            .filter(|row| changed(&row.file, row.line))
             .map(|row| {
                 format!(
                     "{}{}:{}",
@@ -735,6 +757,12 @@ struct PythonOwner {
     /// response model; an unannotated handler keeps its credit.
     #[serde(default)]
     route_dict_annotation: bool,
+    /// Other names a client may build over to reach this owner's route
+    /// application: factories that return it and applications that include
+    /// its router (`route_apps.rs`, #14144/#14145). Empty until the
+    /// workspace pass fills it, which leaves such clients unidentified.
+    #[serde(default)]
+    route_app_aliases: Vec<route_apps::RouteAppAlias>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -854,6 +882,10 @@ struct PythonTest {
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.
     generated_inputs: Vec<String>,
     framework: PythonFramework,
+    /// A pytest doctest points at a real prompt, but its generated assertion
+    /// name is not a selectable pytest function node.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    doctest_example: bool,
     assertions: Vec<PythonAssertion>,
     /// Whether RIPR can say this test has no assertion, or only that it
     /// recognized none (#5571).
@@ -1659,6 +1691,7 @@ impl PythonAdapter {
         let mut docstring_ranges_by_file: BTreeMap<PathBuf, Vec<RangeInclusive<usize>>> =
             BTreeMap::new();
         let mut star_facts_by_file: BTreeMap<PathBuf, reexports::PrimedStarFacts> = BTreeMap::new();
+        let mut route_apps_by_file: BTreeMap<PathBuf, route_apps::RouteAppFacts> = BTreeMap::new();
         let mut derived_bindings_by_file: BTreeMap<PathBuf, derived_expectation::FileBindings> =
             BTreeMap::new();
         let mut foreign_prior_by_file: BTreeMap<PathBuf, module_value::PriorFileFacts> =
@@ -1732,6 +1765,10 @@ impl PythonAdapter {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
                 }
+                if facts.route_apps != route_apps::RouteAppFacts::default() {
+                    route_apps_by_file
+                        .insert(relative.clone(), std::mem::take(&mut facts.route_apps));
+                }
                 if let Some(star) = &facts.star_facts {
                     star_facts_by_file.insert(relative.clone(), star.clone());
                 }
@@ -1781,6 +1818,13 @@ impl PythonAdapter {
                 }
             }
         }
+        // Before every reader of the test list: a class that no runner
+        // collects contributes no test (#17880).
+        plain_case_bases::drop_tests_of_plain_case_base_classes(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`
@@ -1879,6 +1923,10 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
+        // A client over a factory that returns a route's application, or over
+        // an application that includes its router, is identified through
+        // these aliases (#14144, #14145).
+        route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
         // A rival route in an unread file cannot be ruled out, so a partial
         // walk or read refuses the route-response credit, as does any source
         // that reshapes responses or registers unrecorded routes (#13869).
@@ -1968,33 +2016,7 @@ impl PythonAdapter {
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 
-        // Read-failure disclosure (the TypeScript adapter's #4099 model):
-        // an unreadable CHANGED file is never classified and its tests
-        // vanish from the index, so the diff-scoped result names the path
-        // and the concrete read failure. Unreadable unchanged files are
-        // counted in `skipped_files` below but stay out of the diff-scoped
-        // limitation set.
-        for (file, error) in &workspace_read.io_failures {
-            if !changed_paths
-                .iter()
-                .any(|changed| changed == &normalized_path(file))
-            {
-                continue;
-            }
-            limitations.push(
-                AnalysisLimitation::new(
-                    AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
-                        "Restore read access to the file (check permissions and UTF-8 encoding), then re-run the analysis.",
-                    )?,
-                )
-                .with_path(normalized_path(file))?
-                .with_affected_items(1)?
-                .with_detail(format!("read failed: {error}"))?,
-            );
-        }
+        limitations.extend(workspace_read.read_failure_limitations(&changed_paths)?);
         let skipped_files = workspace_read.io_failures.len();
 
         // Excluded subtrees and generated files are skipped before admission
@@ -2185,6 +2207,7 @@ impl PythonAdapter {
                 owner.foreign_writes = foreign.clone();
             }
         }
+        let glob_doctests = std::cell::OnceCell::new();
         // Doctest examples (RIPR-SPEC-0238 rule 26) are tests that live in a
         // changed owner file; they need the file's old source to prove the
         // example held before the edit.
@@ -2206,11 +2229,18 @@ impl PythonAdapter {
                 &old_source,
                 &options.root,
             ));
+            let glob_doctests =
+                glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
+            all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
         for test in &mut all_tests {
-            if python_changed_files
-                .iter()
-                .any(|changed| changed.path == test.file)
+            // A doctest example's file is where its prompt is written (a
+            // docstring prompt sits in the changed module itself), not an
+            // edited test, so it never takes the edited-test path.
+            if !test.doctest_example
+                && python_changed_files
+                    .iter()
+                    .any(|changed| changed.path == test.file)
             {
                 test.constant_rebinding.edited_in_diff = true;
             }
@@ -2221,12 +2251,27 @@ impl PythonAdapter {
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
             .collect();
+        let doctest_prompts: BTreeSet<(PathBuf, usize)> = all_tests
+            .iter()
+            .filter(|test| test.doctest_example)
+            .map(|test| (test.file.clone(), test.line))
+            .collect();
         let mut findings: Vec<Finding> = Vec::new();
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
+        // #18053: changed test files, and whether any other routed Python
+        // file changed (production, absent, or excluded/generated before this
+        // loop). Only an all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = python_changed_files.len()
+            < changed_files
+                .iter()
+                .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
+                .count();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
+                any_non_evidence_file = true;
                 continue;
             }
             changed_count += 1;
@@ -2236,8 +2281,10 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
             if is_test_file(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -2553,6 +2600,7 @@ impl PythonAdapter {
                         &all_owners,
                     )
                     .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    removed_decorator: false,
                 };
                 if let Some(mut finding) = classify_change_with_value_origins(
                     &changed.path,
@@ -2577,7 +2625,11 @@ impl PythonAdapter {
                         reidentify_python_finding(&mut finding, &normalized);
                         value_origins.rebind_probe(&original, &finding.probe);
                     }
-                    stamp_related_tests_changed_in_diff(&mut finding, &changed_test_files);
+                    stamp_related_tests_changed_in_diff(
+                        &mut finding,
+                        &changed_test_files,
+                        &doctest_prompts,
+                    );
                     publish_production_finding(&mut findings, finding);
                 }
             }
@@ -2611,7 +2663,11 @@ impl PythonAdapter {
                 &mut related_memo,
             );
             for mut finding in deleted {
-                stamp_related_tests_changed_in_diff(&mut finding, &changed_test_files);
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
                 publish_production_finding(&mut findings, finding);
             }
         }
@@ -2638,6 +2694,18 @@ impl PythonAdapter {
         // #13801: the interpreter and confidence of the pytest verify route
         // are decided once here, from static facts at the root.
         verify_interpreter::apply_at(&options.root, &mut findings);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "Python",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins,
             findings,
@@ -2692,6 +2760,10 @@ impl PythonAdapter {
         })
     }
 }
+
+// New tests: put them in the tested module's own `#[cfg(test)] mod tests;`
+// (file `<module>/tests.rs`), not in a new entry here. Entries appended to
+// this list from independent PRs collide in the merge queue (#19099).
 
 #[cfg(test)]
 mod parse_budget_limitation_tests;
@@ -2770,6 +2842,8 @@ mod literal_fixture_tests;
 #[cfg(test)]
 mod param_fixture_tests;
 
+#[cfg(test)]
+mod dunder_class_method_relation_tests;
 #[cfg(test)]
 mod dunder_entry_tests;
 #[cfg(test)]
@@ -2895,3 +2969,5 @@ mod verdict_corpus_tests;
 
 #[cfg(test)]
 mod doctest_gate_tests;
+#[cfg(test)]
+mod line_index_tests;
