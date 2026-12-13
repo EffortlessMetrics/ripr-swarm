@@ -340,7 +340,7 @@ fn read_start(span: TextRange, statements: &[Stmt]) -> TextSize {
 /// nothing where the scope's own statements run; the one exception withholds
 /// only, a walrus written inside a `lambda`. A comprehension's target and a
 /// `global` declaration bind nothing in this scope, so they do not count.
-fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
+pub(super) fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
     let mut found = false;
     own_scope_bindings(statements, &mut |bound| found |= bound == name);
     found
