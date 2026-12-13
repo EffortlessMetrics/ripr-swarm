@@ -302,6 +302,14 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    match 1:\n        case int() as x if x:\n            pass\n",
         "    async for x in rows():\n        pass\n",
         "    async for _, x in rows():\n        pass\n",
+        // Bracketed `as` targets and function-local imports.
+        "    with pair() as (x, other):\n        pass\n",
+        "    with pair() as (other, x):\n        pass\n",
+        "    with one() as [x]:\n        pass\n",
+        "    with (first() as (x, other), second()):\n        pass\n",
+        "    from os import sep as x\n",
+        "    from text import x\n",
+        "    import x\n",
     ] {
         let source = format!("def kind(x):\n{header}{guard}");
         let guard_line = source
@@ -327,6 +335,9 @@ fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
         "    match 1:\n        case y.x:\n            pass\n",
         "    async for y in rows(x):\n        pass\n",
         "    has = x\n",
+        "    with pair() as (y, other), second(x):\n        pass\n",
+        "    from text import y\n",
+        "    import y.x\n",
     ] {
         let source = format!("def kind(x):\n{header}{guard}");
         let guard_line = source

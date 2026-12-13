@@ -121,15 +121,19 @@ bind:
   exact binding lines, so a non-ASCII local does not give a new gap there,
   and an NFKC rebinding stays unread by them and by the lookup-table
   subscript reading (`binds_name`).
-  The same scan reads three statement headers as rebindings (#19502): an
+  The same scan reads four more statement shapes as rebindings (#19502): an
   `as name` target that does not end its line (`with a() as name, b():`, a
-  parenthesized `with` item on a line of its own), any bare mention of the
-  name on a `case` line (a capture such as `case (name,):`; a name that the
-  pattern's guard only reads counts too), and an `async for` target. Before,
-  the guard was evaluated against the call-time argument although the header
-  had replaced it, and a test that enters the branch read as excluded. The
-  readers that report a gap on a rebinding keep their exact binding lines
-  here as well.
+  parenthesized `with` item on a line of its own) or sits in a bracketed
+  target list (`as (name, other)`, `as [name]`); any bare mention of the
+  name on a line that starts with `case` (a capture such as `case (name,):`;
+  a name the pattern's guard only reads, a call statement `case(name)` and
+  ` as name` inside a string count too); an `async for` target; and an
+  `import` statement that binds the name. Before, the guard was evaluated
+  against the call-time argument although the statement had replaced it, and
+  a test that enters the branch read as excluded. `owner_binding_lines`,
+  which the gap-reporting readers use, is unchanged. Still missed: a capture
+  or `for` target on a continuation line of a multi-line header
+  (`case (` / `    name,` / `):`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).

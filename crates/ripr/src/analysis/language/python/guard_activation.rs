@@ -1274,7 +1274,10 @@ pub(super) fn parameter_rebound_before(
         if line_rebinds_parameter(trimmed, name) {
             return true;
         }
-        if for_target_rebinds(trimmed, name) || header_target_rebinds(trimmed, name) {
+        if for_target_rebinds(trimmed, name)
+            || header_target_rebinds(trimmed, name)
+            || import_binds(trimmed, name)
+        {
             return true;
         }
     }
@@ -1287,8 +1290,9 @@ pub(super) fn parameter_rebound_before(
 /// `with` item on its own line, `case [_, _] as name if ..:`), a capture in
 /// a `case` pattern (`case (name,):`, `case {"k": name}:`, `case [*name]:`),
 /// and an `async for` target. Only for a reader whose every use of a
-/// rebinding is a refusal: any bare mention of the name on a `case` line
-/// counts, which also takes a value the pattern's guard reads for a capture.
+/// rebinding is a refusal: any bare mention of the name on a line that
+/// starts with `case` counts (a value the pattern's guard reads, a call
+/// statement `case(name)`, `case = name`), as does ` as name` in a string.
 fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
     if let Some(rest) = trimmed.strip_prefix("async ")
         && for_target_rebinds(rest.trim_start(), name)
@@ -1311,18 +1315,30 @@ fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
         if case_line {
             return true;
         }
+        // `as name`, and a bracketed target list (`as (name, other)`,
+        // `as [name]`): past the brackets, stars and earlier targets, the
+        // text before the name ends in the word `as`.
         let before = trimmed[..start].trim_end();
-        if before.len() != trimmed[..start].len()
-            && before.strip_suffix("as").is_some_and(|head| {
-                head.as_bytes()
-                    .last()
-                    .is_none_or(|byte| !is_identifier_byte(*byte))
+        let direct = before.len() != trimmed[..start].len() && ends_with_word_as(before);
+        let bracketed = [" as (", " as [", " as("].iter().any(|opener| {
+            before.rfind(opener).is_some_and(|at| {
+                !before[at + opener.len()..].contains([')', ']', ':'])
             })
-        {
+        });
+        if direct || bracketed {
             return true;
         }
     }
     false
+}
+
+/// Whether `text` ends in the keyword `as` (not `has`, `alias`).
+fn ends_with_word_as(text: &str) -> bool {
+    text.strip_suffix("as").is_some_and(|head| {
+        head.as_bytes()
+            .last()
+            .is_none_or(|byte| !is_identifier_byte(*byte))
+    })
 }
 
 /// True when a `for` header's targets bind `name`: `for name in ..`,
