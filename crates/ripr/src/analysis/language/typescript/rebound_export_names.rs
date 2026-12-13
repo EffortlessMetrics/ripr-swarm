@@ -108,7 +108,7 @@ pub(super) fn rebound_export_names(statements: &[Statement<'_>]) -> BTreeSet<Str
     // `exports` back at the new object (`exports = module.exports = {...}`).
     let bare_exports_detached = assignments
         .iter()
-        .any(|assign| chain_writes(assign, |target| is_module_exports_target(target)))
+        .any(|assign| chain_writes(assign, is_module_exports_target))
         && !assignments
             .iter()
             .any(|assign| chain_writes(assign, is_exports_identifier_target));
