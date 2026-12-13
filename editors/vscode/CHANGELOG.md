@@ -90,6 +90,13 @@ shows through its diagnostics and commands, are in the
   text names a palette-hidden command
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 
+- On Windows, the copy actions for agent loop commands accept the server's
+  Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
+  were validated against the POSIX single-quote form only and showed "No ripr
+  agent loop command is available". A double-quoted span is accepted only on
+  Windows, only in the server's exact form, and never with `$`, a backtick,
+  `%`, a line break or a typographic quote inside it (#2769).
+
 - `ripr.check.mode`, `ripr.includeUnchangedTests`, `ripr.seamDiagnostics` and
   `ripr.diagnosticProfile` default to `inherit`, which uses `ripr.toml`. The
   Settings editor can now save every concrete choice, including `draft`, on,
@@ -97,13 +104,6 @@ shows through its diagnostics and commands, are in the
   opposing `ripr.toml` value stayed in force while the setting showed the
   user's choice. `true` and `false` in `settings.json` keep their meaning
   ([#15930](https://github.com/EffortlessMetrics/ripr-swarm/issues/15930)).
-
-- On Windows, the copy actions for agent loop commands accept the server's
-  Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
-  were validated against the POSIX single-quote form only and showed "No ripr
-  agent loop command is available". A double-quoted span is accepted only on
-  Windows, only in the server's exact form, and never with `$`, a backtick,
-  `%`, a line break or a typographic quote inside it (#2769).
 
 - Show `$(warning) ripr: language off` and name the language when changed
   files of a language whose adapter is not enabled were skipped, instead of
