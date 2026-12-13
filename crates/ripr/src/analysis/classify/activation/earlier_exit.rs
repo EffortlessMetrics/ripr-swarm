@@ -474,10 +474,6 @@ fn always_returns(block: &ast::BlockExpr) -> bool {
         })
 }
 
-/// The parameters a row may decide a condition with: a plain, non-`mut`,
-/// by-value binding declared `bool` or a primitive integer, whose name the
-/// body binds nowhere else and passes to no macro. `None` when a parameter
-/// has no readable pattern at all.
 /// Whether the owner's body names the owner itself, as a call, a method call,
 /// a path or a token inside a macro. A recursive owner can re-enter with other
 /// arguments, so leaving the outer call's branch does not keep the call away
@@ -494,6 +490,10 @@ fn names_itself(function: &ast::Fn, body: &ast::BlockExpr) -> bool {
         .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
 }
 
+/// The parameters a row may decide a condition with: a plain, non-`mut`,
+/// by-value binding declared `bool` or a primitive integer, whose name the
+/// body binds nowhere else and passes to no macro. `None` when a parameter
+/// has no readable pattern at all.
 fn readable_parameters(function: &ast::Fn, body: &ast::BlockExpr) -> Option<Vec<(String, String)>> {
     let bound_in_body = |name: &str| {
         body.syntax()
