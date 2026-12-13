@@ -7942,6 +7942,10 @@ pub(super) struct ReceiverCallResolution {
     method_return: Option<MethodReturnReceiverProof>,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
 fn inherent_call_node_resolves(
     node: SyntaxNode,
     original_scope: Option<&SyntaxNode>,
@@ -8235,6 +8239,10 @@ fn literal_receiver_type(literal: &ast::Literal) -> Option<String> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
 fn scoped_receiver_names_type(
     mut receiver: ast::Expr,
     call: &SyntaxNode,
@@ -8481,11 +8489,12 @@ fn method_return_initializer_names_type(
     let Some(receiver) = initializer.receiver() else {
         return false;
     };
+    let plain_name = name.strip_prefix("r#").unwrap_or(&name);
     let functions = context.index.functions();
     let positions = context
         .index
         .call_identity_memos
-        .function_positions_named(context.index, name.strip_prefix("r#").unwrap_or(&name));
+        .function_positions_named(context.index, plain_name);
     let mut methods = Vec::new();
     for &position in positions {
         let Some(function) = functions.get(position) else {
@@ -8532,6 +8541,17 @@ fn method_return_initializer_names_type(
     ) else {
         return false;
     };
+    // The method rows above are only the written ones. A derive or macro
+    // expansion the index cannot list may write a same-named method on this
+    // receiver, in which case the selected row is not the established
+    // factory method.
+    if super::implicit_call::unindexed_method_may_take_call(
+        &receiver_type,
+        plain_name,
+        context.index,
+    ) {
+        return false;
+    }
     let mut applicable: Vec<&FunctionSummary> = methods
         .iter()
         .filter(|(_, types)| types.contains(&receiver_type))
@@ -8679,6 +8699,10 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
     })
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the receiver authority is passed through the existing resolver without a wider parameter-object refactor"
+)]
 fn visible_receiver_binding_names_type(
     name: &str,
     call: &SyntaxNode,

@@ -869,6 +869,9 @@ impl BufMut for BytesMut {\n\
 impl BufMut for Limit {\n\
     fn advance_mut(&mut self, cnt: usize) { self.left -= cnt; }\n\
 }\n\
+impl<T: BufMut + ?Sized> BufMut for &mut T {\n\
+    fn advance_mut(&mut self, cnt: usize) { (**self).advance_mut(cnt); }\n\
+}\n\
 pub struct Writer<B> { buf: B }\n\
 pub struct Sink;\n\
 pub trait WriteAll {\n    fn write_all(&mut self, src: &[u8]);\n}\n\
@@ -945,6 +948,33 @@ fn method_return_coverage_and_factory_selection_fail_closed() -> Result<(), Stri
     assert_ne!(unsatisfied_bound, WRITER);
     assert!(!direct(&unsatisfied_bound, WRITER_WRITE_ALL, body)?);
 
+    let local_required_impl = WRITER.replacen(
+        "impl<B: BufMut + Sized> std::io::Write for Writer<B> {\nfn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\nfn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n}\n",
+        "impl<B: BufMut + Sized> WriteAll for Writer<B> {\nfn write_all(&mut self, src: &[u8]) { let _ = src; }\n}\n",
+        1,
+    );
+    assert_ne!(local_required_impl, WRITER);
+    let local_required = local_required_impl
+        .replace("WriteAll", "StoreAll")
+        .replace("write_all", "store_all");
+    let local_body = body.replace("write_all", "store_all");
+    assert!(direct(
+        &local_required,
+        "impl StoreAll for Writer<B>::store_all",
+        &local_body
+    )?);
+    let unsatisfied_required = local_required.replacen(
+        "impl<B: BufMut + Sized> StoreAll",
+        "impl<B: BufMut + Clone + Sized> StoreAll",
+        1,
+    );
+    assert_ne!(unsatisfied_required, local_required);
+    assert!(!direct(
+        &unsatisfied_required,
+        "impl StoreAll for Writer<B>::store_all",
+        &local_body
+    )?);
+
     let override_writer = WRITER.replacen(
         "impl BufMut for BytesMut {\nfn advance_mut",
         "impl BufMut for BytesMut {\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\nfn advance_mut",
@@ -1013,6 +1043,21 @@ fn a_method_return_receiver_needs_the_one_indexed_method_and_its_return() -> Res
         &inherent_rival,
         WRITER_WRITE_ALL,
         "let mut buf = Rival; let mut w = buf.writer(); w.write_all(b\"hi\");"
+    )?);
+    let macro_rival = format!(
+        "{WRITER}macro_rules! inherent_writer {{\n\
+            () => {{\n\
+                impl BytesMut {{\n\
+                    pub fn writer(self) -> Writer<Self> where Self: Sized {{ Writer {{ buf: self }} }}\n\
+                }}\n\
+            }};\n\
+        }}\n\
+        inherent_writer!();\n"
+    );
+    assert!(!direct(
+        &macro_rival,
+        WRITER_WRITE_ALL,
+        "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");"
     )?);
     Ok(())
 }

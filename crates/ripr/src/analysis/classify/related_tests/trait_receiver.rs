@@ -91,6 +91,16 @@ pub(super) fn typed_receiver_runs_trait_impl(
         .method_return
         .as_ref()
         .is_some_and(|proof| method_return_receiver_covers_impl(owner, self_ty, proof, index));
+    // Once the factory return names concrete generic arguments, the impl has
+    // to cover that specialization. A bounded generic impl does not exist for
+    // a concrete argument that fails its bounds, even when the trait method
+    // itself has no default a sibling specialization could inherit.
+    if resolution.method_return.is_some()
+        && generic_arguments(self_ty).is_some()
+        && !method_return_covers_impl
+    {
+        return false;
+    }
     // `write_all` names only one standard trait method, `Write::write_all`.
     // An impl of that same standard trait is therefore the method resolution
     // winner for an exactly typed receiver, not a rival the name-only reading
@@ -213,9 +223,7 @@ fn bounded_impl_type_parameters(
                 {
                     return None;
                 }
-                let Some(ty) = bound.ty() else {
-                    return None;
-                };
+                let ty = bound.ty()?;
                 let text = compact_type_text(&ty.syntax().text().to_string());
                 if text.contains(['<', '(', '[']) {
                     return None;
