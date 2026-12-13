@@ -469,8 +469,24 @@ fn complete_outcome_with_limitations_is_disclosed() -> Result<(), String> {
 #[test]
 fn complete_outcome_without_limitations_and_no_gaps_prints_nothing() -> Result<(), String> {
     let mut out = output(Vec::new());
+    // The changed file is Rust source that was examined, so the empty
+    // stream is the clean shape.
+    out.summary.changed_rust_files = 1;
     out.analysis_outcome = Some(no_candidates_outcome(Vec::new())?);
     assert_eq!(render_with_config(&out, &RiprConfig::default()), "");
+    Ok(())
+}
+
+/// #17736: the same complete outcome over a changed file that is no
+/// analyzable source examined nothing, so it is not printed as zero bytes.
+#[test]
+fn complete_outcome_that_examined_no_source_says_nothing_was_analyzed() -> Result<(), String> {
+    let mut out = output(Vec::new());
+    out.analysis_outcome = Some(no_candidates_outcome(Vec::new())?);
+    assert_eq!(
+        render_with_config(&out, &RiprConfig::default()),
+        "# ripr: nothing analyzed: No changed source was analyzed (no analyzable source in scope). This is NOT a clean result; no behavior was examined.\n"
+    );
     Ok(())
 }
 
