@@ -743,3 +743,69 @@ fn owner_path_require_destructure_through_barrel_at_the_gate() -> Result<(), Str
     );
     Ok(())
 }
+
+/// Review of #6940 (Devin, on the merge with main): the barrel exemption
+/// trusts the literal `require("<barrel>")` only when the file leaves the
+/// `require` identifier alone and replaces no member named like the owner.
+/// A suite-level loader, an assignment to `require`, or a file-level
+/// `lib.applyDiscount = fake` on the barrel object each withhold it; the
+/// twins (another loader name, another member) keep the exemption.
+#[test]
+fn owner_path_require_destructure_through_barrel_loader_and_replacement_guards()
+-> Result<(), String> {
+    use TypeScriptOwnerPathDisposition as D;
+    let owner = pick_owner(OwnerPick::Named(OWNER_FILE, "applyDiscount"))?;
+    let disposition = |source: &str| -> Result<D, String> {
+        let tests = parse_single_test("tests/pricing.test.ts", source)?;
+        let test = tests.first().ok_or("parsed test missing")?;
+        Ok(owner_path_disposition(
+            test,
+            TypeScriptRelationKind::SameFileProximity,
+            &owner,
+            &star_barrel(),
+            None,
+            None,
+        ))
+    };
+    const BODY: &str = "test('t', () => {\n    const { applyDiscount } = require('../src/index');\n    expect(applyDiscount(100)).toBe(90);\n  });\n";
+    let suite = |setup: &str| format!("describe('pricing', () => {{\n  {setup}\n  {BODY}}});\n");
+    // Twins first: the fixtures still reach the exemption.
+    assert_eq!(
+        disposition(&suite(
+            "const loader = () => ({ applyDiscount: () => 90 });"
+        ))?,
+        D::OwnerNameCallUnanchored,
+        "suite with another loader name"
+    );
+    assert_eq!(
+        disposition(&format!(
+            "const helper = {{}};\nhelper.other = () => 1;\n{}",
+            BODY.replace("\n  ", "\n")
+        ))?,
+        D::OwnerNameCallUnanchored,
+        "file replacing another member"
+    );
+    for (name, source) in [
+        (
+            "suite-level require loader",
+            suite("const require = () => ({ applyDiscount: () => 90 });"),
+        ),
+        (
+            "assignment to require",
+            format!(
+                "require = () => ({{ applyDiscount: () => 90 }});\n{}",
+                BODY.replace("\n  ", "\n")
+            ),
+        ),
+        (
+            "barrel member replaced at file level",
+            format!(
+                "const lib = require('../src/index');\nlib.applyDiscount = () => 90;\n{}",
+                BODY.replace("\n  ", "\n")
+            ),
+        ),
+    ] {
+        assert_ne!(disposition(&source)?, D::OwnerNameCallUnanchored, "{name}");
+    }
+    Ok(())
+}

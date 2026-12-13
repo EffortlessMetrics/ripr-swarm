@@ -6295,6 +6295,8 @@ fn destructure_requires_owner_through_reexport(
 ) -> bool {
     binding.binds_owner_name
         && owner.class_name.is_none()
+        && !test.require_rebound_in_file
+        && !owner_member_replaced_on_any_object(test, owner)
         && exact_require_source(&binding.init).is_some_and(|source| {
             reexport_index.resolve_to_owner(
                 test,
@@ -6304,6 +6306,25 @@ fn destructure_requires_owner_through_reexport(
                 alias_map,
                 workspace_root,
             )
+        })
+}
+
+/// Whether the test file replaces a member named like the owner on any
+/// object, or every member of some object (#6940 review). A barrel `require`
+/// returns the same CommonJS module object a file-level `const lib =
+/// require("<barrel>")` holds, so `lib.owner = fake` reaches the body-local
+/// destructure even though `lib` is not an import. Unlike
+/// `owner_function_replaced_in_file`, the replaced object's root is not
+/// matched against the file's imports; a wrong tie only withholds.
+fn owner_member_replaced_on_any_object(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+    let names_owner = |member: &str| {
+        member == "*" || member == owner.name || (owner.exported_as_default && member == "default")
+    };
+    test.function_replacements_in_file
+        .iter()
+        .any(|entry| match entry.rsplit_once('.') {
+            None => names_owner(entry),
+            Some((_, member)) => names_owner(member),
         })
 }
 

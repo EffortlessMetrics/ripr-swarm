@@ -698,6 +698,19 @@ fn body_local_destructured_require_controls_stay_unchained() -> Result<(), Strin
         "module.exports = { parse: require('./parse') };\n",
         "test('parses', () => {\n  const label = \"{ parse }\", { parse: viaBarrel } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
     )?;
+    // Review of #6940 (Devin): a suite-level `require` that is a local
+    // fixture loader, and a file-level replacement of the barrel member the
+    // body later destructures, never reach the owner.
+    not_chained(
+        "cjs-c-body-local-loader",
+        "module.exports = { parse: require('./parse') };\n",
+        "describe('qs', () => {\n  const require = () => ({ parse: () => ['a=1'] });\n  test('parses', () => {\n    const { parse } = require('../lib/index.js');\n    expect(parse('a=1')).toEqual(['a=1']);\n  });\n});\n",
+    )?;
+    not_chained(
+        "cjs-c-body-barrel-member-replaced",
+        "module.exports = { parse: require('./parse') };\n",
+        "const lib = require('../lib/index.js');\nlib.parse = () => ['a=1'];\ntest('parses', () => {\n  const { parse } = require('../lib/index.js');\n  expect(parse('a=1')).toEqual(['a=1']);\n});\n",
+    )?;
     not_chained(
         "cjs-c-body-mocked",
         "module.exports = { parse: require('./parse') };\n",
