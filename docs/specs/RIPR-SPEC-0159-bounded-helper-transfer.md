@@ -696,8 +696,11 @@ assertion on a forwarded result.
    only a caller whose receiver parameter is declared exactly that type; the
    free-call, qualified and `self.` routes, which read the callee by name,
    are not used. A free function or trait method of the name, a second
-   inherent method of the same type, a type name two modules declare and an
-   undeclared receiver keep the uniqueness stop. In the test-side entry
+   inherent method of the same type and a type name two modules declare keep
+   the uniqueness stop. A caller whose receiver is not declared as that type
+   is refused at its call site, and the finding stays `no_static_path`: a
+   receiver call that only shares the bare name never entered the uniqueness
+   abstention (#7270). In the test-side entry
    routes the receiver must be typed as the entry's type before the shared
    name is accepted: `test_calls_method_entry` keeps #18017's
    `inherent_entry_type_is_unambiguous` gate and types the receiver, a
