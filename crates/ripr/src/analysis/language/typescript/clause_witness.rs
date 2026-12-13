@@ -86,7 +86,11 @@ fn joined_across_lines(source_line: &str, owner_source: Option<&str>) -> bool {
         if whole_lines.len() == lines.len() {
             readings.push(&whole_lines);
         }
-        if !closed || readings.is_empty() {
+        // The changed line is code: when the whole-text scan reads it
+        // otherwise (a misread backtick opened a "template" above it), that
+        // scan is wrong about the lines around it too.
+        let changed_line_misread = whole_lines.get(index) != alone_lines.get(index);
+        if !closed || readings.is_empty() || changed_line_misread {
             readings.push(&alone_lines);
         }
         readings
@@ -230,12 +234,10 @@ fn lex_code(text: &str) -> (String, bool) {
                 .and_then(|bang| out.get(..bang))
                 .is_some_and(ends_in_operator_word);
         // `</p>`: a JSX closing tag, never a comparison with a regex.
-        // `<Foo a={1} />`: the `/>` after an attribute ends a JSX tag.
+        // `<Foo a={1} />`: the `/>` after an attribute value ends a JSX tag
+        // (after a name or a quote, `/` already divides).
         let closing_tag = (previous == Some(b'<') && out.last() == Some(&b'<'))
-            || (next == Some(b'>')
-                && previous.is_some_and(|before| {
-                    before.is_ascii_alphanumeric() || b"}\"'".contains(&before)
-                }));
+            || (next == Some(b'>') && previous == Some(b'}'));
         let opens_regex = byte == b'/'
             && !postfix
             && !closing_tag

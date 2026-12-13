@@ -827,3 +827,32 @@ fn a_regex_of_a_closing_angle_is_still_a_regex() {
         &["5", "true"]
     ));
 }
+
+#[test]
+fn a_misread_template_around_the_changed_line_falls_back_to_each_line() {
+    // JSX text with a lone backtick on two lines: the whole-text scan reads
+    // the wrapped condition between them as template text.
+    let owner = "function pick(x, enabled) {\n  const a = <p>run `npm</p>;\n  if (\n    x >= 5\n    && enabled) return 1;\n  const b = <p>test`</p>;\n}";
+    assert!(!other_clauses_permit(
+        "    x >= 5",
+        "x",
+        "5",
+        &strings(&["5", "false"]),
+        &strings(&["x", "enabled"]),
+        Some(owner)
+    ));
+}
+
+#[test]
+fn only_an_adjacent_angle_or_an_attribute_brace_makes_a_tag_slash() {
+    // `< /re/` with a space is a comparison with a regex literal.
+    assert!(!permits_after(
+        "  const q = 1 < /a'/.source.length; enabled = false;",
+        &["5", "true"]
+    ));
+    assert!(permits_after(
+        "  const q = 1 < /a'/.source.length;",
+        &["5", "true"]
+    ));
+    assert!(permits_after("  const a = <br/>;", &["5", "true"]));
+}

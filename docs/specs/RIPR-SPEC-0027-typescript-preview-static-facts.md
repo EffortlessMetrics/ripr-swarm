@@ -613,7 +613,8 @@ spelled only inside a string, comment, regex literal or the branch of a
 conditional expression is not a join. The scan is textual, so a rebinding it
 cannot read (a comment between the name and `=`, a non-null, `as` or
 `satisfies` target, a unicode-escaped name, `eval`, a `;` inside a
-destructuring default, a patched `Number` method) and a `return a && b` value,
+destructuring default, a patched `Number` method, a regex literal right
+after `<` or a `/>` regex after `}`, which read as JSX tags) and a `return a && b` value,
 which is not a predicate boundary, keep the reading they have without this
 rule.
 `crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
