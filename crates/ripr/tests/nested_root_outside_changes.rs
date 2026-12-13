@@ -368,11 +368,16 @@ fn explicit_base_keeps_the_scope_note_off_when_the_root_has_findings() -> Result
 #[test]
 fn an_all_clear_root_is_not_an_all_clear_while_outside_files_are_left_out() -> Result<(), String> {
     let fixture = Fixture::create()?;
-    std::fs::write(
-        fixture.top.join("sub/src/lib.rs"),
-        "pub fn g() -> i32 {\n    2\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn g_is_two() {\n        assert_eq!(super::g(), 2);\n    }\n}\n",
-    )
-    .map_err(|e| e.to_string())?;
+    let inner = |step: i32| {
+        format!(
+            "pub fn g(x: i32) -> i32 {{\n    x + {step}\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn g_adds_the_step() {{\n        assert_eq!(super::g(1), {});\n    }}\n}}\n",
+            1 + step
+        )
+    };
+    let inner_path = fixture.top.join("sub/src/lib.rs");
+    std::fs::write(&inner_path, inner(1)).map_err(|e| e.to_string())?;
+    fixture.git(&["commit", "-q", "-am", "tested inner"])?;
+    std::fs::write(&inner_path, inner(2)).map_err(|e| e.to_string())?;
     let sub = fixture.top.join("sub");
     let alone = fixture.check_from(&sub, &[])?;
     assert!(alone.contains("Safe next action: none needed"), "{alone}");
