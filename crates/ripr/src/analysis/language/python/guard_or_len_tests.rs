@@ -302,3 +302,118 @@ fn an_isinstance_guard_is_read_for_classes_no_scalar_literal_belongs_to() -> Res
     );
     Ok(())
 }
+
+/// Classify line `line` of `owner` against the whole test module `test`.
+fn classify_with_test(owner: &str, line: usize, test: &str) -> Result<ExposureClass, String> {
+    let new_line = owner
+        .lines()
+        .nth(line - 1)
+        .ok_or_else(|| format!("owner has no line {line}"))?;
+    let owners = extract_owners(Path::new(OWNER_FILE), owner);
+    let tests = extract_tests(Path::new(TEST_FILE), test);
+    classify_change_with_context(
+        Path::new(OWNER_FILE),
+        line,
+        new_line,
+        Some(OLD),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext::default(),
+        Some(owner),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
+#[test]
+fn a_shadowed_len_leaves_the_positive_length_test_unread() -> Result<(), String> {
+    // The module's own `len` returns 1 for `""`, so `size("")` enters.
+    for guard in ["len(x) > 0 or y", "len(x) > 0"] {
+        let owner = format!(
+            "def len(x):\n    return 1\n\n\ndef size(x, y=False):\n    if {guard}:\n        return 11\n    return 0\n"
+        );
+        assert_eq!(
+            classify_line(&owner, 7, "size(\"\")", "10")?,
+            ExposureClass::Exposed,
+            "{guard}"
+        );
+    }
+    // The builtin `len` is read in both spellings.
+    for guard in ["len(x) > 0 or y", "len(x) > 0"] {
+        let owner =
+            format!("def size(x, y=False):\n    if {guard}:\n        return 11\n    return 0\n");
+        assert_eq!(
+            classify_line(&owner, 3, "size(\"\")", "0")?,
+            ExposureClass::WeaklyExposed,
+            "{guard}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_parametrized_list_is_not_counted() -> Result<(), String> {
+    // The test body may grow the case's list before the call, so its length
+    // at the call is not the decorator's.
+    let owner = guarded("len(x) > 2");
+    for setup in ["items.extend([2, 3])\n    ", ""] {
+        let test = format!(
+            "import pytest\nfrom src.shop import size\n\n\n@pytest.mark.parametrize(\"items\", [[1]])\ndef test_size(items):\n    {setup}assert size(items) == 10\n"
+        );
+        assert_eq!(
+            classify_with_test(&owner, 3, &test)?,
+            ExposureClass::Exposed,
+            "{setup:?}"
+        );
+    }
+    // A display the call spells is still counted.
+    assert_eq!(
+        classify_line(&owner, 3, "size([1])", "1")?,
+        ExposureClass::WeaklyExposed
+    );
+    // A parametrized string cannot change in place.
+    let test = "import pytest\nfrom src.shop import size\n\n\n@pytest.mark.parametrize(\"text\", [\"a\"])\ndef test_size(text):\n    assert size(text) == 1\n";
+    assert_eq!(
+        classify_with_test(&owner, 3, test)?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_local_list_changed_before_the_call_keeps_credit() -> Result<(), String> {
+    let owner = guarded("len(x) > 2");
+    let test = "from src.shop import size\n\n\ndef test_size():\n    items = [1]\n    items.extend([2, 3])\n    assert size(items) == 10\n";
+    assert_eq!(classify_with_test(&owner, 3, test)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn only_the_classes_an_isinstance_guard_names_must_be_builtins() -> Result<(), String> {
+    // `-> list` on another function says nothing about `str`.
+    let owner = "def collect() -> list:\n    return []\n\n\ndef size(x, y=0):\n    if isinstance(x, str):\n        return 11\n    return 0\n";
+    assert_eq!(
+        classify_line(owner, 7, "size(1)", "0")?,
+        ExposureClass::WeaklyExposed
+    );
+    // A rebound class the guard does name leaves it unread.
+    let owner = "def str(x):\n    return x\n\n\ndef size(x, y=0):\n    if isinstance(x, str):\n        return 11\n    return 0\n";
+    assert_eq!(
+        classify_line(owner, 7, "size(1)", "0")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_grouped_decimal_bound_is_read() -> Result<(), String> {
+    assert_eq!(
+        classify_line(&guarded("len(x) > 1_024"), 3, "size(\"abc\")", "3")?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify_line(&guarded("len(x) < 1_024"), 3, "size(\"abc\")", "10")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

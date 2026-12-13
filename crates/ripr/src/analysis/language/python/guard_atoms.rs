@@ -29,7 +29,9 @@
 
 use super::PythonOwner;
 use super::arm_activation::{ScalarKind, builtin_names_intact, scalar_kind};
-use super::boundary::{CallRow, canonical_decimal, literal_elements, resolve_operand};
+use super::boundary::{
+    CallRow, PARAMETRIZE_ROW_MARKER, canonical_decimal, literal_elements, resolve_operand,
+};
 use super::guard_activation::{
     compare_literal_values, condition_holds, conjunct_can_rebind, keyword_outside_quotes,
     parameter_rebound_before,
@@ -191,6 +193,13 @@ impl Reader<'_> {
         }
         if let Some(rest) = text.strip_prefix("len(") {
             if let Some(name) = rest.strip_suffix(") > 0") {
+                // A loop header's non-emptiness test arrives in this spelling
+                // too and calls nothing, but a real `len(x) > 0` calls
+                // whatever `len` names; the two are not told apart here, so
+                // a shadowed `len` leaves both unread.
+                if !builtin_names_intact(self.owner, self.owner_source, &["len"]) {
+                    return Some(None);
+                }
                 return Some(self.non_empty(name.trim()));
             }
             let (name, comparison) = rest.split_once(')')?;
@@ -356,7 +365,13 @@ impl Reader<'_> {
         let (operator, bound) = ["==", "!=", "<=", ">=", "<", ">"]
             .iter()
             .find_map(|operator| Some((*operator, comparison.strip_prefix(operator)?)))?;
+        // A decimal literal, with Python's single `_` between digits
+        // (`1_024`).
         let bound = bound.trim();
+        if bound.starts_with('_') || bound.ends_with('_') || bound.contains("__") {
+            return None;
+        }
+        let bound = bound.replace('_', "");
         if bound.is_empty() || bound.len() > 9 || !bound.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
@@ -365,6 +380,10 @@ impl Reader<'_> {
             return None;
         }
         let length = match self.elements(name) {
+            // A parametrized list is one object the test body may grow or
+            // shrink before the call, so only a display the call spells is
+            // counted.
+            Some(_) if self.row.text.contains(PARAMETRIZE_ROW_MARKER) => return None,
             // A set display drops equal elements, so the count stands only
             // when the elements are provably distinct.
             Some(elements) => {
@@ -422,35 +441,22 @@ impl Reader<'_> {
             return None;
         };
         let value = self.scalar(subject.trim())?;
-        if !builtin_names_intact(
-            self.owner,
-            self.owner_source,
-            &[
-                "isinstance",
-                "int",
-                "float",
-                "str",
-                "bool",
-                "bytes",
-                "bytearray",
-                "complex",
-                "list",
-                "tuple",
-                "dict",
-                "set",
-                "frozenset",
-            ],
-        ) {
-            return None;
-        }
         let kind = scalar_kind(&value)?;
         let classes = classes.trim();
         let names: Vec<&str> = match classes.strip_prefix('(') {
             Some(tuple) => tuple.strip_suffix(')')?.split(',').map(str::trim).collect(),
             None => vec![classes],
         };
+        let names: Vec<&str> = names.into_iter().filter(|name| !name.is_empty()).collect();
+        // Only the names this guard reads must still be the builtins: a
+        // `-> list` annotation elsewhere says nothing about `str`.
+        let mut read = vec!["isinstance"];
+        read.extend(names.iter().copied());
+        if !builtin_names_intact(self.owner, self.owner_source, &read) {
+            return None;
+        }
         let mut matched = false;
-        for name in names.into_iter().filter(|name| !name.is_empty()) {
+        for name in names {
             matched |= match name {
                 "int" => matches!(kind, ScalarKind::Int | ScalarKind::Bool),
                 "float" => kind == ScalarKind::Float,
