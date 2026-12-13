@@ -669,12 +669,11 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else {
             (module_function_callers(owner, owners), true)
         };
-    // Method owners, whether reached from a protocol dunder or a same-class
-    // caller (#18332).
-    let method_owner_route = !dunder_module_helper && !owner.class_path.is_empty();
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
-    if method_owner_route {
+    // Method owners, whether reached from a protocol dunder or a same-class
+    // caller (#18332).
+    if !dunder_module_helper && !owner.class_path.is_empty() {
         // #18332 review: the test must reach the owner's own class, not a
         // namesake caller on another class or a subclass that overrides the
         // owner, and must not patch the owner away.
