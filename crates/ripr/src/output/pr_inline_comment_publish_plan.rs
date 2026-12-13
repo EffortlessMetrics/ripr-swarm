@@ -433,10 +433,8 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
             out.push_str("- Advisory inline-comment publish plan only.\n");
             out.push_str("- Missing input is visible and does not change gate authority.\n");
         } else {
-            out.push_str(
-                "- keep job summary and check annotations as the PR surface, or configure safe\n",
-            );
-            out.push_str("  pull-request write permissions before enabling inline mode.\n\n");
+            out.push_str(&blocked_next_steps(&report.blocked));
+            out.push('\n');
             out.push_str("Limits:\n");
             out.push_str("- Advisory inline-comment publish plan only.\n");
             out.push_str("- Default workflows do not post comments.\n");
@@ -451,7 +449,11 @@ pub(crate) fn render_comment_publish_plan_markdown(report: &CommentPublishPlanRe
     ));
     out.push_str(&format!("- skipped: {}\n", report.summary.skipped));
     out.push_str(&format!("- blocked: {}\n", report.summary.blocked));
-    out.push_str("- default: inline comments are off\n\n");
+    // #17809: under `Mode: inline` the default line read as a contradiction.
+    if report.mode != CommentMode::Inline {
+        out.push_str("- default: inline comments are off\n");
+    }
+    out.push('\n');
 
     if !report.operations.is_empty() {
         out.push_str("Planned operations:\n");
@@ -1009,14 +1011,41 @@ fn card_body(item: &Value, include_verify: bool) -> String {
         );
     }
     if let Some(missing) = string_field(item, "missing_discriminator") {
-        let changed = normalize_missing_discriminator(&missing);
-        let why = "A related test reaches this code, but no equality-boundary assertion was found.";
+        let missing = normalize_missing_discriminator(&missing);
+        // The changed behavior is the seam's own expression; the missing
+        // discriminator is what the tests lack and goes on the Repair line
+        // (#18042). With no seam expression the section is omitted rather
+        // than filled with the discriminator.
+        let changed = item
+            .pointer("/seam/expression")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|expression| !expression.is_empty());
+        // Boundary wording only for a boundary seam. An item without a
+        // `kind` comes from guidance older than the field, which carried a
+        // discriminator only for boundary seams, and keeps that wording.
+        let boundary = item
+            .get("kind")
+            .and_then(Value::as_str)
+            .is_none_or(|kind| kind == "predicate_boundary");
         // Bounded here before the code span; `repair_card_body` bounds the
         // Changed behavior copy itself, so `changed` goes there unbounded.
-        let repair = format!(
-            "Add one focused boundary assertion for {}.",
-            code_span(&bounded_field(&changed, CODE_FIELD_CHAR_BUDGET))
-        );
+        let missing_span = code_span(&bounded_field(&missing, CODE_FIELD_CHAR_BUDGET));
+        let (title, why, route, repair) = if boundary {
+            (
+                "missing boundary assertion",
+                "A related test reaches this code, but no equality-boundary assertion was found.",
+                "add boundary assertion",
+                format!("Add one focused boundary assertion for {missing_span}."),
+            )
+        } else {
+            (
+                "missing discriminator",
+                "A related test reaches this code, but no assertion was found that would notice this change.",
+                "add focused test",
+                format!("Add one focused assertion that tells the versions apart: {missing_span}."),
+            )
+        };
         // A seam that passed the repair-packet flip carries the transaction's
         // start (#3906). It replaces the bare verify line: the before phase
         // prints the after-phase command that verifies the new test.
@@ -1026,14 +1055,7 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .map(str::trim)
             .filter(|command| !command.is_empty())
             .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
-        return repair_card_body(
-            "missing boundary assertion",
-            Some(&changed),
-            why,
-            Some("add boundary assertion"),
-            &repair,
-            next,
-        );
+        return repair_card_body(title, changed, why, Some(route), &repair, next);
     }
     let reason = string_field(item, "reason")
         .unwrap_or_else(|| "This changed-line guidance needs a bounded repair route.".to_string());
@@ -1245,24 +1267,39 @@ fn reason_counts<'a>(reasons: impl Iterator<Item = &'a str>) -> Vec<(String, usi
 }
 
 fn skipped_summary(reason: &str, count: usize) -> String {
+    use crate::output::count_noun::count_noun;
     match reason {
-        "summary_only" => format!("{count} recommendation remains in `comments.md`"),
-        SUMMARY_REASON_INLINE_CAP_REACHED => {
-            format!("{count} recommendation was kept out of inline comments")
-        }
-        "suppressed" => format!("{count} suppressed recommendation remains visible"),
-        SKIP_REASON_COMMENT_BODY_TOO_LARGE => format!(
-            "{count} recommendation was too large to post inline and remains in `comments.md`"
+        "summary_only" => count_noun(
+            count,
+            "recommendation remains in `comments.md`",
+            "recommendations remain in `comments.md`",
         ),
-        SKIP_REASON_NOT_PUBLISHABLE => {
-            if count == 1 {
-                "1 recommendation has no test to suggest and stays in `comments.md`".to_string()
-            } else {
-                format!("{count} recommendations have no test to suggest and stay in `comments.md`")
-            }
-        }
+        SUMMARY_REASON_INLINE_CAP_REACHED => count_noun(
+            count,
+            "recommendation was kept out of inline comments",
+            "recommendations were kept out of inline comments",
+        ),
+        "suppressed" => count_noun(
+            count,
+            "suppressed recommendation remains visible",
+            "suppressed recommendations remain visible",
+        ),
+        SKIP_REASON_COMMENT_BODY_TOO_LARGE => count_noun(
+            count,
+            "recommendation was too large to post inline and remains in `comments.md`",
+            "recommendations were too large to post inline and remain in `comments.md`",
+        ),
+        SKIP_REASON_NOT_PUBLISHABLE => count_noun(
+            count,
+            "recommendation has no test to suggest and stays in `comments.md`",
+            "recommendations have no test to suggest and stay in `comments.md`",
+        ),
         "mode_off" => "inline comment planning is disabled".to_string(),
-        _ => format!("{count} recommendation was skipped"),
+        _ => count_noun(
+            count,
+            "recommendation was skipped",
+            "recommendations were skipped",
+        ),
     }
 }
 
@@ -1272,6 +1309,34 @@ fn blocked_message_for_markdown(reason: &str, blocked: &[PlanBlocked]) -> String
         .find(|item| item.blocked_reason == reason)
         .map(|item| lower_first(&trim_period(&item.message)))
         .unwrap_or_else(|| "publishing is not safe".to_string())
+}
+
+/// The `Next:` lines for a blocked plan, one per cause the reader can act on.
+/// A fork pull request is expected to stay blocked: its token cannot write,
+/// and no setting in the base repository changes that, so it must not be
+/// told to configure permissions.
+fn blocked_next_steps(blocked: &[PlanBlocked]) -> String {
+    let has = |reason: &str| blocked.iter().any(|item| item.blocked_reason == reason);
+    let mut out = String::new();
+    if has("fork_untrusted") {
+        out.push_str(
+            "- nothing to configure: a pull request from a fork never gets inline\n  comments. The job summary and check annotations carry the same guidance.\n",
+        );
+    }
+    if has("missing_token") || has("missing_write_permission") {
+        out.push_str(
+            "- this run's token cannot write pull-request comments (Dependabot runs are\n  always read-only). For other pull requests, give the job\n  `pull-requests: write`, as the generated workflow does.\n",
+        );
+    }
+    if has("unsafe_event") || has("missing_pull_request") {
+        out.push_str("- inline comments post only from a `pull_request` run.\n");
+    }
+    if out.is_empty() {
+        out.push_str(
+            "- keep job summary and check annotations as the PR surface, or configure safe\n  pull-request write permissions before enabling inline mode.\n",
+        );
+    }
+    out
 }
 
 fn trim_period(value: &str) -> String {

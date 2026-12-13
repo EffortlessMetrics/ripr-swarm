@@ -1,0 +1,22 @@
+{
+  "id": "typescript_call_argument_field_asserted_argument",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_call_argument_field_asserted_argument",
+  "vector": "a_called_with_payload_naming_the_new_value_observes_the_call_argument",
+  "probe_family": "field_construction",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

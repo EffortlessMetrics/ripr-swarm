@@ -86,7 +86,16 @@ A standalone edited binary rename admitted by the non-text limitation guard
 remains `unsupported_input`, even though rename metadata registered a changed
 path without text hunks. The existing deletion, submodule, artifact and
 prior-limitation guard conditions are unchanged. Pure rename-only input without
-content or mode changes retains complete `no_changed_lines`.
+content changes retains complete `no_changed_lines`. A diff whose only sections
+are file-mode changes changes no byte, so it is a complete empty scope
+(`no_scope`, exit 0), not `unsupported_input` (#17359). A binary section of an
+asset no language adapter routes (`logo.png`, a font) is the same: its bytes
+are no more unread than a `.md` file's lines, so a diff of only such sections
+and mode changes is a complete empty scope too (#17362). A binary section of a
+routed source path, or one whose header does not name a single path on both
+sides (a rename between two names, an ambiguous or non-`a/`/`b/` prefixed
+header), or one whose `rename`/`copy` line names a routed path, keeps the
+refusal anywhere in the diff.
 
 A `copy from`/`copy to` section is not a rename: its source stays in place,
 so every line of the destination is new code the patch does not carry. When
@@ -194,7 +203,11 @@ exposed. With no test-side action left, `stop=` states that the analysis is
 incomplete rather than claiming a clean result. Retained test-side gaps keep
 their detail and navigation as advisory evidence beneath the incomplete state;
 they do not acquire a contradictory completion or stop claim. Complete outcomes
-retain their existing triage behavior (#13138).
+retain their existing triage behavior (#13138). When the incomplete `stop=`
+leaves no other route, `next=` names the `ripr explain` drill-in for the same
+triage-selected finding that the human `Next:` and the JSON
+`canonical_next_action.stop.detail_route` name, so the agent format is not the
+one surface without a route on a partial run.
 
 A run that analyzed nothing because the diff held no analyzable source (for
 example docs-only; the empty-diff `no_scope` case is RIPR-SPEC-0083) never emits `done=` in the agent format and never prints the
@@ -221,6 +234,41 @@ twin's probe cannot grade (`unknown`), may count only through the same-owner
 exact voucher. Every other finding's rows keep the ordinary rule. A twin
 without an `exposed` replacement at that line, a moved or renamed one, and
 any other class keep the refusal.
+
+### Amendment (#18038): a run that checked no behavior says why
+
+When every changed Rust file in scope is test, bench or example code, or a
+loose file outside any `src` layout, the Rust adapter attaches one advisory
+`evidence_only_change` limitation to the complete `no_behavioral_candidates`
+outcome. It names the file count, the count per source role and a bounded file
+list, and its recovery says to rerun against a base before the production
+change. Any other changed Rust file in scope (a production file, even
+comment-only; an orphan module; an absent file; a non-UTF-8 name; a skipped
+generated file) or a bounded partition suppresses it, so an ordinary source-plus-test diff is unchanged. Like
+`verification_only_change` it does not make the analysis incomplete.
+
+Every format shows it: the JSON outcome lists it, human output replaces the
+`No findings` line with `Nothing to check: every changed Rust file in scope
+is test, bench or example code ...`, and the `github` and `missed-txt` streams print their advisory
+limitation lines. On a complete run with no findings, `check --format agent`
+prints one `note=<kind>|reason=...|recovery=...` line per advisory disclosure
+other than `requested_scope_excluded`, and its terminal `done=` says no changed
+production behavior was checked and points at the `note=` lines.
+
+### Amendment (#18053, #18055): every language, and inline test code
+
+A production Rust file whose changed lines all sit in inline test code
+(`#[test]` functions or inline `#[cfg(test)]` modules, plus the attribute,
+opening and closing lines of a module the diff added whole) is evidence for
+this disclosure; a removed line counts only when the new lines on both sides of
+it sit in one test module or one test function.
+The Python and TypeScript/JavaScript adapters attach `evidence_only_change`
+when every changed file they counted is a test file by their own rules. The
+pipeline keeps these records only when every language with changed files
+vouched for its files, no non-advisory limitation is present and no source
+file was deleted; otherwise it drops them, so a mixed-language diff with any
+unvouched change reads as before. Human output names "every changed source
+file in scope is test code" in place of the Rust-only wording.
 
 ## PR boundary
 
@@ -287,6 +335,17 @@ projection does not analyze those regions.
   unsupported or partial input;
 - human and JSON output carry the same limitation kind and recovery route,
   and the producer's bounded detail when one is recorded (#14398);
+- a scope that ripr does not analyze by design, where nothing failed (a
+  changed file in a language without an adapter, verifier-only contract or
+  proof text, a changed proof harness, a TypeScript test under a condition
+  static analysis cannot evaluate), carries recovery `verify_separately`
+  ("check these changes another way"), not `inspect_failure`, which stays
+  for producer failures (#17623);
+- a changed file that is out of reach until the repository or diff input
+  changes (a Rust module no Cargo target compiles, an unresolvable
+  `#[path]`, a non-UTF-8 file name, a binary or Git LFS pointer source)
+  carries recovery `edit_source` ("edit the file or diff as described"),
+  whose detail names the edit (#17623);
 - gate and PR-evidence-summary consumers fail closed or disclose the same
   incomplete typed outcome rather than deriving a clean result from zero
   candidates;

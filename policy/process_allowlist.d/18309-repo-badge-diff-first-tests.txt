@@ -1,0 +1,2 @@
+crates/ripr/tests/repo_badge_diff_first_preview.rs|Command::new|1|cli-tests|#18309: runs the built ripr binary for repo badge formats over isolated temporary Rust, Python and TypeScript roots; no shell or network.
+crates/ripr/tests/repo_badge_diff_first_preview.rs|use std::process::Command|1|cli-tests|#18309: imports the built ripr binary launcher for isolated repo badge controls.

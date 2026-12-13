@@ -2405,7 +2405,7 @@ fn nested_cargo_toml_walk_under_the_cap_is_name_ordered() -> Result<(), String> 
     let mut workspaces = Vec::new();
     let mut packages = Vec::new();
     if built.is_ok() {
-        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages);
+        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages, &mut Vec::new());
     }
     let _ = std::fs::remove_dir_all(&root);
     built?;
@@ -3078,7 +3078,7 @@ fn doctor_cargo_toml_check_skips_for_an_unusable_root() -> Result<(), String> {
     Ok(())
 }
 
-/// `DOCTOR_FAILED_LINE` claims every `!` line names the check and its
+/// `DOCTOR_FAILED_LINE` claims every problem is on a `!` line with its
 /// fix (#5104). State-only evidence used to falsify that sentence.
 fn fail_evidence_names_its_fix(evidence: &str) -> bool {
     const ACTIONABLE: &[&str] = &[
@@ -3819,8 +3819,15 @@ fn shallow_checkout_without_a_base_branch_is_advised() -> Result<(), String> {
     ];
     let mut failure = None;
     for (dir, args) in steps {
-        let ran = crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE));
-        if !ran.is_ok_and(|output| output.status.success()) {
+        // The local `fetch` goes through the trusted fixture runner, which
+        // allows the `file` transport ripr's own git calls refuse (#17489).
+        let ran = if args.first() == Some(&"fetch") {
+            crate::testing::fixture_git::fixture_git_ok(dir, args).is_ok()
+        } else {
+            crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE))
+                .is_ok_and(|output| output.status.success())
+        };
+        if !ran {
             failure = Some(format!("fixture git {args:?} failed"));
             break;
         }
@@ -4558,4 +4565,12 @@ fn outside_work_tree_evidence_withholds_pilot_for_only_unanalyzed_source() {
     );
     let rust = outside_work_tree_evidence(root, false, false);
     assert!(rust.contains("ripr pilot --root"), "{rust}");
+}
+
+#[test]
+fn failed_line_constant_is_the_untimed_failed_line() {
+    assert_eq!(
+        format!("{}\n", super::doctor_failed_line("")),
+        DOCTOR_FAILED_LINE
+    );
 }
