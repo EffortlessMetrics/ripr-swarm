@@ -5077,8 +5077,11 @@ fn is_attribute_store_or_delete(text: &str, start: usize, end: usize) -> bool {
                 .chars()
                 .all(|ch| is_python_identifier_char(ch) || ch == '.')
     };
+    // `del a.bump.c` and `del a.bump[0]` read the attribute; only a target that
+    // ends at the attribute deletes it.
+    let ends_target = rest.is_empty() || rest.starts_with([',', ';', '#', '\n', '\r']);
     match prefix.strip_prefix("del ") {
-        Some(chain) => receiver_only(chain.trim_start()),
+        Some(chain) => ends_target && receiver_only(chain.trim_start()),
         None => assigned && receiver_only(prefix),
     }
 }

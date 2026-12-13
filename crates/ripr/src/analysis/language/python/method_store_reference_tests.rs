@@ -67,6 +67,9 @@ fn given_a_read_of_the_attribute_then_the_name_heuristic_is_kept() -> Check {
         "    other.bump = Version.bump\n    assert 1 == 1",
         // A read elsewhere in the body beside a store.
         "    Version.bump = staticmethod(lambda n: 0)\n    assert Version.bump is not None",
+        // A delete through the attribute's value reads the attribute.
+        "    del Version.bump.cache\n    assert 1 == 1",
+        "    del Version.bump[0]\n    assert 1 == 1",
         // Not the statement's target: an argument and a condition.
         "    seen = [Version.bump]\n    assert seen",
         "    if Version.bump == 1:\n        pass\n    assert 1 == 1",
