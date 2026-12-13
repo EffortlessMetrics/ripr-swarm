@@ -57,7 +57,7 @@ issue = 12805
 first_seen = "2026-11-03"
 evidence = ["run 41583153155 (dfa023b8, failed run 2 of 2)", "#11444 records the sibling issued_history_accepts_recorded_producer_without_live_git failing with the same os error 183", "PR #16697 (merged 2026-12-04)"]
 symptom = "Cannot create a file when that file already exists. (os error 183) fails one workspace pass; the same suite passes in the other and in the Nov 2 advisory run 41311936942."
-root_cause = "Each issued-history fixture root was named from the pid and wall-clock nanoseconds, so two test threads reading the same clock tick created the same directory and the exclusive create failed with ERROR_ALREADY_EXISTS. #16697 gives every fixture an exclusively created tempfile::TempDir (6/384 collisions with the old allocator under load, 0/384 with the fix); the guard keeps two live roots and checks that closing one leaves the other intact."
+root_cause = "Each issued-history fixture root was named from the pid and wall-clock nanoseconds, so two test threads reading the same clock tick could create the same directory and fail the exclusive create with ERROR_ALREADY_EXISTS. #16697 reproduces that allocator collision mode (6/384 collisions with the old allocator under load, 0/384 with the fix) and gives every fixture an exclusively created tempfile::TempDir; the guard keeps two live roots and checks that closing one leaves the other intact. The historical CI failure was never instrumented, so its exact call site is not established."
 guard = "issued_history_roots_are_exclusively_owned_until_close"
 
 [[flake]]
@@ -386,12 +386,13 @@ id = "windows-progress-shadowed-eprintln-slot-race"
 test = "cli::progress::tests::shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink"
 lane = "native Windows lib tests (developer host)"
 class = "shared-state"
-status = "open"
+status = "fixed"
 issue = 16463
 first_seen = "2026-11-27"
-evidence = ["PR #16421 head 38bd6919 native-Windows lane, 2026-11-27"]
+evidence = ["PR #16421 head 38bd6919 native-Windows lane, 2026-11-27", "PR #18368 (merged 2026-12-12)"]
 symptom = "The shadowed eprintln notice was missing from the captured buffer; try_emit_notice found no active sink and fell back to real stderr."
-root_cause = "The shadow routes through the process-global ACTIVE_STDERR_SINK slot; a concurrent test installing or dropping its own guard between this test's install and its eprintln steals or clears the slot. PR #18368 serializes the slot in lib tests."
+root_cause = "The shadow routes through the process-global ACTIVE_STDERR_SINK slot; a concurrent lib test installing or dropping its own for_stderr owner between this test's install and its eprintln stole or cleared the slot. #18368 holds a test-build serial lock from owner install through uninstall, restores the in-process shadowed-notice test, and adds a peer-thread regression that blocks a second install until the first owner drops."
+guard = "parallel_stderr_owner_install_blocks_until_drop"
 
 [[flake]]
 id = "vscode-cancel-active-tree-esrch"
