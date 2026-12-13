@@ -317,6 +317,17 @@ Updated:
 ## Pending — python_assertion_helper_wrong_field (26)
 
 Reason:
+RIPR-SPEC-0017: annotation titles name the class (#17913)
+
+Command:
+`cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
+
+Updated:
+- `expected/github.txt`
+
+## Pending — python_assertion_helper_wrong_field (27)
+
+Reason:
 RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
 
 Command:
