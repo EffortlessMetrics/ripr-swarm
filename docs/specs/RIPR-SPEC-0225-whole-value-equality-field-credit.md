@@ -610,8 +610,10 @@ rejected alternative. Any can be reversed later without touching the rest.
     that cannot run the test's call (a parameter count the call does not
     fit, or a step that leaves the integer range and so panics) cannot pass
     on the old version, so a pin the new version provably misses is refused
-    there, as main's mixed reading refused it (review round 6); only the
-    exact reading may say this.
+    there, as main's mixed reading refused it (review round 6); "cannot run"
+    includes any straight-line `let` above the field that reads in the
+    closed subset and fails for the call, whether or not the field names it
+    (review round 7). Only the exact reading may say this.
     This deliberately
     over-refuses: `let k = 1; minor: k + 1` to `let k = 2; let _unused = 0;
     minor: k` stays `weakly_exposed` for pins 9, 1 and 3, and also for pin 2
@@ -752,12 +754,13 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
-- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (fourteen
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (fifteen
   public-path tests: old-value credit, refused unpinned values, the
   equal-valued rewrite's class, unshown old owners including an old-only
   `let` and a pure deletion above the field, a wrapped old initializer (also
   over a renamed `let`), an old signature the call does not fit and an old
-  version that panics on the call, and
+  version that panics on the call (also in a `let` the field does not
+  name), and
   lines inserted after the field, directly under it, or deleted above the
   signature keeping the exact reading; disabling any one of the unshown
   refusal, the prefix limit, the unpaired-removal check, the source-line

@@ -5586,10 +5586,10 @@ struct WholeValueField {
     /// exact old owner, so the closed reading (the gate's only refusal) cannot
     /// be formed from one version. The pin is then not credited at all.
     old_owner_unknown: bool,
-    /// #19190: [`Self::closed`] was read from the diff's exact old owner
-    /// (not the mixed or sole-change reading), so an old version that cannot
-    /// run the call is a real fact about the old code.
-    closed_exact: bool,
+    /// #19190: the diff's exact old owner, when [`Self::closed`] was read
+    /// from it (not the mixed or sole-change reading), so an old version that
+    /// cannot run the call is a real fact about the old code.
+    closed_exact_old: Option<String>,
 }
 
 /// The inputs of one [`super::owner_value::ClosedChange::read_field`].
@@ -6005,7 +6005,7 @@ impl OwnerReturnPin {
             gate.closed = old_owner
                 .zip(gate.closed_input.as_ref())
                 .and_then(|(old, input)| input.read_old_owner(old));
-            gate.closed_exact = gate.closed.is_some();
+            gate.closed_exact_old = gate.closed.as_ref().and(old_owner).map(str::to_string);
             gate.old_owner_unknown = gate.closed.is_none()
                 && match old_owner {
                     // The old owner is shown. A pin whose mixed reading
@@ -6674,7 +6674,7 @@ impl OwnerReturnPin {
                 closed,
                 closed_input,
                 old_owner_unknown: false,
-                closed_exact: false,
+                closed_exact_old: None,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -8011,12 +8011,20 @@ impl OwnerReturnPin {
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
             && (closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
-                || (gate.closed_exact
-                    && closed.exact_old_cannot_pass(
-                        &self.name,
-                        self.polled_call_text(&call),
-                        &pinned,
-                    )))
+                || gate
+                    .closed_exact_old
+                    .as_deref()
+                    .zip(gate.closed_input.as_ref())
+                    .is_some_and(|(old_owner, input)| {
+                        closed.exact_old_cannot_pass(
+                            old_owner,
+                            &self.name,
+                            input.changed_line,
+                            &input.field_ty,
+                            self.polled_call_text(&call),
+                            &pinned,
+                        )
+                    }))
         {
             return false;
         }

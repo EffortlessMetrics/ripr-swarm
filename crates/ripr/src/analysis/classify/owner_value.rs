@@ -928,14 +928,83 @@ impl ClosedChange {
     /// version provably misses then fails on both. Only an exact old owner
     /// may say this: a mixed reading's failure to run says nothing about
     /// the real old version.
-    pub(super) fn exact_old_cannot_pass(&self, name: &str, call: &str, expected: &str) -> bool {
+    ///
+    /// `old_definition` is that old owner: any straight-line `let` above the
+    /// field that reads in the closed subset and fails for the call (round 7:
+    /// `let j = minor - 5;` that the field never names) panics the old
+    /// version too, though the field's own reading skips it.
+    pub(super) fn exact_old_cannot_pass(
+        &self,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        field_ty: &str,
+        call: &str,
+        expected: &str,
+    ) -> bool {
         let Some(arguments) = call_arguments(call, name) else {
             return false;
         };
         self.after.run(&arguments).is_some()
-            && self.before.run(&arguments).is_none()
+            && (self.before.run(&arguments).is_none()
+                || prefix_let_fails(old_definition, name, changed_line, field_ty, &arguments))
             && self.after.provably_differs(name, call, expected)
     }
+}
+
+/// #19190 review round 7: whether a straight-line `let` above `changed_line`
+/// in `definition` reads in the closed subset (as the field type, with the
+/// earlier `let`s substituted) and evaluates to nothing for `arguments`: the
+/// owner then panics (overflow, division by zero) before the field is built.
+/// A `let` outside the subset, or any other statement, ends the scan with no
+/// claim.
+fn prefix_let_fails(
+    definition: &str,
+    name: &str,
+    changed_line: usize,
+    field_ty: &str,
+    arguments: &[i128],
+) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(definition);
+    let Some(item) = masked.find(&format!("fn {name}")) else {
+        return false;
+    };
+    let Some(signature_end) = masked[item..].find(')').map(|at| at + item) else {
+        return false;
+    };
+    let lines: Vec<&str> = masked.lines().collect();
+    let signature_line = masked[..item].matches('\n').count();
+    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
+        return false;
+    };
+    let mut bindings: Vec<(String, String)> = Vec::new();
+    for text in lines.get(open_line + 1..changed_line).unwrap_or_default() {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some((bound, expr)) = text
+            .strip_prefix("let ")
+            .and_then(|binding| binding.split_once('='))
+            .and_then(|(bound, expr)| Some((bound.trim(), expr.trim().strip_suffix(';')?.trim())))
+        else {
+            return false;
+        };
+        if !is_identifier(bound) || expr.is_empty() || expr.contains(['=', '{', ';']) {
+            return false;
+        }
+        let expr = substitute(expr, &bindings);
+        let source = format!(
+            "{} ) -> {field_ty} {{ {expr} }}",
+            masked[item..signature_end].trim_end()
+        );
+        if ClosedOwner::read(&source, name).is_some_and(|owner| owner.run(arguments).is_none()) {
+            return true;
+        }
+        bindings.retain(|(known, _)| known != bound);
+        bindings.push((bound.to_string(), expr));
+    }
+    false
 }
 
 /// The owner `fn name(<its parameters>) -> field_ty { <initializer of field on

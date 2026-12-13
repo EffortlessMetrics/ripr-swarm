@@ -389,8 +389,9 @@ fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
         )
     };
     // Mixed (new `let k = 2` with the old `k + 1`) reads 3 for the old
-    // version and so calls a pin of 3 neither version's; the real old value
-    // is 2 on both sides, so only 3 is unpinned in neither reading.
+    // version, so it treats a pin of 3 as the old value and does not refuse
+    // it; the real old value is 2 (as is the new one), so the exact reading
+    // refuses 3 and keeps 2.
     let mixed = read(new).ok_or("the mixed reading builds")?;
     let exact = read(old).ok_or("the exact reading builds")?;
     assert!(!mixed.provably_unpinned("config", "config(0)", "3"));

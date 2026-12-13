@@ -622,3 +622,40 @@ fn an_old_version_that_panics_on_the_call_refuses_a_pin_the_new_version_misses()
     );
     Ok(())
 }
+
+/// Review of #19190 (round 7): the old owner's unchanged `let j = minor - 5;`
+/// underflows `u64` for `version(1, 2, 3)`, so the old version panics, though
+/// the field never names `j`. Old field `k + 1` under `let k = 1;` reads 2,
+/// the pin; new is 5. A pin of 2 fails on both versions and is refused; the
+/// new value 5 is still credited.
+#[test]
+fn an_old_let_that_panics_off_the_field_path_refuses_a_missed_pin() -> Result<(), String> {
+    for (pinned, expected) in [
+        (2, ExposureClass::WeaklyExposed),
+        (5, ExposureClass::Exposed),
+    ] {
+        let lib = source("let j = minor - 5;\n    let k = 5;", "k", &pin(pinned));
+        let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,8 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+     let j = minor - 5;
+-    let k = 1;
++    let k = 5;
+     Version {
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }
+";
+        assert_eq!(
+            class_of(&lib, patch, 13, "minor: k")?,
+            expected,
+            "pin {pinned}"
+        );
+    }
+    Ok(())
+}
