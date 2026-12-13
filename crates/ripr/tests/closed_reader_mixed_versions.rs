@@ -505,7 +505,7 @@ index 1111111..2222222 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -7,9 +7,8 @@ pub struct Version {
- 
+\x20
 -// Constructor.
  pub fn version(major: u64, minor: u64, patch: u64) -> Version {
      let k = 2;
