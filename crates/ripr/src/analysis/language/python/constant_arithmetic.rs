@@ -9,15 +9,19 @@
 //! discriminate it.
 //!
 //! The rule reads one line shape: `return <expr>` or `<name> = <expr>`,
-//! where the old and new lines lex to the same tokens except one or more
-//! `int` or `float` literals, and `<expr>` uses only literals, owner
-//! parameters the body never rebinds, arithmetic, comparisons, conditional
-//! expressions and the unshadowed builtin `round` with one argument. Each
-//! strong related call (`boundary.rs`) must bind every parameter the
-//! expression names to a literal; both versions are evaluated with the
-//! module-value evaluator (`module_value.rs`), and every call must give the
-//! same value of the same type, a float bit for bit. Anything the evaluator
-//! does not model, a raise included, leaves the verdict to the other rules.
+//! where the old and new expressions have the same supported shape except
+//! one or more `int` or `float` literals, and `<expr>` uses only literals,
+//! owner parameters the body never rebinds, arithmetic, comparisons,
+//! conditional expressions, the unshadowed builtin `round` with one argument
+//! or a bounded non-negative digit count, and one plain f-string replacement
+//! field. Each strong related call (`boundary.rs`) must bind every parameter
+//! the expression names to a literal or pure integer constant; both versions
+//! are evaluated with the module-value evaluator (`module_value.rs`), and
+//! every call must give the same value of the same type, a float bit for
+//! bit. A plain numeric interpolation is compared by that type and value
+//! rather than by approximating Python's float rendering. Anything the
+//! evaluator does not model, a raise included, leaves the verdict to the
+//! other rules.
 //!
 //! An assignment is read as well as a `return`: the parameters are stable,
 //! so the assigned name holds the same value under both versions wherever
@@ -32,7 +36,7 @@
 use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::strong_owner_call_values;
-use super::call_variant::{PythonCallVariantEvidence, spellings};
+use super::call_variant::PythonCallVariantEvidence;
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
@@ -104,7 +108,10 @@ pub(super) fn python_constant_arithmetic_evidence(
             .iter()
             .map(|param| Some((param.clone(), literal(row.values.get(param)?)?)))
             .collect::<Option<_>>()?;
-        if !same_value(&run(&old_expr, &bindings)?, &run(&new_expr, &bindings)?) {
+        if !same_value(
+            &run_for_comparison(&old_expr, &bindings)?,
+            &run_for_comparison(&new_expr, &bindings)?,
+        ) {
             return None;
         }
     }
@@ -258,7 +265,10 @@ pub(super) fn changed_expression_is_equivalent(
     else {
         return false;
     };
-    match (run(&old_expr, &bindings), run(&new_expr, &bindings)) {
+    match (
+        run_for_comparison(&old_expr, &bindings),
+        run_for_comparison(&new_expr, &bindings),
+    ) {
         (Some(old), Some(new)) => same_value(&old, &new),
         _ => false,
     }
@@ -634,36 +644,140 @@ fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bo
 }
 
 /// The old and new expression of a `return <expr>` or `<name> = <expr>`
-/// line pair whose only differing tokens are numeric literals, with their
-/// source spellings.
+/// line pair whose expressions have the same supported shape and differ at
+/// one or more numeric literals, with their source spellings. The token scan
+/// cannot see inside an f-string (the lexer yields it as one string token),
+/// so the comparison is structural; the per-input evaluation below remains
+/// the semantic guard.
 fn changed_expression(old_line: &str, new_line: &str) -> Option<(Expr, Expr, String, String)> {
     // A line that also changes its block changes which code runs around it.
     let indent = |line: &str| line.len() - line.trim_start().len();
     if old_line.get(..indent(old_line)) != new_line.get(..indent(new_line)) {
         return None;
     }
-    let old_tokens = spellings(old_line)?;
-    let new_tokens = spellings(new_line)?;
-    if old_tokens.len() != new_tokens.len() {
-        return None;
-    }
-    let numeric = |tok: &Tok| matches!(tok, Tok::Int { .. } | Tok::Float { .. });
-    let mut changed = false;
-    for ((old_tok, old_text), (new_tok, new_text)) in old_tokens.iter().zip(&new_tokens) {
-        if old_tok == new_tok && old_text == new_text {
-            continue;
-        }
-        if !numeric(old_tok) || !numeric(new_tok) {
-            return None;
-        }
-        changed = true;
-    }
-    if !changed {
-        return None;
-    }
     let (old_target, old_expr, old_text) = statement_expression(old_line)?;
     let (new_target, new_expr, new_text) = statement_expression(new_line)?;
-    (old_target == new_target).then_some((old_expr, new_expr, old_text, new_text))
+    if old_target != new_target || !shape_difference(&old_expr, &new_expr)? {
+        return None;
+    }
+    Some((old_expr, new_expr, old_text, new_text))
+}
+
+/// Whether two expressions have the same shape in the grammar [`readable`]
+/// models and, when they do, whether a numeric literal differs. Numeric
+/// literal positions match whatever their values are; every other constant,
+/// name, operator and f-string literal must be identical. None means the
+/// shapes differ or the grammar is outside the rule.
+fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
+    match (old, new) {
+        (Expr::Constant(old), Expr::Constant(new)) => match (&old.value, &new.value) {
+            (
+                ast::Constant::Int(_) | ast::Constant::Float(_),
+                ast::Constant::Int(_) | ast::Constant::Float(_),
+            ) => Some(format!("{:?}", old.value) != format!("{:?}", new.value)),
+            (ast::Constant::Bool(old), ast::Constant::Bool(new)) => (old == new).then_some(false),
+            _ => None,
+        },
+        (Expr::Name(old), Expr::Name(new)) => (old.id == new.id).then_some(false),
+        (Expr::UnaryOp(old), Expr::UnaryOp(new)) => {
+            if old.op != new.op {
+                return None;
+            }
+            shape_difference(&old.operand, &new.operand)
+        }
+        (Expr::BinOp(old), Expr::BinOp(new)) => {
+            if old.op != new.op {
+                return None;
+            }
+            fold_shape_difference(
+                [
+                    (old.left.as_ref(), new.left.as_ref()),
+                    (old.right.as_ref(), new.right.as_ref()),
+                ]
+                .into_iter(),
+            )
+        }
+        (Expr::BoolOp(old), Expr::BoolOp(new)) => {
+            if old.op != new.op || old.values.len() != new.values.len() {
+                return None;
+            }
+            fold_shape_difference(
+                old.values
+                    .iter()
+                    .zip(&new.values)
+                    .map(|(old, new)| (old, new)),
+            )
+        }
+        (Expr::IfExp(old), Expr::IfExp(new)) => fold_shape_difference(
+            [
+                (old.test.as_ref(), new.test.as_ref()),
+                (old.body.as_ref(), new.body.as_ref()),
+                (old.orelse.as_ref(), new.orelse.as_ref()),
+            ]
+            .into_iter(),
+        ),
+        (Expr::Compare(old), Expr::Compare(new)) => {
+            if old.ops != new.ops || old.comparators.len() != new.comparators.len() {
+                return None;
+            }
+            fold_shape_difference(
+                [(old.left.as_ref(), new.left.as_ref())].into_iter().chain(
+                    old.comparators
+                        .iter()
+                        .zip(&new.comparators)
+                        .map(|(old, new)| (old, new)),
+                ),
+            )
+        }
+        (Expr::Call(old), Expr::Call(new)) => {
+            if !matches!(old.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+                || !matches!(new.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+                || !old.keywords.is_empty()
+                || !new.keywords.is_empty()
+                || old.args.len() != new.args.len()
+            {
+                return None;
+            }
+            fold_shape_difference(old.args.iter().zip(&new.args).map(|(old, new)| (old, new)))
+        }
+        (Expr::JoinedStr(old), Expr::JoinedStr(new)) => {
+            if old.values.len() != new.values.len() {
+                return None;
+            }
+            let mut numeric = false;
+            for (old, new) in old.values.iter().zip(&new.values) {
+                numeric |= match (old, new) {
+                    (Expr::Constant(old), Expr::Constant(new)) => match (&old.value, &new.value) {
+                        (ast::Constant::Str(old), ast::Constant::Str(new)) => {
+                            (old == new).then_some(false)?
+                        }
+                        _ => return None,
+                    },
+                    (Expr::FormattedValue(old), Expr::FormattedValue(new)) => {
+                        if old.conversion != ast::ConversionFlag::None
+                            || new.conversion != ast::ConversionFlag::None
+                            || old.format_spec.is_some()
+                            || new.format_spec.is_some()
+                        {
+                            return None;
+                        }
+                        shape_difference(&old.value, &new.value)?
+                    }
+                    _ => return None,
+                };
+            }
+            Some(numeric)
+        }
+        _ => None,
+    }
+}
+
+fn fold_shape_difference<'a>(pairs: impl Iterator<Item = (&'a Expr, &'a Expr)>) -> Option<bool> {
+    let mut numeric = false;
+    for (old, new) in pairs {
+        numeric |= shape_difference(old, new)?;
+    }
+    Some(numeric)
 }
 
 /// The assigned name (or None for a `return`), the expression and its
@@ -691,8 +805,8 @@ fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
 }
 
 /// Whether the evaluator models every node of the expression, collecting the
-/// names it reads. Calls other than one-argument `round` are refused here, so
-/// the evaluator's model, receiver and forwarder paths never apply.
+/// names it reads. Calls other than `round` are refused here, so the
+/// evaluator's model, receiver and forwarder paths never apply.
 fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     match expr {
         Expr::Constant(constant) => matches!(
@@ -723,7 +837,29 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
         Expr::Call(call) => {
             matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
                 && call.keywords.is_empty()
-                && matches!(call.args.as_slice(), [argument] if readable(argument, names))
+                && match call.args.as_slice() {
+                    [argument] => readable(argument, names),
+                    [argument, digits] => readable(argument, names) && readable(digits, names),
+                    _ => false,
+                }
+        }
+        // One plain replacement field with fixed literal text around it. The
+        // value is compared by type and exact numeric bits rather than by a
+        // rendered string, so adjacent replacements (whose output boundary is
+        // ambiguous) and user formatting stay outside the rule.
+        Expr::JoinedStr(joined) => {
+            let mut replacements = 0usize;
+            joined.values.iter().all(|part| match part {
+                Expr::Constant(constant) => matches!(constant.value, ast::Constant::Str(_)),
+                Expr::FormattedValue(formatted)
+                    if formatted.conversion == ast::ConversionFlag::None
+                        && formatted.format_spec.is_none() =>
+                {
+                    replacements += 1;
+                    readable(&formatted.value, names)
+                }
+                _ => false,
+            }) && replacements == 1
         }
         _ => false,
     }
@@ -743,28 +879,81 @@ fn calls_round(expr: &Expr) -> bool {
         Expr::Compare(compare) => {
             calls_round(&compare.left) || compare.comparators.iter().any(calls_round)
         }
+        Expr::JoinedStr(joined) => joined.values.iter().any(calls_round),
+        Expr::FormattedValue(formatted) => calls_round(&formatted.value),
         _ => false,
+    }
+}
+
+fn scope<'a>(bindings: &'a [(String, Value)], zero: &'a Value) -> Scope<'a> {
+    Scope {
+        constant: "",
+        value: zero,
+        parameters: Some(bindings),
+        constant_spellings: &[],
+        reader_spellings: &[],
+        reader: None,
+        model: None,
+        receiver: None,
+        floats: true,
+        callee: None,
     }
 }
 
 /// The expression's value with the parameters bound; None when the evaluator
 /// cannot decide it.
 pub(super) fn run(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
-    evaluate(
-        expr,
-        &Scope {
-            constant: "",
-            value: &Value::Int(0),
-            parameters: Some(bindings),
-            constant_spellings: &[],
-            reader_spellings: &[],
-            reader: None,
-            model: None,
-            receiver: None,
-            floats: true,
-            callee: None,
-        },
-    )
+    let zero = Value::Int(0);
+    evaluate(expr, &scope(bindings, &zero))
+}
+
+/// A value used only to decide whether old and new render alike. For the one
+/// plain replacement field admitted in an f-string, this is a type-and-bits
+/// key rather than Python's rendered text: equal keys imply equal values and
+/// therefore equal rendering, while collisions across different value kinds
+/// only refuse the gate conservatively.
+fn run_for_comparison(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value> {
+    let zero = Value::Int(0);
+    comparison_value(expr, &scope(bindings, &zero))
+}
+
+fn comparison_value(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
+    let Expr::JoinedStr(joined) = expr else {
+        return evaluate(expr, scope);
+    };
+    let mut out = String::new();
+    for part in &joined.values {
+        let value = match part {
+            Expr::Constant(constant) => match &constant.value {
+                ast::Constant::Str(value) => value.clone(),
+                _ => return None,
+            },
+            Expr::FormattedValue(formatted)
+                if formatted.conversion == ast::ConversionFlag::None
+                    && formatted.format_spec.is_none() =>
+            {
+                comparison_key(&evaluate(&formatted.value, scope)?)?
+            }
+            _ => return None,
+        };
+        if out.len().checked_add(value.len())? > 64 * 1024 {
+            return None;
+        }
+        out.push_str(&value);
+    }
+    Some(Value::Str(out))
+}
+
+/// An injective key of the scalar values the evaluator can interpolate. A
+/// table has no plain `str` rendering this rule relies on.
+fn comparison_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Int(value) => Some(format!("i:{value}")),
+        Value::Bool(value) => Some(format!("b:{value}")),
+        Value::Float(value) => Some(format!("f:{:016x}", value.to_bits())),
+        Value::Str(value) => Some(format!("s:{}:{value}", value.len())),
+        Value::Table(_) => None,
+    }
 }
 
 /// A call's literal argument as a value: a number, a bool or a string, with

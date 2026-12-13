@@ -2306,6 +2306,27 @@ pub(super) enum Value {
 /// integer converts to one without rounding.
 const FLOAT_EXACT_LIMIT: i128 = 1 << 53;
 
+/// The most decimal places `round(x, digits)` evaluates. Twenty keeps the
+/// fixed-point rendering of every finite double small; larger counts are
+/// outside the model rather than approximated.
+const MAX_ROUND_DIGITS: i128 = 20;
+
+/// `round(value, digits)` for a finite double. Rust's fixed-point formatter
+/// rounds the exact binary value to decimal digits with ties to even, and
+/// parsing the spelled decimal selects the nearest double, matching the
+/// bounded positive-digit cases this evaluator admits.
+fn round_float_digits(value: f64, digits: i128) -> Option<Value> {
+    if !value.is_finite() {
+        return None;
+    }
+    let digits = usize::try_from(digits).ok()?;
+    format!("{:.*}", digits, value)
+        .parse::<f64>()
+        .ok()
+        .filter(|rounded| rounded.is_finite())
+        .map(Value::Float)
+}
+
 impl Value {
     pub(super) fn truthy(&self) -> bool {
         match self {
@@ -3953,18 +3974,32 @@ pub(super) fn evaluate(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
                 scope,
             )
         }
-        // The builtin `round(x)`, unshadowed.
+        // The builtin `round(x)` and `round(x, digits)`, unshadowed. The
+        // decimal-digit form is bounded so its fixed-point rendering stays
+        // small; an unsupported digit count is unknown, not zero digits.
         Expr::Call(call) if scope.floats() && is_builtin_round(call) => {
-            let [argument] = call.args.as_slice() else {
-                return None;
+            let (argument, digits) = match call.args.as_slice() {
+                [argument] => (argument, None),
+                [argument, digits] => match evaluate(digits, scope)? {
+                    Value::Int(digits @ 0..=MAX_ROUND_DIGITS) => (argument, Some(digits)),
+                    // bool is an int subclass accepted by Python's `__index__`
+                    // protocol.
+                    Value::Bool(digits) => (argument, Some(i128::from(digits))),
+                    _ => return None,
+                },
+                _ => return None,
             };
-            match evaluate(argument, scope)? {
-                Value::Float(value) => {
+            match (evaluate(argument, scope)?, digits) {
+                (Value::Float(value), None) => {
                     let rounded = value.round_ties_even();
                     (rounded.is_finite() && rounded.abs() < FLOAT_EXACT_LIMIT as f64)
                         .then_some(Value::Int(rounded as i128))
                 }
-                other => other.number().map(Value::Int),
+                (Value::Float(value), Some(digits)) => round_float_digits(value, digits),
+                (other, None) => other.number().map(Value::Int),
+                // Non-negative decimal digits do not change a Python int;
+                // bool is an int subclass here.
+                (other, Some(_)) => other.number().map(Value::Int),
             }
         }
         Expr::Call(call) if scope.parameters.is_none() => {
