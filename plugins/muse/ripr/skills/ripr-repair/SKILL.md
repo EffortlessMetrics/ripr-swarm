@@ -53,10 +53,10 @@ run the `ripr-setup` workflow and stop with its outcome.
    neighboring value is the incorrect-repair control, not a repair.
 3. Establish whether repair is justified. `ripr_get_top_limitation` and
    `ripr_get_repair_card` must refer to the selected item and snapshot.
-   Require the gap's `readiness.repair_packet_ready` and the card's
-   `readiness.repair_ready` to be true. Otherwise, or when a limitation
-   blocks the seam, explain the exact typed stop and end. A wrong
-   actionable signal is worse than a missed advisory one.
+   Require `item.readiness.repair_packet_ready` from `ripr_get_gap` and
+   `card.readiness.repair_ready` from `ripr_get_repair_card` to be true.
+   If either is false or missing, or a limitation blocks the seam,
+   report the reason and stop.
 4. Prepare a durable attempt with the CLI, using the repair card's
    `card.subject.seam_id`. Keep this seam ID distinct from the canonical
    gap ID:

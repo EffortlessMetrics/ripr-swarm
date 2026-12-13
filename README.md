@@ -82,10 +82,16 @@ On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
 newer and a C compiler) are in [Installation](docs/QUICKSTART.md#installation).
 
-Python and JavaScript developers can also install 0.11 alpha prereleases on
-Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI
-name is `ripr-rs`, because `ripr` is another project) and
-`npm install --save-dev @effortlessmetrics/ripr` (run it as `npx ripr check`).
+Python and JavaScript developers on Linux x86-64 can also try 0.11 alpha
+prereleases.
+
+- With Python 3.10+ and glibc 2.34+, run `uv tool install ripr-rs` and then
+  `"$(uv tool dir --bin)/ripr" check`. This selects the uv install even when
+  its directory is missing from PATH. The PyPI name `ripr` belongs to another
+  project.
+- With npm, run `npm install --save-dev @effortlessmetrics/ripr` and then
+  `npx ripr check`.
+
 Like 0.10.0, they read committed changes, analyze Python with no setup, and
 analyze TypeScript or JavaScript only once a `ripr.toml` enables it; see
 [Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
