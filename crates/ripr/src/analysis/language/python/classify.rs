@@ -1161,6 +1161,40 @@ fn classify_change_for_owner_inner<'a>(
         },
         None => alignment,
     };
+    // A constructor store, or the constructor default it reads, whose value
+    // a strong literal comparison of the built instance's attribute pins on
+    // exactly one side of the edit (#17857).
+    let constructor_store = (module_value.is_empty() && !alignment.observes())
+        .then(|| {
+            owner_source.and_then(|source| {
+                super::constructor_store::constructor_store_credit(
+                    owner,
+                    source,
+                    line,
+                    line_text,
+                    old_line_text,
+                    &focus,
+                    &related_candidates,
+                )
+            })
+        })
+        .flatten();
+    let alignment = match constructor_store {
+        Some(credit) => SinkAlignment {
+            changed_sink: alignment.changed_sink,
+            observed_sink: Some(credit.assertion.text.clone()),
+            oracle_alignment: "direct".to_string(),
+            alignment_reason: "strong_oracle_observes_constructor_store".to_string(),
+            superseded_alignment_reason: None,
+            credited: Some(CreditedAssertion {
+                test_name: credit.test.name.clone(),
+                test_file: credit.test.file.clone(),
+                text: credit.assertion.text.clone(),
+                kind: OracleKind::ExactValue,
+            }),
+        },
+        None => alignment,
+    };
     let log_evidence = python_log_evidence(
         old_line_text,
         line_text,
