@@ -478,6 +478,9 @@ imports, look-alike specifiers and same-named local helpers stay unbound.
   parameterless. The names must be ambient globals or named value imports
   of `waitFor` from Testing Library DOM or React and `expect` from Jest,
   Vitest or Bun. This disclosure grants no callback execution credit.
+  Like every named TypeScript limitation it applies to the whole finding:
+  the repair packet is withheld while it is present, including when
+  another related test holds a collected assertion.
 
 **Rule 11. An inline literal table reads one concrete case per row.**
 Added after the TypeScript verdict corpus (#6686, #6654) showed
