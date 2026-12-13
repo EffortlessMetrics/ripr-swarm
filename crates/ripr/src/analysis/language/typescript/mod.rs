@@ -805,7 +805,6 @@ impl TypeScriptAdapter {
         // Changed files skipped as tests only by name whose source shows no
         // test shape: when they hold every changed line, say so (#17556).
         let mut name_only_test_skips: Vec<PathBuf> = Vec::new();
-        let mut probed_changed_files = 0usize;
         // Normalized-key view of the cache so Phase 2 can look a changed
         // file's source up regardless of path-separator spelling (the
         // `parse_limit_for_file` convention).
@@ -1431,7 +1430,6 @@ impl TypeScriptAdapter {
             if is_typescript_declaration_file(&changed.path) {
                 continue;
             }
-            probed_changed_files += 1;
 
             let private_boundaries = source_by_normalized
                 .get(&normalized_path(&changed.path))
@@ -2208,29 +2206,30 @@ impl TypeScriptAdapter {
                 ))?,
             );
         }
-        // #17556: every changed line sat in files read as tests only by
-        // name, with no test shape in their source. When no readable runner
-        // config says so, they may be production code, so the zero is not a
-        // complete answer.
-        if probed_changed_files == 0 {
-            for file in &name_only_test_skips {
-                limitations.push(
-                    AnalysisLimitation::new(
-                        AnalysisLimitationKind::LanguageScopeUnsupported,
-                        AnalysisStage::LanguageAdapter,
-                        AnalysisRecovery::new(
-                            AnalysisRecoveryKind::Retry,
-                            "Rename the file, or set a literal Jest testMatch that excludes it, then re-run the analysis.",
-                        )?,
-                    )
-                    .with_path(normalized_path(file))?
-                    .with_affected_items(1)?
-                    .with_detail(
-                        "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
+        // #17556: a changed file read as a test only by its name, with no
+        // test shape in its source, may be production code that no readable
+        // runner config excludes; its lines were not probed. Disclose it
+        // whatever else the diff probed: gating on other files having been
+        // entered let a comment-only edit elsewhere hide it (Devin on
+        // #18252).
+        for file in &name_only_test_skips {
+            limitations.push(
+                AnalysisLimitation::new(
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    AnalysisStage::LanguageAdapter,
+                    AnalysisRecovery::new(
+                        AnalysisRecoveryKind::Retry,
+                        "Rename the file, or set a literal Jest testMatch that excludes it, then re-run the analysis.",
                     )?,
-                );
-            }
+                )
+                .with_path(normalized_path(file))?
+                .with_affected_items(1)?
+                .with_detail(
+                    "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
+                )?,
+            );
         }
+
         // Capped-read bounds are named limitations, never silent skips. The
         // recovery names the env knobs so operators can raise the bounds.
         // The disclosure itself is bounded (#5022): a stable-sorted sample

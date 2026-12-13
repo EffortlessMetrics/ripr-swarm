@@ -498,3 +498,116 @@ fn test_shape_reading_is_broad() {
     assert!(!looks_like_test_source("if (/x/.test(s)) latest(s)"));
     let _ = Path::new("");
 }
+
+#[test]
+fn a_quoted_or_expanded_jest_script_is_refused() -> Result<(), String> {
+    // A shell strips the quotes before Jest reads `--config`, so the flag is
+    // live even when this splitter would see `"--config=...` (Devin on
+    // #18252); any quote, escape or expansion refuses the script.
+    for script in [
+        r#"jest \"--config=./config/ci.json\""#,
+        "jest '--config=./config/ci.json'",
+        "jest $JEST_ARGS",
+        "jest `cat args`",
+    ] {
+        let manifest = format!(r#"{{"scripts":{{"test":"{script}"}}}}"#);
+        let out = excluded(&[
+            (
+                "jest.config.js",
+                "module.exports = {testMatch: ['**/__tests__/**/*.js']}",
+            ),
+            ("package.json", manifest.as_str()),
+            ("src/scripts/test.js", SCRIPT),
+        ])?;
+        assert!(out.is_empty(), "{script}: {out:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_config_binding_handed_to_a_call_is_refused() -> Result<(), String> {
+    // `Object.assign` can replace `testMatch` without any member access the
+    // writes visitor sees (Devin on #18252).
+    for config in [
+        "const config = {testMatch: ['**/__tests__/**/*.js']}\nObject.assign(config, {testMatch: ['**/scripts/**/*.js']})\nmodule.exports = config",
+        "const config = {testMatch: ['**/__tests__/**/*.js']}\npatch([config])\nmodule.exports = config",
+        "const config = {testMatch: ['**/__tests__/**/*.js']}\nnew Patch(config)\nmodule.exports = config",
+    ] {
+        let out = excluded(&[("jest.config.js", config), ("src/scripts/test.js", SCRIPT)])?;
+        assert!(out.is_empty(), "{config}: {out:?}");
+    }
+    // Control: a call that receives another name leaves the binding as
+    // declared.
+    let out = excluded(&[
+        (
+            "jest.config.js",
+            "const path = require('path')\nconst root = path.join(__dirname, 'src')\nconst config = {testMatch: ['**/__tests__/**/*.js']}\nmodule.exports = config",
+        ),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
+}
+
+/// Whether analyzing `changed` in a workspace whose Jest config cannot be
+/// read (`testRegex`) discloses the name-only skip of `src/scripts/test.js`.
+fn name_only_limitation_paths(
+    label: &str,
+    changed: &[super::ChangedFile],
+) -> Result<Vec<String>, String> {
+    use super::super::*;
+    let root = super::ts_unique_tempdir(label)?;
+    super::ts_write_file(
+        &root.join("jest.config.js"),
+        "module.exports = {testRegex: '/__tests__/.*\\\\.js$'}\n",
+    )?;
+    super::ts_write_file(&root.join("src/scripts/test.js"), SCRIPT)?;
+    super::ts_write_file(
+        &root.join("src/cli.js"),
+        "// entry\nfunction main(args) {\n  return args.length\n}\nmodule.exports = { main }\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &super::ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        changed,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(result?
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation
+                .bounded_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("typescript_name_only_test_classification"))
+        })
+        .filter_map(|limitation| limitation.path.clone())
+        .collect())
+}
+
+#[test]
+fn an_edit_elsewhere_does_not_hide_a_name_only_skip() -> Result<(), String> {
+    let script = super::changed_with_lines(
+        "src/scripts/test.js",
+        &[(2, "require('../runner').run(args)")],
+    );
+    // Alone, the skipped script is disclosed.
+    assert_eq!(
+        name_only_limitation_paths("name-only-alone", std::slice::from_ref(&script))?,
+        ["src/scripts/test.js"]
+    );
+    // A comment-only edit in a production file probes nothing; the skip is
+    // still disclosed (Devin on #18252).
+    let comment = super::changed_with_lines("src/cli.js", &[(1, "// entry")]);
+    assert_eq!(
+        name_only_limitation_paths("name-only-comment", &[script.clone(), comment])?,
+        ["src/scripts/test.js"]
+    );
+    // And so it is beside a probed behavior edit.
+    let behavior = super::changed_with_lines("src/cli.js", &[(3, "  return args.length")]);
+    assert_eq!(
+        name_only_limitation_paths("name-only-behavior", &[script, behavior])?,
+        ["src/scripts/test.js"]
+    );
+    Ok(())
+}

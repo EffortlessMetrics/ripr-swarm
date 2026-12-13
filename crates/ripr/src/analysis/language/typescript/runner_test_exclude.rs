@@ -375,6 +375,16 @@ fn jest_script(script: &str) -> JestScript {
     }) {
         return JestScript::None;
     }
+    // A shell removes quotes, escapes and expansions before Jest reads its
+    // argv; this splitter does not, so `jest "--config=ci.json"` would hide
+    // its flag. Any such character in a Jest script refuses it (Devin on
+    // #18252).
+    if script
+        .chars()
+        .any(|c| matches!(c, '"' | '\'' | '`' | '\\' | '$'))
+    {
+        return JestScript::Refused;
+    }
     if tokens.iter().any(|token| {
         *token == "-c"
             || REFUSED_FLAGS.iter().any(|flag| {
@@ -458,6 +468,19 @@ fn js_config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
         }
         let object = match exported?.get_inner_expression() {
             Expression::ObjectExpression(object) => object,
+            // The export must be the binding's only use: anything else
+            // (`Object.assign(config, {testMatch})`, `patch([config])`) may
+            // rewrite it (Devin on #18252).
+            Expression::Identifier(identifier)
+                if writes
+                    .references
+                    .iter()
+                    .filter(|name| *name == identifier.name.as_str())
+                    .count()
+                    != 1 =>
+            {
+                return None;
+            }
             Expression::Identifier(identifier) => {
                 top_level_const_object(&ret.program.body, identifier.name.as_str())?
             }
@@ -555,13 +578,20 @@ fn literal_patterns(value: &Expression<'_>) -> Option<Vec<String>> {
 
 /// Finds a member access to a test-selection key anywhere (`config.testMatch
 /// = ..`, `config['testRegex']`): the exported object may not be what Jest
-/// reads.
+/// reads. It also records every identifier reference, so an exported binding
+/// used anywhere but its export is refused (Devin on #18252).
 #[derive(Default)]
 struct MemberWrites {
     found: bool,
+    /// Every identifier reference, by name.
+    references: Vec<String>,
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for MemberWrites {
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.references.push(identifier.name.to_string());
+    }
+
     fn visit_static_member_expression(
         &mut self,
         member: &oxc_ast::ast::StaticMemberExpression<'a>,
