@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an exact `assert_eq!` on a trait-impl method (`impl T for W { fn a(..) }`) now reads `exposed` like the same assertion on an inherent method when the test imports the owner crate with `use krate::*;` and the trait is declared `pub` at the top level of the crate root. The glob brings the trait into scope, but ripr only recognised a by-name import, so the pin was refused and the finding read `weakly_exposed` with "no assertion text references the changed expression" ([#17762](https://github.com/EffortlessMetrics/ripr-swarm/issues/17762)).
