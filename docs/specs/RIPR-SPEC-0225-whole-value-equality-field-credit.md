@@ -610,7 +610,11 @@ rejected alternative. Any can be reversed later without touching the rest.
     `write!` the rebinding scan does not see; both are read as raw text, so
     a mention in a comment refuses too; a glob import from outside the
     crate and the standard library in the formatter's file is refused by
-    the related-test glob checks and again here). A printed field whose
+    the related-test glob checks and again here). The diff must also leave every ancestor module
+    file of those files alone (the crate root, `<dir>.rs` and `<dir>/mod.rs`
+    above them; the constructor's own file keeps its one changed line): a
+    `write!` definition or import removed there was the one the old
+    formatter ran. A printed field whose
     current line names the changed field as a whole word is not read as
     unchanged: that covers a sibling initialized on the replaced line, and
     also withholds when a sibling's own line merely mentions the changed

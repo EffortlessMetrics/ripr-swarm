@@ -243,6 +243,8 @@ fn rebinds_macro(masked: &str, name: &str) -> bool {
                         .bytes()
                         .next()
                         .is_some_and(is_ident_byte)
+                    // `use<'a, T>` is a precise-capture bound, not an import.
+                    && !statement[at + "use".len()..].trim_start().starts_with('<')
             })
         else {
             return false;

@@ -670,6 +670,59 @@ index 5555555..6666666 100644
     Ok(())
 }
 
+/// The `Display` impl sits in `src/inner/display.rs`, so `src/inner.rs` is
+/// an ancestor module of the formatter: a `macro_rules! write` the diff
+/// removed there was the `write!` the old formatter ran, and the old
+/// rendering is not the template's. The same layout with that file left
+/// alone is the control.
+#[test]
+fn display_credit_refuses_when_the_diff_changes_an_ancestor_module_of_the_formatter()
+-> Result<(), String> {
+    let root = MULTI_LIB.replace("mod display;", "mod inner;");
+    let display = multi_display("{}.{}.{}").replace("use super::Version;", "use crate::Version;");
+    let files = [
+        ("src/lib.rs", root.as_str()),
+        ("src/inner.rs", "mod display;\n"),
+        ("src/inner/display.rs", display.as_str()),
+        ("src/other.rs", MULTI_OTHER),
+    ];
+    let ancestor_hunk = "diff --git a/src/inner.rs b/src/inner.rs
+index 7777777..8888888 100644
+--- a/src/inner.rs
++++ b/src/inner.rs
+@@ -1,1 +0,0 @@
+-macro_rules! write { ($f:expr, $($t:tt)*) => { $f.write_str(\"1.3.3\") }; }
+";
+    let test = test_file("assert_eq!(format!(\"{}\", Version::new(1, 2, 3)), \"1.3.3\");");
+    let field = |diff: &str| {
+        TempRepo::create_files(&files, &test, diff)?.field_scoped(
+            9,
+            "minor: patch",
+            DiffScopeFilter::default(),
+        )
+    };
+
+    let control = field(MULTI_FIELD_DIFF)?;
+    assert_eq!(control.class, ExposureClass::Exposed, "{control:?}");
+
+    let finding = field(&format!("{MULTI_FIELD_DIFF}{ancestor_hunk}"))?;
+    assert_gap_survives(&finding, "ancestor module changed");
+    Ok(())
+}
+
+/// `use<'a>` is a precise-capture bound, not an import: a `write` named after
+/// it in the same statement does not read as a rebound `write!`.
+#[test]
+fn display_credit_survives_a_precise_capture_bound_before_a_write_name() -> Result<(), String> {
+    let library = format!(
+        "{}pub fn it<'a>(s: &'a str) -> impl Sized + use<'a> {{\n    write(s);\n    s\n}}\nfn write(_s: &str) {{}}\n",
+        lib(READS_MINOR)
+    );
+    let finding = TempRepo::create(&library, &test_file(ISSUE_DISPLAY))?.field()?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn display_in_a_second_file_refuses_when_the_diff_changes_an_unrelated_line_of_it()
 -> Result<(), String> {

@@ -99,6 +99,11 @@ impl ChangedLineCounts {
             .copied()
             .unwrap_or_default()
     }
+
+    /// The normalized paths of every file the diff changes.
+    pub(in crate::analysis) fn files(&self) -> impl Iterator<Item = &str> {
+        self.by_file.keys().map(String::as_str)
+    }
 }
 
 #[cfg(test)]

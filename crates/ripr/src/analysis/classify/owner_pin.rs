@@ -73,6 +73,7 @@ pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::ChangedLineCounts;
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
+use super::related_tests::normalize_path;
 use super::reveal::{
     UsePath, assertion_comparison_operands, contains_as_whole_word,
     file_imports_foreign_callee_name, file_imports_own_item, file_use_statements,
@@ -5591,6 +5592,10 @@ struct WholeValueField {
     /// [`OwnerReturnPin::confirm_display_sole_change`] from the diff; a pin
     /// nothing confirmed does not credit a rendering.
     display_sole_change: bool,
+    /// #18826: the normalized paths of every file the diff changes, recorded
+    /// with `display_sole_change`. A changed ancestor module of the
+    /// formatter may have held a `write!` the old version ran instead.
+    display_changed_files: Vec<String>,
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5939,6 +5944,9 @@ impl OwnerReturnPin {
                     .display
                     .as_ref()
                     .is_some_and(|display| display.sources_unchanged(owner_file, counts));
+            gate.display_changed_files = counts
+                .map(|counts| counts.files().map(str::to_string).collect())
+                .unwrap_or_default();
         }
         self
     }
@@ -5962,6 +5970,38 @@ impl OwnerReturnPin {
             .sources()
             .iter()
             .all(|source| roots.root(source, index).as_ref() == Some(&owner_root))
+    }
+
+    /// #18826: whether the diff changes a file that is an ancestor module of
+    /// a file holding the `Display` impl or the type: the crate root, or
+    /// `<dir>.rs` / `<dir>/mod.rs` for a directory the file sits under. A
+    /// `macro_rules! write` or an import the diff removed there was in scope
+    /// of the old formatter, so the old rendering is not the template's. The
+    /// constructor's own file is exempt: its one changed line is the probe's.
+    fn display_ancestor_module_changed(
+        &self,
+        display: &display_field::DisplayPin,
+        changed: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let roots = syntax.target_roots(index);
+        let owner = normalize_path(&self.owner_file);
+        display.sources().iter().any(|source| {
+            let Some(root) = roots.root(source, index) else {
+                return true;
+            };
+            let root = normalize_path(&root);
+            let source = normalize_path(source);
+            changed.iter().filter(|file| **file != owner).any(|file| {
+                *file == root
+                    || source.match_indices('/').any(|(at, _)| {
+                        let directory = &source[..at];
+                        file.strip_prefix(directory)
+                            .is_some_and(|rest| rest == ".rs" || rest == "/mod.rs")
+                    })
+            })
+        })
     }
 
     /// #14387: bind a guard-return pin to the diff's real old owner. The
@@ -6630,6 +6670,7 @@ impl OwnerReturnPin {
                 closed,
                 display,
                 display_sole_change: false,
+                display_changed_files: Vec::new(),
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -8073,6 +8114,12 @@ impl OwnerReturnPin {
                             .iter()
                             .any(|source| syntax.file_cfg_gated(index, source))
                         || !self.display_sources_share_owner_crate(display, index, syntax)
+                        || self.display_ancestor_module_changed(
+                            display,
+                            &gate.display_changed_files,
+                            index,
+                            syntax,
+                        )
                         || !display.pins_rendering(
                             &self.name,
                             self.closed_call_text(call),
