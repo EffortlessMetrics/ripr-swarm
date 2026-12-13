@@ -27,9 +27,14 @@ pub(super) struct ImportFacts {
     /// (see [`PathEdit`]).
     pub(super) path_edits: Vec<PathEdit>,
     /// The code names Django settings for the process (#17400): a plain
-    /// `"DJANGO_SETTINGS_MODULE"` string literal (an `os.environ` write or
-    /// `setdefault`) or a `settings.configure(` call.
+    /// `"DJANGO_SETTINGS_MODULE"` string literal at a write position (see
+    /// [`writes_environ_key`]) or a `settings.configure(` call. A read such
+    /// as `os.environ["DJANGO_SETTINGS_MODULE"]` or `os.getenv(...)`, or the
+    /// name inside a message, configures nothing (#17837).
     pub(super) django_settings: bool,
+    /// The code calls `django.setup(` (#17837), which loads the installed
+    /// apps. Plain `python -m unittest` never does that on its own.
+    pub(super) django_setup: bool,
 }
 
 /// The directory a `sys.path` edit adds, rebuilt lexically from the call.
@@ -115,7 +120,8 @@ pub(super) fn scan_with_local_imports(
                 kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
                 ..
             } => {
-                facts.django_settings |= value == "DJANGO_SETTINGS_MODULE";
+                facts.django_settings |=
+                    value == "DJANGO_SETTINGS_MODULE" && writes_environ_key(&tokens, at);
                 at + 1
             }
             Tok::Name { name } => {
@@ -127,6 +133,16 @@ pub(super) fn scan_with_local_imports(
                         }
                     }
                     "sys" => edits.push(at + 1),
+                    "django" => {
+                        facts.django_setup |= matches!(
+                            (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
+                            (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
+                                if name == "setup"
+                        ) && !matches!(
+                            at.checked_sub(1).map(|before| &tokens[before]),
+                            Some(Tok::Dot)
+                        );
+                    }
                     "settings" => {
                         facts.django_settings |= matches!(
                             (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
@@ -159,6 +175,67 @@ pub(super) fn scan_with_local_imports(
         }
     }
     Some(facts)
+}
+
+/// Whether the string literal at `at` is the key of a process-environment
+/// write (#17837):
+///
+/// - `environ["KEY"] = ...` (an `os.environ` subscript assignment);
+/// - `environ.setdefault("KEY", ...)`;
+/// - `"KEY": ...` in the dict literal passed straight to `environ.update(`.
+///
+/// A read (`environ["KEY"]`, `environ.get("KEY")`, `getenv("KEY")`,
+/// `"KEY" in environ`) or any other position is not a write. Neither is
+/// `os.putenv("KEY", ...)`: it changes the process environment without
+/// updating `os.environ`, which is what Django reads. Aliased
+/// receivers (`env = os.environ`) are not followed, so they keep the lower
+/// confidence.
+fn writes_environ_key(tokens: &[Tok], at: usize) -> bool {
+    let name_is = |index: Option<usize>, wanted: &str| matches!(index.and_then(|index| tokens.get(index)), Some(Tok::Name { name }) if name == wanted);
+    let before = |back: usize| at.checked_sub(back);
+    let after = |ahead: usize| tokens.get(at + ahead);
+    // environ["KEY"] = value
+    if matches!(before(1).map(|index| &tokens[index]), Some(Tok::Lsqb))
+        && name_is(before(2), "environ")
+        && matches!(after(1), Some(Tok::Rsqb))
+        && matches!(after(2), Some(Tok::Equal))
+    {
+        return true;
+    }
+    let receiver_method = |lpar: Option<usize>, method: &str| {
+        matches!(lpar.map(|index| &tokens[index]), Some(Tok::Lpar))
+            && name_is(lpar.and_then(|index| index.checked_sub(1)), method)
+            && matches!(
+                lpar.and_then(|index| index.checked_sub(2))
+                    .map(|index| &tokens[index]),
+                Some(Tok::Dot)
+            )
+            && name_is(lpar.and_then(|index| index.checked_sub(3)), "environ")
+    };
+    // environ.setdefault("KEY", value)
+    if matches!(after(1), Some(Tok::Comma)) && receiver_method(before(1), "setdefault") {
+        return true;
+    }
+    // environ.update({"KEY": value, ...}): the innermost open bracket is the
+    // dict brace, opened directly inside the update call.
+    if !matches!(after(1), Some(Tok::Colon)) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for index in (0..at).rev() {
+        match &tokens[index] {
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth += 1,
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace if depth > 0 => depth -= 1,
+            Tok::Lbrace => {
+                return (index + 1 == at
+                    || matches!(tokens[index + 1..at].last(), Some(Tok::Comma)))
+                    && receiver_method(index.checked_sub(1), "update");
+            }
+            Tok::Lpar | Tok::Lsqb | Tok::Newline => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Recognize literal writes to the current module's plugin attribute. Aliased
