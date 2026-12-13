@@ -22209,6 +22209,7 @@ mod object_row_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
+mod passed_closure_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
