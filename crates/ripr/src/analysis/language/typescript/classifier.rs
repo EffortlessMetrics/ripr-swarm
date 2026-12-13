@@ -511,6 +511,14 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
+            // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
+            // that is the same for the old and the new returned literal.
+            if changed_return.is_some_and(|change| {
+                change.hidden_by(observed, &owner_names, &namespace_receivers)
+            }) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
             // #14857: when the edit moves TWO OR MORE values of the returned
             // literal, `changed_field` is `None` and the guard above is
             // skipped. A read of a field the change never touched still cannot
@@ -526,14 +534,6 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     &changed_tokens,
                 )
             {
-                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
-                continue;
-            }
-            // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
-            // that is the same for the old and the new returned literal.
-            if changed_return.is_some_and(|change| {
-                change.hidden_by(observed, &owner_names, &namespace_receivers)
-            }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
