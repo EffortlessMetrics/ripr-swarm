@@ -1193,7 +1193,9 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
-                let pin = OwnerReturnPin::establish(context.probe, owner, context.index)?;
+                let pin = OwnerReturnPin::establish(context.probe, owner, context.index);
+                eprintln!("DBG establish line {} -> {}", context.probe.location.line, pin.is_some());
+                let pin = pin?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
