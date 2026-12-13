@@ -722,6 +722,16 @@ fn expand_into(pattern: &str, out: &mut Vec<String>) -> Option<()> {
         let end = end?;
         let head: String = chars[..index].iter().collect();
         let tail: String = chars[end + 1..].iter().collect();
+        // micromatch expands a range (`{1..3}`) and keeps a one-alternative
+        // group (`{a}`) literal, braces included; neither is the plain list
+        // of alternatives read here, so refuse the pattern (Graphite on
+        // #18252): a too-narrow widening would read a real test as excluded.
+        if open == '{'
+            && !extglob
+            && (alternatives.len() < 2 || alternatives.iter().any(|alt| alt.contains("..")))
+        {
+            return None;
+        }
         let replacements: Vec<String> = match (open, extglob.then_some(c)) {
             ('[', _) => vec!["?".to_string()],
             (_, Some('*' | '!')) => vec!["*".to_string()],

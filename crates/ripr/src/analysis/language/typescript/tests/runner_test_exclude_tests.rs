@@ -393,6 +393,22 @@ fn widening_only_grows_the_match() {
     assert_eq!(globs("**/a\\.js"), None);
     assert_eq!(globs("**/a{b"), None);
     assert_eq!(globs("**/a}b"), None);
+    // micromatch expands a range and keeps a one-alternative group literal;
+    // both are refused, so the pattern may match (Graphite on #18252).
+    assert_eq!(globs("**/test{1..3}.js"), None);
+    assert_eq!(globs("**/test{a..c}.js"), None);
+    assert_eq!(globs("**/{test}.js"), None);
+    assert!(pattern_may_match_for_test(
+        "**/test{1..3}.js",
+        "",
+        "src/test2.js",
+        &["/w".to_string()]
+    ));
+    // Control: a real two-alternative group still widens to its members.
+    assert_eq!(
+        globs("**/{test,spec}.js"),
+        Some(vec!["**/test.js".to_string(), "**/spec.js".to_string()])
+    );
     // Jest's default `testMatch` names `test.js`; a spec-only one does not.
     let roots = vec!["/w".to_string()];
     assert!(pattern_may_match_for_test(
