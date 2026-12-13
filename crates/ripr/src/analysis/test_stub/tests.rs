@@ -495,6 +495,65 @@ fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
     Ok(())
 }
 
+/// A free helper or inherent method that writes through a `&mut Formatter`
+/// gets a named refusal, never a `let mut f: Formatter = todo!()` no test
+/// can fill in (#18827). A `&mut String` out-parameter and the `Display::fmt`
+/// method itself keep their stubs.
+#[test]
+fn formatter_parameter_outside_a_fmt_trait_method_is_refused() -> Result<(), String> {
+    let refused = [
+        "use core::fmt;\npub fn lower(s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use std::fmt::Formatter;\npub fn lower<'a>(s: &str, f: &'a mut Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "extern crate alloc;\npub fn lower(s: &str, f: &mut ::alloc::fmt::Formatter<'_>) -> core::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl W { pub fn put(&self, s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+        // #19004 review: `&mut` before a line break, and a spaced path.
+        "use core::fmt;\npub fn lower(\n    s: &str,\n    f: &mut\n        fmt::Formatter<'_>,\n) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std :: fmt :: Formatter) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+    ];
+    for source in refused {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            "s.len() > 3",
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        assert_eq!(
+            rust_test_stub(&seam, None, source, None),
+            Err(TestStubRefusal::FormatterParameter),
+            "{source}"
+        );
+    }
+    assert!(
+        TestStubRefusal::FormatterParameter
+            .reason()
+            .contains("`Display::fmt`")
+    );
+    assert_eq!(
+        TestStubRefusal::FormatterParameter.as_str(),
+        "formatter_parameter"
+    );
+
+    let kept = [
+        "pub fn lower(s: &str, out: &mut String) -> bool { if s.len() > 3 { out.push('l'); true } else { false } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl fmt::Display for W { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { if self.0 > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+    ];
+    for (source, needle) in kept.into_iter().zip(["s.len() > 3", "self.0 > 3"]) {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        let stub = rust_test_stub(&seam, None, source, None)
+            .map_err(|refusal| format!("{source}: {}", refusal.reason()))?;
+        assert!(!stub.text.contains("Formatter ="), "{}", stub.text);
+    }
+    Ok(())
+}
+
 #[test]
 fn refusals_name_the_blocker() -> Result<(), String> {
     let cases: [(&str, &str, SeamKind, TestStubRefusal); 6] = [
