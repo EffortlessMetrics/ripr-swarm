@@ -721,7 +721,8 @@ fn try_block(
 /// project code that calls the owner back with inputs no test names. Every
 /// call counts except a method of a literal (`", ".join(..)`) and a bare
 /// call of a builtin in `SAFE_BARE_CALLS` that the owner neither binds nor
-/// takes as a parameter:
+/// takes as a parameter, and that is handed no callable it could run
+/// (`sorted(xs, key=score)` counts):
 ///
 /// - any method call: `registry.retry(cls, qty)`, `type(cls).retry(..)`,
 ///   `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)` (the
@@ -742,18 +743,37 @@ pub(super) fn calls_opaque_attribute(
     if holds_nested_scope(body) {
         return true;
     }
-    let mut bound: Vec<String> = parameters
+    let parameter_names: Vec<String> = parameters
         .iter()
         .map(|parameter| parameter.name.clone())
+        .chain(arguments.vararg.iter().map(|arg| arg.arg.to_string()))
+        .chain(arguments.kwarg.iter().map(|arg| arg.arg.to_string()))
         .collect();
+    let mut bound = parameter_names.clone();
     statement_bound_names(body, &mut bound);
     let mut opaque = false;
     let mut visit = |expr: &Expr| match expr {
-        Expr::NamedExpr(named) => {
-            if let Expr::Name(name) = named.target.as_ref() {
-                bound.push(name.id.to_string());
+        Expr::NamedExpr(named) => binding_targets(&named.target, &mut bound),
+        // A lambda parameter or comprehension target can shadow a builtin
+        // (`[max(x) for max in fs]`; review round 2 on #19501).
+        Expr::Lambda(lambda) => {
+            let args = &lambda.args;
+            for arg in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+            {
+                bound.push(arg.def.arg.to_string());
+            }
+            for arg in args.vararg.iter().chain(args.kwarg.iter()) {
+                bound.push(arg.arg.to_string());
             }
         }
+        Expr::ListComp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::SetComp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::DictComp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::GeneratorExp(node) => comprehension_targets(&node.generators, &mut bound),
         Expr::Call(call) => {
             opaque |= match call.func.as_ref() {
                 Expr::Attribute(attribute) => {
@@ -777,8 +797,24 @@ pub(super) fn calls_opaque_attribute(
             && let Expr::Name(name) = call.func.as_ref()
         {
             let name = name.id.as_str();
+            // A builtin calls what it is handed: `sorted(xs, key=score)` or
+            // `max(xs, key=helper)` runs `score` or `helper`, which may call
+            // the owner back (review round 2 on #19501). A keyword value
+            // that names anything, or a positional argument naming a
+            // module-level name or an attribute, may be such a callable.
+            let hands_callable = call
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword.value, Expr::Name(_) | Expr::Attribute(_)))
+                || call.args.iter().any(|arg| match arg {
+                    Expr::Name(arg) => !bound.iter().any(|bound| bound == arg.id.as_str()),
+                    Expr::Attribute(_) => true,
+                    Expr::Starred(_) => true,
+                    _ => false,
+                });
             opaque_bare |= !super::row_reach::SAFE_BARE_CALLS.contains(&name)
-                || bound.iter().any(|bound| bound == name);
+                || bound.iter().any(|bound| bound == name)
+                || hands_callable;
         }
     };
     walk_arguments(arguments, &mut visit);
@@ -820,19 +856,27 @@ fn holds_nested_scope(statements: &[Stmt]) -> bool {
     })
 }
 
+fn binding_targets(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| binding_targets(elt, out)),
+        Expr::List(list) => list.elts.iter().for_each(|elt| binding_targets(elt, out)),
+        Expr::Starred(starred) => binding_targets(&starred.value, out),
+        _ => {}
+    }
+}
+
+fn comprehension_targets(generators: &[Comprehension], out: &mut Vec<String>) {
+    for generator in generators {
+        binding_targets(&generator.target, out);
+    }
+}
+
 /// Every name a statement binds at any depth: assignment, loop and `with`
 /// targets, handler names, imports, `global`/`nonlocal` and deletions.
 /// Over-approximate: a binding anywhere makes the name untrusted everywhere.
 fn statement_bound_names(statements: &[Stmt], out: &mut Vec<String>) {
-    fn targets(expr: &Expr, out: &mut Vec<String>) {
-        match expr {
-            Expr::Name(name) => out.push(name.id.to_string()),
-            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| targets(elt, out)),
-            Expr::List(list) => list.elts.iter().for_each(|elt| targets(elt, out)),
-            Expr::Starred(starred) => targets(&starred.value, out),
-            _ => {}
-        }
-    }
+    let targets = binding_targets;
     for statement in statements {
         match statement {
             Stmt::Assign(node) => node.targets.iter().for_each(|target| targets(target, out)),

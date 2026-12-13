@@ -2850,6 +2850,13 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "on_hand(qty)",
         "def go():\n        return registry.retry(qty)\n    go()",
         "class Later:\n        value = registry.retry(qty)",
+        // Review round 2: a builtin handed a callable, and a builtin name
+        // bound by a walrus, a comprehension or `*args`.
+        "sorted([qty], key=score)",
+        "max([qty], key=registry.score)",
+        "max(score, qty)",
+        "if (max := registry.retry):\n        max(qty)",
+        "[max(qty) for max in [registry.retry]]",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");

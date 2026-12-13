@@ -85,11 +85,12 @@ pub(super) struct PythonTermFacts {
     /// function may recurse. Textual and over-approximate (#5491 `missing_input`
     /// withholds on it).
     calls_own_name: bool,
-    /// The owner calls no method on anything but its receiver and literals.
-    /// A call such as `registry.retry(..)`, `type(cls).retry(..)` or
-    /// `self.store.retry(..)` may run project code that calls back into the
-    /// owner with inputs no test names, which neither `module_callees` nor
-    /// `same_class_callees` records (#19501). False by default and in facts
+    /// The owner makes no call but a literal's method or an inert builtin
+    /// (`module_callees::calls_opaque_attribute`). A call such as
+    /// `registry.retry(..)`, `type(cls).retry(..)` or `self.store.retry(..)`
+    /// may run project code that calls back into the owner with inputs no
+    /// test names, which neither `module_callees` nor `same_class_callees`
+    /// records (#19501). False by default and in facts
     /// read from an older cache, so a consumer fails closed.
     #[serde(default)]
     attribute_calls_closed: bool,
