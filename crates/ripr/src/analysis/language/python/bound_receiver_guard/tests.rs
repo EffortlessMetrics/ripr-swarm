@@ -402,7 +402,7 @@ fn a_return_in_the_other_branch_of_the_stores_if_does_not_keep_credit() -> Resul
 }
 
 #[test]
-fn a_return_after_the_whole_if_or_in_a_shared_loop_keeps_its_credit() -> Result<(), String> {
+fn a_return_after_the_whole_if_keeps_its_credit() -> Result<(), String> {
     let store = "self.total += amount * 3";
     // After the `if`/`else`, the return sees the store.
     let source = ledger_with(
@@ -664,6 +664,57 @@ fn a_store_after_a_statement_that_always_exits_is_dead() -> Result<(), String> {
         "        match amount:\n            case 1:\n                return 0\n        self.total += amount * 3\n",
     ] {
         let source = ledger_with(extra, "        return self.total\n");
+        assert!(!withholds_at(&source, store)?, "{extra}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_past_an_exit_after_the_store_is_not_credited() -> Result<(), String> {
+    // Review round 8: the path that ran the store always leaves the owner
+    // before the later read.
+    let store = "self.total += amount * 3";
+    for extra in [
+        "        if amount < 0:\n            self.total += amount * 3\n            return 0\n",
+        "        if amount < 0:\n            self.total += amount * 3\n            raise ValueError()\n",
+        "        with open('x'):\n            self.total += amount * 3\n            return amount\n",
+    ] {
+        let source = ledger_with(extra, "        return self.total\n");
+        assert!(withholds_at(&source, store)?, "{extra}");
+    }
+    // A handler of a `try` whose body ends with the store runs only when the
+    // store itself raised.
+    let source = ledger_with(
+        "        try:\n            self.total += amount * 3\n        except TypeError:\n            return self.total\n",
+        "        return amount\n",
+    );
+    assert!(withholds_at(&source, store)?);
+    let source = ledger_with(
+        "        if amount < 0:\n            self.total += amount * 3\n            return 0\n",
+        "        return self.total\n",
+    );
+    assert_withheld(&ledger_at(
+        &source,
+        store,
+        "    c = Ledger()\n    assert c.add(-1) == 0",
+    )?);
+    // Controls: a read before the exit, or a handler after a statement that
+    // can raise once the store ran, sees the store.
+    for (extra, tail) in [
+        (
+            "        if amount < 0:\n            self.total += amount * 3\n            return self.total\n",
+            "        return amount\n",
+        ),
+        (
+            "        try:\n            self.total += amount * 3\n            v = int(amount)\n        except TypeError:\n            return self.total\n",
+            "        return amount\n",
+        ),
+        (
+            "        if amount < 0:\n            self.total += amount * 3\n            if amount < -5:\n                return 0\n",
+            "        return self.total\n",
+        ),
+    ] {
+        let source = ledger_with(extra, tail);
         assert!(!withholds_at(&source, store)?, "{extra}");
     }
     Ok(())

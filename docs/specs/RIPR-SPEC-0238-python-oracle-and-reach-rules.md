@@ -1219,14 +1219,18 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    the owner returns `self` (alone or inside a tuple or list). The `return`
    or `yield` (and, on the local path, the assignment) must start after the
    store in source order; a guard clause or earlier return
-   (`if big: return self.total` before the store) cannot see it. A read
+   (`if big: return self.total` before the store) cannot see it, nor can a
+   read past a statement after the store that returns or raises on every
+   path (`self.misses += 1` then `return False` inside an `if`, before a
+   later `return self.total`), nor a read in an `except` handler of a `try`
+   whose body runs nothing after the store. A read
    above the store in a loop body is not credited either, even where a later
    iteration could see the store: whether the loop iterates again after the
    store depends on exits anywhere after it, so the rule fails closed (an
    over-withhold). A store placed after a statement that returns or raises on
    every path (a `return`, `raise` or `assert False`, an `if` whose branches
    all exit, a `match` with an irrefutable case, a `with` or `try` around an
-   exit, a `while True:` with no `break`) never runs and is withheld. Outside a shared loop, a read in
+   exit, a `while True:` with no `break`) never runs and is withheld. A read in
    another branch of an `if` that holds the store (its `else` or an
    `elif`), another `case` of a `match`, or another handler or the `else`
    of a `try` does not carry either, since one call runs one of them. The

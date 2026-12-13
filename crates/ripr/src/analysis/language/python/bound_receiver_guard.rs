@@ -23,7 +23,10 @@
 //!    its assignment) starts after the store in source order and not in
 //!    another branch of an `if`, `match` or `try` (handlers and `else`)
 //!    holding the store: a guard clause, an earlier return or an `else`
-//!    return cannot see the store. A read above the store in a loop body is
+//!    return cannot see the store, nor can a read past a statement after the
+//!    store that always returns or raises (`self.misses += 1; return False`
+//!    before a later `return self.total`), nor one in a handler of a `try`
+//!    whose body runs nothing after the store. A read above the store in a loop body is
 //!    not credited even when a later iteration could see the store (fail
 //!    closed: deciding whether the loop iterates again after the store was
 //!    unsound in review). A store placed after a statement that returns or
@@ -281,6 +284,73 @@ fn breaks_loop(suite: &[Stmt]) -> bool {
             .into_iter()
             .any(breaks_loop),
     })
+}
+
+/// What follows the store on its path through the owner's suites.
+#[derive(Default)]
+struct StorePath {
+    /// The last line of the first statement after the store, in any suite
+    /// holding it, that returns or raises on every path: control that ran
+    /// the store leaves the owner there, so no later read sees it.
+    exit_bound: Option<usize>,
+    /// Handler line ranges of a `try` whose body runs nothing after the
+    /// store: a handler runs only when the store itself raised.
+    dead_handlers: Vec<(usize, usize)>,
+}
+
+/// Walk the suites holding the changed line; true when some statement runs
+/// after the store within `suite` (or the suites it holds).
+fn store_path(
+    suite: &[Stmt],
+    changed_line: usize,
+    line_of: &dyn Fn(usize) -> usize,
+    path: &mut StorePath,
+) -> bool {
+    let span = |statement: &Stmt| {
+        let range = statement.range();
+        (
+            line_of(usize::from(range.start())),
+            line_of(usize::from(range.end())),
+        )
+    };
+    let Some(index) = suite.iter().position(|statement| {
+        let (first, last) = span(statement);
+        (first..=last).contains(&changed_line)
+    }) else {
+        return false;
+    };
+    let followers = &suite[index + 1..];
+    if let Some(exit) = followers.iter().find(|statement| always_exits(statement)) {
+        let end = span(exit).1;
+        path.exit_bound = Some(path.exit_bound.map_or(end, |bound| bound.min(end)));
+    }
+    let statement = &suite[index];
+    let try_parts = match statement {
+        Stmt::Try(stmt) => Some((&stmt.body, &stmt.handlers)),
+        Stmt::TryStar(stmt) => Some((&stmt.body, &stmt.handlers)),
+        _ => None,
+    };
+    let inner_runs = match try_parts {
+        Some((body, handlers))
+            if suite_lines(body, line_of)
+                .is_some_and(|(start, end)| (start..=end).contains(&changed_line)) =>
+        {
+            let runs = store_path(body, changed_line, line_of, path);
+            if !runs {
+                path.dead_handlers.extend(
+                    handlers
+                        .iter()
+                        .filter_map(|ast::ExceptHandler::ExceptHandler(h)| suite_lines(&h.body, line_of)),
+                );
+            }
+            runs
+        }
+        _ => compound_suites(statement)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|inner| store_path(inner, changed_line, line_of, path)),
+    };
+    inner_runs || !followers.is_empty()
 }
 
 /// Whether the changed line sits after a statement that returns or raises on
@@ -542,9 +612,11 @@ fn field_reaches_result(
     }
     // A statement carries the store only when it starts after the store in
     // source order and not in another branch of an `if`, `match` or `try`
-    // holding the store (one call runs only one of them). Anything else (a
-    // guard clause, an earlier return, an `else` return, a read above the
-    // store in a loop body) is not credited.
+    // holding the store (one call runs only one of them), and not past a
+    // statement after the store that always returns or raises, nor in a
+    // handler of a `try` whose body runs nothing after the store. Anything
+    // else (a guard clause, an earlier return, an `else` return, a read above
+    // the store in a loop body) is not credited.
     let exclusive = |first: usize| {
         let within = |(start, end): (usize, usize), at: usize| (start..=end).contains(&at);
         context.branches.iter().any(|group| {
@@ -553,7 +625,17 @@ fn field_reaches_result(
             matches!((store_suite, read_suite), (Some(a), Some(b)) if a != b)
         })
     };
-    let carries = |first: usize| first > store_end && !exclusive(first);
+    let mut path = StorePath::default();
+    store_path(body, changed_line, line_of, &mut path);
+    let carries = |first: usize| {
+        first > store_end
+            && !exclusive(first)
+            && path.exit_bound.is_none_or(|bound| first <= bound)
+            && !path
+                .dead_handlers
+                .iter()
+                .any(|&(start, end)| (start..=end).contains(&first))
+    };
     let mut result_names: BTreeSet<Option<String>> = BTreeSet::new();
     for (expr, first) in &flow.results {
         if !carries(*first) {

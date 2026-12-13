@@ -20,8 +20,8 @@ Analyze the committed change in `diff.patch`.
 ## Then
 
 The finding stays `weakly_exposed`: the only `return` that reads
-`self.total` precedes the store and shares no loop with it, so the changed
-store cannot reach the returned value.
+`self.total` precedes the store in source order, so the changed store
+cannot reach the returned value.
 
 ```expected-classes
 probe:app_ledger.py:python_preview:28116807 -> weakly_exposed
