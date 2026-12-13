@@ -17,7 +17,7 @@ use crate::domain::{
 use crate::output::next_step::reconcile_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
-use crate::output::perl_preview_card::perl_preview_card_json;
+use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
@@ -921,9 +921,9 @@ fn finding_result(
     suppressions: &[SuppressionEntry],
     today: &str,
 ) -> Option<Value> {
-    let severity = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
+    // The shared effective severity (#17756): an unconfirmed reach claim is
+    // a `note` result, the level the human report prints.
+    let severity = crate::output::finding_severity::effective_finding_severity(finding, config);
     let level = sarif_level(severity)?;
     let rule_id = finding_rule_id(&finding.class);
     // The location and fingerprints must not move with `--root` spelling:
@@ -1141,7 +1141,7 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
             typescript_preview_card_json_value(&card),
         );
     }
-    if let Some(card) = perl_preview_card_json(finding) {
+    if let Some(card) = perl_preview_projection_json(finding) {
         properties.insert("perl_preview_card".to_string(), card);
     }
     properties.insert(
@@ -1573,7 +1573,11 @@ fn finding_message(finding: &Finding) -> String {
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
-        format!("Changed code `{expression}`")
+        // #18960: a backtick inside the changed code must not close the quote.
+        format!(
+            "Changed code {}",
+            crate::output::markdown::code_span(&expression)
+        )
     };
     parts.push(format!(
         "{subject} {}.",
@@ -1710,7 +1714,10 @@ fn seam_message(entry: &ClassifiedSeam) -> String {
     if expression.is_empty() {
         format!("{title}.")
     } else {
-        format!("{title}: `{expression}`.")
+        format!(
+            "{title}: {}.",
+            crate::output::markdown::code_span(&expression)
+        )
     }
 }
 
