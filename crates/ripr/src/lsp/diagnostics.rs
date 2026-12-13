@@ -19,7 +19,9 @@ use crate::analysis::inventory_classified_seams_at_with_config;
 use crate::analysis::language_outcome::LanguageCompletenessView;
 use crate::analysis::seams::SeamGripClass;
 use crate::analysis_outcome::AnalysisOutcome;
-use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
+use crate::app::causal_projection::{
+    CANONICAL_DELTA_RECOVERY, CausalDeltaArtifact, insert_canonical_delta_fields,
+};
 use crate::app::check_workspace_worktree_with_sources_open_rust_paths_and_progress;
 use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
@@ -1829,20 +1831,25 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     );
     component_outcomes.push(cache_component_outcome(&gap_artifact_report.rejections));
 
-    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(&root);
-    if let Some(warning) = causal_projection_warning {
-        component_outcomes.push(ComponentOutcome::failed(
-            AnalysisComponent::CausalProjection,
-            "causal_projection_unusable",
-            warning,
-            true,
-            "run ripr check to regenerate the causal delta artifact",
-        ));
-    } else if causal_projection.is_some() {
-        component_outcomes.push(ComponentOutcome::complete(
-            AnalysisComponent::CausalProjection,
-        ));
-    }
+    let causal_projection = match CausalDeltaArtifact::read(&root) {
+        Ok(None) => None,
+        Ok(Some(projection)) => {
+            component_outcomes.push(ComponentOutcome::complete(
+                AnalysisComponent::CausalProjection,
+            ));
+            Some(projection)
+        }
+        Err(error) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_unusable",
+                format!("causal comparison artifact omitted from projection: {error}"),
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+    };
 
     // Read, validate, and parse the gap decision ledger once per refresh so
     // the typed component outcome and the diagnostic projection share one
