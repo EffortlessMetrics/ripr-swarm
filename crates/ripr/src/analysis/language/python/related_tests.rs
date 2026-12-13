@@ -4698,6 +4698,9 @@ pub(super) fn method_call_receiver_is_foreign(
                 .chars()
                 .next()
                 .is_some_and(|ch| ch.is_ascii_uppercase())
+            // CamelCase names a class; an UPPER_CASE name is a constant or a
+            // module-level instance (`DEFAULT_ELIGIBLE = Eligible()`).
+            && last.chars().any(|ch| ch.is_ascii_lowercase())
             && !class_locals.iter().any(|local| {
                 callee == local
                     || callee
@@ -4708,6 +4711,7 @@ pub(super) fn method_call_receiver_is_foreign(
     if before.ends_with(')') {
         // `(Other()).method(...)`: read the parenthesised group's content.
         let mut before = before;
+        let mut peeled = false;
         while inline_construct_callee(before) == Some("") {
             let Some(inner) = trailing_group_content(before).map(str::trim) else {
                 return false;
@@ -4716,8 +4720,14 @@ pub(super) fn method_call_receiver_is_foreign(
                 return false;
             }
             before = inner;
+            peeled = true;
         }
-        return inline_construct_callee(before).is_some_and(names_other_class);
+        // Inside a group the construction must be the whole expression: a
+        // conditional or boolean group (`(Eligible() if c else Other())`)
+        // may evaluate to the owner.
+        return inline_construct_callee(before).is_some_and(|callee| {
+            (!peeled || before.starts_with(callee)) && names_other_class(callee)
+        });
     }
     let start = before
         .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))

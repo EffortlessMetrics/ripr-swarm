@@ -1128,10 +1128,15 @@ A method owner's boundary input comes only from a call that runs the owner
 (#11044). A `.method(...)` call whose receiver is bound to another class
 supplies none: an inline construction `Other(...).method(...)`, a test-body
 local bound once by plain assignment to such a construction, or the imported
-class itself (`Other.method(...)`). Another class is a capitalised callee
-whose first segment the test imports and does not rebind, whose last segment
-is not the owner class's name, and that is not one of the owner class's local
-names nor reaches through one. A name bound any other way (`E = Eligible` in
+class itself (`Other.method(...)`). Inside parentheses the construction
+must be the whole expression: a grouped conditional or boolean receiver
+(`(Eligible() if c else Other())`) may evaluate to the owner and is not
+judged. Another class is a CamelCase callee (an uppercase first letter and
+at least one lowercase letter, so an UPPER_CASE constant or module-level
+instance such as `DEFAULT_ELIGIBLE` is not a class) whose first segment the
+test imports and does not rebind, whose last segment is not the owner
+class's name, and that is not one of the owner class's local names nor
+reaches through one. A name bound any other way (`E = Eligible` in
 the test module or body, a loop target, a class of the test file) is not
 judged, so an alias of the owner class keeps its credit. A subclass of the
 owner counts as another class, as it does for the relation layer; that is
