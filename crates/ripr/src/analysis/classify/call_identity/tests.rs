@@ -3729,6 +3729,14 @@ fn fanned_out_call_identity_readings_see_the_callers_overlay()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         ));
+        // Removes the fixture on every exit, including a failed `?` or assert.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RemoveOnDrop(root.clone());
         for (path, text) in files {
             let path = root.join(path);
             if let Some(parent) = path.parent() {
@@ -3763,7 +3771,6 @@ fn fanned_out_call_identity_readings_see_the_callers_overlay()
                 with_overlay(overlay, scan)
             })
         };
-        let _ = std::fs::remove_dir_all(&root);
         Ok(read?)
     };
     let committed_in_line = keys(true, false)?;

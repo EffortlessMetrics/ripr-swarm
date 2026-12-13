@@ -18,8 +18,9 @@
 //!
 //! The overlay is scoped to the calling thread, mirroring
 //! [`super::cancellation`]: reads on other threads (for example rayon
-//! workers) do not see it, so every overlay-aware read site runs on the
-//! pipeline thread.
+//! workers) do not see it. Work dispatched to another thread captures the
+//! overlay with [`current_overlay`] and reinstalls it there with
+//! [`with_overlay`].
 
 use crate::core_error::CoreError;
 use std::cell::RefCell;
