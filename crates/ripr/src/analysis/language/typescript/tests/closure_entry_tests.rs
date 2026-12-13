@@ -593,12 +593,25 @@ fn arithmetic_constant_entries_respect_binding_and_module_guards() {
             ("property", code.replace("n * y", "n * other.y")),
             ("type", code.replace("n * y", "n as typeof y")),
             ("assigned", code.replace("const y", "let y") + "y = 1;\n"),
-            ("export", format!("export {code}")),
             ("alias", format!("{code}export {{ y as years }};\n")),
             ("default", format!("{code}export default y;\n")),
             ("dynamic", format!("{code}eval(data);\n")),
         ] {
             assert!(entries(&source, "y").is_empty(), "{label}: {op}");
         }
+        // An exported value is no arithmetic node, but its same-module
+        // reader is a closure-only entry (#18431).
+        let exported = format!("export {code}");
+        assert_eq!(
+            closure_entry_names(&exported, "y"),
+            ["parse"],
+            "export: {op}"
+        );
+        assert!(
+            entries(&exported, "y")
+                .iter()
+                .all(|(_, closure, _)| *closure),
+            "export: {op}"
+        );
     }
 }
