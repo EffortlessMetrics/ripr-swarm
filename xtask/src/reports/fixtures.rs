@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 
 mod observation_tail_return;
 mod preparation;
+mod shared_lines;
 mod transitional;
 
 /// Result of a single fixture run: violation lines + optional run output.
@@ -1958,21 +1959,36 @@ fn fixture_golden_comparisons(
     Ok(comparisons)
 }
 
+/// The gate's comparison. Unlike bless planning, it compares the shared report
+/// lines in `shared_lines` by class (#18710, #18169).
 fn compare_golden(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_for_host(fixture, surface, expected, actual, cfg!(windows))
+    compare_golden_with(fixture, surface, expected, actual, cfg!(windows), true)
 }
 
+/// Bless planning's comparison: shared report lines stay byte-exact, so a
+/// wording change still rewrites every golden that carries it.
 fn compare_golden_for_host(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
     windows: bool,
+) -> Result<GoldenComparison, String> {
+    compare_golden_with(fixture, surface, expected, actual, windows, false)
+}
+
+fn compare_golden_with(
+    fixture: &str,
+    surface: &'static str,
+    expected: &Path,
+    actual: &Path,
+    windows: bool,
+    shared_lines_by_class: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
     let expected_text = if surface != "check.json" {
@@ -1992,6 +2008,15 @@ fn compare_golden_for_host(
             mask_test_file_citations(&mask_repair_refusal_reason(&actual_text)),
         )
     };
+    let (expected_text, actual_text) =
+        if shared_lines_by_class && HUMAN_GOLDEN_SURFACES.contains(&surface) {
+            (
+                shared_lines::mask_shared_report_lines(fixture, &expected_text),
+                shared_lines::mask_shared_report_lines(fixture, &actual_text),
+            )
+        } else {
+            (expected_text, actual_text)
+        };
     let normalized_expected = normalize_golden_text(&expected_text);
     let normalized_actual = normalize_golden_text(&actual_text);
     let aliased = surface != "check.json"
