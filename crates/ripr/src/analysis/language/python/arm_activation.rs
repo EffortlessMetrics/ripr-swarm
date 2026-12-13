@@ -171,6 +171,7 @@ pub(super) fn python_unreached_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -1220,6 +1221,7 @@ pub(super) fn python_chained_receiver_gap(
             owner.name
         ),
         chained_receiver: true,
+        no_input_runs: false,
     })
 }
 
