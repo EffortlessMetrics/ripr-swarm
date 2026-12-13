@@ -7524,7 +7524,7 @@ fn first_action_cli_writes_actionable_report() -> Result<(), Box<dyn std::error:
     );
     assert_eq!(
         json_pointer_str(&report, "/target/suggested_test_name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(&report, "/inputs/assistant_proof")?,
@@ -9701,7 +9701,7 @@ fn test_oracle_assistant_canonical_review_loop_fixture_pins_expected_surfaces()
     );
     assert_eq!(
         json_pointer_str(&agent_packet, "/top_seams/0/recommended_test/name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(
@@ -29517,7 +29517,8 @@ fn check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed() 
 /// all-limited; an owner nothing names reads as a gap instead (see
 /// `tests/agent_unreferenced_owner_gap.rs`).
 #[test]
-fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Result<(), String> {
+fn check_format_agent_all_static_limited_names_each_finding_without_missing() -> Result<(), String>
+{
     let root = unique_temp_workspace("agent-format-all-limited");
     std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
     run_git(&root, &["init", "-b", "main"])?;
@@ -29556,11 +29557,16 @@ fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Resu
             "expected both new functions counted as no_static_path (predicate + return_value probes):\n{stdout}"
         ));
     }
-    // #13594: static-limited findings carry no concrete next step, so no
-    // `missing=-` record is printed; `limits=` and the drill-in carry the route.
-    if stdout.contains("no_static_path|src/lib.rs:") || stdout.contains("missing=-") {
+    // Static-limited findings carry no concrete discriminator, so their rows
+    // name the owner instead of `missing=` (#13594): the agent
+    // learns each finding exists and which function it is in.
+    if stdout.contains("missing=")
+        || !stdout.contains("no_static_path|src/lib.rs:5|pct >= 50|test=-|id=")
+        || !stdout.contains("\nowner=levy\n")
+        || !stdout.contains("\nowner=fee\n")
+    {
         return Err(format!(
-            "the all-limited run must not emit missing=- records:\n{stdout}"
+            "the all-limited run must name each finding with an owner= line, never missing=:\n{stdout}"
         ));
     }
     if !stdout.contains("next=ripr explain ") {
