@@ -31,8 +31,8 @@ use super::seam_cache::RepoSeamCountCache;
 use super::seam_cache::{
     CLASSIFIED_SEAM_STORE_FAILURE_PATH, CORPUS_FINGERPRINT_STORE_FAILURE_PATH, CacheLoad,
     CachedSeamLimitInfo, CorpusFingerprintLookup, FileFactCacheStats, FileFactStoreError,
-    FileFactStoreStage, FilesContentHashBuilder, RepoCorpusFingerprintCache, RepoSeamCacheKey,
-    RepoSeamFactCache, WorkspaceKeyContext, claim_base_untrusted_reason_emission,
+    FileFactStoreStage, FilesContentHashBuilder, PortableKeyInputs, RepoCorpusFingerprintCache,
+    RepoSeamCacheKey, RepoSeamFactCache, WorkspaceKeyContext, claim_base_untrusted_reason_emission,
     classified_seam_cache_store_limit, compact_classified_seam_cache_store_limit,
     corpus_fingerprint,
 };
@@ -642,8 +642,9 @@ fn inventory_classified_seams_report_collect(
     // holds a mapping for the current (path, mtime, size, ctime, device, inode on unix)
     // signature, the cache key is rebuilt without reading any file contents.
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
-    let portable_at_fast_key = portable_identity_for_key(root, config);
-    if let Some(key) = fingerprint_cached_workspace_key(root, &inputs, fingerprint.as_deref()) {
+    if let Some((key, portable_inputs)) =
+        fingerprint_cached_key_and_portable_inputs(root, &inputs, fingerprint.as_deref())
+    {
         trace_latency_phase(
             "collect_workspace_state",
             "fingerprint",
@@ -667,7 +668,7 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
-                    portable_workspace_identity: portable_at_fast_key,
+                    portable_workspace_identity: portable_inputs.fold(root),
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
@@ -755,8 +756,7 @@ fn inventory_classified_seams_report_collect(
         };
         (state, None)
     };
-    let portable_at_state_key = portable_identity_for_key(root, config);
-    let key = state.cache_key();
+    let (key, portable_inputs) = state.cache_key_and_portable_inputs();
     let pre_read_fingerprint = fingerprint.clone();
     store_corpus_fingerprint_mapping(&state, fingerprint, &key, family_store_failures)?;
     // NOTE: the seam-limit key is baked into `key.filename()`, so a capped run
@@ -792,7 +792,7 @@ fn inventory_classified_seams_report_collect(
                 return Ok(ClassifiedSeamsReport {
                     classified: cached,
                     corpus_key: Some(widened_key.unwrap_or(key)),
-                    portable_workspace_identity: portable_at_state_key,
+                    portable_workspace_identity: portable_inputs.fold(root),
                     analyzed_production_files,
                     diff_bound_corpus,
                     limit_info: cached_limit_info.map(SeamLimitInfo::from),
@@ -941,7 +941,10 @@ fn inventory_classified_seams_report_collect(
         // The key names the corpus inputs (provenance stamping), not this
         // result, and no consumer replays a result by it, so a failed-closed
         // walk keeps it even though its result was not stored (#13340).
-        portable_workspace_identity: key.is_reusable().then_some(portable_at_state_key).flatten(),
+        portable_workspace_identity: key
+            .is_reusable()
+            .then(|| portable_inputs.fold(root))
+            .flatten(),
         corpus_key: key.is_reusable().then_some(key),
         analyzed_production_files,
         diff_bound_corpus,
@@ -4749,15 +4752,16 @@ pub(crate) fn current_cache_keys_at(
     Ok((key, keys))
 }
 
-/// The portable workspace identity read where the key it accompanies is
-/// built (#10166): the producer keeps this value instead of recomputing it
-/// when it writes the artifact.
-fn portable_identity_for_key(root: &Path, config: &RiprConfig) -> Option<String> {
-    super::seam_cache::portable_workspace_identity(root, &config.languages().rust)
-}
-
 impl WorkspaceKeyInputs {
     fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
+        self.cache_key_and_portable_inputs(files_content_hash).0
+    }
+
+    /// The key and the in-tree values it computed (#10166), from one pass.
+    fn cache_key_and_portable_inputs(
+        &self,
+        files_content_hash: String,
+    ) -> (RepoSeamCacheKey, PortableKeyInputs) {
         WorkspaceKeyContext {
             rust_config: &self.rust_config,
             workspace_root: self.providers.root(),
@@ -4766,7 +4770,7 @@ impl WorkspaceKeyInputs {
             test_intent_text: self.test_intent_text.as_deref(),
             suppressions_text: self.suppressions_text.as_deref(),
         }
-        .cache_key_for_pass(files_content_hash, &self.providers)
+        .cache_key_and_portable_inputs_for_pass(files_content_hash, &self.providers)
     }
 }
 
@@ -4780,8 +4784,19 @@ fn fingerprint_cached_workspace_key(
     inputs: &WorkspaceKeyInputs,
     fingerprint: Option<&str>,
 ) -> Option<RepoSeamCacheKey> {
+    fingerprint_cached_key_and_portable_inputs(root, inputs, fingerprint).map(|(key, _)| key)
+}
+
+/// [`fingerprint_cached_workspace_key`] plus the in-tree values the key
+/// computed (#10166), for the classified collect that keeps the portable
+/// identity.
+fn fingerprint_cached_key_and_portable_inputs(
+    root: &Path,
+    inputs: &WorkspaceKeyInputs,
+    fingerprint: Option<&str>,
+) -> Option<(RepoSeamCacheKey, PortableKeyInputs)> {
     let stored_hash = RepoCorpusFingerprintCache::at(root).lookup(root, fingerprint?)?;
-    Some(inputs.cache_key(stored_hash))
+    Some(inputs.cache_key_and_portable_inputs(stored_hash))
 }
 
 /// Persist `fingerprint -> files_content_hash` after a full content read
@@ -4994,6 +5009,13 @@ impl OwnedWorkspaceState {
 
     fn cache_key(&self) -> super::seam_cache::RepoSeamCacheKey {
         self.inputs.cache_key(self.files_content_hash.clone())
+    }
+
+    fn cache_key_and_portable_inputs(
+        &self,
+    ) -> (super::seam_cache::RepoSeamCacheKey, PortableKeyInputs) {
+        self.inputs
+            .cache_key_and_portable_inputs(self.files_content_hash.clone())
     }
 }
 

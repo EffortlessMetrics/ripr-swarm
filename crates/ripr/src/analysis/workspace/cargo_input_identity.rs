@@ -84,28 +84,62 @@ pub(crate) fn in_root_configuration_identity(root: &Path) -> Option<String> {
 ///   search for a workspace root at a manifest that declares one) and an
 ///   ancestor directory holds a `Cargo.toml` that declares one, or one that
 ///   cannot be read or parsed;
+/// - the root's own `Cargo.toml` sets `package.workspace` to anything but the
+///   root itself (it names the workspace root explicitly);
 /// - the root's own `Cargo.toml` cannot be read or parsed.
+///
+/// Both ancestor chains are checked: the canonical one (links resolved) and
+/// the lexical one (the path as given, made absolute without resolving
+/// links), because a root reached through a link has two different parents.
+///
+/// Not followed, on this route or on the same-path machine-bound route: path
+/// dependencies, `[patch]` entries and Cargo configuration `include` that
+/// leave the root.
 pub(crate) fn root_depends_on_ancestor_cargo_inputs(root: &Path) -> bool {
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let own_workspace = match manifest_declares_workspace(&root.join("Cargo.toml")) {
+    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let manifest = canonical.join("Cargo.toml");
+    let own_workspace = match manifest_declares_workspace(&manifest) {
         ManifestWorkspace::Absent | ManifestWorkspace::NoWorkspaceTable => false,
         ManifestWorkspace::WorkspaceTable => true,
         ManifestWorkspace::Unreadable => return true,
     };
-    let own_lock = root.join("Cargo.lock").is_file();
-    for ancestor in root.ancestors().skip(1) {
-        if !own_lock && ancestor.join("Cargo.lock").exists() {
-            return true;
-        }
-        if own_workspace {
-            continue;
-        }
-        match manifest_declares_workspace(&ancestor.join("Cargo.toml")) {
-            ManifestWorkspace::Absent | ManifestWorkspace::NoWorkspaceTable => {}
-            ManifestWorkspace::WorkspaceTable | ManifestWorkspace::Unreadable => return true,
-        }
+    if package_workspace_leaves_root(&manifest, &canonical) {
+        return true;
     }
-    false
+    let own_lock = canonical.join("Cargo.lock").is_file();
+    let lexical = std::path::absolute(root).ok();
+    let chains = std::iter::once(&canonical).chain(lexical.as_ref().filter(|l| **l != canonical));
+    chains.into_iter().any(|start| {
+        start.ancestors().skip(1).any(|ancestor| {
+            (!own_lock && ancestor.join("Cargo.lock").exists())
+                || (!own_workspace
+                    && matches!(
+                        manifest_declares_workspace(&ancestor.join("Cargo.toml")),
+                        ManifestWorkspace::WorkspaceTable | ManifestWorkspace::Unreadable
+                    ))
+        })
+    })
+}
+
+/// `package.workspace` is present and does not resolve to `root` itself.
+fn package_workspace_leaves_root(manifest: &Path, root: &Path) -> bool {
+    let Some(table) = std::fs::read_to_string(manifest)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+    else {
+        return true;
+    };
+    match table
+        .get("package")
+        .and_then(|package| package.get("workspace"))
+    {
+        None => false,
+        Some(toml::Value::String(path)) => root
+            .join(path)
+            .canonicalize()
+            .map_or(true, |resolved| resolved != root),
+        Some(_) => true,
+    }
 }
 
 enum ManifestWorkspace {

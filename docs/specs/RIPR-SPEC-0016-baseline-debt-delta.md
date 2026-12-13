@@ -341,12 +341,14 @@ bucket:
   machine-level Cargo setup drifted. The producer therefore also
   discloses `analysis_coverage.corpus.portable_workspace_identity` (from the
   repo-exposure artifact's top-level field of the same name), a hash of only
-  what the tree holds, built from the same helpers as the cache key: Cargo
+  what the tree holds, folded from the values the cache key computes: Cargo
   manifests and language markers, `Cargo.lock`, the `.snap` listing, linked
   crate roots, workspace symlinks, and the in-root `.cargo/config*` and
-  `rust-toolchain*` files (root-relative path, presence, bytes). It reads no
-  ancestor directory, Cargo home, `PATH`, environment value or toolchain
-  label, and it is never part of a cache key, so no cache entry changes. Gate
+  `rust-toolchain*` files (root-relative path, presence, bytes). No ancestor
+  directory, Cargo home, `PATH`, environment value or toolchain label is
+  hashed, and the identity is never part of a cache key, so no cache entry
+  changes. Ancestor directories are consulted only to withhold the identity
+  (below), and the one machine-level fact folded in is a boolean (see next). Gate
   admission admits coverage when the machine-bound inputs match (unchanged), or
   when both portable identities are present and equal, `workspace_manifests`
   is among the differing classes, and `workspace_manifests` and `toolchain` are
@@ -356,16 +358,25 @@ bucket:
   alone is refused (the machine-bound manifests identity then matched, so
   nothing but a real environment change explains it). The identity also binds
   whether the Cargo configuration may select a build target, the one
-  machine-level input that changes analysis results. It is captured with the
-  corpus key at analysis start and written as captured, never recomputed at
-  write time. The identity is withheld, so the route stays closed and the
+  machine-level input that changes analysis results; computing that boolean
+  reads ancestor and Cargo-home configuration and `CARGO_BUILD_TARGET`, but
+  none of those bytes is hashed. The producer folds it from the values its
+  corpus cache key computed in the same run (on a stat-only cache hit as on a
+  rebuilt key), so it adds no workspace walk and describes the bytes the key
+  hashed, and writes it as captured, never recomputed at write time. The gate
+  reads the same value standalone, only after a machine-bound mismatch; the
+  two are equal for the same tree. The identity is withheld, so the route stays closed and the
   refusal stays named, for a workspace member outside the root, a symlink that
   leaves the root, an incomplete symlink listing, an unreadable in-root
   configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
   manifest from a parent directory (the root has no lockfile of its own but a
   parent has one; or the root's `Cargo.toml` declares no `[workspace]` and a
-  parent `Cargo.toml` declares one or cannot be parsed); a ledger from an older
-  producer has none. Line endings are compared as bytes, so a CRLF checkout of
+  parent `Cargo.toml` declares one or cannot be parsed; or its `Cargo.toml` sets
+  `package.workspace` to anything but the root itself; both the canonical and
+  the as-given parent chains are checked); a ledger from an older producer has
+  none. Path dependencies, `[patch]` entries and Cargo configuration `include`
+  that leave the root are not followed on this route, and are not followed on
+  the same-path machine-bound route either. Line endings are compared as bytes, so a CRLF checkout of
   the same tree refuses; in-root Cargo configuration paths are spelled with `/`. Reasoning: ripr reads the tree statically, and out-of-tree Cargo
   setup differs on every runner for identical trees, so requiring it made the
   ledger route unusable across a producer job and a gate job; comparing the
@@ -373,7 +384,10 @@ bucket:
   compared can change which tests Cargo registers: parent-directory Cargo
   configuration, Cargo home, `PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain
   label or a toolchain override, and the provider metadata from `cargo
-  metadata` whose digests embed absolute paths. Admission through this route is
+  metadata` whose digests embed absolute paths (the dependency information
+  Cargo reports for this machine, including crate registry contents used to
+  recognize some test libraries, whose eligibility can change classification).
+  Admission through this route is
   disclosed: the gate scope carries `workspace_inputs_compared:
   "in_tree_only"` and a plain-words `workspace_inputs_note`, and the Markdown
   decision a `Workspace inputs compared` section; `baseline diff` Markdown

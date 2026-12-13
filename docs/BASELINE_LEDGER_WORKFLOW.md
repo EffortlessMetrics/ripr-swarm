@@ -357,9 +357,11 @@ gate output then says `workspace_inputs_compared: in_tree_only` and that Cargo
 setup outside the checkout was not compared; `baseline diff` repeats that line.
 The route does not compare parent-directory Cargo configuration, Cargo home,
 `PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain label or the provider
-metadata from `cargo metadata`. It is withheld (refusal stays) for a workspace
+metadata from `cargo metadata` (the dependency information Cargo reports for
+this machine). It is withheld (refusal stays) for a workspace
 member outside the checkout, a link leaving the checkout, a root nested under a
-parent `[workspace]` or parent `Cargo.lock`, an unreadable in-root Cargo
+parent `[workspace]` or parent `Cargo.lock` or naming another workspace through
+`package.workspace`, an unreadable in-root Cargo
 configuration, a ledger from an older ripr, or any in-tree difference. Line
 endings are compared as bytes, so a CRLF checkout of the same tree refuses.
 The hashes are 64-bit FNV digests (non-adversarial change detection). The

@@ -164,19 +164,6 @@ pub(crate) fn analyzed_production_files(corpus: &Value) -> Option<BTreeSet<&str>
     (paths.len() == files.len()).then_some(paths)
 }
 
-/// The gate's admission decision (#10166): the machine-bound `workspace_manifests` (absolute checkout path,
-/// ancestor and Cargo-home configuration, `PATH`, `CARGO_*` values) and
-/// `toolchain` (environment label) classes differ on every runner for a
-/// byte-identical tree. The route is defined by the differing classes, so it
-/// also admits a same-path rerun whose machine-level setup drifted. When they are the only differences, at least
-/// `workspace_manifests` is among them, and the ledger's checkout-path
-/// independent `portable_workspace_identity` equals the gated tree's, the
-/// coverage is admitted on in-tree inputs and says so
-/// ([`CoverageAdmission::Admitted`] with `in_tree_only`). A ledger without the
-/// identity (older producer, or a workspace member outside the root) and any
-/// other differing class stay refused. A `toolchain` difference alone is never
-/// admitted: the machine-bound identity then matched, so nothing explains it
-/// but a real change of environment.
 pub(crate) enum CoverageAdmission {
     Admitted { in_tree_only: bool },
     Refused(Vec<&'static str>),
@@ -188,17 +175,58 @@ pub(crate) enum CoverageAdmission {
 pub(crate) const IN_TREE_ONLY_KEY: &str = "accepted_on_in_tree_inputs";
 
 /// What the gate says when coverage was admitted on in-tree inputs only.
-pub(crate) const IN_TREE_ONLY_NOTE: &str = "Workspace coverage was accepted on the inputs inside the checkout (source files, Cargo.toml and Cargo.lock files, .cargo/config and rust-toolchain files kept in the repository). The Cargo setup outside the checkout (parent directories, Cargo home, PATH, CARGO_* and RUSTUP_* environment values and the toolchain choice) was not compared with the machine that made the ledger.";
+pub(crate) const IN_TREE_ONLY_NOTE: &str = "Workspace coverage was accepted on the inputs inside the checkout (source files, Cargo.toml and Cargo.lock files, .cargo/config and rust-toolchain files kept in the repository). The Cargo setup outside the checkout (parent directories, Cargo home, PATH, CARGO_* and RUSTUP_* environment values and the toolchain choice) was not compared with the machine that made the ledger. The dependency information Cargo reports for this machine (including crate registry contents used to recognize some test libraries) was not compared either.";
 
 /// Classes whose value depends on the machine rather than the tree.
 const MACHINE_BOUND_CLASSES: [&str; 2] = ["workspace_manifests", "toolchain"];
 
+/// The gate's admission decision (#10166): the machine-bound
+/// `workspace_manifests` (absolute checkout path, ancestor and Cargo-home
+/// configuration, `PATH`, `CARGO_*` values) and `toolchain` (environment
+/// label) classes differ on every runner for a byte-identical tree. The route
+/// is defined by the differing classes, so it also admits a same-path rerun
+/// whose machine-level setup drifted. When they are the only differences, at
+/// least `workspace_manifests` is among them, and the ledger's checkout-path
+/// independent `portable_workspace_identity` equals the gated tree's, the
+/// coverage is admitted on in-tree inputs and says so
+/// ([`CoverageAdmission::Admitted`] with `in_tree_only`). A ledger without the
+/// identity (older producer, or a tree that cannot be described by itself) and
+/// any other differing class stay refused. A `toolchain` difference alone is
+/// never admitted: the machine-bound identity then matched, so nothing
+/// explains it but a real change of environment.
 pub(crate) fn rust_workspace_coverage_admission(
     root: &Path,
     coverage: &Value,
     config: &RiprConfig,
 ) -> CoverageAdmission {
     let mismatched = rust_workspace_coverage_mismatches(root, coverage, config);
+    // The standalone identity walks the workspace, so it is read only when
+    // the machine-bound classes already differ.
+    let current = mismatched
+        .contains(&"workspace_manifests")
+        .then(|| {
+            crate::analysis::seam_cache::portable_workspace_identity(root, &config.languages().rust)
+        })
+        .flatten();
+    admission_from(mismatched, ledger_portable_identity(coverage), current)
+}
+
+fn ledger_portable_identity(coverage: &Value) -> Option<String> {
+    coverage
+        .pointer("/corpus/portable_workspace_identity")
+        .and_then(Value::as_str)
+        .filter(|identity| !identity.is_empty())
+        .map(str::to_string)
+}
+
+/// The decision itself, from the differing classes and both identities.
+/// Absent on either side (older producer, unreadable or out-of-root input)
+/// never matches.
+fn admission_from(
+    mismatched: Vec<&'static str>,
+    ledger_identity: Option<String>,
+    current_identity: Option<String>,
+) -> CoverageAdmission {
     if mismatched.is_empty() {
         return CoverageAdmission::Admitted {
             in_tree_only: false,
@@ -208,26 +236,11 @@ pub(crate) fn rust_workspace_coverage_admission(
         && mismatched
             .iter()
             .all(|class| MACHINE_BOUND_CLASSES.contains(class))
-        && portable_identities_match(root, coverage, config)
+        && matches!((&ledger_identity, &current_identity), (Some(left), Some(right)) if left == right)
     {
         return CoverageAdmission::Admitted { in_tree_only: true };
     }
     CoverageAdmission::Refused(mismatched)
-}
-
-/// Both sides carry a portable identity and they are equal. Absent on either
-/// side (older producer, out-of-root member, unreadable input) never matches.
-fn portable_identities_match(root: &Path, coverage: &Value, config: &RiprConfig) -> bool {
-    let captured = coverage
-        .pointer("/corpus/portable_workspace_identity")
-        .and_then(Value::as_str)
-        .filter(|identity| !identity.is_empty());
-    let current = portable_workspace_identity_with_config(root, config);
-    matches!((captured, current.as_deref()), (Some(left), Some(right)) if left == right)
-}
-
-fn portable_workspace_identity_with_config(root: &Path, config: &RiprConfig) -> Option<String> {
-    crate::analysis::seam_cache::portable_workspace_identity(root, &config.languages().rust)
 }
 
 /// Gate admission uses the same discovery/role owner as the producer. A

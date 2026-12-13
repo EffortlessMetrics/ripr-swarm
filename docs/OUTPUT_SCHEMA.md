@@ -6181,11 +6181,12 @@ refused. This holds whatever made the machine-bound inputs differ (another
 path or runner, or drifted machine-level Cargo setup at the same path). It does
 not compare parent-directory Cargo configuration, Cargo home, `PATH`,
 `CARGO_*`/`RUSTUP_*` values, the toolchain label or `cargo metadata` provider
-metadata, and it also binds whether Cargo configuration may select a build
+metadata (the dependency information Cargo reports for this machine), and it also binds whether Cargo configuration may select a build
 target. Line endings are compared as bytes (a CRLF checkout refuses). It is
 absent (route closed) for a workspace member outside the root, a link leaving
-the root, a root nested under a parent `[workspace]` or parent `Cargo.lock`, an
-unreadable in-root Cargo configuration, and for older ledgers. Admission through it adds
+the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
+another workspace through `package.workspace`, an unreadable in-root Cargo
+configuration, and for older ledgers. Admission through it adds
 `workspace_inputs_compared: "in_tree_only"` and `workspace_inputs_note` to the
 gate's `rust_workspace_complete` scope, and a `Workspace inputs compared`
 section to the Markdown decision,
