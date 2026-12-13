@@ -15,6 +15,7 @@ mod module_ancestors;
 mod module_tree;
 mod mut_parameter;
 mod name_scope;
+pub(crate) mod native_host_items;
 mod nesting;
 mod owner_pin;
 mod parent_module_cfg_gate;
@@ -36,6 +37,7 @@ pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
+pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 #[cfg(test)]
