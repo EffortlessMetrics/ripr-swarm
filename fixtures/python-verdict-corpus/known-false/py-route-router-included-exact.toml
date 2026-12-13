@@ -1,0 +1,4 @@
+case = "py-route-router-included-exact"
+issue = 14149
+accepted_growth = 14145
+reason = "py-route-router-included-exact is a known false actionable: after #14145 the client over the including application is identified, but route-response sink alignment is #14149 and the workspace's `include_router(` still withdraws response credit, so the verdict reads gap instead of credited."

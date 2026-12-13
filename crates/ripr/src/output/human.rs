@@ -369,7 +369,11 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     }
     // #18054: the range deleted files, so it does carry a change; a hint to
     // move the base earlier would point at the wrong cause.
-    if crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some() {
+    // #18038: the evidence-only disclosure's recovery already names this
+    // base route, with the files that triggered it.
+    if crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some()
+        || evidence_only_change(output)
+    {
         return String::new();
     }
     let applies = output.analysis_outcome.as_ref().is_some_and(|outcome| {
@@ -426,8 +430,23 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
                 "No findings: ripr checked no changed behavior in the remaining changed files; {deleted}, so their removed behavior was not checked.\n"
             ))
         }
+        // #18038, #18053, #18055: every changed source file is test code;
+        // name that instead of a bare "checked no changed behavior".
+        _ if evidence_only_change(output) => Cow::Borrowed(
+            "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.\n",
+        ),
         _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
     }
+}
+
+/// Whether the producers disclosed that every changed source file is test
+/// code (#18038, #18053, #18055).
+fn evidence_only_change(output: &CheckOutput) -> bool {
+    output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+    })
 }
 
 pub(crate) fn render_bounded_with_config_and_navigation(
@@ -1548,10 +1567,17 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             s.no_static_path
         )
     };
-    let mut note = format!(
-        "Note: {lead} {} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {}.",
-        scope_summary, repair
-    );
+    let mut note = if output
+        .findings
+        .iter()
+        .all(no_path_note::offers_first_rust_test)
+    {
+        format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
+    } else {
+        format!(
+            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {repair}."
+        )
+    };
     // #6340: name the tests ripr cannot link to a Rust change. Human output
     // only; the verdict and every other format are unchanged.
     if s.no_static_path > 0
@@ -1806,6 +1832,11 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
 /// package that contains a changed sample path; otherwise lists the packages
 /// without choosing. The suggested path is the analysis root joined with the
 /// package, so it is correct from any working directory.
+///
+/// A `--root <package>` run reads only that package's tests, so the hint says
+/// so (#17537). When the changed files span several packages, no single
+/// `--root` covers them; the hint names each one and points back at enabling
+/// Python at this root instead of picking the first.
 fn nested_python_root_hint(
     advisory: &crate::analysis::PreviewLanguageAdvisory,
     root: &Path,
@@ -1813,20 +1844,28 @@ fn nested_python_root_hint(
     if advisory.nested_packages.is_empty() {
         return None;
     }
-    let containing = advisory.nested_packages.iter().find(|package| {
-        advisory
-            .sample_paths
-            .iter()
-            .any(|path| path.starts_with(&format!("{package}/")))
-    });
-    let names = advisory
+    let containing: Vec<&String> = advisory
         .nested_packages
         .iter()
-        .map(|package| format!("`{package}`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(match containing {
-        Some(package) => {
+        .filter(|package| {
+            advisory
+                .sample_paths
+                .iter()
+                .any(|path| path.starts_with(&format!("{package}/")))
+        })
+        .collect();
+    let quoted = |packages: &mut dyn Iterator<Item = &String>| {
+        packages
+            .map(|package| format!("`{package}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let names = quoted(&mut advisory.nested_packages.iter());
+    Some(match containing.as_slice() {
+        [] => format!(
+            "\nPython packages found below this root: {names}. Pick the one with your changes and pass it as `ripr check --root <package>`.\n"
+        ),
+        [package] => {
             // Bind the root to an absolute path with the shared helper so the
             // command is cwd-independent, and shell-quote it so a hostile
             // directory name cannot execute when pasted.
@@ -1835,12 +1874,15 @@ fn nested_python_root_hint(
                 &crate::agent::loop_commands::root_path_display(&target),
             );
             format!(
-                "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`.\n"
+                "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`; tests in the other packages are then not read.\n"
             )
         }
-        None => format!(
-            "\nPython packages found below this root: {names}. Pick the one with your changes and pass it as `ripr check --root <package>`.\n"
-        ),
+        several => {
+            let changed = quoted(&mut several.iter().copied());
+            format!(
+                "\nPython packages found below this root: {names}. Your changes are in {changed}; a `--root <package>` run reads one package and none of the others' tests, so enable Python at this root to analyze them together.\n"
+            )
+        }
     })
 }
 
