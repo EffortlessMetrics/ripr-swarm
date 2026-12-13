@@ -1400,14 +1400,10 @@ impl ClassifiedProbeEvidence {
                 if test_package == owner_package {
                     return false;
                 }
-                let same_name_in_test_package = context.index.functions().iter().any(|function| {
+                context.index.functions().iter().any(|function| {
                     function.name == callee
                         && package_prefix(&function.file).as_deref() == Some(test_package.as_str())
-                });
-                if !same_name_in_test_package {
-                    return false;
-                }
-                true
+                })
             })
         };
         // #8116 (review 5817339252): the structural lookup above is shared per
