@@ -310,6 +310,9 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The owner's own module names neither the owner nor any other function
 ///   of the run outside a function body, so no import-time call computes a
 ///   value a test imports.
+/// - No code of the owner's module calls the owner outside its `def`
+///   (`module_reenters_owner`), so no function of that module re-enters the
+///   owner with an input the rows do not show (#19538).
 /// - Those files import only the owner's module, under the imported names
 ///   or a spelling of the owner the row reader resolves (`import src.lib`,
 ///   `from src.lib import months as m`), the standard library and pytest,
@@ -322,9 +325,6 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 ///   function of the run (`outside_test_names`).
 /// - No test anywhere in the run calls a source caller of the owner, same
 ///   module or one cross-module hop (`helper_owner_call_candidates`).
-/// - No code of the owner's module calls the owner outside its `def`
-///   (`module_reenters_owner`), so no function of that module re-enters the
-///   owner with an input the rows do not show (#19538).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
 /// helper defined in a test-support module beyond those hops, a function of
