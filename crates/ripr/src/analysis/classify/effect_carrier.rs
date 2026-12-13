@@ -46,6 +46,7 @@
 //! asserts, so every whole-object equality in it is admitted. Mock
 //! expectations and snapshots are never refused.
 
+mod boolean_getter;
 mod handoffs;
 mod initializers;
 

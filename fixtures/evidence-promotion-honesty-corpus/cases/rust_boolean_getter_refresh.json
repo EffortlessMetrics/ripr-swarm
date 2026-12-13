@@ -1,0 +1,14 @@
+{
+  "id": "rust_boolean_getter_refresh",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_boolean_getter_refresh",
+  "vector": "read_the_same_boolean_flag_after_an_active_refresh",
+  "control": "must_stay_exposed",
+  "probe_family": "call_deletion",
+  "assertions": [
+    { "type": "must_promote" },
+    { "type": "expected_finding_count", "count": 1 },
+    { "type": "expected_class", "class": "exposed" }
+  ]
+}
