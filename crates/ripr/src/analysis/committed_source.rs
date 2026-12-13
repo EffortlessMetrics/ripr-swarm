@@ -146,6 +146,7 @@ impl CommittedSourceOverlay {
         ));
         out.into_iter()
             .filter(|path| !declares_generated_output(&self.root, path))
+            .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(&self.root, path))
             .collect()
     }
 
@@ -392,6 +393,87 @@ pub(crate) fn any_snapshot_input_differs(root: &Path) -> bool {
 /// always did.
 pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     tracked_files_matching(root, |path| path.ends_with(".snap"))
+}
+
+/// Untracked, gitignored paths under `root` (#17559), root-relative and
+/// `/`-separated: the routed ignored-file records plus every ignored
+/// directory record, less the tracked (force-added) files inside those
+/// directories. One `git status` and one `ls-files` call; `None` when the
+/// repository cannot answer for `root` (no repository, an inherited
+/// repository selector, a stub `.git`, nothing tracked, the tool
+/// unavailable, a malformed record). `None` means "unknown", never "not
+/// ignored" or "ignored".
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPaths> {
+    let status = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".",
+        ],
+        None,
+    )
+    .ok()?;
+    let records = parse_porcelain_z(&status).ok()?;
+    let prefix =
+        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
+    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let below_root = |paths: Vec<String>| -> Vec<String> {
+        paths
+            .into_iter()
+            .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+            .filter(|path| !path.is_empty())
+            .collect()
+    };
+    let files: HashSet<String> = below_root(records.ignored_files).into_iter().collect();
+    let directories = below_root(records.ignored_directories);
+    // The identity checks run here too: a status from another repository's
+    // work tree is discarded with this `None`.
+    let tracked_within = tracked_files_matching(root, |path| {
+        directories
+            .iter()
+            .any(|directory| path_is_under(path, directory))
+    })?;
+    Some(IgnoredUntrackedPaths {
+        files,
+        directories,
+        tracked_within,
+    })
+}
+
+/// The answer of [`ignored_untracked_paths`].
+#[cfg(feature = "lang-typescript")]
+#[derive(Debug, Default)]
+pub(crate) struct IgnoredUntrackedPaths {
+    files: HashSet<String>,
+    directories: Vec<String>,
+    tracked_within: HashSet<String>,
+}
+
+#[cfg(feature = "lang-typescript")]
+impl IgnoredUntrackedPaths {
+    /// Whether the root-relative `/`-separated `path` is untracked and
+    /// gitignored. A tracked file is never ignored, even inside an ignored
+    /// directory.
+    pub(crate) fn contains(&self, path: &str) -> bool {
+        self.files.contains(path)
+            || (!self.tracked_within.contains(path)
+                && self
+                    .directories
+                    .iter()
+                    .any(|directory| path_is_under(path, directory)))
+    }
+}
+
+#[cfg(feature = "lang-typescript")]
+fn path_is_under(path: &str, directory: &str) -> bool {
+    path.strip_prefix(directory)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Select tracked paths under this workspace using the same repository identity checks.
@@ -696,6 +778,39 @@ pub(crate) fn probe(
 /// result read as covering them. Fails closed like [`probe`]: a status that
 /// cannot be read is an error, not an empty list.
 pub(crate) fn untracked_and_ignored_routed_paths(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<(Vec<String>, Vec<String>), CoreError> {
+    let (untracked, ignored) = untracked_and_counted_ignored_routed_paths(root, git_timeout)?;
+    // The note advises `git add -f`, so it leaves out Rust files the crate
+    // does not declare (#17747). They still count as local source below.
+    let ignored = ignored
+        .into_iter()
+        .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(root, path))
+        .collect();
+    Ok((untracked, ignored))
+}
+
+/// Whether an ignored Rust file exists that the gitignored-files note leaves
+/// out because no module declares it (#17747). The note list alone cannot
+/// say that no ignored source is present: the decisions that treat an empty
+/// range as a clean checkout (the last-commit rescope and its rerun advice)
+/// ask this too, so a stray ignored file keeps the range it kept before the
+/// note stopped naming it. Fails closed like the list: an unreadable status
+/// is an error.
+pub(crate) fn ignored_source_left_out_of_note(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<bool, CoreError> {
+    let (_, ignored) = untracked_and_counted_ignored_routed_paths(root, git_timeout)?;
+    Ok(ignored
+        .iter()
+        .any(|path| undeclared_rust_module::is_undeclared_rust_module(root, path)))
+}
+
+/// [`untracked_and_ignored_routed_paths`] before the note-only filter: every
+/// ignored routed file that counts as local source.
+fn untracked_and_counted_ignored_routed_paths(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {
@@ -1186,6 +1301,8 @@ fn utf8_path(bytes: &[u8]) -> Result<String, String> {
         )
     })
 }
+
+mod undeclared_rust_module;
 
 #[cfg(test)]
 mod tests;

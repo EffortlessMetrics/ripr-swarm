@@ -61,6 +61,15 @@ pub(in crate::analysis) use fmt_dispatch::{
     assertion_pins_display_string, changes_only_string_literals, is_display_fmt_owner,
 };
 
+/// #18342: the one production function that formats the self type of a
+/// `Display`/`Debug` `fmt` owner, the reach edge above that `fmt`.
+pub(in crate::analysis::classify) fn fmt_dispatch_production_caller<'i>(
+    index: &'i RustIndex,
+    owner: &FunctionSummary,
+) -> Option<&'i FunctionSummary> {
+    fmt_dispatch::production_dispatch_caller(index, owner)
+}
+
 /// Per-pass workspace dependency context for the #2972 cross-crate admit.
 /// Built once per classification pass in the Rust adapter and shared by
 /// every probe; `None` (no workspace root, narrower diff passes) disables
@@ -3404,13 +3413,21 @@ fn crate_name_unshadowed_in_file(
     };
     // A macro the file defines or calls in item position may splice an item
     // that rebinds the crate name, unless every such macro is in view and
-    // none can emit a type-namespace binder (#17827).
+    // none can emit a type-namespace binder (#17827). An item only a
+    // WebAssembly build compiles splices nothing into the host build a plain
+    // `cargo test` runs (#17829).
+    let native_host_build = crate::analysis::syntax::native_host_items::is_native_host_test_build(
+        index.member_crates.default_test_features(file).as_ref(),
+    );
     if facts.source.contains("include!")
-        || (super::call_identity::source_may_splice_items(&facts.source, true)
-            && !super::call_identity::local_macros_cannot_rebind_path_root(
-                &facts.source,
-                crate_name,
-            ))
+        || (super::call_identity::source_may_splice_items_in(
+            &facts.source,
+            true,
+            native_host_build,
+        ) && !super::call_identity::local_macros_cannot_rebind_path_root(
+            &facts.source,
+            crate_name,
+        ))
     {
         return false;
     }
