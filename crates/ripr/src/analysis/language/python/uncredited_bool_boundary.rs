@@ -1,4 +1,4 @@
-//! An uncredited bare boolean assertion that already calls the owner on the
+//! An uncredited boolean assertion that already calls the owner on the
 //! changed boundary (#17344).
 //!
 //! `self.assertFalse(exactly_n([], -1))` stays smoke when `bool_oracle.rs`
@@ -23,12 +23,16 @@
 //! credits `exposed`.
 
 use super::assertion_selection::PythonAssertionFocus;
-use super::boundary::{BoundaryActivation, python_boundary_evidence};
+use super::boundary::{BoundaryActivation, owner_call_names, python_boundary_evidence};
+use super::no_behavior::call_arglists_with_offsets;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
+use super::source_utils::SourceText;
 use super::{PythonOracleShape, PythonOwner, PythonTest};
 use crate::domain::{OracleKind, OracleStrength, OwnerKind};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, parse};
+use std::cell::LazyCell;
+use std::collections::BTreeMap;
 
 /// The uncredited assertion that calls `owner` at the changed boundary, as
 /// `(test name, assertion text)`, or None when no such assertion exists or
@@ -50,17 +54,32 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter_map(|candidate| {
+            let test = candidate.test;
+            let names = LazyCell::new(|| owner_call_names(owner, test, false));
+            let calls = LazyCell::new(|| sole_owner_calls(test, &names));
+            let patched = LazyCell::new(|| {
+                test.constant_rebinding.fixture_substitution
+                    || super::module_constants::writes_namespace_in_text(&test.body_text)
+            });
             // Read each assertion once, and clone only a test that has one:
             // the substring check skips the parse for unrelated assertions.
-            let reads: Vec<Option<(String, bool)>> = candidate
-                .test
+            let reads: Vec<Option<(String, bool)>> = test
                 .assertions
                 .iter()
                 .map(|assertion| {
-                    (assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
-                        && assertion.text.contains(owner.name.as_str()))
-                    .then(|| truthiness_call_on(&assertion.text, &owner.name))
-                    .flatten()
+                    if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                        || !assertion.text.contains(owner.name.as_str())
+                    {
+                        return None;
+                    }
+                    let read = truthiness_call_on(&assertion.text, &owner.name, |callee| {
+                        !*patched && qualified_owner_call(test, callee, &names)
+                    })?;
+                    let start = calls.get(&assertion.line).copied().flatten()?;
+                    test.body_text
+                        .get(start..)?
+                        .starts_with(&read.0)
+                        .then_some(read)
                 })
                 .collect();
             if reads.iter().all(Option::is_none) {
@@ -118,12 +137,50 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     })
 }
 
+/// Boundary evidence identifies a call by file and line. Keep the byte
+/// offset only when one owner call starts there, so an unasserted sibling
+/// or an assertion message cannot lend the asserted call a different input.
+fn sole_owner_calls(test: &PythonTest, names: &[String]) -> BTreeMap<usize, Option<usize>> {
+    let source = SourceText::new(&test.body_text);
+    let mut calls = BTreeMap::new();
+    for name in names {
+        for (offset, _) in call_arglists_with_offsets(&source, name, false) {
+            let line = test.line + source.line_for_offset(offset) - 1;
+            calls
+                .entry(line)
+                .and_modify(|start| *start = None)
+                .or_insert(Some(offset));
+        }
+    }
+    calls
+}
+
+/// The dotted spellings from `owner_call_names` have module identity. Do
+/// not borrow that identity after rebinding the import or one of its attributes.
+fn qualified_owner_call(test: &PythonTest, callee: &str, names: &[String]) -> bool {
+    let Some((receiver, path)) = callee.split_once('.') else {
+        return false;
+    };
+    let bindings = &test.constant_rebinding;
+    names.iter().any(|n| n == callee)
+        && !bindings.module_rebinds(receiver)
+        && !bindings.names.iter().any(|n| n == receiver)
+        && !path
+            .split('.')
+            .any(|name| bindings.attributes.iter().any(|n| n == name))
+}
+
 /// The owner call a truthiness assertion checks, with the boolean it expects:
 /// `assert owner(..)` / `self.assertTrue(owner(..))` expect `True`, `assert
 /// not owner(..)` / `self.assertFalse(owner(..))` expect `False`, and an
 /// `is True` / `is False` identity (or `self.assertIs(owner(..), False)`)
-/// expects its literal. The callee must be the bare owner name.
-pub(super) fn truthiness_call_on(assertion_text: &str, owner_name: &str) -> Option<(String, bool)> {
+/// expects its literal. A module-qualified spelling must be resolved by
+/// the caller against this test's imports.
+pub(super) fn truthiness_call_on(
+    assertion_text: &str,
+    owner_name: &str,
+    qualified: impl FnOnce(&str) -> bool,
+) -> Option<(String, bool)> {
     let text = assertion_text.trim();
     let Ok(Mod::Module(module)) = parse(text, Mode::Module, "<assertion>") else {
         return None;
@@ -139,11 +196,15 @@ pub(super) fn truthiness_call_on(assertion_text: &str, owner_name: &str) -> Opti
     let Expr::Call(call) = inner else {
         return None;
     };
-    let Expr::Name(callee) = call.func.as_ref() else {
-        return None;
-    };
-    if callee.id.as_str() != owner_name {
-        return None;
+    match call.func.as_ref() {
+        Expr::Name(callee) if callee.id.as_str() == owner_name => {}
+        Expr::Attribute(attr) if attr.attr.as_str() == owner_name => {
+            let range = ast::Ranged::range(call.func.as_ref());
+            if !qualified(text.get(usize::from(range.start())..usize::from(range.end()))?) {
+                return None;
+            }
+        }
+        _ => return None,
     }
     let range = ast::Ranged::range(inner);
     let call_text = text.get(usize::from(range.start())..usize::from(range.end()))?;
