@@ -1771,6 +1771,22 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
             "config.set_option(\"mode\", mode);",
             Some(FlowEffectKind::Config),
         ),
+        (
+            "log::info!(config.set_option(\"mode\", mode));",
+            Some(FlowEffectKind::Log),
+        ),
+        (
+            "repository.save(config.value);",
+            Some(FlowEffectKind::Config),
+        ),
+        (
+            "events.publish(repository.save(score));",
+            Some(FlowEffectKind::Persistence),
+        ),
+        (
+            "events.publish(cache.insert(score));",
+            Some(FlowEffectKind::Event),
+        ),
         ("calculate(score);", None),
     ];
 
@@ -1781,12 +1797,6 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
             "{expression}"
         );
     }
-
-    assert_eq!(
-        FlowEffectKind::from_text("log::info!(config.set_option(\"mode\", mode));"),
-        Some(FlowEffectKind::Log),
-        "log classification must retain the former precedence"
-    );
 }
 
 #[test]

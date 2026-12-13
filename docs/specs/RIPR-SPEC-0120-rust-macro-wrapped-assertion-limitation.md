@@ -214,6 +214,14 @@ macro's input, one in a block that has ended, or one shadowed by a later
 definition of the same name keeps `no_assertion`. So does a wrapper whose
 body only stringifies the macro or compares an `assert_*` variable.
 
+A statement-level call to a same-file wrapper with one expression-fragment
+arm can also name an unproven row when the arm binds input values to plain
+immutable locals and ends in a standard assertion using a bound operand
+(#17945). The call must occur after the definition, directly in the test
+body. A nested or unreachable call, a shadowed name or an assertion spelling
+inside inert macro input supplies no such witness. This changes the missing
+assertion report only.
+
 ## Fail-Closed Boundaries
 
 - Never promote the finding because a custom assertion macro exists.
