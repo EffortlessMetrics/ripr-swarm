@@ -9045,6 +9045,68 @@ const TWIN_LIB: &[(&str, &str)] = &[
     ("touch", "fn touch(b: &mut Bag) { b.items.clear(); }"),
 ];
 
+/// #18413: a compared block, `if` or `match` side is read as a whole-object
+/// operand by the extractor but builds values ripr does not follow.
+#[test]
+fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
+    let blocked = |side: &str| compares_block_expression(&format!("assert_eq!(c.items, {side});"));
+    assert!(blocked("{ make_bag(20).items }"));
+    assert!(blocked("{ let b = make_bag(20);\nb.items }"));
+    assert!(blocked("if true { make_bag(20).items } else { vec![] }"));
+    assert!(blocked("match 1 { _ => make_bag(20).items }"));
+    assert!(blocked("&{ make_bag(20).items }"));
+    assert!(blocked("({ make_bag(20).items })"));
+    assert!(blocked("(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("(match 1 { _ => make_bag(20).items })"));
+    assert!(blocked("(unsafe { make_bag(20).items })"));
+    assert!(blocked("(({ make_bag(20).items }))"));
+    assert!(blocked(
+        "*&(if true { make_bag(20).items } else { vec![] })"
+    ));
+    assert!(blocked("std::convert::identity({ make_bag(20).items })"));
+    assert!(blocked("Vec::from({ make_bag(20).items })"));
+    assert!(blocked("vec!{make_bag(20).items}.concat()"));
+    // Identifier lookalikes are not keywords.
+    assert!(!blocked("iffy"));
+    assert!(!blocked("matcher.items"));
+    assert!(!blocked("format_it()"));
+    assert!(compares_block_expression(
+        "assert_eq!({ make_bag(20).items }, c.items);"
+    ));
+    // Struct literals, literals, paths and calls are not block expressions.
+    assert!(!blocked("Bag { items: vec![21] }.items"));
+    assert!(!blocked("vec![21]"));
+    assert!(!blocked("Vec::from([21])"));
+    assert!(!blocked("EXPECTED"));
+    assert!(!blocked("expected()"));
+    assert!(!compares_block_expression(
+        "assert_eq!(c, Bag { items: vec![21] });"
+    ));
+    // Macros the side splitter does not know, generic commas and `const`
+    // blocks still refuse.
+    for text in [
+        "debug_assert_eq!(c.items, { make_bag(20).items });",
+        "pretty_assertions::assert_eq!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items.iter().copied().collect::<HashMap<_, _>>(), { make_bag(20).items });",
+        "assert_ne!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items, const { make_bag(20).items });",
+        "assert_eq!(c.items, 'a: { make_bag(20).items });",
+        "assert_eq!(\n    c.items,\n    {\n        make_bag(20).items\n    }\n);",
+    ] {
+        assert!(compares_block_expression(text), "{text}");
+    }
+    // Braces inside strings, comments and format messages are not blocks.
+    for text in [
+        r#"assert_eq!(c.items, vec![20], "{x} {}", "{");"#,
+        "assert_eq!(c.items, vec![20]); // { make_bag(20).items }",
+        r#"assert_eq!(c.items, vec![20], "if { match }");"#,
+        r##"assert_eq!(c.items, vec![20], r#"{"#);"##,
+        "assert_eq!(c.first, Some('{'));",
+    ] {
+        assert!(!compares_block_expression(text), "{text}");
+    }
+}
+
 #[test]
 fn a_twin_built_without_the_owner_is_independent() {
     let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
