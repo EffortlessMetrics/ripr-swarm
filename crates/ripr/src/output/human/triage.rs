@@ -2667,6 +2667,14 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
 /// level with the unknown classes, ahead of `exposed`.
 const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
 
+/// #19531: `repair_rank` for a TypeScript weak finding whose related tests
+/// already hold a strong oracle the analyzer cannot tie to the changed line
+/// (`domain::is_untied_strong_oracle`). It takes the unrouted
+/// `weakly_exposed` tier whatever its route, and the `untied` key then puts it
+/// behind every other weak finding, while it still leads `no_static_path`,
+/// the unknown classes and `exposed`.
+const UNTIED_STRONG_ORACLE_REPAIR_TIER: u8 = 3;
+
 /// The `Start here` sort key, lowest first. Fields compare in declaration
 /// order (the derived `Ord`), so the order of the fields is the ranking
 /// (RIPR-SPEC-0122 "Start here" steps 1-6).
@@ -2686,6 +2694,9 @@ struct TriageRank<'a> {
     /// 0 for a non-exposed finding with a printable repair route, the shared
     /// static-limited tier, or the class rank.
     repair: u8,
+    /// #19531: 1 for a strong-but-untied TypeScript weak finding, so it
+    /// ranks behind the other gaps of its repair tier.
+    untied: u8,
     no_canonical_gap: u8,
     /// 1 unless a related test is linked by more than a name token (#14734).
     no_linked_oracle_test: u8,
@@ -2717,8 +2728,11 @@ fn triage_rank<'a>(
         ExposureClass::Exposed => 9,
     };
     let preview_rank = u8::from(is_preview_limited(finding));
+    let untied = crate::domain::is_untied_strong_oracle(finding);
     let repair_rank = if finding.class == ExposureClass::Exposed {
         class_rank
+    } else if untied {
+        UNTIED_STRONG_ORACLE_REPAIR_TIER
     } else if has_ranked_repair_route(finding) {
         0
     } else if !is_preview_limited(finding) && is_static_limited(finding) {
@@ -2753,6 +2767,7 @@ fn triage_rank<'a>(
         shadowed: shadowed_rank,
         preview: preview_rank,
         repair: repair_rank,
+        untied: u8::from(untied),
         no_canonical_gap: u8::from(finding.canonical_gap.is_none()),
         no_linked_oracle_test: u8::from(!has_linked_oracle_test(finding)),
         no_missing_evidence: u8::from(finding.missing.is_empty()),

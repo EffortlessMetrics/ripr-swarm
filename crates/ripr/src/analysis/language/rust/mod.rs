@@ -3772,6 +3772,13 @@ impl RustAdapter {
                                 #[cfg(test)]
                                 injected_classify_panic::fire(&options.root, &options.root);
                                 related_test_candidate_index.prime_workspace_macro_scan(&index);
+                                // The call-identity shape scan has the same
+                                // shape: one worker scans, the rest wait. A
+                                // run cancelled by now drops every probe, so
+                                // it skips the scan.
+                                if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                                    classify::prime_call_identity_shapes(&index);
+                                }
                             });
                         });
                     }));
