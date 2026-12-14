@@ -31,6 +31,12 @@ pub(crate) struct PilotSummaryContext<'a> {
     pub(crate) root: &'a Path,
     pub(crate) mode: &'a Mode,
     pub(crate) config_path: Option<&'a Path>,
+    /// The configuration this run loaded, read for the agent-result policy that
+    /// the repair start itself enforces (#18941): a class or file the
+    /// configuration turns off for agent results gets no offered repair start.
+    /// `None` when no configuration was loaded; the policy is then not
+    /// consulted.
+    pub(crate) config: Option<&'a crate::config::RiprConfig>,
     pub(crate) max_seams: usize,
     pub(crate) timeout_ms: u64,
     /// Automatic deadline extension granted when `--timeout-ms` was omitted

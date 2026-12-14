@@ -109,6 +109,7 @@ mod deleted_lines;
 #[cfg(test)]
 mod deleted_lines_tests;
 mod destructured_result;
+mod direct_comparison;
 mod discovery;
 mod dropped_operand_guard;
 mod dropped_term_guard;
@@ -252,6 +253,7 @@ mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
 mod self_comparing_assertion_tests;
@@ -797,6 +799,14 @@ impl TypeScriptAdapter {
             workspace_read_budget,
         );
         let source_cache = workspace_read.sources;
+        // #17556: a file named like a test (`src/scripts/test.js`) that a
+        // readable Jest config excludes is production code, so its edits are
+        // probed.
+        let runner_excluded = runner_test_exclude::jest_excluded_name_only_tests(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+        );
         // #17394: files a runner config's include patterns name are tests too,
         // so the code they call is not read as having no test path.
         let runner_tests = runner_test_include::runner_included_test_files(
@@ -805,9 +815,14 @@ impl TypeScriptAdapter {
             is_test_file,
         );
         let is_test = |path: &Path| {
-            is_test_file(path)
+            (is_test_file(path)
+                && (runner_excluded.is_empty()
+                    || !runner_excluded.contains(&normalized_path(path))))
                 || (!runner_tests.is_empty() && runner_tests.contains(&normalized_path(path)))
         };
+        // Changed files skipped as tests only by name whose source shows no
+        // test shape: when they hold every changed line, say so (#17556).
+        let mut name_only_test_skips: Vec<PathBuf> = Vec::new();
         // Normalized-key view of the cache so Phase 2 can look a changed
         // file's source up regardless of path-separator spelling (the
         // `parse_limit_for_file` convention).
@@ -1443,6 +1458,17 @@ impl TypeScriptAdapter {
             // operates on production owners. Test file edits are still
             // counted in the file tally.
             if is_test(&changed.path) {
+                if runner_test_exclude::is_name_only_runtime_test_file(&changed.path)
+                    && source_by_normalized
+                        .get(&normalized_path(&changed.path))
+                        .is_some_and(|source| !runner_test_exclude::looks_like_test_source(source))
+                {
+                    // #17556: read as a test by its name alone, so it may be
+                    // production code; it is never vouched for as test-only.
+                    name_only_test_skips.push(changed.path.clone());
+                    any_non_evidence_file = true;
+                    continue;
+                }
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -2228,6 +2254,30 @@ impl TypeScriptAdapter {
                 ))?,
             );
         }
+        // #17556: a changed file read as a test only by its name, with no
+        // test shape in its source, may be production code that no readable
+        // runner config excludes; its lines were not probed. Disclose it
+        // whatever else the diff probed: gating on other files having been
+        // entered let a comment-only edit elsewhere hide it (Devin on
+        // #18252).
+        for file in &name_only_test_skips {
+            limitations.push(
+                AnalysisLimitation::new(
+                    AnalysisLimitationKind::LanguageScopeUnsupported,
+                    AnalysisStage::LanguageAdapter,
+                    AnalysisRecovery::new(
+                        AnalysisRecoveryKind::Retry,
+                        "Rename the file, or set a literal Jest testMatch that excludes it, then re-run the analysis.",
+                    )?,
+                )
+                .with_path(normalized_path(file))?
+                .with_affected_items(1)?
+                .with_detail(
+                    "typescript_name_only_test_classification: the file was read as a test by its name alone and its source shows no test call; no readable runner config excludes it, so its changed lines were not probed",
+                )?,
+            );
+        }
+
         // Capped-read bounds are named limitations, never silent skips. The
         // recovery names the env knobs so operators can raise the bounds.
         // The disclosure itself is bounded (#5022): a stable-sorted sample

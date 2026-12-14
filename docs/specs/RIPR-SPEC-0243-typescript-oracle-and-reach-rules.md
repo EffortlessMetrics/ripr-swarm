@@ -186,11 +186,40 @@ conservative verdict, because only this module can rebind the owner.
    boundary limitation or the `propagation_unknown` observation limitation.
 6. otherwise `weakly_exposed` with a weak-oracle summary for the kind.
 
-The adapter never emits `reachable_unrevealed`, `infection_unknown` or
-`propagation_unknown` as a class, and emits `static_unknown` only under
-rule 8. Infection and
-propagation stage evidence is always Unknown. A related test with no
-assertion is `weakly_exposed`, not `reachable_unrevealed`.
+These ladder steps alone leave infection and propagation unknown. The
+later rules can also report `reachable_unrevealed` or `infection_unknown`.
+A related test with no assertion remains `weakly_exposed` under the ladder.
+
+### Directly asserted comparisons (#11034)
+
+For an already `exposed` predicate, the adapter can record infection and
+propagation as `yes` together. The change must replace a single line. On
+each side, the only statement in a synchronous exported function returns
+a relational comparison between its sole plain parameter and a decimal
+safe integer. The function is the only declaration in the module.
+
+The test module imports the owner directly by its name from a relative
+path inside the workspace. An explicit extension must name the edited
+file. An extensionless path needs an unambiguous file without competing
+modules. The test imports `expect` and `it` or `test` from Vitest. Its sole
+registration runs a synchronous arrow with one assertion such as
+`expect(price(10)).toBe(true)`. The boundary input must belong to this
+exact call and the two comparisons must give different boolean results.
+The assertion can pin either result. The adapter records both results,
+the expected value, the call and the assertion location. This is a static
+calculation. It makes no claim that a runner executed the test.
+
+A bundler or runner alias can load another module for the written
+specifier, for example `resolve.alias` in `vitest.config.ts` pointing
+`../src/owner` at a stub. When any workspace config that the reach-gap
+disclosure treats as able to remap imports applies to the test file, the
+adapter records neither stage (Devin review of #19348).
+
+A missing binding, a setup call, an intervening expression or a separate
+unasserted call supplies no such evidence. This reader considers at most
+16 related tests and reads at most 64 KiB per source. Existing stage
+limitations take precedence. Classification, confidence and eligibility
+for a repair packet remain unchanged.
 
 ### Test registration
 
@@ -814,6 +843,19 @@ after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
 `exact_error_variant`). A user error class may build its own message, so
 a change that involves one is not read as class-only and keeps the
 ladder's reading.
+
+Every error payload, on any change, also reads `broad_error` / weak when
+the test body names the owner as a whole word but the payload's actual
+argument does not (amended 2026-12-10, #18869). The thrown callback of
+`assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
+runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
+in the same test relates the test to `parse`, but the payload never reaches
+`parse`'s changed line. A plain local callback (`assert.throws(bad, ...)`)
+is read through its one-line `const` / `let` / `var` binding or
+`function bad(` line in the body; an unread argument, a multi-line binding
+and a rebound local read `broad_error` / weak. A test that never names the
+owner (reach through a caller or an import alias) keeps its reading: this
+guard does not follow calls.
 
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
@@ -1928,6 +1970,13 @@ StaticUnknown families always pass it.
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
 
+  An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
+  literals cannot observe a changed effect (#11244). This applies to
+  scalars and the all-literal containers above (#11255), even when a key
+  or string names the changed call. Either operand can read a side channel,
+  so `expect(1).toBe(log.length)` keeps its existing reading. A separate
+  assertion in the same test can still establish observation.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
@@ -2412,7 +2461,43 @@ element just when the input holds it. A reversed test (`(p) =>
 p.startsWith(s)`), a call on the input (`s.toLowerCase().includes(p)`) or any
 other callback can let the added element win for an input that does not hold
 it, where an existing assertion already tells the versions apart, so those
-keep the ladder verdict. The rule never credits.
+keep the ladder verdict. A loose `==` callback is not read either, because
+coercion lets `p == s` with `s = true` match an added `"01"` it does not hold.
+A value search (`includes`, `indexOf`, `lastIndexOf`) whose first argument is
+a name or member path followed only by `trim` / `trimStart` / `trimEnd` and
+case-changing calls (`s.toLowerCase()`) reads through the last case change
+(#17589). An added element already in that case is activated by an input equal
+to it in any case: `B` activates an added `"b"` there and `BETA` does not,
+because the search compares the whole value. An added element in the other
+case is never activated, since no lowered argument equals `"B"`. Any other
+argument keeps the plain reading, since an input must still hold the element
+for the search to find it, and a `fromIndex` argument can only skip it, except
+that a negative `fromIndex` moves with the array's length: a test reaching the
+addition only through that shift is not credited. An appended replace widens
+its activating set only where the earlier chain is read exactly (#17589).
+Walking back from the appended call: a `trim` step keeps the set unless a
+needle holds whitespace; a replace whose pattern matches a needle may remove
+it and stops the widening; a case change keeps only needles already in its
+case and folds the comparison (none left means never activated); an earlier
+replace adds its pattern needles only when its replacement is a plain string
+without `$` that holds a current needle, compared case-sensitively unless the
+folding comes from a case change or the appended pattern's `i` flag, and every
+needle is one character, because a removal can join neighbours into a longer
+needle (`axb` becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining
+`.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
+witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
+`.replace(/A/g, "x")` is never activated. A base that is not a name or member
+path, any other call, a sticky (`y`) pattern, a function or `$` replacement, a
+multi-character needle after an earlier replace or an unreadable earlier
+pattern stops the widening and keeps the plain reading (the appended needles
+alone), never the ladder verdict. Those cases under-credit a test whose input
+reaches the addition only through the earlier step. The widened reading (a
+folded compare or needles added through the chain) holds only for the owner
+argument at the position of the parameter the search argument or chain starts
+from: in `f(s, t)` an `&` in `t` never reaches `s.replace(/&/g, ";")`, so it
+activates nothing. Other arguments and the test-file fallback keep the plain
+reading, and a base that is not a bare parameter name gets no widened credit.
+The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -3483,7 +3568,7 @@ call-count oracle projection (#10174).
 - No resolution of custom matchers, `expect.extend`, or helper bodies,
   except a same-file strict-equality matcher (RIPR-SPEC-0262).
 - No expected-value liveness check for ReturnValue or ErrorPath.
-- No infection or propagation modeling.
+- No general infection or propagation model beyond the bounded rules above.
 - No change to the per-test display oracle (filed separately).
 - No new credit for a default-import local in the observation guard.
   Superseded by RIPR-SPEC-0251: a renamed default import of a
@@ -4693,6 +4778,27 @@ keys); do not take the next number.
   `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
   in an `indexOf` search keeps `exposed` under an exact index assertion) pin
   the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+  The #17589 unit rows pin the case-direction value search, the loose-equality
+  refusal and the exact-only replace-chain activating set;
+  `widened_activating_inputs_match_the_review_matrix` in
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 36
+  review rows, each checked in node: inputs that change the result through a
+  step the rule reads exactly stay `exposed`, inputs that leave it unchanged
+  (function and `$` replacements, a joined needle, a case change in the wrong
+  direction, an unreadable pattern or base, a later step that removes the
+  written needle, a sticky pattern, a substring of a folded search value) stay
+  `weakly_exposed`, and seven rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`.
+  `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
+  texts in a second owner argument at `weakly_exposed` and in the chain's base
+  argument at `exposed`. The `must_not_promote` cases
+  `typescript_vitest_replace_chain_written_unactivated` and
+  `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
+  controls
+  `typescript_vitest_appended_replace_chain_written_control`,
+  `typescript_vitest_reverse_prefix_predicate_control` and
+  `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
+  tested input changes the result without holding the added text.
 
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`

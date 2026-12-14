@@ -4673,7 +4673,7 @@ fn direct_matcher_call_args(body: &str, subject: &str, matcher: &str) -> Vec<Vec
 
 /// Top-level comma-separated pieces of an argument list (a trailing comma adds
 /// no empty argument), string- and bracket-aware.
-fn split_top_level_arguments(args: &str) -> Vec<String> {
+pub(crate) fn split_top_level_arguments(args: &str) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -8428,7 +8428,7 @@ fn normalized_relative_import_module_uncached(
 }
 
 /// Extensions probed for a file module, in the TypeScript/Node lookup order.
-const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
+pub(super) const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
     ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// Resolve a workspace-relative module path that names a DIRECTORY to the
