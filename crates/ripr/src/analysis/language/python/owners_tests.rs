@@ -1074,19 +1074,19 @@ fn almost_receiver<'a>(
 }
 
 /// Preserve each assertion's native byte position inside the exact test slice.
+/// Assertions after an early exit the body is known to take are not read
+/// (#18853).
 fn test_assertions(
     statements: &[Stmt],
+    exit_scope: &super::oracles::taken_exit::ExitScope<'_>,
     source: &SourceText<'_>,
     test_range: TextRange,
     standard_unittest_list: bool,
     almost_receiver: Option<&str>,
 ) -> Vec<super::PythonAssertion> {
-    let mut assertions = collect_assertions_from_statements(
-        statements,
-        source,
-        standard_unittest_list,
-        almost_receiver,
-    );
+    let live = super::oracles::taken_exit::live_statements(statements, exit_scope);
+    let mut assertions =
+        collect_assertions_from_statements(&live, source, standard_unittest_list, almost_receiver);
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1156,6 +1156,10 @@ pub(super) fn collect_tests_from_statements(
         Vec::new()
     };
     let later_bindings = super::test_activation::LaterBindings::of(statements);
+    // A class another class of the file subclasses, or a mixin read for its
+    // consumer, may have its attributes rebound by the subclass.
+    let exit_class_body =
+        (class_context.is_some() && !import_context.subclassed).then_some(statements);
     for (index, stmt) in statements.iter().enumerate() {
         if let Some(previous) = index.checked_sub(1) {
             apply_definition_import(file, &statements[previous], &mut definition_imports);
@@ -1203,8 +1207,15 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
+                let exit_scope = super::oracles::taken_exit::ExitScope {
+                    arguments: &function.args,
+                    class_body: exit_class_body,
+                    file,
+                    source,
+                };
                 let mut assertions = test_assertions(
                     &function.body,
+                    &exit_scope,
                     source,
                     function.range,
                     import_context.standard_unittest_root.is_some()
@@ -1373,8 +1384,20 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let mut assertions =
-                    test_assertions(&function.body, source, function.range, false, None);
+                let exit_scope = super::oracles::taken_exit::ExitScope {
+                    arguments: &function.args,
+                    class_body: exit_class_body,
+                    file,
+                    source,
+                };
+                let mut assertions = test_assertions(
+                    &function.body,
+                    &exit_scope,
+                    source,
+                    function.range,
+                    false,
+                    None,
+                );
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.
