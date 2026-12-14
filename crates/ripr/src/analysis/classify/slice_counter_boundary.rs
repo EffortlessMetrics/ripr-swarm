@@ -245,7 +245,7 @@ fn row_agrees_with_counter_model(
                 context
                     .index
                     .files()
-                    .get(*path)
+                    .get(path)
                     .is_none_or(|facts| rebinds_name(&facts.source, constructor))
             })
         {
