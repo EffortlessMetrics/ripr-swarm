@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_inventory"))]
 #[path = "default_cap_tests.rs"]
 mod default_cap;
 #[path = "moved_tree_store_tests.rs"]

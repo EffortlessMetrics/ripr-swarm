@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 use crate::analysis::cancellation::{self, AnalysisAbortKind, AnalysisCancellationToken};
 use crate::app::check::check_with_progress;

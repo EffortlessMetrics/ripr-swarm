@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Row-local related-test miss controls (#5495, RIPR-SPEC-0224).
 //!
 //! Each case writes a real owner module and test file under a temporary
