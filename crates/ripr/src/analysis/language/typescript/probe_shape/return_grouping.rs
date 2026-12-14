@@ -13,11 +13,11 @@ use std::borrow::Cow;
 /// `expression`, wrapped in parentheses when a top-level operator would
 /// regroup it against the leading `return value ==`.
 pub(crate) fn grouped_return_expression(expression: &str) -> Cow<'_, str> {
-    // The first line of a multi-line return (`typeof input !== "f" &&`) is
-    // a fragment, not an expression; parentheses around it would read as a
-    // complete group, so it keeps its text.
+    // The first line of a multi-line return (`typeof input !== "f" &&`,
+    // `(x) => {`, `[`) is a fragment, not an expression; parentheses around
+    // it would read as a complete group, so it keeps its text.
     let fragment = expression.trim_end().ends_with([
-        '&', '|', '?', ',', ':', '=', '<', '>', '+', '-', '*', '/', '%', '^', '(',
+        '&', '|', '?', ',', ':', '=', '<', '>', '+', '-', '*', '/', '%', '^', '(', '{', '[',
     ]);
     if !fragment && has_top_level_loose_operator(expression) {
         Cow::Owned(format!("({expression})"))

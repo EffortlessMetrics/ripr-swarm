@@ -47,6 +47,11 @@ fn tighter_binding_expressions_stay_bare() {
         "(a && b)",
         "index",
         "typeof input !== \"function\" &&",
+        // A first line that opens a block, an array or a type argument is a
+        // fragment too: `((x) => {)` would close inside the unfinished body.
+        "(x) => {",
+        "items.map((item) => [",
+        "load() as Promise<void>",
     ] {
         assert_eq!(
             grouped_return_expression(expression),
