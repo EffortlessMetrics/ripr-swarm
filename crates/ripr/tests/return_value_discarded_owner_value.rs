@@ -43,15 +43,21 @@ impl Drop for Scratch {
 }
 
 fn return_value_finding(body: &str) -> Result<Value, String> {
-    let scratch = Scratch::create()?;
-    let manifest =
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let lib = format!(
         "pub struct Version {{\n    pub major: u64,\n    pub minor: u64,\n}}\n\nimpl Version {{\n    pub fn bumped(&self) -> u64 {{\n        self.major + 1\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        let v = Version {{ major: 1, minor: 2 }};\n        {body}\n    }}\n}}\n"
     );
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,1 +8,1 @@\n-        self.major\n+        self.major + 1\n";
+    return_value_finding_in(&lib, diff)
+}
+
+/// The `return_value` finding for `diff` over a one-file crate whose
+/// `src/lib.rs` is `lib`.
+fn return_value_finding_in(lib: &str, diff: &str) -> Result<Value, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
-    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,1 +8,1 @@\n-        self.major\n+        self.major + 1\n";
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -169,4 +175,65 @@ fn an_unrelated_field_beside_a_discarded_owner_value_keeps_its_verdict() -> Resu
         "weakly_exposed" => Ok(()),
         other => Err(format!("expected weakly_exposed, found {other}: {finding}")),
     }
+}
+
+/// The agent-loop rerun's row (#17327, bytesize): the shared name is the
+/// **type** the changed tail constructs. The owner is
+/// `pub fn kb(n: u64) -> Self { Size(n.wrapping_mul(1000)) }`, changed from
+/// `saturating_mul`; `body` is the whole body of the one test.
+fn type_name_finding(body: &str) -> Result<Value, String> {
+    let lib = format!(
+        "pub struct Size(pub u64);\n\nimpl Size {{\n    pub fn kb(n: u64) -> Self {{\n        Size(n.wrapping_mul(1000))\n    }}\n\n    pub fn mb(n: u64) -> Self {{\n        Size(n * 1_000_000)\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
+    );
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -5,1 +5,1 @@\n-        Size(n.saturating_mul(1000))\n+        Size(n.wrapping_mul(1000))\n";
+    return_value_finding_in(&lib, diff)
+}
+
+#[test]
+fn a_shared_type_name_beside_a_discarded_owner_value_is_not_exposed() -> Result<(), String> {
+    let cases = [
+        // The rerun's row: `Size` in another constructor's path is the only
+        // thing the assertion shares with `Size(n.wrapping_mul(1000))`.
+        "let _ = Size::kb(1);\n        assert_eq!(Size::mb(5).0, 5_000_000);",
+        // A statement call drops the value the same way.
+        "Size::kb(1);\n        assert_eq!(Size::mb(5).0, 5_000_000);",
+        // A bound value the assertion never reads.
+        "let _s = Size::kb(1);\n        assert_eq!(Size::mb(5).0, 5_000_000);",
+        // The assertion builds the type itself.
+        "let _ = Size::kb(1);\n        assert_eq!(Size(5).0, 5);",
+        // Another local of the same type is not the owner's value.
+        "let _a = Size::kb(1);\n        let b = Size::mb(5);\n        assert_eq!(b.0, 5_000_000);",
+    ];
+    for body in cases {
+        let finding = type_name_finding(body)?;
+        let class = classification(&finding);
+        if class != "weakly_exposed" {
+            return Err(format!(
+                "expected weakly_exposed for {body}, found {class} ({}): {finding}",
+                related_oracle(&finding)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_type_name_on_the_owner_value_stays_exposed() -> Result<(), String> {
+    let cases = [
+        // The owner call is the compared operand.
+        "assert_eq!(Size::kb(18446744073709552).0, u64::MAX);",
+        // A dropped call beside an assertion that carries a later call.
+        "let _ = Size::kb(1);\n        assert_eq!(Size::mb(5).0, 5_000_000);\n        assert_eq!(Size::kb(2).0, 2000);",
+    ];
+    for body in cases {
+        let finding = type_name_finding(body)?;
+        let class = classification(&finding);
+        if class != "exposed" {
+            return Err(format!(
+                "expected exposed for {body}, found {class} ({}): {finding}",
+                related_oracle(&finding)
+            ));
+        }
+    }
+    Ok(())
 }

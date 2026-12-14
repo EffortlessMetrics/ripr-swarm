@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::drop_in::temp_workspace;
 use super::*;
 
@@ -473,6 +474,97 @@ fn test_target_macro_boundaries_refuse_sibling_library_targets() -> Result<(), S
             discovered,
             "bridged={bridged}: fixture must autodiscover the test"
         );
+        assert_eq!(confined, expected, "bridged={bridged}");
+    }
+    Ok(())
+}
+
+#[test]
+fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), String> {
+    // #5940: ripgrep sets `autotests = false` and declares its integration
+    // test crate by `[[test]] path`. Nothing can depend on a test, bench or
+    // example target however it is declared, so its macro sites stay in it.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nautotests=false\nautobenches=false\nautoexamples=false\n";
+    for (manifest, file, expected) in [
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='tests/tests.rs'\n"),
+            "tests/tests.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='./tests/tests.rs'\n"),
+            "tests/tests.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[bench]]\nname='speed'\npath='perf/speed.rs'\n"),
+            "perf/speed.rs",
+            true,
+        ),
+        (
+            format!("{PACKAGE}[[example]]\nname='tour'\npath='demo/tour.rs'\n"),
+            "demo/tour.rs",
+            true,
+        ),
+        // Controls: an undeclared file, a path that leaves the package, a
+        // file the package also names as its library, and a virtual manifest.
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='tests/tests.rs'\n"),
+            "tests/other.rs",
+            false,
+        ),
+        (
+            format!("{PACKAGE}[[test]]\nname='integration'\npath='../tests.rs'\n"),
+            "../tests.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PACKAGE}[lib]\npath='tests/tests.rs'\n[[test]]\nname='integration'\npath='tests/tests.rs'\n"
+            ),
+            "tests/tests.rs",
+            false,
+        ),
+        (
+            "[workspace]\n[[test]]\nname='integration'\npath='tests/tests.rs'\n".to_string(),
+            "tests/tests.rs",
+            false,
+        ),
+    ] {
+        let root = temp_workspace("declared-test-root", &[("Cargo.toml", &manifest)])?;
+        let members = MemberCrates::new(&root);
+        let observed = members.is_non_importable_target_root(Path::new(file));
+        // The binary predicate keeps its meaning: a test is not a `[[bin]]`.
+        let binary = members.is_binary_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+        assert!(!binary, "{file}: {manifest}");
+    }
+    // A sibling package that mounts the declared test as its library can
+    // export its macros, so the test root is not confined.
+    for (bridged, expected) in [(false, true), (true, false)] {
+        let bridge = if bridged {
+            "[package]\nname='bridge'\nversion='0.0.0'\n[lib]\npath='../demo/tests/tests.rs'\n"
+        } else {
+            "[package]\nname='bridge'\nversion='0.0.0'\n"
+        };
+        let root = temp_workspace(
+            "declared-test-bridge",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['demo','bridge']\n"),
+                (
+                    "demo/Cargo.toml",
+                    "[package]\nname='demo'\nversion='0.0.0'\nautotests=false\n[[test]]\nname='integration'\npath='tests/tests.rs'\n",
+                ),
+                ("demo/tests/tests.rs", "mod feature;\n"),
+                ("demo/src/lib.rs", "pub fn f() {}\n"),
+                ("bridge/Cargo.toml", bridge),
+                ("bridge/src/lib.rs", "pub fn g() {}\n"),
+            ],
+        )?;
+        let confined = MemberCrates::new(&root)
+            .is_non_importable_target_root(Path::new("demo/tests/tests.rs"));
+        let _ = std::fs::remove_dir_all(&root);
         assert_eq!(confined, expected, "bridged={bridged}");
     }
     Ok(())
@@ -1359,5 +1451,147 @@ fn build_dependencies_and_other_packages_name_nothing() -> Result<(), String> {
         library_name(&files, "app/src/lib.rs", "wscore/src/pricing.rs")?,
         None
     );
+    Ok(())
+}
+
+/// #11613: the library export summary asks both target-root questions once
+/// per indexed file per owner root, so one analysis answers each file once.
+/// The memo lives with the analysis: a later analysis (a new
+/// `MemberCrates`) reads the manifest anew.
+#[test]
+fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
+    let custom = format!(
+        "{PRICING}[lib]\npath = \"lib/core.rs\"\n[[bin]]\nname = \"tool\"\npath = \"tool.rs\"\n"
+    );
+    let root = temp_workspace(
+        "target-root-memo",
+        &[("pricing/Cargo.toml", custom.as_str())],
+    )?;
+    let lib = Path::new("pricing/lib/core.rs");
+    let bin = Path::new("pricing/tool.rs");
+    let members = MemberCrates::new(&root);
+    let first = (
+        members.is_custom_lib_path_root(lib),
+        members.is_declared_target_entry(bin),
+    );
+    std::fs::write(root.join("pricing/Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    let same_analysis = (
+        members.is_custom_lib_path_root(lib),
+        members.is_declared_target_entry(bin),
+    );
+    let fresh = MemberCrates::new(&root);
+    let next_analysis = (
+        fresh.is_custom_lib_path_root(lib),
+        fresh.is_declared_target_entry(bin),
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (true, true));
+    assert_eq!(same_analysis, first, "one analysis answers each file once");
+    assert_eq!(
+        next_analysis,
+        (false, false),
+        "a new analysis reads the rewritten manifest"
+    );
+    Ok(())
+}
+
+/// #17451: an in-root link holding no manifest or Rust file keeps the
+/// library-root inventory closed; a link reaching Rust source, one leaving
+/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+#[cfg(unix)]
+#[test]
+fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
+    let fuzz = "[package]\nname='fuzz'\nversion='0.0.0'\n[[bin]]\nname='parse'\npath='parse.rs'\n";
+    let outside =
+        std::env::temp_dir().join(format!("ripr-member-crates-outside-{}", std::process::id()));
+    std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
+    for (link, target, lib, closed) in [
+        ("HomebrewFormula", PathBuf::from("pkg/brew"), None, true),
+        ("alias", PathBuf::from("fuzz"), None, false),
+        ("pkg-alias", PathBuf::from("pkg"), None, true),
+        ("outside", outside.clone(), None, false),
+        (
+            "brew",
+            PathBuf::from("pkg/brew"),
+            Some("brew/../src/lib.rs"),
+            false,
+        ),
+        // A file link's own name decides what Cargo reads (#17720 review):
+        // a member manifest or a Rust source the walk never lists.
+        (
+            "sub/Cargo.toml",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "fuzz/extra.rs",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+    ] {
+        let manifest = match lib {
+            Some(path) => {
+                format!("[package]\nname='demo'\nversion='0.0.0'\n[lib]\npath='{path}'\n")
+            }
+            None => "[package]\nname='demo'\nversion='0.0.0'\n".to_string(),
+        };
+        let root = temp_workspace(
+            "inert-symlink-inventory",
+            &[
+                ("Cargo.toml", "[workspace]\nmembers=['demo','fuzz','sub']\n"),
+                ("demo/Cargo.toml", &manifest),
+                ("demo/src/lib.rs", ""),
+                ("fuzz/Cargo.toml", fuzz),
+                ("fuzz/parse.rs", ""),
+                ("pkg/brew/rg.rb", "class Rg < Formula\nend\n"),
+                (
+                    "pkg/brew/sub.toml",
+                    "[package]\nname='sub'\nversion='0.0.0'\n[lib]\npath='../fuzz/parse.rs'\n",
+                ),
+                ("pkg/brew/extra.txt", "pub fn extra() {}\n"),
+                ("sub/.keep", ""),
+            ],
+        )?;
+        let link_path = if lib.is_some() {
+            root.join("demo").join(link)
+        } else {
+            root.join(link)
+        };
+        let target = if target.is_absolute() {
+            target
+        } else {
+            root.join(target)
+        };
+        std::os::unix::fs::symlink(&target, &link_path).map_err(|error| error.to_string())?;
+        let inventory = selected_library_roots(&root);
+        let binary = MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(inventory.is_some(), closed, "{link}: {inventory:?}");
+        assert_eq!(binary, closed, "{link}");
+    }
+    let _ = std::fs::remove_dir_all(outside);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_step_is_checked_only_after_a_symlink_component() -> Result<(), String> {
+    let root = temp_workspace("parent-step-symlink", &[("real/sub/file.rs", "")])?;
+    std::os::unix::fs::symlink(root.join("real/sub"), root.join("link"))
+        .map_err(|error| error.to_string())?;
+    let crosses = [
+        "link/../x.rs",
+        "link/inner/../../x.rs",
+        "real/../link/../x.rs",
+    ]
+    .map(|path| parent_step_crosses_symlink(&root, &root.join(path)));
+    let plain = ["real/../x.rs", "real/sub/../x.rs", "link/x.rs"]
+        .map(|path| parent_step_crosses_symlink(&root, &root.join(path)));
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(crosses, [true; 3]);
+    assert_eq!(plain, [false; 3]);
     Ok(())
 }

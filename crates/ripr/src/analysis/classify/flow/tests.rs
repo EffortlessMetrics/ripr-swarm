@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::flow"))]
 use super::super::propagation_witness::PathCompleteness;
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
@@ -210,6 +211,160 @@ fn turbofish_err_return_sinks_to_the_error_variant() {
             sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
             "{discarded}: {sinks:?}"
         );
+    }
+}
+
+/// #7100: a return-value probe on the payload line of a multi-line
+/// `return Err(..)` sinks to the constructed error variant, not to the
+/// owner's later `Ok(..)` tail, with the payload text the error-path probe
+/// on that line reads; a payload the variant reader cannot name
+/// keeps the existing return reading.
+#[test]
+fn multi_line_err_payload_sinks_to_the_error_variant() {
+    for (constructor, body_line) in [
+        (
+            "return Err::<i64, PayError>(",
+            "            PayError::Other,",
+        ),
+        ("return Err(", "            PayError::Other,"),
+    ] {
+        let mut owner = function(&format!(
+            "pub fn pay(amount: i64) -> Result<i64, PayError> {{\n    if amount > 100 {{\n        {constructor}\n{body_line}\n        );\n    }}\n    Ok(amount)\n}}"
+        ));
+        owner.returns = vec![
+            ReturnFact {
+                line: 3,
+                text: constructor.to_string(),
+            },
+            ReturnFact {
+                line: 7,
+                text: "Ok(amount)".to_string(),
+            },
+        ];
+        let probe = probe(ProbeFamily::ReturnValue, body_line.trim(), 4);
+        let sinks = local_flow_sinks(&probe, Some(&owner));
+        assert_eq!(
+            sinks
+                .iter()
+                .map(|sink| (sink.kind.clone(), sink.text.as_str(), sink.line))
+                .collect::<Vec<_>>(),
+            vec![(FlowSinkKind::ErrorVariant, "PayError::Other", 4)],
+            "{constructor}"
+        );
+    }
+
+    // A payload computed by a `match` names no single variant, so the
+    // probe keeps the nearest-return reading.
+    let mut computed = function(
+        "pub fn pay(amount: i64) -> Result<i64, PayError> {\n    if amount > 100 {\n        return Err(match amount {\n            101 => PayError::Other,\n            _ => PayError::Limit,\n        });\n    }\n    Ok(amount)\n}",
+    );
+    computed.returns = vec![ReturnFact {
+        line: 8,
+        text: "Ok(amount)".to_string(),
+    }];
+    let match_probe = probe(ProbeFamily::ReturnValue, "101 => PayError::Other,", 4);
+    let sinks = local_flow_sinks(&match_probe, Some(&computed));
+    assert!(
+        sinks
+            .iter()
+            .all(|sink| sink.kind != FlowSinkKind::ErrorVariant),
+        "{sinks:?}"
+    );
+
+    // Many one-line returns: a probe on an ordinary `return Ok(..)` line is
+    // not a split payload line, and one-line `Err` returns elsewhere in the
+    // body do not make it one.
+    let mut lines = vec!["pub fn pick(n: i64) -> Result<i64, PayError> {".to_string()];
+    for value in 0..200 {
+        if value % 2 == 0 {
+            lines.push(format!("    if n == {value} {{ return Ok({value}); }}"));
+        } else {
+            lines.push(format!(
+                "    if n == {value} {{ return Err(PayError::Other); }}"
+            ));
+        }
+    }
+    lines.push("    Ok(n)".to_string());
+    lines.push("}".to_string());
+    let mut many = function(&lines.join("\n"));
+    many.returns = vec![ReturnFact {
+        line: lines.len() - 1,
+        text: "Ok(n)".to_string(),
+    }];
+    // `lines[index]` is source line `index + 1` (the owner starts on line 1).
+    for index in [1, 2, 100, 199, 200] {
+        let probe = probe(ProbeFamily::ReturnValue, lines[index].trim(), index + 1);
+        assert!(
+            !is_multi_line_err_payload(&probe, Some(&many)),
+            "line {index}"
+        );
+    }
+    // A payload line can follow a comment inside the split call.
+    let mut commented = function(
+        "pub fn pay(amount: i64) -> Result<i64, PayError> {\n    if amount > 100 {\n        return Err(\n            // over the limit\n            PayError::Other,\n        );\n    }\n    Ok(amount)\n}",
+    );
+    commented.returns = vec![ReturnFact {
+        line: 7,
+        text: "Ok(amount)".to_string(),
+    }];
+    let probe = probe(ProbeFamily::ReturnValue, "PayError::Other,", 5);
+    assert!(is_multi_line_err_payload(&probe, Some(&commented)));
+}
+
+/// #7100 review: only the owner's own `return Err(<variant>)` counts. A
+/// module whose name starts with `return` is not the keyword; a conversion,
+/// a wrapping `Ok(Err(..))`, an uncalled closure, an `async` block and a
+/// nested item all keep the existing return reading.
+#[test]
+fn multi_line_err_payload_needs_the_owners_bare_err_variant() {
+    let split = |opening: &str, payload: &str, closing: &str| {
+        let mut owner = function(&format!(
+            "pub fn pay(amount: i64) -> Result<i64, PayError> {{\n    if amount > 100 {{\n{opening}\n            {payload}\n{closing}\n    }}\n    Ok(amount)\n}}"
+        ));
+        owner.returns = vec![ReturnFact {
+            line: 7,
+            text: "Ok(amount)".to_string(),
+        }];
+        let payload_line = 3 + opening.lines().count();
+        let payload_probe = probe(ProbeFamily::ReturnValue, payload, payload_line);
+        is_multi_line_err_payload(&payload_probe, Some(&owner))
+    };
+    for payload in [
+        "errors::PayError::Other,",
+        "return_errors::PayError::Other,",
+        "PayError::Code(7),",
+        "PayError::Limit { at: 3 },",
+    ] {
+        assert!(
+            split("        return Err(", payload, "        );"),
+            "{payload}"
+        );
+    }
+    let rejected = [
+        (
+            "        return Err(",
+            "PayError::Other.into(),",
+            "        );",
+        ),
+        ("        return Ok(Err(", "PayError::Other,", "        ));"),
+        (
+            "        let later = || {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        };",
+        ),
+        (
+            "        let later = async {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        };",
+        ),
+        (
+            "        fn later() -> Result<i64, PayError> {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        }",
+        ),
+    ];
+    for (opening, payload, closing) in rejected {
+        assert!(!split(opening, payload, closing), "{opening} {payload}");
     }
 }
 
@@ -1617,6 +1772,22 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
             "config.set_option(\"mode\", mode);",
             Some(FlowEffectKind::Config),
         ),
+        (
+            "log::info!(config.set_option(\"mode\", mode));",
+            Some(FlowEffectKind::Log),
+        ),
+        (
+            "repository.save(config.value);",
+            Some(FlowEffectKind::Config),
+        ),
+        (
+            "events.publish(repository.save(score));",
+            Some(FlowEffectKind::Persistence),
+        ),
+        (
+            "events.publish(cache.insert(score));",
+            Some(FlowEffectKind::Event),
+        ),
         ("calculate(score);", None),
     ];
 
@@ -1627,12 +1798,6 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
             "{expression}"
         );
     }
-
-    assert_eq!(
-        FlowEffectKind::from_text("log::info!(config.set_option(\"mode\", mode));"),
-        Some(FlowEffectKind::Log),
-        "log classification must retain the former precedence"
-    );
 }
 
 #[test]
@@ -2592,4 +2757,131 @@ fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
         expected_sinks: Vec::new(),
         required_oracles: Vec::new(),
     }
+}
+
+// ── #18694: an error built in a closure or `async` block is not the owner's ──
+
+/// Body line `n` (0-based from the `fn` line) is source line `n + 1`.
+fn error_in_deferred_body(body: &str, body_line: usize) -> bool {
+    let expression = body.lines().nth(body_line).unwrap_or_default().trim();
+    deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, expression, body_line + 1),
+        Some(&function(body)),
+    )
+}
+
+const UNCALLED_CLOSURE_ERR: &str = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || -> Result<u32, PayError> {\n        return Err(\n            PayError::Code(8),\n        );\n    };\n    if amount > 1000 {\n        return Err(PayError::Code(8));\n    }\n    Ok(amount)\n}";
+
+#[test]
+fn an_error_built_in_a_closure_or_async_block_is_not_the_owners() {
+    assert!(
+        error_in_deferred_body(UNCALLED_CLOSURE_ERR, 3),
+        "closure payload line"
+    );
+    assert!(
+        !error_in_deferred_body(UNCALLED_CLOSURE_ERR, 7),
+        "the owner's own return"
+    );
+
+    let inline = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || Err::<u32, PayError>(PayError::Code(8));\n    Ok(amount)\n}";
+    assert!(
+        error_in_deferred_body(inline, 1),
+        "inline closure on an owner line"
+    );
+    // The diff probe carries only the changed construction, not the line.
+    assert!(deferred_body::error_built_in_closure_or_async_block(
+        &probe(
+            ProbeFamily::ErrorPath,
+            "Err::<u32, PayError>(PayError::Code(8))",
+            2
+        ),
+        Some(&function(inline)),
+    ));
+
+    let async_block = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = async {\n        return Err::<u32, PayError>(\n            PayError::Code(8),\n        );\n    };\n    Ok(amount)\n}";
+    assert!(
+        error_in_deferred_body(async_block, 3),
+        "async block payload line"
+    );
+
+    let nested_ok = "pub fn pay(amount: u32) -> Result<Result<u32, PayError>, ()> {\n    let _f = || -> Result<Result<u32, PayError>, ()> {\n        return Ok(Err(\n            PayError::Code(8),\n        ));\n    };\n    Ok(Ok(amount))\n}";
+    assert!(
+        error_in_deferred_body(nested_ok, 3),
+        "Ok(Err(..)) payload in a closure"
+    );
+}
+
+#[test]
+fn an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading() {
+    let direct = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
+    assert!(
+        !error_in_deferred_body(direct, 3),
+        "split payload in the owner"
+    );
+    assert!(
+        !error_in_deferred_body(direct, 2),
+        "the owner's own return line"
+    );
+
+    // Plain blocks, match arms and loop bodies still return from the owner.
+    let blocks = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    match amount {\n        0 => {\n            return Err(PayError::Code(8));\n        }\n        _ => {}\n    }\n    loop {\n        return Err(PayError::Other);\n    }\n}";
+    assert!(!error_in_deferred_body(blocks, 3));
+    assert!(!error_in_deferred_body(blocks, 8));
+
+    // `.map_err(|_| ..)?` builds no `Err(` and starts in the owner: the
+    // line is anchored at its start, so `?` keeps the owner reading.
+    let adaptor = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let v = check(amount)\n        .map_err(|_| PayError::Declined)?;\n    Ok(v)\n}";
+    assert!(!error_in_deferred_body(adaptor, 2));
+    // The diff probe on that line carries only the changed variant, which
+    // sits in the adaptor closure: a closure passed to a call keeps the
+    // existing reading.
+    assert!(!deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, "PayError::Declined", 3),
+        Some(&function(adaptor)),
+    ));
+    let spawned = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    run(async {\n        Err::<u32, PayError>(PayError::Code(8))\n    });\n    Ok(amount)\n}";
+    assert!(!error_in_deferred_body(spawned, 2));
+
+    // A nested `fn` is its own item, read by other rules.
+    let nested_fn = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    fn inner() -> Result<u32, PayError> {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
+    assert!(!error_in_deferred_body(nested_fn, 3));
+
+    // No owner, or an unparsable owner body, answers false.
+    assert!(!deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, "PayError::Code(8),", 4),
+        None,
+    ));
+    assert!(!error_in_deferred_body(
+        "pub fn pay( -> {\n    let _f = || {\n        Err(PayError::Code(8))\n    };\n}",
+        2
+    ));
+}
+
+/// The production sink: a closure-built error propagates to no owner exit,
+/// so the error-path probe has no direct sink and propagation reads unknown,
+/// while the same payload in the owner keeps its complete witness.
+#[test]
+fn closure_error_path_has_no_owner_sink_and_unknown_propagation() {
+    let read = |body: &str, line: usize| {
+        let owner = ok_or_owner(body);
+        let expression = body.lines().nth(line - 1).unwrap_or_default().trim();
+        let probe = probe(ProbeFamily::ErrorPath, expression, line);
+        let sinks = local_flow_sinks(&probe, Some(&owner));
+        let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
+        let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
+        (sinks, evidence)
+    };
+    let (sinks, evidence) = read(UNCALLED_CLOSURE_ERR, 4);
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::Unknown, "{sinks:?}");
+    assert!(
+        sinks[0].text.contains("closure or async block"),
+        "{sinks:?}"
+    );
+    assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
+
+    let direct = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
+    let (sinks, _) = read(direct, 4);
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::ErrorVariant, "{sinks:?}");
 }

@@ -21,3 +21,7 @@ edit, so no static evidence shows it observes the dropped forwarding (#17976).
 
 Promote the changed owner to `exposed` or report a clean result. RIPR-SPEC-0108
 independently enforces the count, class and `must_not_promote`.
+
+The weak finding carries one `direct` repair card: the related test calls the changed
+owner, so the missing discriminator is a direct `parse_float` argument plus an assertion
+on its effect.

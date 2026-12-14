@@ -8,6 +8,7 @@
 //! does not run mutation testing, and its rates describe this corpus only.
 
 use super::fixtures::{ripr_fixture_binary, ripr_perl_fixture_binary};
+use super::mutation_spot_check::analyzer_version;
 use crate::normalize_path;
 use crate::run::run_output_owned_with_envs;
 use coverage::{Ledger, SpecExampleCoverage, SpecExamples};
@@ -291,8 +292,18 @@ pub(crate) struct Mutant {
     #[serde(default)]
     pub(crate) mutated_line: Option<String>,
     pub(crate) outcome: MutantOutcome,
+    /// Omitted on older labels: a failed command named its failing test.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kill_kind: Option<KillKind>,
     pub(crate) failing_test: Option<String>,
     pub(crate) equivalence_review: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KillKind {
+    Test,
+    Process,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -300,15 +311,6 @@ pub(crate) struct Mutant {
 pub(crate) enum MutantOutcome {
     TestsFailed,
     TestsPassed,
-}
-
-impl MutantOutcome {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::TestsFailed => "tests_failed",
-            Self::TestsPassed => "tests_passed",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -783,6 +785,13 @@ pub(crate) struct CaseRow {
 pub(crate) struct Report {
     pub(crate) schema_version: String,
     pub(crate) spec: String,
+    /// The `--version` line of the ripr build a fresh run executed (version
+    /// plus commit, `-dirty` when built from uncommitted source). Absent
+    /// from the report the committed rows describe: rows are not a run, and
+    /// the required `verdict-corpus check-all` gate is what ties them to the
+    /// analyzer of the tree they sit in (#6618).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_version: Option<String>,
     pub(crate) cases_total: usize,
     pub(crate) by_truth: BTreeMap<String, usize>,
     pub(crate) by_outcome: BTreeMap<String, usize>,
@@ -1143,6 +1152,7 @@ pub(crate) fn summarize(spec: String, non_claims: Vec<String>, rows: Vec<CaseRow
     Report {
         schema_version: REPORT_SCHEMA.to_string(),
         spec,
+        analyzer_version: None,
         cases_total: rows.len(),
         by_truth,
         by_outcome,
@@ -1258,6 +1268,9 @@ pub(crate) fn render_report_markdown(report: &Report, language: &str) -> String 
         "Spec: {}. Cases: {}.\n\n",
         report.spec, report.cases_total
     ));
+    if let Some(version) = &report.analyzer_version {
+        out.push_str(&format!("Analyzer: {version}.\n\n"));
+    }
     out.push_str("| Rate | Count | Rate |\n| --- | --- | --- |\n");
     for (label, ratio) in [
         ("False verdicts (all cases)", &report.false_verdict_rate),
@@ -2331,12 +2344,18 @@ pub(crate) fn case_violations(case: &Case, subject: &Subject, dir: &Path) -> Vec
                 mutant.replacement
             ));
         }
-        if (mutant.outcome == MutantOutcome::TestsFailed) != mutant.failing_test.is_some() {
+        let failed = mutant.outcome == MutantOutcome::TestsFailed;
+        if !failed && mutant.kill_kind.is_some() {
             violations.push(format!(
-                "case `{id}` mutant `{}` is `{}` but {} a failing test; name the failing test exactly when the outcome is tests_failed",
-                mutant.replacement,
-                mutant.outcome.as_str(),
-                if mutant.failing_test.is_some() { "names" } else { "does not name" }
+                "case `{id}` mutant `{}` records a kill_kind but its tests passed",
+                mutant.replacement
+            ));
+        }
+        let named_failure = failed && mutant.kill_kind != Some(KillKind::Process);
+        if named_failure != mutant.failing_test.is_some() {
+            violations.push(format!(
+                "case `{id}` mutant `{}` must name one failing test for a test kill and none for a process kill or passing outcome",
+                mutant.replacement
             ));
         }
         if let Some(name) = &mutant.failing_test
@@ -3017,11 +3036,14 @@ pub(crate) fn relativize_probe_files(check: &mut Value, root: &Path) {
 /// cache directories, so runs share nothing; rows keep the corpus order.
 fn run_corpus(dir: &Path, corpus: &Corpus, work_root: &Path) -> Result<Report, String> {
     // Build once before fanning out so no case waits on the package lock.
+    // Each build that runs a case names itself, so the report records the
+    // analyzer that produced these rows rather than one inferred later.
+    let mut versions = BTreeSet::new();
     if corpus.cases.iter().any(|case| case.perl_facts.is_some()) {
-        ripr_perl_fixture_binary()?;
+        versions.insert(analyzer_version(Path::new(&ripr_perl_fixture_binary()?))?);
     }
     if corpus.cases.iter().any(|case| case.perl_facts.is_none()) {
-        ripr_fixture_binary()?;
+        versions.insert(analyzer_version(Path::new(&ripr_fixture_binary()?))?);
     }
     let results: Vec<Result<(Value, Option<String>), String>> = corpus
         .cases
@@ -3038,7 +3060,19 @@ fn run_corpus(dir: &Path, corpus: &Corpus, work_root: &Path) -> Result<Report, S
         checks.push((case.case_id.clone(), check));
     }
     let reject_examples = coverage::abstaining_reject_example_ids_for_corpus(dir)?;
-    build_report(corpus, &checks, &anchor_lines, &reject_examples)
+    let mut report = build_report(corpus, &checks, &anchor_lines, &reject_examples)?;
+    report.analyzer_version = run_analyzer_version(versions);
+    Ok(report)
+}
+
+/// The builds a run executed, one line each; the Perl and default fixture
+/// builds normally share one identity, so they collapse to it.
+fn run_analyzer_version(versions: BTreeSet<String>) -> Option<String> {
+    if versions.is_empty() {
+        None
+    } else {
+        Some(versions.into_iter().collect::<Vec<_>>().join("; "))
+    }
 }
 
 pub(crate) fn validated_corpus(dir: &Path) -> Result<(Corpus, SpecExampleCoverage), String> {

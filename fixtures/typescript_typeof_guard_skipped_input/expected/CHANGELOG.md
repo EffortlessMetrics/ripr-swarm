@@ -47,3 +47,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_typeof_guard_skipped_input (5)
+
+Reason:
+RIPR-SPEC-0085: #17346 Jest verify command runs with --coverage=false so a global coverage threshold cannot fail a single-file run
+
+Command:
+`cargo xtask goldens bless typescript_typeof_guard_skipped_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

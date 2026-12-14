@@ -730,3 +730,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_unrelated_test_mention (35)
+
+Reason:
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless python_unrelated_test_mention --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

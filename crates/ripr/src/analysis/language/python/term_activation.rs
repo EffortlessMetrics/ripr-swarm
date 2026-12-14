@@ -121,6 +121,14 @@ impl PythonTermFacts {
         self
     }
 
+    /// Count statement bindings in the parsed body, including repeated names
+    /// in compound suites. Parameters are excluded. An opaque scope has no
+    /// count, and expression-level bindings still need their own check.
+    pub(super) fn body_binding_count(&self, name: &str) -> Option<usize> {
+        let bound = self.bound_names.as_ref()?;
+        Some(bound.iter().filter(|bound| bound.as_str() == name).count())
+    }
+
     /// Whether the body never rebinds this parameter (and has no scope the
     /// walk cannot read), so a call-site value is the value the body sees.
     pub(super) fn is_stable_parameter(&self, name: &str) -> bool {
@@ -211,8 +219,7 @@ pub(super) fn term_facts(
                     return None;
                 }
                 if code_mentions(text, &parameter.name) {
-                    let start = usize::from(statement.range().start());
-                    let line = source.get(..start)?.matches('\n').count() + 1;
+                    let line = line_for_range_start(source, statement.range());
                     first = Some((parameter.name.clone(), line));
                     break;
                 }
@@ -494,6 +501,8 @@ pub(super) struct PythonTermEvidence {
     pub(super) discriminator: String,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,
+    /// The infection-stage summary the downgrade reports.
+    pub(super) infection: String,
 }
 
 /// Inactive-term evidence for a changed line, or None when the change is not
@@ -604,6 +613,7 @@ pub(super) fn python_inactive_term_evidence(
         .collect::<Vec<_>>()
         .join(" and ");
     Some(PythonTermEvidence {
+        infection: "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string(),
         discriminator: format!("{} != 0", term.text),
         reason: format!(
             "static evidence gives the changed term `{}` the value 0 in every strong related test call a strong assertion observes ({}; `{}` {branch}), so those calls read the same asserted result with or without it",
@@ -863,7 +873,7 @@ fn return_line_is_value_expression(line: &str) -> bool {
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }
 
-fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
+pub(super) fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
     if line == 0 {
         return None;
     }
