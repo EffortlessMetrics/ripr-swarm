@@ -1,0 +1,15 @@
+# Registers `--doctest-glob` text-file doctest reach (#17649) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/tests.rs::a_globbed_text_example_reaches_the_function_opaquely",
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/tests.rs::text_files_pytest_does_not_collect_yield_nothing",
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/tests.rs::examples_that_do_not_bind_the_changed_function_yield_nothing",
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob/tests.rs::globs_match_like_pytest_fnmatch_ex",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/doctest_tests/glob.rs",
+]
+fixtures = [
+  "fixtures/python_doctest_glob_text_file_reach",
+]

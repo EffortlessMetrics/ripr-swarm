@@ -80,7 +80,7 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS
 Gatekeeper note for browser downloads, and `cargo install ripr` (Rust 1.95 or
-newer) are in [Installation](docs/QUICKSTART.md#installation).
+newer and a C compiler) are in [Installation](docs/QUICKSTART.md#installation).
 
 Python and JavaScript developers can also install 0.11 alpha prereleases on
 Linux x86-64: `uv tool install ripr-rs` (or `pipx install ripr-rs`; the PyPI
@@ -94,8 +94,7 @@ What to read in the output: the changed behavior, the related tests, and the
 recommended next test. No configuration file is required (except for
 TypeScript on the published builds, above). `ripr check` is
 advisory: it exits 0 whether or not it finds a gap, and exit 2 means the
-analysis could not complete. On the base branch itself there are no changed
-files, and ripr says so. A result with no findings or limited evidence is not a
+analysis could not complete. A result with no findings or limited evidence is not a
 clean bill of health. If a check cannot complete, run `ripr doctor` (standalone;
 it exits 3 when a check fails).
 
@@ -106,8 +105,10 @@ one added assertion that closes it.
 The example output above and `--worktree` come from the 0.11 development build,
 which is not yet the published release. In it, `ripr check` uses uncommitted
 tracked edits when present, otherwise committed history against the default
-base. On a clean checkout of the base branch, edit a tracked source file, then
-run `ripr check` to inspect that change. Stage a new file with
+base. On a clean checkout of the base branch that diff is empty, so a plain
+`ripr check` analyzes the last commit instead (`--base HEAD~1`) and says so on
+stderr; pass `--base` to choose another range. To inspect a new change, edit a
+tracked source file, then run `ripr check`. Stage a new file with
 `git add -N PATH` to include it. No commit or configuration file is needed for
 this edit-and-check loop. Install it with:
 

@@ -24,7 +24,9 @@ use std::sync::OnceLock;
 
 mod observation_tail_return;
 mod preparation;
+mod shared_lines;
 mod transitional;
+mod wording_migrations;
 
 /// Result of a single fixture run: violation lines + optional run output.
 type FixtureResult = Result<(Vec<String>, Option<FixtureRun>), String>;
@@ -968,6 +970,7 @@ pub(crate) fn is_manifest_only_fixture_dir(path: &Path) -> bool {
                     | "issue_lifecycle_intake"
                     | "issue_lifecycle_real_rows"
                     | "incomplete_diff_corpus"
+                    | "go-judged-corpus"
                     | "github_unanalyzed_states"
                     | "orchestration_attempt_receipts"
                     | "packaged_repair_parity"
@@ -1958,21 +1961,36 @@ fn fixture_golden_comparisons(
     Ok(comparisons)
 }
 
+/// The gate's comparison. Unlike bless planning, it compares the shared report
+/// lines in `shared_lines` by class (#18710, #18169).
 fn compare_golden(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_for_host(fixture, surface, expected, actual, cfg!(windows))
+    compare_golden_with(fixture, surface, expected, actual, cfg!(windows), true)
 }
 
+/// Bless planning's comparison: shared report lines stay byte-exact, so a
+/// wording change still rewrites every golden that carries it.
 fn compare_golden_for_host(
     fixture: &str,
     surface: &'static str,
     expected: &Path,
     actual: &Path,
     windows: bool,
+) -> Result<GoldenComparison, String> {
+    compare_golden_with(fixture, surface, expected, actual, windows, false)
+}
+
+fn compare_golden_with(
+    fixture: &str,
+    surface: &'static str,
+    expected: &Path,
+    actual: &Path,
+    windows: bool,
+    shared_lines_by_class: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
     let expected_text = if surface != "check.json" {
@@ -1992,6 +2010,15 @@ fn compare_golden_for_host(
             mask_test_file_citations(&mask_repair_refusal_reason(&actual_text)),
         )
     };
+    let (expected_text, actual_text) =
+        if shared_lines_by_class && HUMAN_GOLDEN_SURFACES.contains(&surface) {
+            (
+                shared_lines::mask_shared_report_lines(fixture, &expected_text),
+                shared_lines::mask_shared_report_lines(fixture, &actual_text),
+            )
+        } else {
+            (expected_text, actual_text)
+        };
     let normalized_expected = normalize_golden_text(&expected_text);
     let normalized_actual = normalize_golden_text(&actual_text);
     let aliased = surface != "check.json"
@@ -2005,7 +2032,13 @@ fn compare_golden_for_host(
         surface,
         expected: expected.to_path_buf(),
         actual: actual.to_path_buf(),
-        matches: aliased || normalized_expected == normalized_actual,
+        matches: aliased
+            || normalized_expected == normalized_actual
+            || wording_migrations::matches_after_migration(
+                surface,
+                &normalized_expected,
+                &normalized_actual,
+            ),
         first_difference: first_line_difference(&normalized_expected, &normalized_actual),
     })
 }
@@ -2205,7 +2238,7 @@ const REPAIR_REFUSAL_RULES: &[RefusalRule] = &[
 ///
 /// Masking the whole tail of every refusal let wording regress with the gate
 /// green (#12003), so only an arm whose sentence embeds a language, file or
-/// command (`REPAIR_REFUSAL_RULES`) and the seam count keep a `<reason>` mask;
+/// command (`REPAIR_REFUSAL_RULES`) keep a `<reason>` mask and the seam count is masked alone;
 /// all other arms, including their evidence lists and advice, are compared
 /// verbatim. A repair start that flips to a refusal, or the refusal line
 /// disappearing, is also drift.
@@ -2280,7 +2313,8 @@ fn transitional_refusal_aliases_apply(
 }
 
 /// Replace the seam count of the untied-seams opening so the count (which
-/// moves with unrelated seams) is not golden-pinned.
+/// moves with unrelated seams) is not golden-pinned. The rest of the sentence,
+/// including its advice, is kept verbatim so rewording it is golden drift.
 fn normalize_seam_count(body: &str) -> Option<String> {
     let rest = body.strip_prefix("ripr found ")?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
@@ -2293,10 +2327,11 @@ fn normalize_seam_count(body: &str) -> Option<String> {
         .or_else(|| after.strip_prefix(" spot"))
         .or_else(|| after.strip_prefix(" seams"))
         .or_else(|| after.strip_prefix(" seam"))?;
-    after.strip_prefix(
+    let tail = after.strip_prefix(
         " in this finding's file, but could not tie one to this finding's changed line",
     )?;
-    Some(format!("{SEAMS_UNTIED_OPENING}<reason>"))
+    // Only the count is masked; the advice tail stays compared verbatim (#17303).
+    Some(format!("{SEAMS_UNTIED_OPENING}{tail}"))
 }
 
 /// Opening of the `PreviewPacketNotComplete` sentence (#12086). It embeds the
@@ -5165,6 +5200,38 @@ mod tests {
             ),
             "  no repair start offered: classifying the finding's seams failed<reason>"
         );
+    }
+
+    /// #17303: only the untied-seams count is masked; the advice tail is pinned.
+    #[test]
+    fn untied_seams_mask_hides_only_the_count() {
+        let wrap = |body: &str| format!("  {REPAIR_REFUSAL_MARKER}{body}\n");
+        let sentence = |count: &str, noun: &str, tail: &str| {
+            format!(
+                "ripr found {count} {noun} in this finding's file, but could not tie one to this finding's changed line{tail}"
+            )
+        };
+        let tail = ", so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above";
+        let masked = |count: &str, noun: &str, tail: &str| {
+            mask_repair_refusal_reason(&wrap(&sentence(count, noun, tail)))
+        };
+        // The count (and its plural) varies: equal.
+        assert_eq!(masked("3", "spots", tail), masked("12", "spots", tail));
+        assert_eq!(masked("1", "spot", tail), masked("7", "spots", tail));
+        // The masked line keeps the advice tail verbatim.
+        assert!(masked("3", "spots", tail).ends_with(&format!("{tail}\n")));
+        // Negative experiment: advice reworded, truncated or dropped is drift.
+        for changed in [
+            ", so it cannot pick one for you; run `ripr pilot`",
+            ", so it cannot pick one for you",
+            "",
+        ] {
+            assert_ne!(
+                masked("3", "spots", tail),
+                masked("3", "spots", changed),
+                "tail `{changed}` must be drift"
+            );
+        }
     }
 
     #[test]

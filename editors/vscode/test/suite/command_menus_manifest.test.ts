@@ -99,7 +99,6 @@ const PALETTE_HIDDEN_SPECIALIZED_COMMANDS = [
   'ripr.copyTopVerifyCommand',
   'ripr.copyTopReceiptCommand',
   'ripr.openReport',
-  'ripr.showTopLimitation',
   'ripr.showReceiptStatus',
   'ripr.showAttemptStatus',
   'ripr.copyReceiptCommand',
@@ -117,7 +116,8 @@ const EXPECTED_PALETTE_VISIBLE_COMMANDS = [
   'ripr.diagnoseSetup',
   'ripr.startOrContinueRepair',
   'ripr.copyRepairPacketAtCursor',
-  'ripr.openSettings'
+  'ripr.openSettings',
+  'ripr.showTopLimitation'
 ];
 
 const EXPECTED_KEYBINDINGS: Array<{ command: string; key: string; mac: string }> = [
@@ -274,6 +274,34 @@ suite('Command Menus Manifest', () => {
       readme.includes('`ripr repair` accepts both repository-scoped seam IDs and `probe:` finding IDs'),
       'README must document that ripr repair accepts both seam IDs and probe: IDs'
     );
+  });
+
+  test('status text names only Command Palette commands when it says to run one (#17414)', async () => {
+    // A next step such as "Run ripr: Show Main Analysis Limit" is a dead end
+    // when that command is hidden from the palette (#17161).
+    const manifest = await readManifest();
+    const hidden = new Set(
+      (manifest.contributes?.menus?.commandPalette ?? [])
+        .filter((entry) => entry.when === 'false')
+        .map((entry) => entry.command)
+    );
+    const hiddenTitles = (manifest.contributes?.commands ?? [])
+      .filter((entry) => hidden.has(entry.command as string))
+      .map((entry) => String(entry.title));
+    const srcDir = path.resolve(__dirname, '../../../src');
+    const offenders: string[] = [];
+    for (const file of await fs.readdir(srcDir)) {
+      if (!file.endsWith('.ts')) {
+        continue;
+      }
+      const text = await fs.readFile(path.join(srcDir, file), 'utf8');
+      for (const title of hiddenTitles) {
+        if (text.includes(`un ${title}`)) {
+          offenders.push(`${file}: "run ${title}"`);
+        }
+      }
+    }
+    assert.deepStrictEqual(offenders, [], 'status text tells users to run a command the palette hides');
   });
 
   test('every commandPalette entry references a contributed command', async () => {
