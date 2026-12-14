@@ -563,6 +563,9 @@ struct FileCalls {
     glob: bool,
     /// Every name an item or enum variant in this file declares.
     items: BTreeSet<String>,
+    /// The names of those that are not functions: a call to one builds a
+    /// value (whose `Drop` may run) instead of calling a function.
+    types: BTreeSet<String>,
 }
 
 /// What evaluating one expression node can run.
@@ -615,9 +618,8 @@ impl Scope {
             let (Some(ast::Pat::IdentPat(ident)), Some(ty)) = (param.pat(), param.ty()) else {
                 continue;
             };
-            let ty = ty.syntax().text().to_string();
             if let Some(name) = ident.name().map(|name| name.text().to_string())
-                && (ty == "bool" || integer_range(&ty).is_some())
+                && calls.scalar(&ty)
                 && counts.get(&name) == Some(&1)
             {
                 primitives.insert(name);
@@ -632,21 +634,24 @@ impl Scope {
 /// Dropping such a value runs nothing, and neither does coercing it, so no
 /// `Drop` or `Deref` impl can run on a parameter. A method's `self` is never
 /// inert.
-fn inert_parameters(function: &ast::Fn) -> bool {
-    fn inert(ty: &ast::Type) -> bool {
-        match ty {
-            ast::Type::RefType(reference) => reference.ty().is_some_and(|inner| match &inner {
-                ast::Type::SliceType(slice) => slice.ty().is_some_and(|item| scalar(&item)),
-                ast::Type::RefType(_) => inert(&inner),
-                _ => scalar(&inner) || inner.syntax().text() == "str",
-            }),
-            _ => scalar(ty),
+fn inert_parameters(function: &ast::Fn, calls: &FileCalls) -> bool {
+    let inert = |ty: &ast::Type| -> bool {
+        let mut ty = ty.clone();
+        let mut referenced = false;
+        while let ast::Type::RefType(reference) = &ty {
+            let Some(inner) = reference.ty() else {
+                return false;
+            };
+            ty = inner;
+            referenced = true;
         }
-    }
-    fn scalar(ty: &ast::Type) -> bool {
-        let text = ty.syntax().text().to_string();
-        text == "bool" || integer_range(&text).is_some()
-    }
+        match &ty {
+            ast::Type::SliceType(slice) => {
+                referenced && slice.ty().is_some_and(|item| calls.scalar(&item))
+            }
+            _ => calls.scalar(&ty) || (referenced && calls.std_name(&ty, "str")),
+        }
+    };
     let Some(list) = function.param_list() else {
         return false;
     };
@@ -657,28 +662,58 @@ fn inert_parameters(function: &ast::Fn) -> bool {
 }
 
 impl FileCalls {
+    /// Whether `ty` spells `bool` or a primitive integer and nothing in the
+    /// file declares or imports a type of that name.
+    fn scalar(&self, ty: &ast::Type) -> bool {
+        let text = ty.syntax().text().to_string();
+        (text == "bool" || integer_range(&text).is_some()) && self.std_name(ty, &text)
+    }
+
+    /// Whether `ty` spells `name` and no item or `use` in the file can stand
+    /// for it.
+    fn std_name(&self, ty: &ast::Type, name: &str) -> bool {
+        ty.syntax().text() == name && !self.types.contains(name) && !self.imported.contains(name)
+    }
+
     fn read(file: &SourceFile) -> Self {
         let mut imported = BTreeSet::new();
         let mut impl_fns = BTreeSet::new();
         let mut glob = false;
         let mut items = BTreeSet::new();
+        let mut types = BTreeSet::new();
         let mut functions: Vec<(String, ast::Fn, ast::BlockExpr)> = Vec::new();
         for node in file.syntax().descendants() {
             if let Some(name) = item_name(&node) {
+                if node.kind() != SyntaxKind::FN {
+                    types.insert(name.clone());
+                }
                 items.insert(name);
             }
+            // A macro in item position may declare any name.
+            glob |= node.kind() == SyntaxKind::MACRO_CALL
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS
+                    )
+                });
             if let Some(function) = ast::Fn::cast(node.clone()) {
                 if let (Some(name), Some(body)) = (function.name(), function.body()) {
                     functions.push((name.text().to_string(), function, body));
                 }
             } else if let Some(item) = ast::Use::cast(node.clone()) {
+                // At a file's root, `super::*` brings in another file's names.
+                let root = item
+                    .syntax()
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
                 for tree in item.syntax().descendants().filter_map(ast::UseTree::cast) {
                     if tree.star_token().is_some() {
                         let base = tree
                             .path()
                             .map(|path| path.syntax().text().to_string())
                             .unwrap_or_default();
-                        glob |= !matches!(base.as_str(), "super" | "self");
+                        glob |= base != "self" && (root || base != "super");
                     }
                 }
                 imported.extend(
@@ -711,11 +746,12 @@ impl FileCalls {
             imported,
             glob,
             items,
+            types,
         };
         let mut calls = file_calls.calls.clone();
         for (name, function, body) in &functions {
             let scope = Scope::read(function, &file_calls);
-            let mut open = !inert_parameters(function);
+            let mut open = !inert_parameters(function, &file_calls);
             let mut names = BTreeSet::new();
             for node in body.syntax().descendants() {
                 match file_calls.purity(&node, &scope) {
@@ -807,7 +843,12 @@ impl FileCalls {
             return Purity::Open;
         };
         let here = match path.qualifier() {
-            None => !self.glob && !self.imported.contains(&name) && !scope.bound.contains(&name),
+            None => {
+                !self.glob
+                    && !self.imported.contains(&name)
+                    && !self.types.contains(&name)
+                    && !scope.bound.contains(&name)
+            }
             Some(qualifier) => {
                 qualifier.qualifier().is_none()
                     && qualifier.segment().is_some_and(|segment| {
@@ -938,7 +979,7 @@ fn reentry_sites(
     mentions: Vec<SyntaxNode>,
     calls: &FileCalls,
 ) -> Vec<SyntaxNode> {
-    if !inert_parameters(function) {
+    if !inert_parameters(function, calls) {
         return vec![body.syntax().clone()];
     }
     let scope = Scope::read(function, calls);
