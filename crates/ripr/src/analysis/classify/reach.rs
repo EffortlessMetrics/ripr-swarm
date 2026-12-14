@@ -1047,18 +1047,20 @@ fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
 /// `use .. as` alias), or it is the whole path of a quoted string assigned with `=`
 /// (`#[serde(default = "kb")]`) or passed to a non-transparent macro
 /// (`twice!("kb")`), which names a function by
-/// string. `"4.1 kb"` is prose: it has a space before the name.
+/// string. `"4.1 kb"` is prose: it has a space before the name. A mention
+/// followed by one of those tokens on a whole-line comment where it cannot
+/// run is not a reference (see [`on_line_comment_that_cannot_run`]).
 fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();
     if trimmed.starts_with(['(', ')', ',', ';', '}', ']', ':']) {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     if trimmed
         .strip_prefix("as")
         .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_whitespace()))
     {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     let path_start = source[..at]
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
@@ -1084,6 +1086,66 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
         .len();
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
+}
+
+/// Whether byte `at` of `source`, a mention the mask places outside code,
+/// sits on a whole-line comment where it cannot run (#19141):
+///
+/// - on a line that starts with a plain `//` (`////` included), when no
+///   `*/`, `"` or `\` stands between that `//` and the mention and the line
+///   above does not end in a `\`. The line may be a real line comment, or a line
+///   of a block doc comment or doc string, where it is doctest text. There a
+///   line starts in code, in a block comment or in a string: in code the
+///   `//` comments out the rest of the line, and the other two need a `*/`
+///   or a quote before the mention to end (`/* c\n// */ kb();`). In a doc
+///   string a `\` can spell either by escape, and a `\` line continuation
+///   would glue the `//` to other text.
+/// - on a `///` or `//!` doc line, only when one backtick opens the path the
+///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
+///   Rust token, so a name written directly after one is never code that
+///   compiles, whether the line is prose, sits inside a fenced or indented
+///   doctest, or is joined to a doc block this scan cannot see (an inner doc,
+///   a `#[doc = ..]` attribute, a macro). Nothing about the surrounding doc
+///   block is read, so nothing about it can be misread.
+///
+/// Fail closed: a doc-line mention with no backtick before it (prose such as
+/// `See kb() for details` as much as a doctest call), a double backtick, a
+/// trailing comment after code, a block-comment line and a string line that
+/// do not start with `//` answer `false`, so the mention keeps counting as a
+/// naming. The line is read by its text alone, so a `//` line of a string
+/// literal is read as Rust even when something that is not Rust consumes
+/// the string.
+fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
+    let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = source[at..]
+        .find('\n')
+        .map_or(source.len(), |newline| at + newline);
+    if doc_line_text(&source[line_start..line_end]).is_none() {
+        // Not a doc line: inert only when it is a plain `//` comment line
+        // that nothing before the mention can turn back into code.
+        let before = &source[line_start..at];
+        let continued = source[..line_start]
+            .trim_end_matches(['\n', '\r'])
+            .ends_with('\\');
+        return before.trim_start().starts_with("//")
+            && !before.contains("*/")
+            && !before.contains(['"', '\\'])
+            && !continued;
+    }
+    let before_path = source[line_start..at]
+        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+    before_path.ends_with('`') && !before_path.ends_with("``")
+}
+
+/// The text after the `///` or `//!` marker when `line` is a doc-comment
+/// line (`////` is a plain comment).
+fn doc_line_text(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    if let Some(text) = line.strip_prefix("//!") {
+        return Some(text);
+    }
+    line.strip_prefix("///")
+        .filter(|text| !text.starts_with('/'))
 }
 
 /// One source's identifier tallies for [`UnseenReachNames`]: how often it

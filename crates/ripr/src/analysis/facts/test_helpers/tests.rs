@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::{FunctionSourceRole, build_index};
 use super::*;
 use std::error::Error;
@@ -1927,4 +1928,5 @@ fn function_item_passed_by_name_keeps_plain_helper_credit_as_a_disclosed_residua
 
 mod assertion_macros;
 mod cloned_callbacks;
+mod opaque_parameters;
 mod prefetch;
