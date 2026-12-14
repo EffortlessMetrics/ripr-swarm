@@ -165,12 +165,6 @@ one package, a module-level `fn` can share its name with other module-level
 related tests, repo-mode test grip and the owner-return pin (RIPR-SPEC-0197)
 share one rule in `analysis/classify/call_identity.rs`:
 
-The same-name comparison uses the Rust identifier without its optional
-`r#` prefix (#7021). For example, when the changed owner is `weight` and
-a sibling declares `m::r#weight`, a test importing `m::weight` reaches the
-sibling. The helper-transfer uniqueness check counts both spellings as
-competitors. A test importing the changed owner still reaches it.
-
 - a qualified call's leading `crate`, `self` or `super` is resolved from
   the test's module. Any other leading segment must be bound by a `use`
   around the test (followed through its path, a rename included), by a
@@ -197,6 +191,11 @@ competitors. A test importing the changed owner still reaches it.
   binds `render`, as do a raw rename, a raw path segment and a raw item or
   module name (#14087). A call spelled `r#render(..)` in the test body is
   still not read and stays unsettled;
+- same-name rivals are also counted without the raw prefix (#7021): a
+  sibling `fn r#render` is a rival of the changed owner `render` in the
+  rival count, the related-test candidate index and the helper-transfer
+  uniqueness check. A test whose `use` imports that sibling is not credited
+  with a call of the owner, and a test importing the owner keeps it;
 - an item-position macro invocation (an item, or a statement in a test body)
   in a scope the bare name can see may emit a `fn` or a `use` of that name,
   so a bare call of it no longer names the owner by the name-only admission

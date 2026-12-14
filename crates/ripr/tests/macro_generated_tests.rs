@@ -868,7 +868,7 @@ fn a_binding_that_could_shadow_the_callee_never_promotes_a_wrapped_test() -> Res
         ExposureClass::Exposed,
         // `fn r#gate` beside the twin's test is the same name as `gate` (#7021), so
         // its bare `gate(10)` may call that item, not the owner: no exact credit,
-        // like the plain `fn gate` beside the test above.
+        // like the plain `fn gate` rows at the top of this list.
         ExposureClass::StaticUnknown,
         ExposureClass::InfectionUnknown,
         ExposureClass::InfectionUnknown,

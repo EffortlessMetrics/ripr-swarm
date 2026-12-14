@@ -362,7 +362,8 @@ impl<'a> CompactGripContext<'a> {
         self.pin_syntax.workspace_scan_passes()
     }
 
-    /// Number of indexed functions with exactly `name`; 0 for unknown or
+    /// Number of indexed functions named `name`, with an optional `r#` prefix
+    /// ignored on both sides (#7021); 0 for unknown or
     /// empty names. Precomputed once per context instead of scanning
     /// `index.functions` per seam (#5201).
     pub(super) fn function_name_count(&self, name: &str) -> usize {
