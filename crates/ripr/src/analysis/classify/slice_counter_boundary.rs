@@ -143,6 +143,7 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
     let slice_position = immutable_slice_parameter(owner, &slice_param)?;
     let mut rows = Vec::new();
     let mut admitted_calls = 0usize;
+    let mut rebinds = std::collections::HashMap::new();
     for (test, reason) in &context.related_tests {
         if !relation_establishes_reach(*reason, true) {
             continue;
@@ -167,6 +168,7 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Slice
                 &call.text,
                 guard_value.as_deref(),
                 predicate_ever_true(&context.probe.expression, &counter, length)?,
+                &mut rebinds,
             ) {
                 continue;
             }
@@ -232,6 +234,7 @@ fn row_agrees_with_counter_model(
     call_line: &str,
     guard_value: Option<&str>,
     fires: bool,
+    rebinds: &mut std::collections::HashMap<(PathBuf, &'static str), bool>,
 ) -> bool {
     let Some(expected) = asserted_expected(call_line, &owner.name) else {
         return false;
@@ -242,11 +245,16 @@ fn row_agrees_with_counter_model(
     for constructor in ["Ok", "Err"] {
         if mentions_word(&expected, constructor)
             && [&test.file, &owner.file].iter().any(|path| {
-                context
-                    .index
-                    .files()
-                    .get(path)
-                    .is_none_or(|facts| rebinds_name(&facts.source, constructor))
+                // Each file is parsed once per name and probe.
+                *rebinds
+                    .entry(((*path).clone(), constructor))
+                    .or_insert_with(|| {
+                        context
+                            .index
+                            .files()
+                            .get(path)
+                            .is_none_or(|facts| rebinds_name(&facts.source, constructor))
+                    })
             })
         {
             return false;
@@ -351,10 +359,47 @@ fn mentions_word(text: &str, word: &str) -> bool {
 /// A value's text without whitespace or a leading `crate::`, `self::` or
 /// `super::` path, so `super::E::A` and `E::A` compare equal.
 fn normalized_value(text: &str) -> String {
-    compact(text)
-        .replace("crate::", "")
-        .replace("super::", "")
-        .replace("self::", "")
+    let mut value = compact(text);
+    // `Result::Err(..)`, `std::option::Option::None` and the like spell the
+    // prelude variants: read them as `Err(..)` and `None` (#14372 review).
+    for prefix in [
+        "::std::result::Result::",
+        "::core::result::Result::",
+        "std::result::Result::",
+        "core::result::Result::",
+        "Result::",
+        "::std::option::Option::",
+        "::core::option::Option::",
+        "std::option::Option::",
+        "core::option::Option::",
+        "Option::",
+        "crate::",
+        "super::",
+        "self::",
+    ] {
+        value = remove_path_prefix(&value, prefix);
+    }
+    value
+}
+
+/// `text` with every `prefix` that starts at an identifier boundary removed,
+/// so `Result::` is stripped from `Result::Err` but not from `MyResult::Err`.
+fn remove_path_prefix(text: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(prefix) {
+        let boundary = !rest[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == ':');
+        out.push_str(&rest[..at]);
+        if !boundary {
+            out.push_str(prefix);
+        }
+        rest = &rest[at + prefix.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether `source` may bind `name` to something other than the prelude's

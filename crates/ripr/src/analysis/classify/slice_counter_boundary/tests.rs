@@ -322,6 +322,14 @@ fn values_compare_without_whitespace_or_relative_path_roots() {
         normalized_value("Err( super::ChunkError::TooLong )"),
         normalized_value("Err(ChunkError::TooLong)")
     );
+    // A path to a prelude variant reads as the variant itself.
+    assert_eq!(
+        normalized_value("Result::Err(ChunkError::TooLong)"),
+        "Err(ChunkError::TooLong)"
+    );
+    assert_eq!(normalized_value("std::option::Option::None"), "None");
+    assert_eq!(normalized_value("MyResult::Err(1)"), "MyResult::Err(1)");
+    assert!(normalized_value("::core::result::Result::Err(E::A)").starts_with("Err("));
     assert!(mentions_word("Err(E::A)", "Err"));
     assert!(!mentions_word("MyErr(E::A)", "Err"));
     assert!(!mentions_word("chunk_sizes(1)", "chunk_size"));
