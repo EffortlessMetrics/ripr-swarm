@@ -22992,6 +22992,54 @@
       ]
     },
     {
+      "id": "rust_overflow_pin_unpinned_value_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_overflow_pin_unpinned",
+      "vector": "overflowing_call_pinned_to_a_value_neither_version_returns_stays_weak",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_overflow_pin_wrapped_value_keeps_credit",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_overflow_pin_wrapped",
+      "vector": "overflowing_call_pinned_to_a_version_s_wrapped_value_keeps_the_exposed_control",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_stub_todo_expected_value",
       "language": "rust",
       "tier": "pure",

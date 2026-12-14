@@ -2090,9 +2090,19 @@ change.
    on one of those panics also counts as not returning the pin: a pin that
    neither version returns does not credit when one version panics, or both
    panic differently (#19591 review). The pin of the value the returning
-   version computes still credits. An overflow that panics only with
-   overflow checks on, and the 32-bit minimum of an `isize` owner (not that
-   type's minimum on a 64-bit target), keep their current result.
+   version computes still credits. The overflow rule below covers an overflow
+   that panics only with overflow checks on; the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keeps its current result.
+   Overflowing arithmetic (#19611). An operation that leaves the declared
+   type's range panics under the default test profile and wraps in a release
+   build. When either version's arithmetic leaves the range for the call's
+   arguments, the pin does not credit unless it equals one version's
+   release-build (wrapped) result, an in-range result counting as its own: a
+   pin neither version returns fails on both in every profile. The wrapped
+   value stays credited, since it tells the versions apart under
+   `--release`. A pointer-sized owner (`isize` / `usize`, read here with a
+   32-bit range) and a call either version cannot be read for keep their
+   current result. This only withholds credit.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.
