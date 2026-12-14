@@ -245,3 +245,347 @@ fn an_appended_replace_keeps_credit_only_with_an_activating_input() -> Result<()
         ],
     )
 }
+
+/// #17589 review matrix: each row changes line 2 of `f` from `old` to `new`
+/// and asserts `f(input)` exactly. `exposed` rows are inputs that reach the
+/// added alternative (node: the old and new results differ); `weakly_exposed`
+/// rows are inputs that do not (the results are equal), so the assertion
+/// passes on both versions and must not read as noticed.
+#[test]
+fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        // Value search through a case change: `B` activates `"b"`.
+        (
+            "lower-B",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            "'B'",
+            "exposed",
+        ),
+        (
+            "lower-a",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "lower-zzz",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            "'zzz'",
+            "weakly_exposed",
+        ),
+        (
+            "index-lower-a",
+            r#"["a"].indexOf(s.toLowerCase())"#,
+            r#"["a", "b"].indexOf(s.toLowerCase())"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "trim-a",
+            r#"["a"].includes(s.trim())"#,
+            r#"["a", "b"].includes(s.trim())"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "string-a",
+            r#"["a"].includes(String(s))"#,
+            r#"["a", "b"].includes(String(s))"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "from-index-a",
+            r#"["a"].includes(s, 0)"#,
+            r#"["a", "b"].includes(s, 0)"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "ternary-a",
+            r#"["a"].includes(s.length > 0 ? s : s)"#,
+            r#"["a", "b"].includes(s.length > 0 ? s : s)"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        // Replace chains whose earlier step can write the needle.
+        (
+            "amp-a&b",
+            r#"s.replace(/&/g, "&amp;")"#,
+            r#"s.replace(/&/g, "&amp;").replace(/;/g, "")"#,
+            "'a&b'",
+            "exposed",
+        ),
+        (
+            "amp-plain",
+            r#"s.replace(/&/g, "&amp;")"#,
+            r#"s.replace(/&/g, "&amp;").replace(/;/g, "")"#,
+            "'plain'",
+            "weakly_exposed",
+        ),
+        (
+            "join-a-b",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'a-b'",
+            // Known under-credit: a two-character needle after a removal is
+            // not widened, so the noticed mutant keeps main's withheld reading.
+            "weakly_exposed",
+        ),
+        (
+            "join-zzz",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'zzz'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-a",
+            r#"s.toUpperCase()"#,
+            r#"s.toUpperCase().replace(/A/g, "x")"#,
+            "'a'",
+            "exposed",
+        ),
+        (
+            "upper-zzz",
+            r#"s.toUpperCase()"#,
+            r#"s.toUpperCase().replace(/A/g, "x")"#,
+            "'zzz'",
+            "weakly_exposed",
+        ),
+        (
+            "all-a",
+            r#"s.replaceAll("a", "~")"#,
+            r#"s.replaceAll("a", "~").replace(/~/g, "-")"#,
+            "'a'",
+            "exposed",
+        ), // Gains the second review kept (the test notices the mutant).
+        (
+            "class-a<b",
+            r#"s.replace(/[&<]/g, "&amp;")"#,
+            r#"s.replace(/[&<]/g, "&amp;").replace(/;/g, "")"#,
+            "'a<b'",
+            "exposed",
+        ),
+        (
+            "i-flag-x&y",
+            r#"s.replace(/&/g, "A")"#,
+            r#"s.replace(/&/g, "A").replace(/a/gi, "")"#,
+            "'x&y'",
+            "exposed",
+        ),
+        // Second-review survivors: the widening must not credit these.
+        (
+            "fn-a",
+            r#"s.replace(/a/g, (m) => m.toUpperCase())"#,
+            r#"s.replace(/a/g, (m) => m.toUpperCase()).replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "dollar-a",
+            r#"s.replace(/(a)/g, "$1")"#,
+            r#"s.replace(/(a)/g, "$1").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "join-x-y",
+            r#"s.replace(/-/g, "")"#,
+            r#"s.replace(/-/g, "").replace(/ab/g, "X")"#,
+            "'x-y'",
+            "weakly_exposed",
+        ),
+        (
+            "case-x",
+            r#"s.replace(/x/g, "A")"#,
+            r#"s.replace(/x/g, "A").replace(/a/g, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "lower-A-a",
+            r#"s.toLowerCase()"#,
+            r#"s.toLowerCase().replace(/A/g, "x")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "lowered-B-b",
+            r#"["A"].includes(s.toLowerCase())"#,
+            r#"["A", "B"].includes(s.toLowerCase())"#,
+            "'b'",
+            "weakly_exposed",
+        ),
+        (
+            "digits-ab",
+            r#"s.replace(/\d+/g, ";")"#,
+            r#"s.replace(/\d+/g, ";").replace(/;/g, "")"#,
+            "'ab'",
+            "weakly_exposed",
+        ),
+        (
+            "concat-a",
+            r#"(s + "x")"#,
+            r#"(s + "x").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        (
+            "under-fn-a",
+            r#"s.replace(/a/g, () => ";")"#,
+            r#"s.replace(/a/g, () => ";").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "under-dollar-a",
+            r#"s.replace(/(a)/g, "$1;")"#,
+            r#"s.replace(/(a)/g, "$1;").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "under-concat-a",
+            r#"(s + ";")"#,
+            r#"(s + ";").replace(/;/g, "")"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "under-digits-a1",
+            r#"s.replace(/\d+/g, ";")"#,
+            r#"s.replace(/\d+/g, ";").replace(/;/g, "")"#,
+            "'a1'",
+            "weakly_exposed",
+        ),
+        // Devin review survivors: a later step removes the written needle, a sticky
+        // pattern, and a folded value search matched by substring.
+        (
+            "removed-mid-x",
+            r#"s.replace(/x/g, ";").replaceAll(";", "")"#,
+            r#"s.replace(/x/g, ";").replaceAll(";", "").replace(/;/g, "-")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "trim-space-x",
+            r#"s.replace(/x/g, " ").trim()"#,
+            r#"s.replace(/x/g, " ").trim().replace(/ /g, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-ax",
+            r#"s.replace(/x/y, ";")"#,
+            r#"s.replace(/x/y, ";").replace(/;/g, "")"#,
+            "'ax'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-appended-ax",
+            r#"s.replace(/x/g, ";")"#,
+            r#"s.replace(/x/g, ";").replace(/;/y, "")"#,
+            "'ax'",
+            "weakly_exposed",
+        ),
+        (
+            "lower-BETA",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            "'BETA'",
+            "weakly_exposed",
+        ),
+        // Known under-credit from the same repairs.
+        (
+            "under-sticky-x",
+            r#"s.replace(/x/y, ";")"#,
+            r#"s.replace(/x/y, ";").replace(/;/g, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "under-negative-from-index-B",
+            r#"["b"].includes(s.toLowerCase(), -1)"#,
+            r#"["b", "B"].includes(s.toLowerCase(), -1)"#,
+            "'B'",
+            "weakly_exposed",
+        ),
+    ];
+    let mut misses = Vec::new();
+    for (label, old, new, input, expected) in rows {
+        let owner = format!("export function f(s: string) {{\n  return {new};\n}}\n");
+        let old_line = format!("  return {old};");
+        let test = test_file("f", "", &format!("  expect(f({input})).toBe('?');\n"));
+        let found = owner_finding(label, &owner, (2, &old_line), "f", &test)?;
+        if found.class != *expected {
+            misses.push(format!("{label}: expected {expected}, got {}", found.class));
+        }
+        if *expected == "weakly_exposed" && found.text.contains("\"repair_packet_ready\":true") {
+            misses.push(format!(
+                "{label}: a withheld finding is repair-packet ready"
+            ));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}
+
+/// #17589 review: the widened reading holds only for the argument bound to
+/// the chain's base parameter. In `f(s, t)` an `&` or a `B` in `t` never
+/// reaches `s`, so it activates nothing; the same text in `s` does.
+#[test]
+fn widened_needles_bind_to_the_chain_base_parameter() -> Result<(), String> {
+    let rows: &[(&str, &str, &str, &str, &str)] = &[
+        (
+            "second-a&b",
+            r#"s.replace(/&/g, ";")"#,
+            r#"s.replace(/&/g, ";").replace(/;/g, "")"#,
+            r#""plain", "a&b""#,
+            "weakly_exposed",
+        ),
+        (
+            "first-a&b",
+            r#"s.replace(/&/g, ";")"#,
+            r#"s.replace(/&/g, ";").replace(/;/g, "")"#,
+            r#""a&b", "plain""#,
+            "exposed",
+        ),
+        (
+            "second-B",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            r#""zzz", "B""#,
+            "weakly_exposed",
+        ),
+        (
+            "first-B",
+            r#"["a"].includes(s.toLowerCase())"#,
+            r#"["a", "b"].includes(s.toLowerCase())"#,
+            r#""B", "zzz""#,
+            "exposed",
+        ),
+    ];
+    let mut misses = Vec::new();
+    for (label, old, new, arguments, expected) in rows {
+        let owner = format!("export function f(s: string, t: string) {{\n  return {new};\n}}\n");
+        let old_line = format!("  return {old};");
+        let test = test_file("f", "", &format!("  expect(f({arguments})).toBe('?');\n"));
+        let found = owner_finding(label, &owner, (2, &old_line), "f", &test)?;
+        if found.class != *expected {
+            misses.push(format!("{label}: expected {expected}, got {}", found.class));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}
