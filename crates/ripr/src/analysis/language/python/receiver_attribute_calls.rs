@@ -144,10 +144,9 @@ pub(super) fn receiver_method_callees(
                 // the callee instead.
                 && !binds_parameter(&init.args, constructed.id.as_str())
                 && !own_scope_binds(&init.body, constructed.id.as_str())
+                && let Some((constructed, _)) = classes.get_key_value(constructed.id.as_str())
             {
-                if let Some((constructed, _)) = classes.get_key_value(constructed.id.as_str()) {
-                    attribute_class.insert((class_name, attribute), constructed);
-                }
+                attribute_class.insert((class_name, attribute), constructed);
             }
         }
     }
