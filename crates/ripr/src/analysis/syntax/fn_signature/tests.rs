@@ -617,3 +617,39 @@ fn owner_call_shape_reads_crlf_and_bom_like_the_lf_checkout() -> Result<(), Stri
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+#[test]
+fn direct_call_argument_lists_split_all_bracket_string_comment_and_unicode_forms() {
+    let calls = |text: &str| direct_call_argument_lists(text, "thr");
+    assert_eq!(
+        calls("assert_eq!(thr([1, 500, 3], 100), true);"),
+        Some(vec![vec!["[1, 500, 3]".to_string(), "100".to_string()]])
+    );
+    assert_eq!(
+        calls("assert_eq!(thr(S { a: 1, b: 500 }, 100), true);"),
+        Some(vec![vec![
+            "S { a: 1, b: 500 }".to_string(),
+            "100".to_string()
+        ]])
+    );
+    assert_eq!(
+        calls(r#"assert_eq!(thr("a, [1, 500, 3]", 100), true);"#),
+        Some(vec![vec![
+            r#""a, [1, 500, 3]""#.to_string(),
+            "100".to_string()
+        ]])
+    );
+    assert_eq!(
+        calls("assert_eq!(thr(500 /* , [1, 2] */, 100), true);"),
+        Some(vec![vec!["500".to_string(), "100".to_string()]])
+    );
+    assert_eq!(
+        calls(r#"assert_eq!(thr("café, 500", 100), true);"#),
+        Some(vec![vec![r#""café, 500""#.to_string(), "100".to_string()]])
+    );
+    assert_eq!(
+        calls(r#"assert_eq!(thr(500), true, "thr(100), [1, 2]");"#),
+        Some(vec![vec!["500".to_string()]])
+    );
+    assert_eq!(calls("assert_eq!(thr(500"), None);
+}

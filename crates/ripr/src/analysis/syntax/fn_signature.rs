@@ -1402,6 +1402,76 @@ pub(crate) fn call_argument_facts(contents: &str) -> Option<Vec<CallArgumentFact
     )
 }
 
+/// The top-level argument texts of every direct call naming `callee` in
+/// `text`, read from the clean syntax tree. Assertion macro arguments are
+/// split by the parser's token tree and each argument expression is parsed in
+/// turn, so commas inside brackets, braces, parentheses, strings, chars or
+/// comments never divide a call, and non-ASCII text is preserved. `None` when
+/// `text` does not parse cleanly or an assertion argument is not one
+/// expression; callers treat that as unread and keep credit.
+pub(crate) fn direct_call_argument_lists(text: &str, callee: &str) -> Option<Vec<Vec<String>>> {
+    let wrapped = format!("fn ripr_probe() {{ {text} }}");
+    let parse = parse_clean_source_file(&wrapped)?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let body = function.body()?.stmt_list()?;
+    let mut calls = Vec::new();
+    collect_direct_call_arguments(body.syntax(), callee, &mut calls)?;
+    Some(calls)
+}
+
+fn collect_direct_call_arguments(
+    node: &ra_ap_syntax::SyntaxNode,
+    callee: &str,
+    calls: &mut Vec<Vec<String>>,
+) -> Option<()> {
+    for expression in node.descendants().filter_map(ast::Expr::cast) {
+        match expression {
+            ast::Expr::CallExpr(call) => {
+                if call_callee_name(&call).as_deref() != Some(callee) {
+                    continue;
+                }
+                let arguments = call
+                    .arg_list()?
+                    .args()
+                    .map(|argument| argument.syntax().text().to_string())
+                    .collect::<Vec<_>>();
+                calls.push(arguments);
+            }
+            ast::Expr::MacroExpr(macro_expression) => {
+                let call = macro_expression.macro_call()?;
+                let tree = call.token_tree()?;
+                for argument in super::local_test_macros::top_level_argument_texts(&tree)? {
+                    let parsed = parse_expression(&argument)?;
+                    collect_direct_call_arguments(parsed.syntax(), callee, calls)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+fn call_callee_name(call: &ast::CallExpr) -> Option<String> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let segment = callee.path()?.segments().last()?;
+    segment
+        .name_ref()
+        .map(|name| name.text().trim_start_matches("r#").to_string())
+}
+
+fn parse_expression(text: &str) -> Option<ast::Expr> {
+    let wrapped = format!("fn ripr_probe() {{ {text} }}");
+    let parse = parse_clean_source_file(&wrapped)?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let body = function.body()?.stmt_list()?;
+    if body.statements().next().is_some() {
+        return None;
+    }
+    body.tail_expr()
+}
+
 fn expression_built_by_call(expression: &ast::Expr) -> bool {
     match expression {
         ast::Expr::CallExpr(_) | ast::Expr::MethodCallExpr(_) => true,

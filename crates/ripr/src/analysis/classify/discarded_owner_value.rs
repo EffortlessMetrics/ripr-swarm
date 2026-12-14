@@ -342,3 +342,129 @@ fn spells_owner_call(text: &str, owner: OwnerName<'_>) -> bool {
                 .is_some_and(|ch| ch.is_lowercase() || ch == '_')
     })
 }
+
+/// Whether the test body holds only its extracted assertions plus provably
+/// inert discarded values, with no other path that can fail or observe the
+/// owner's result.
+///
+/// Every statement must be either one of `test.assertions` (the caller has
+/// already admitted each assertion) or a statement whose value is discarded
+/// and whose expression cannot panic or assert: `let _ = <literal, path,
+/// inert array/tuple, or direct owner call over inert values>;` or the same
+/// expression as an expression statement. Any other statement — an `if`,
+/// `panic!`, `.unwrap()`/`.expect()`, helper call or assertion macro not in
+/// the extracted set, binding local, nested item, tail expression — refuses,
+/// as does a body the parser cannot read cleanly. A zero-assertion test with
+/// only discarded calls such as `let _ = gate(10);` is inert and may agree
+/// vacuously.
+pub(in crate::analysis) fn body_is_admitted_assertions_or_discards(
+    test: &TestSummary,
+    owner_name: &str,
+) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(test.body.as_str()) else {
+        return false;
+    };
+    let Some(function) = parse.tree().syntax().children().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let Some(block) = function.body() else {
+        return false;
+    };
+    if block.tail_expr().is_some() {
+        return false;
+    }
+    let Some(statements) = block.stmt_list() else {
+        return false;
+    };
+    let mut assertions: Vec<String> = test
+        .assertions
+        .iter()
+        .map(|assertion| compact_statement(&assertion.text))
+        .collect();
+    for statement in statements.statements() {
+        let compact = compact_statement(&statement.syntax().text().to_string());
+        if let Some(index) = assertions
+            .iter()
+            .position(|assertion| *assertion == compact)
+        {
+            assertions.remove(index);
+            continue;
+        }
+        if !statement_is_inert_discard(&statement, owner_name) {
+            return false;
+        }
+    }
+    assertions.is_empty()
+}
+
+fn compact_statement(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+fn statement_is_inert_discard(statement: &ast::Stmt, owner_name: &str) -> bool {
+    match statement {
+        ast::Stmt::LetStmt(binding) => {
+            binding.let_else().is_none()
+                && matches!(binding.pat(), Some(ast::Pat::WildcardPat(_)))
+                && binding.initializer().is_some_and(|initializer| {
+                    discard_expression_is_inert(&initializer, owner_name)
+                })
+        }
+        ast::Stmt::ExprStmt(statement) => {
+            statement.semicolon_token().is_some()
+                && statement
+                    .expr()
+                    .is_some_and(|expression| discard_expression_is_inert(&expression, owner_name))
+        }
+        _ => false,
+    }
+}
+
+fn discard_expression_is_inert(expression: &ast::Expr, owner_name: &str) -> bool {
+    match expression {
+        ast::Expr::CallExpr(call) => {
+            call_direct_name(call).as_deref() == Some(owner_name)
+                && call.arg_list().is_some_and(|arguments| {
+                    arguments
+                        .args()
+                        .all(|argument| inert_value_expression(&argument))
+                })
+        }
+        _ => inert_value_expression(expression),
+    }
+}
+
+fn inert_value_expression(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Literal(_) | ast::Expr::PathExpr(_) => true,
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| inert_value_expression(&inner)),
+        ast::Expr::ArrayExpr(array) => {
+            array.semicolon_token().is_none()
+                && array
+                    .exprs()
+                    .all(|element| inert_value_expression(&element))
+        }
+        ast::Expr::TupleExpr(tuple) => tuple.fields().all(|field| inert_value_expression(&field)),
+        ast::Expr::PrefixExpr(prefix) => {
+            matches!(
+                prefix.op_kind(),
+                Some(ast::UnaryOp::Not | ast::UnaryOp::Neg)
+            ) && prefix
+                .expr()
+                .is_some_and(|inner| inert_value_expression(&inner))
+        }
+        _ => false,
+    }
+}
+
+fn call_direct_name(call: &ast::CallExpr) -> Option<String> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let segment = callee.path()?.segments().last()?;
+    segment
+        .name_ref()
+        .map(|name| name.text().trim_start_matches("r#").to_string())
+}

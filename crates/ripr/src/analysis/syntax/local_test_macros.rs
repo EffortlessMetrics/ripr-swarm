@@ -354,6 +354,18 @@ pub(super) fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>
     Some(arguments)
 }
 
+/// The source text of each top-level argument of `tree`, split by the
+/// parser's own token tree so commas inside brackets, braces, parentheses,
+/// strings, chars or comments do not divide an argument.
+pub(crate) fn top_level_argument_texts(tree: &ast::TokenTree) -> Option<Vec<String>> {
+    Some(
+        top_level_arguments(tree)?
+            .into_iter()
+            .map(|argument| argument.text)
+            .collect(),
+    )
+}
+
 fn argument(elements: &[NodeOrToken<SyntaxNode, SyntaxToken>]) -> Option<Argument> {
     let first = elements.first()?;
     let last = elements.last()?;

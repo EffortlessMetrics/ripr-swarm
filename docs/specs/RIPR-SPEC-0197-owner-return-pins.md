@@ -3297,9 +3297,14 @@ files whose stored binding candidates rule out every trusted name.
   (`fixtures/split_test_boundary_oracle_separating_pin`, #9147).
 - `crates/ripr/tests/returned_comparison_boundary.rs` pins the withholding
   case, the separating controls, and the keep directions: a bound local, a
-  wrapper pin spelling another function, and a further assertion this reader
-  cannot admit as a whole-return pin. Every related test must agree before the
-  returned comparison is withheld.
+  wrapper pin spelling another function, a further assertion this reader
+  cannot admit as a whole-return pin, a failure path (`if`-panic, helper
+  assertion, non-discard statement) beside or instead of the pin, and
+  bracket/string/comment/non-ASCII argument text. Every related test must agree
+  and contain only admitted assertions or provably inert discarded values
+  before the returned comparison is withheld.
+  `crates/ripr/src/analysis/syntax/fn_signature/tests.rs` pins the syntax-tree
+  argument splitter over bracket, brace, string, comment and non-ASCII forms.
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
   and `grid-returns-helper` move from a false actionable gap
   (`weakly_exposed`) to `credited` (`exposed`). With RIPR-SPEC-0186's
@@ -4911,24 +4916,33 @@ When the changed and prior expression are one top-level bare comparison on the
 same operand side within one operator family, with an explicit `return` and
 `;` dropped, and the compared owner parameter is a plain name the body never
 rebinds, the classifier folds each admitted pin's argument at that parameter's
-position through the old and new comparison. It withholds the returned
-comparison only when every assertion in every related test is an admitted
-whole-return pin, the pin names the owner call directly, every argument at that
-position is a plain decimal integer literal, and every one of those inputs
-returns the same value under both versions. The finding then reads below
-`exposed` and its discriminate summary names `non_separating_return_pin`. One
-pin whose input separates the versions keeps the credit, including an
-intermediate input that equals neither threshold (#9147).
+position through the old and new comparison. Its call arguments are read from
+the clean syntax tree, including assertion macro arguments split by the parser's
+token tree, so commas inside brackets, braces, parentheses, strings, chars or
+comments and non-ASCII argument text never shift the compared argument. It
+withholds the returned comparison only when every assertion in every related
+test is an admitted whole-return pin, the pin names the owner call directly,
+every argument at that position is a plain decimal integer literal, and every
+one of those inputs returns the same value under both versions. The finding
+then reads below `exposed` and its discriminate summary names
+`non_separating_return_pin`. One pin whose input separates the versions keeps
+the credit, including an intermediate input that equals neither threshold
+(#9147).
 
 The rule only withholds. A pin on a bound local (`let r = owner(..);`), a
 wrapper, helper-chain entry or display pin that names another function, a
 non-literal or typed-suffix argument, a missing argument, a rebound compared
 parameter, a reversed operand order, a compound (`&&`/`||`) comparison, an
-operator-family change, a method call whose receiver is not resolved, and any
-other shape the shared returned-comparison view cannot read all keep their
-existing reading: an assertion the rule cannot read is never treated as
-agreeing. A test that carries any other assertion also keeps the credit,
-because that assertion is another route to the discriminator.
+operator-family change, a method call whose receiver is not resolved, an
+assertion or argument text the parser cannot read, and any other shape the
+shared returned-comparison view cannot read all keep their existing reading:
+an assertion or shape the rule cannot read is never treated as agreeing. A
+related test body must contain only its extracted admitted assertions and
+provably inert discarded values: any other assertion (including a helper
+assertion), `panic!`/`if`-panic, `.unwrap()`/`.expect()`, binding local,
+nested item or other non-discard or failure-capable statement keeps the credit.
+A zero-assertion related test is treated as vacuous agreement only when its
+body is established discard-only (for example `let _ = gate(10);`).
 
 ### A deleted early return that gives the remaining tail's value (#14936)
 

@@ -27,6 +27,7 @@ mod custom_eq;
 mod decision;
 mod diff_touched;
 mod discarded_owner_value;
+pub(in crate::analysis) use discarded_owner_value::body_is_admitted_assertions_or_discards;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;

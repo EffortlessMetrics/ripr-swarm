@@ -7,15 +7,16 @@ use crate::analysis::classify::{
     TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
     assertion_compares_hand_built_field, assertion_observes_collection_argument,
     assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
-    body_contains_owner_call, bool_field_assertion, call_parameter_names,
-    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    comparison_holds, comparison_threshold, confidence_score, constructor_starts_empty,
-    contains_as_whole_word, current_path_witness_with_operators, diff_flow_sinks,
-    direct_collection_mutation_receiver, error_path_arm_probe, expected_operand_value,
-    fallible_check_receipt, fallible_literal_witness, function_returns_value, getter_plainly_reads,
-    getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
-    helper_pins_owner_call, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    body_contains_owner_call, body_is_admitted_assertions_or_discards, bool_field_assertion,
+    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
+    chain_entry_pin_admits, chain_forwards_to_observed_hops,
+    chain_passes_effect_target_to_observed_hops, classify, comparison_holds, comparison_threshold,
+    confidence_score, constructor_starts_empty, contains_as_whole_word,
+    current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
+    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
+    function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
+    has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
+    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, plain_integer,
@@ -4690,7 +4691,12 @@ fn returned_comparison_pin_withholds(
             if !pin_admits(test, assertion) {
                 return None;
             }
-            let calls = owner_calls_in_assertion(&assertion.text, &owner.name);
+            let Some(calls) = crate::analysis::syntax::fn_signature::direct_call_argument_lists(
+                &assertion.text,
+                &owner.name,
+            ) else {
+                return None;
+            };
             if calls.is_empty() {
                 return None;
             }
@@ -4709,74 +4715,18 @@ fn returned_comparison_pin_withholds(
                 }
             }
         }
+        // Fail closed on anything in the related test body outside its
+        // admitted assertions that is not a provably inert discarded value:
+        // a panic/unwrap/expect/helper-assertion/if-panic path or any other
+        // non-discard statement may separate the versions.
+        if !body_is_admitted_assertions_or_discards(test, &owner.name) {
+            return None;
+        }
     }
     evaluated_any.then(|| {
         "Discriminator unconfirmed: the asserted whole-return call returns the same value under the old and new comparison, so it does not distinguish the change (non_separating_return_pin)"
             .to_string()
     })
-}
-
-/// The argument lists of the direct calls naming `owner` in `text`, in order.
-/// A call preceded by `.` is a method call on another value, not the owner.
-fn owner_calls_in_assertion(text: &str, owner: &str) -> Vec<Vec<String>> {
-    let bytes = text.as_bytes();
-    let mut calls = Vec::new();
-    let mut from = 0;
-    while let Some(found) = text[from..].find(owner) {
-        let start = from + found;
-        let end = start + owner.len();
-        let before_ok = start == 0 || {
-            let before = bytes[start - 1];
-            !(before.is_ascii_alphanumeric() || before == b'_' || before == b'.')
-        };
-        let after = text[end..].trim_start();
-        if before_ok && after.starts_with('(') {
-            let open = end + (text[end..].len() - after.len());
-            if let Some(arguments) = balanced_arguments(text, open) {
-                calls.push(arguments);
-            }
-        }
-        from = end;
-    }
-    calls
-}
-
-/// The comma-separated arguments of the balanced group opening at `open`
-/// (the byte offset of `(`), split at its top level.
-fn balanced_arguments(text: &str, open: usize) -> Option<Vec<String>> {
-    let bytes = text.as_bytes();
-    if bytes.get(open) != Some(&b'(') {
-        return None;
-    }
-    let mut depth = 0usize;
-    let mut current = String::new();
-    let mut arguments = Vec::new();
-    let mut index = open;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'(' => {
-                depth += 1;
-                if depth > 1 {
-                    current.push('(');
-                }
-            }
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    arguments.push(current.trim().to_string());
-                    return Some(arguments);
-                }
-                current.push(')');
-            }
-            b',' if depth == 1 => {
-                arguments.push(current.trim().to_string());
-                current = String::new();
-            }
-            byte => current.push(byte as char),
-        }
-        index += 1;
-    }
-    None
 }
 
 #[cfg(test)]

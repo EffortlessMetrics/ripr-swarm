@@ -762,6 +762,155 @@ fn an_if_selected_return_is_not_a_returned_comparison_probe() -> Result<(), Stri
 }
 
 #[test]
+fn a_failure_path_beside_a_non_separating_pin_keeps_the_return_exposed() -> Result<(), String> {
+    // #19481 review finding 1: a test with an admitted non-separating pin and
+    // an `if`-panic that observes the separating input still discriminates the
+    // change, so the returned comparison keeps its credit.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    if !thr(100) { panic!(\"boundary\"); }\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn a_zero_assertion_panic_test_among_related_tests_keeps_the_return_exposed() -> Result<(), String>
+{
+    // #19481 review finding 1: a related test with no extracted assertion is
+    // not vacuous when its body can fail; its `if !thr(100)` path sees the
+    // moved boundary.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn panics() {\n    if !thr(100) { panic!(\"boundary\"); }\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn a_bracket_comma_argument_at_the_separating_input_keeps_the_return_exposed() -> Result<(), String>
+{
+    // #19481 review finding 2: the compared parameter is index 1 (100), and
+    // the comma inside `[1, 500, 3]` must not make the reader pick 500.
+    let findings = findings_with_parameter(
+        "_flag: [i32; 3], x: i32",
+        "",
+        "",
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr([1, 500, 3], 100), true);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn string_and_comment_commas_and_non_ascii_arguments_keep_the_separating_input()
+-> Result<(), String> {
+    // #19481 review finding 2: commas inside a string and non-ASCII argument
+    // text must not shift the compared argument (index 1 = 100).
+    let findings = findings_with_parameter(
+        "_label: &str, x: i32",
+        "",
+        "",
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(\"é, 500, b\", 100), true);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn comment_commas_do_not_withhold_the_return() -> Result<(), String> {
+    // #19481 review finding 2: commas inside a block comment must not split
+    // the owner call or shift the compared argument (index 1 = 100).
+    let findings = findings_with_parameter(
+        "_n: i32, x: i32",
+        "",
+        "",
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500 /* a, 500, b */, 100), true);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert!(
+        !returned
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("non_separating_return_pin"),
+        "{returned:?}"
+    );
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn an_unreadable_helper_assertion_keeps_the_return_exposed() -> Result<(), String> {
+    // #19481: a helper call can fail even though it is not an extracted
+    // whole-return pin; it keeps the credit.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\nfn check(actual: bool) {\n    assert!(actual);\n}\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn helper() {\n    check(thr(100));\n}\n",
+    )?;
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn an_extra_discarded_owner_call_still_withholds() -> Result<(), String> {
+    // Control: a discarded owner call beside the non-separating pin has no
+    // failure path, so the admitted pin still withholds.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    let _ = thr(100);\n}\n",
+    )?;
+    assert_withheld(&findings)
+}
+
+#[test]
+fn a_non_discard_statement_beside_a_non_separating_pin_keeps_the_return_exposed()
+-> Result<(), String> {
+    // #19481 review finding 1: a binding local or a method call beside the
+    // admitted pin could observe the change, so it keeps credit.
+    for extra in [
+        "    let got = thr(100);\n    let _ = got;\n",
+        "    let _ = thr(100).to_string();\n",
+        "    if !thr(100) { panic!(\"boundary\"); }\n",
+    ] {
+        let test = format!(
+            "use thr::thr;\n\n#[test]\nfn far() {{\n    assert_eq!(thr(500), true);\n{extra}}}\n"
+        );
+        let findings = findings("    x >= 100", "    x > 100", &test)?;
+        let returned = return_value(&findings)?;
+        assert_eq!(
+            returned.class,
+            ExposureClass::Exposed,
+            "{extra}: {returned:?}"
+        );
+        assert_not_withheld(&findings)?;
+    }
+    // A standalone panic has no separating owner input of its own, so the
+    // finding may be weak for infection; it still must not be withheld by the
+    // non-separating pin rule.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    panic!(\"boundary\");\n}\n",
+    )?;
+    assert_not_withheld(&findings)
+}
+
+#[test]
 fn a_shadowed_parameter_does_not_take_the_intermediate_input() -> Result<(), String> {
     // The compared `x` is the local 500, not the caller's 101, so 101 says
     // nothing about the moved threshold and the gap stays.
