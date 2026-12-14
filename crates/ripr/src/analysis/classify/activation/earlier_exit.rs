@@ -1069,16 +1069,13 @@ pub(super) fn reaching_rows(
 pub(super) fn boundary_rows_leave_first(
     probe: &crate::domain::Probe,
     owner: &FunctionSummary,
+    file_source: Option<&str>,
     (left, right): (&str, &str),
     related_tests: &[&super::TestSummary],
     helper_chain: Option<&crate::analysis::classify::helper_transfer::HelperChain>,
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
 ) -> Option<String> {
-    let file_source = index
-        .files()
-        .get(&owner.file)
-        .map(|facts| &*facts.data().source);
     let exits = EarlierExit::read(owner, file_source, probe.location.line)?;
     let parameters = super::function_parameters(owner);
     let rows = super::call_values_for_owner(

@@ -3845,6 +3845,7 @@ fn missing_boundary_discriminator_in(
     if let Some(reason) = earlier_exit::boundary_rows_leave_first(
         probe,
         owner,
+        owner_source,
         (&left, &right),
         related_tests,
         helper_chain,
