@@ -518,25 +518,27 @@ wrong credits.
    `mod`, `const`, `static`, `struct`, `extern crate` or macro item binding the
    callee's identifier (after `r#` normalization) or aliasing it, or a
    macro-expanded item. An unrelated item refuses nothing, nor does `use
-   super::over;` in a tests module whose parent declares `fn over`. A root
-   statement that always leaves the test (`panic!`, `unreachable!`, `todo!`,
-   `unimplemented!`, `Err(..)?`, a process exit) or calls by path (`f(..)`,
-   `(f)(..)`, `m::f::<T>(..)`) a same-file function that exits the process at
-   its top level (directly or through another such function) refuses every
-   later invocation as an earlier `return` does; an exit under an `if`, `match`
-   arm, loop, closure or nested function does not count. Helpers are read
-   beside the test, in its body, and in an enclosing module imported by `use
-   super::*` or `use super::name`; a macro operand calling one refuses its own
-   assertion. An asserted operand that discards the owner's value (`* 0` or `&
-   0` in any spelling, `% 1`, `&& false`, `|| true` on the call or a name bound
-   to it) is no boundary observation. A table cell reads like a plain literal:
-   a cell both versions return alike (`[(0, 0)]` for `qty * 2` changed to `qty
-   * 3`) credits nothing, and a test whose every owner call passes an
-   unresolved cast (`over(-1i64 as u32)`) has no resolved activating input;
-   `10u8 as u32` is resolved. A two-operand `&&`/`||` owner whose other operand
-   is an unchanged comparison reads like one guarded by a Boolean parameter:
-   the changed operand counts only on a pinned call where the other operand
-   lets it decide. A row value counts
+   super::over;` in a tests module whose parent declares `fn over` and which
+   binds the name no other way. A root statement that always leaves the test
+   (`panic!`, `unreachable!`, `todo!`, `unimplemented!`, `Err(..)?`, a process
+   exit) or calls by name (`f(..)`, `(f)(..)`, `m::f::<T>(..)`; not a variable,
+   value or method so named) a same-file function that exits the process at its
+   top level, directly or by a top-level call of another such function, refuses
+   every later invocation; an exit under an `if`, `match` arm, loop, closure or
+   nested function does not count. Helpers are read beside the test, in its
+   body, and in an enclosing module imported by `use super::*` or `use
+   super::name`, never from another file. A macro operand calling one refuses
+   its own assertion. An asserted operand that discards the owner's value (`*
+   0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
+   on the call or a name bound to it) is no boundary observation. A table cell
+   reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
+   for `qty * 2` changed to `qty * 3`) credits nothing, and a test whose every
+   owner call passes an unresolved cast (`over(-1i64 as u32)`) has no resolved
+   activating input; a cast of an integer literal whose value the target type
+   keeps (`10u8 as u32`) is resolved. A two-operand `&&`/`||` owner whose other
+   operand is an unchanged comparison reads like one guarded by a Boolean
+   parameter: the changed operand counts only on a pinned call where the other
+   operand lets it decide. A row value counts
    as an expected value only when every row is constant: every row leaf is a
    literal, a negated literal, `None`, `Some`, `Ok` or `Err` (bare or
    called), a qualified path whose segments are all CamelCase other than
