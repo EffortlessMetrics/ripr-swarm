@@ -58,6 +58,7 @@ const MANIFEST: &str = "[package]\nname = \"fx\"\nversion = \"0.0.0\"\nedition =
 const DIFF_GE_12: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(price: u32, qty: u32) -> u32 {\n-    if qty >= 10 { price * qty * 9 / 10 } else { price * qty }\n+    if qty >= 12 { price * qty * 9 / 10 } else { price * qty }\n }\n";
 const DIFF_GE_11: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(price: u32, qty: u32) -> u32 {\n-    if qty >= 10 { price * qty * 9 / 10 } else { price * qty }\n+    if qty >= 11 { price * qty * 9 / 10 } else { price * qty }\n }\n";
 
+const FULL_SHARDED: &str = "repo-seam-facts-sharded";
 const COMPACT_SHARDED: &str = "repo-compact-classified-seams-sharded";
 const SHARD_BYTES_ENV: &str = "RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES";
 /// Seam-inventory output formats the chaos runs drive: the classified walk
@@ -102,6 +103,7 @@ struct Fixture {
     root: PathBuf,
     cache: PathBuf,
     preserve_on_drop: bool,
+    cold_sharded: std::sync::OnceLock<ColdSharded>,
 }
 
 impl Fixture {
@@ -145,6 +147,7 @@ impl Fixture {
             base,
             root,
             preserve_on_drop: false,
+            cold_sharded: std::sync::OnceLock::new(),
         })
     }
 
@@ -253,6 +256,54 @@ impl Fixture {
         files
     }
 
+    /// Capture the two publications from this fixture's clean classified
+    /// walk once. Never learn a new key or new shard bytes during recovery.
+    fn record_cold_layers(&self, mode: SeamMode) -> Result<(), String> {
+        if mode == SeamMode::Sharded {
+            let read = |layer| {
+                ShardedLayer::read(&self.layer_entries(layer))
+                    .ok_or_else(|| format!("invalid cold publication in {layer}"))
+            };
+            self.cold_sharded
+                .set(ColdSharded {
+                    full: read(FULL_SHARDED)?,
+                    compact: read(COMPACT_SHARDED)?,
+                })
+                .map_err(|duplicate| {
+                    format!(
+                        "cold reference already recorded for {}",
+                        duplicate.compact.manifest.display()
+                    )
+                })?;
+        }
+        self.assert_seam_layers_written(mode);
+        Ok(())
+    }
+
+    fn valid_sharded_layer(&self, layer: &str, interrupted: Option<&[CacheFile]>) -> bool {
+        let Some(cold) = self.cold_sharded.get() else {
+            return false;
+        };
+        let entries = self.layer_entries(layer);
+        if layer == COMPACT_SHARDED && !entries.iter().any(|p| p.ends_with("manifest.json")) {
+            return interrupted.is_some_and(|before| {
+                before.len() == entries.len()
+                    && before
+                        .iter()
+                        .zip(&entries)
+                        .all(|((path, bytes), observed)| {
+                            path == observed && fs::read(path).as_ref().ok() == Some(bytes)
+                        })
+            });
+        }
+        let expected = if layer == COMPACT_SHARDED {
+            &cold.compact
+        } else {
+            &cold.full
+        };
+        ShardedLayer::read(&entries).as_ref() == Some(expected)
+    }
+
     /// Assert the layers a cold seam-inventory run must have written for
     /// `mode`: the corpus fingerprint, then the seam-facts and
     /// compact-classified layers in the mode's publication shape (one entry
@@ -270,7 +321,6 @@ impl Fixture {
     fn interrupted_compact(
         &self,
         mode: SeamMode,
-        cold: &[CacheFile],
         writer: u32,
     ) -> Result<Option<CacheSnapshot>, String> {
         if mode == SeamMode::Single {
@@ -284,13 +334,18 @@ impl Fixture {
         if files.iter().any(|p| p.ends_with("manifest.json")) {
             return Ok(None);
         }
-        if !valid_sharded_layer(&self.layer_entries("repo-seam-facts-sharded"), None) {
+        if !self.valid_sharded_layer(FULL_SHARDED, None) {
             assert!(
                 files.is_empty(),
                 "compact shards appeared before the full commit"
             );
             return Ok(None);
         }
+        let cold = &self
+            .cold_sharded
+            .get()
+            .ok_or("missing cold inventory")?
+            .compact;
         let generation = files.first().and_then(|p| p.parent());
         let prefix = format!("g{writer}-");
         let mut snapshot = Vec::new();
@@ -304,9 +359,8 @@ impl Fixture {
             }) else {
                 return Err(format!("unrelated generation {}", path.display()));
             };
-            let Some((_, bytes)) = cold.iter().find(|(source, _)| {
-                source.parent().and_then(Path::parent) == dir.parent()
-                    && source.file_name() == path.file_name()
+            let Some((_, bytes)) = cold.shards.iter().find(|(name, _)| {
+                dir.parent() == cold.manifest.parent() && path == &dir.join(name)
             }) else {
                 return Err(format!("unknown interrupted shard {}", path.display()));
             };
@@ -338,7 +392,7 @@ impl Fixture {
             );
         }
         for (single, sharded) in [
-            ("repo-seam-facts", "repo-seam-facts-sharded"),
+            ("repo-seam-facts", FULL_SHARDED),
             ("repo-compact-classified-seams", COMPACT_SHARDED),
         ] {
             let (written, absent) = if mode == SeamMode::Sharded {
@@ -358,7 +412,7 @@ impl Fixture {
             );
             if mode == SeamMode::Sharded && !entries.is_empty() {
                 assert!(
-                    valid_sharded_layer(&entries, interrupted),
+                    self.valid_sharded_layer(sharded, interrupted),
                     "{sharded} has neither a complete publication nor the interrupted shards"
                 );
             }
@@ -410,55 +464,83 @@ impl Fixture {
     }
 }
 
-/// A manifest commits the generation. Loose shards are allowed only when
-/// observed immediately after the compact writer was interrupted.
-fn valid_sharded_layer(entries: &[PathBuf], interrupted: Option<&[CacheFile]>) -> bool {
-    let read = |path: &Path| -> Option<serde_json::Value> {
-        serde_json::from_slice(&fs::read(path).ok()?).ok()
-    };
-    let mut manifests = entries.iter().filter(|p| p.ends_with("manifest.json"));
-    let Some(manifest) = manifests.next() else {
-        return interrupted.is_some_and(|before| {
-            before.len() == entries.len()
-                && before.iter().zip(entries).all(|((path, bytes), observed)| {
-                    path == observed && fs::read(path).as_ref().ok() == Some(bytes)
-                })
-        });
-    };
-    let Some(dir) = manifest.parent() else {
-        return false;
-    };
-    let Some(body) = read(manifest) else {
-        return false;
-    };
-    let Some(shards) = body["shards"].as_array() else {
-        return false;
-    };
-    let Some((generation, _)) = shards
-        .first()
-        .and_then(|s| s["file"].as_str())
-        .and_then(|s| s.split_once('/'))
-    else {
-        return false;
-    };
-    // Recovery can leave older unreferenced generations behind.
-    manifests.next().is_none()
-        && generation.starts_with('g')
-        && shards.len() > 1
-        && body["shard_count"] == shards.len()
-        && shards.iter().enumerate().all(|(index, s)| {
-            let file = format!("{generation}/shard-{index:05}.json");
+struct ColdSharded {
+    full: ShardedLayer,
+    compact: ShardedLayer,
+}
+
+/// Keep the actual manifest path (including the cache key) and each
+/// referenced shard's complete bytes, including its payload digest.
+#[derive(PartialEq)]
+struct ShardedLayer {
+    manifest: PathBuf,
+    metadata: serde_json::Value,
+    shards: CacheSnapshot,
+}
+
+impl ShardedLayer {
+    fn read(entries: &[PathBuf]) -> Option<Self> {
+        let mut manifests = entries.iter().filter(|p| p.ends_with("manifest.json"));
+        let manifest = manifests.next()?;
+        let dir = manifest.parent()?;
+        let mut metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+        // store.rs names a new generation g<pid>-<nanos>-<sequence> each
+        // time. Only that prefix and the manifest digest covering it vary.
+        let digest = metadata.as_object_mut()?.remove("payload_digest")?;
+        let hex = digest.as_str()?.strip_prefix("sha256:")?;
+        let count = metadata["shard_count"].as_u64()?;
+        let content = metadata["files_content_hash"].as_str()?.to_owned();
+        let workspace = metadata["workspace_root_hash"].as_str()?.to_owned();
+        let refs = metadata["shards"].as_array_mut()?;
+        if manifests.next().is_some()
+            || hex.len() != 64
+            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+            || refs.len() < 2
+            || usize::try_from(count).ok()? != refs.len()
+        {
+            return None;
+        }
+        let generation = refs.first()?["file"]
+            .as_str()?
+            .split_once('/')?
+            .0
+            .to_owned();
+        let mut parts = generation.strip_prefix('g')?.split('-');
+        parts.next()?.parse::<u32>().ok()?;
+        parts.next()?.parse::<u128>().ok()?;
+        parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        // Old unreferenced generations cannot stand in for a referenced file.
+        let mut shards = Vec::new();
+        for (index, reference) in refs.iter_mut().enumerate() {
+            let name = format!("shard-{index:05}.json");
+            let file = format!("{generation}/{name}");
             let path = dir.join(&file);
-            s["index"] == index
-                && s["file"] == file
-                && entries.contains(&path)
-                && read(&path).is_some_and(|shard| {
-                    shard["shard_index"] == index
-                        && shard["shard_count"] == shards.len()
-                        && shard["files_content_hash"] == body["files_content_hash"]
-                        && shard["workspace_root_hash"] == body["workspace_root_hash"]
-                })
+            if reference["index"] != index || reference["file"] != file || !entries.contains(&path)
+            {
+                return None;
+            }
+            let bytes = fs::read(path).ok()?;
+            let shard: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            if shard["shard_index"] != index
+                || shard["shard_count"] != count
+                || shard["files_content_hash"] != content
+                || shard["workspace_root_hash"] != workspace
+            {
+                return None;
+            }
+            shards.push((PathBuf::from(&name), bytes));
+            reference["file"] = name.into();
+        }
+        Some(Self {
+            manifest: manifest.clone(),
+            metadata,
+            shards,
         })
+    }
 }
 
 impl Drop for Fixture {
@@ -2550,7 +2632,7 @@ fn seam_cold_reference(fixture: &Fixture, mode: SeamMode, format: &str) -> Resul
     let _ = fs::remove_dir_all(&fixture.cache);
     let cold = fixture.seam_result(mode, format)?;
     if format == SEAM_FORMAT {
-        fixture.assert_seam_layers_written(mode);
+        fixture.record_cold_layers(mode)?;
     }
     let _ = fs::remove_dir_all(&fixture.cache);
     Ok(cold)
@@ -2562,7 +2644,7 @@ fn seam_inventory_writes_every_layer_in_both_publication_shapes() -> Result<(), 
     for mode in SeamMode::BOTH {
         let _ = fs::remove_dir_all(&fixture.cache);
         let cold = fixture.seam_result(mode, SEAM_FORMAT)?;
-        fixture.assert_seam_layers_written(mode);
+        fixture.record_cold_layers(mode)?;
         same_result(
             &format!("{mode:?} warm"),
             &cold,
@@ -2638,7 +2720,6 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
         fixture.seam_result(mode, SEAM_FORMAT)?;
         fixture.assert_seam_layers_written(mode);
 
-        let cold_cache = fixture.cache_snapshot()?;
         let mut interrupted = 0usize;
         for delay_micros in [0u64, 1_000, 10_000, 30_000, 60_000, 100_000, 160_000] {
             fs::remove_dir_all(&fixture.cache).map_err(|e| e.to_string())?;
@@ -2652,7 +2733,7 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
                 None
             } else {
                 interrupted += 1;
-                fixture.interrupted_compact(mode, &cold_cache, writer)?
+                fixture.interrupted_compact(mode, writer)?
             };
             let label = format!("{mode:?} terminated after {delay_micros}us");
             same_result(&label, &cold, &fixture.seam_result(mode, SEAM_FORMAT)?)?;
@@ -2691,25 +2772,22 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
     let mode = SeamMode::Sharded;
     let cold_summary = seam_cold_reference(&fixture, mode, SEAM_SUMMARY_FORMAT)?;
     let cold = fixture.seam_result(mode, SEAM_FORMAT)?;
-    fixture.assert_seam_layers_written(mode);
-    let cold_cache = fixture.cache_snapshot()?;
-    let manifest = fixture
-        .layer_entries(COMPACT_SHARDED)
-        .into_iter()
-        .find(|p| p.ends_with("manifest.json"))
-        .ok_or("no cold manifest")?;
+    fixture.record_cold_layers(mode)?;
+    let expected = &fixture
+        .cold_sharded
+        .get()
+        .ok_or("no cold inventory")?
+        .compact;
+    let manifest = expected.manifest.clone();
     let published = fixture.layer_entries(COMPACT_SHARDED);
     let shard = published
         .iter()
         .find(|p| p.ends_with("shard-00000.json"))
         .ok_or("no first shard")?;
     write(shard, "{")?;
-    assert!(!valid_sharded_layer(&published, Some(&[])));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, Some(&[])));
     fs::remove_file(shard).map_err(|e| e.to_string())?;
-    assert!(!valid_sharded_layer(
-        &fixture.layer_entries(COMPACT_SHARDED),
-        Some(&[])
-    ));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, Some(&[])));
     fs::remove_dir_all(&fixture.cache).map_err(|e| e.to_string())?;
     let writer = terminate_tree_in_publish_window(
         fixture.seam_command(mode, SEAM_FORMAT),
@@ -2722,9 +2800,20 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
         1
     );
     let before = fixture
-        .interrupted_compact(mode, &cold_cache, writer)?
+        .interrupted_compact(mode, writer)?
         .ok_or("no interrupted generation")?;
-    assert!(before.len() > 1);
+    // The manifest temp appears only after *all* shards have been written.
+    // Arbitrary delay kills above may instead leave a verified subset.
+    let complete = |files: &[CacheFile]| {
+        files.len() == expected.shards.len()
+            && files
+                .iter()
+                .zip(&expected.shards)
+                .all(|((path, bytes), (name, cold))| {
+                    path.file_name() == name.file_name() && bytes == cold
+                })
+    };
+    assert!(complete(&before), "incomplete manifest-window inventory");
     same_result(
         "interrupted",
         &cold,
@@ -2736,38 +2825,42 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
         &cold_summary,
         &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
     )?;
-    let entries = fixture.layer_entries(COMPACT_SHARDED);
-    assert!(!valid_sharded_layer(&entries, None));
-    assert!(!valid_sharded_layer(&entries, Some(&[])));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, Some(&[])));
+    fixture.assert_seam_layers_written_with(mode, Some(&before));
+
+    // A real subset is allowed by the arbitrary-delay check alone.
+    let (last, original) = before.last().ok_or("no final shard")?;
+    fs::remove_file(last).map_err(|e| e.to_string())?;
+    let subset = fixture
+        .interrupted_compact(mode, writer)?
+        .ok_or("missing subset")?;
+    assert_eq!(subset.len() + 1, before.len());
+    assert!(!complete(&subset));
+    fs::write(last, original).map_err(|e| e.to_string())?;
     fixture.assert_seam_layers_written_with(mode, Some(&before));
 
     // An unrelated generation or changed bytes cannot borrow the exception.
     let (shard, bytes) = before.first().ok_or("no loose shard")?;
     assert!(
-        matches!(fixture.interrupted_compact(mode, &cold_cache, writer.wrapping_add(1)), Err(message) if message.starts_with("unrelated generation"))
+        matches!(fixture.interrupted_compact(mode, writer.wrapping_add(1)), Err(message) if message.starts_with("unrelated generation"))
     );
     let stale = manifest.with_file_name("g-stale").join("shard-00000.json");
     fs::create_dir_all(stale.parent().ok_or("no stale directory")?).map_err(|e| e.to_string())?;
     fs::copy(shard, &stale).map_err(|e| e.to_string())?;
     assert!(
-        matches!(fixture.interrupted_compact(mode, &cold_cache, writer), Err(message) if message.starts_with("unrelated generation"))
+        matches!(fixture.interrupted_compact(mode, writer), Err(message) if message.starts_with("unrelated generation"))
     );
-    assert!(!valid_sharded_layer(
-        &fixture.layer_entries(COMPACT_SHARDED),
-        Some(&before)
-    ));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, Some(&before)));
     fs::remove_file(stale).map_err(|e| e.to_string())?;
     write(shard, "{")?;
     assert!(
-        matches!(fixture.interrupted_compact(mode, &cold_cache, writer), Err(message) if message.starts_with("stale or damaged interrupted shard"))
+        matches!(fixture.interrupted_compact(mode, writer), Err(message) if message.starts_with("stale or damaged interrupted shard"))
     );
-    assert!(!valid_sharded_layer(&entries, Some(&before)));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, Some(&before)));
     fs::write(shard, bytes).map_err(|e| e.to_string())?;
     write(&manifest, "{")?;
-    assert!(!valid_sharded_layer(
-        &fixture.layer_entries(COMPACT_SHARDED),
-        Some(&before)
-    ));
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, Some(&before)));
 
     fs::remove_dir_all(&fixture.cache).map_err(|e| e.to_string())?;
     same_result(
@@ -2781,6 +2874,39 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
         &cold_summary,
         &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
     )?;
+    fixture.assert_seam_layers_written(mode);
+    let key = manifest.parent().ok_or("no rebuilt key")?;
+    let foreign = key.with_file_name("foreign-cache-key");
+    fs::rename(key, &foreign).map_err(|e| e.to_string())?;
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
+    fs::rename(&foreign, key).map_err(|e| e.to_string())?;
+    let rebuilt = fixture
+        .layer_entries(COMPACT_SHARDED)
+        .into_iter()
+        .find(|p| p.ends_with("shard-00000.json"))
+        .ok_or("missing rebuilt shard")?;
+    let original = fs::read(&rebuilt).map_err(|e| e.to_string())?;
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&original).map_err(|e| e.to_string())?;
+    value["classified_seams"] = serde_json::json!(false);
+    fs::write(
+        &rebuilt,
+        serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
+
+    // Change just one hex digit in the original digest, preserving formatting.
+    let digest = value["payload_digest"].as_str().ok_or("no shard digest")?;
+    let text = std::str::from_utf8(&original).map_err(|e| e.to_string())?;
+    let start = text.find(digest).ok_or("digest absent from shard")? + "sha256:".len();
+    let mut changed = original.clone();
+    let digit = changed.get_mut(start).ok_or("short digest")?;
+    *digit = if *digit == b'0' { b'1' } else { b'0' };
+    fs::write(&rebuilt, changed).map_err(|e| e.to_string())?;
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
+    fs::write(rebuilt, original).map_err(|e| e.to_string())?;
+    fixture.assert_seam_layers_written(mode);
     Ok(())
 }
 
