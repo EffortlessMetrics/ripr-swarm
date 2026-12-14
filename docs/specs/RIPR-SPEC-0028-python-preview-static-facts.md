@@ -725,6 +725,23 @@ Such a test does not hide the rows of tests that reach the owner through a
 same-module or cross-module caller; a test both reach keeps one row. Because a
 value-helper test reaches the owner from its own file, its row also keeps the
 reading weak where cross-module callers alone would read the edit as unresolved.
+The same weak relation holds for a value helper the test's own class defines
+as a method and the test body calls as `self.<name>(...)`
+(`def get_params(self, *argv): return parse_args(list(argv))`, #18924). The
+method follows the module-helper rules read on the class body (undecorated,
+synchronous, not named `test*`, the only binding of its name in the class
+body, the same straight-line body) with `self` as its first parameter and
+never rebound, and a body that calls no method on `self`; its class is a
+module-level, undecorated class without class keywords whose name the module
+binds once and that no other class in the file lists as a base. The helper
+does not relate when the file writes an attribute of its name
+(`self.get_params = ...`, `TestCli.get_params = ...`, an augmented, annotated
+or tuple-target write), ends a string with its name (a `setattr` or patch
+target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
+when the test's text may rebind `self` after its receiver parameter (a tuple
+or loop target, a nested `def` or a `lambda` parameter), or when the test is
+defined in another class, a subclass included. A name assembled at run time,
+a write from another file and a `__getattribute__` hook are not seen.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
@@ -2853,6 +2870,59 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
+## String Method Chain Amendment (#17798)
+
+A strong exact-value assertion on an owner does not establish that a changed
+string literal inside a chain of string methods affects that call.
+`value = name.lower().replace("_", "-")` changed to `.replace("_", "+")`
+returns the same text for every `name` without an underscore, so
+`assert canonicalize("Foo") == "foo"` passes before and after the edit.
+
+The Python adapter withholds `exposed` (the finding reads `weakly_exposed`)
+when all of the following hold. This is the string twin of the changed numeric
+literal rule (#16973) and uses the same gates.
+
+- The changed line is `return <expr>` or `<name> = <expr>`, at the same
+  indentation on both sides, and the old and new lines differ only in string
+  literal tokens.
+- `<expr>` is one owner parameter the body never rebinds, followed by one or
+  more of `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
+  argument and `.replace(old, new)` with two plain string literals and a
+  non-empty `old`.
+- Every string in the chain is an unprefixed literal whose decoded value is
+  printable ASCII (an escape that decodes to printable ASCII, such as `"\x5f"`,
+  is read as the text it decodes to). Every call input is printable ASCII with
+  no escape and no prefix. On that text the modeled methods have one meaning.
+- The owner is a function or method that does not call itself, every strong
+  related call binds the parameter to such a string literal, and every way a
+  test reaches the owner is a direct call the row reader enumerates.
+- Both chains give the same text for every one of those inputs.
+- The owner's module does not spell the owner's name followed by `(` anywhere
+  but its `def` (a mention in a docstring or comment counts), so no helper of
+  that module can re-enter the changed line with an input the rows do not
+  show.
+- Some string built from the strings the chains name (each searched string,
+  its upper-case form, and the string padded with spaces or set between two
+  letters) is transformed differently by the two versions. When a later step undoes the edit
+  (`.replace("_", "-").replace("+", "-")` against
+  `.replace("_", "+").replace("+", "-")`), no such string is found and the
+  rule does not apply.
+- Each chain has at most 32 steps, and the input and every intermediate text
+  stay within 64 KiB. The size of a replacement is computed before it is
+  built, so a chain of growing replacements is refused without building its
+  result. A chain past either limit is not evaluated and keeps the previous
+  verdict.
+
+When every call runs the changed line, the missing discriminator names an
+input the two chains transform differently, tried from the strings the chain
+itself names (`"_"` in the example).
+
+Any other shape keeps the existing oracle verdict: a keyword argument, a
+`count` argument, another method, an f-string or concatenation, a non-ASCII
+or escaped string, an argument the row reader cannot bind, or a test that
+reaches the owner through a helper. One call whose input the chains transform
+differently keeps `exposed`.
 
 ## Metrics
 

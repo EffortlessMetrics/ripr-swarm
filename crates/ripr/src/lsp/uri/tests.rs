@@ -901,3 +901,14 @@ fn workspace_root_selection_uses_local_uri_authority() -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// `normalize_path` keeps a relative leading `..` chain and never climbs past
+/// a root (#19173).
+#[test]
+fn normalize_path_keeps_a_leading_parent_chain() {
+    assert_eq!(normalize_path(Path::new("../..")), Path::new("../.."));
+    assert_eq!(normalize_path(Path::new("../../x")), Path::new("../../x"));
+    assert_eq!(normalize_path(Path::new("a/../..")), Path::new(".."));
+    assert_eq!(normalize_path(Path::new("a/b/..")), Path::new("a"));
+    assert_eq!(normalize_path(Path::new("/..")), Path::new("/"));
+}
