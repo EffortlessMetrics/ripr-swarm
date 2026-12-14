@@ -1081,6 +1081,44 @@ fn given_a_suppress_spelling_then_its_import_binding_decides_the_credit() {
 }
 
 #[test]
+fn given_an_aliased_or_prebuilt_suppress_manager_then_the_assert_is_not_strong() {
+    // #17971 third review: aliases through assignments, a subclass, and a
+    // manager built before the `with` keep the body assert below strong.
+    for (prelude, header) in [
+        (
+            "from contextlib import suppress\ns = suppress\nt = s\n",
+            "    with t(AssertionError):\n",
+        ),
+        (
+            "import contextlib\nclass Quiet(contextlib.suppress):\n    pass\n",
+            "    with Quiet(AssertionError):\n",
+        ),
+        (
+            "from contextlib import suppress\ncm = suppress(AssertionError)\n",
+            "    with cm:\n",
+        ),
+    ] {
+        let test = first(&format!(
+            "{prelude}from m import f\n\ndef test_x():\n{header}        assert f(3) == 21\n"
+        ));
+        assert_eq!(test.assertions.len(), 1, "{prelude}");
+        assert_eq!(
+            test.assertions[0].oracle_strength,
+            OracleStrength::Unknown,
+            "{prelude}"
+        );
+    }
+    // An ordinary prebuilt manager keeps full credit.
+    assert_eq!(
+        strong_exact_count(
+            "import threading\nlock = threading.Lock()\n",
+            "    with lock:\n        assert f(3) == 21\n"
+        ),
+        1
+    );
+}
+
+#[test]
 fn decorators_use_imports_that_reached_the_definition() {
     let extract = |imports: &str| {
         first(&format!(

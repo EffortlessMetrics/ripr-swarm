@@ -18,6 +18,9 @@ pub(super) struct SuppressBindings {
     modules: BTreeSet<String>,
     /// Names bound by any other statement this scan recognises.
     other: BTreeSet<String>,
+    /// Attribute targets (`self.quiet`) assigned a value that may be a
+    /// swallowing manager.
+    attributes: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +37,20 @@ pub(super) enum SuppressSpelling {
 impl SuppressBindings {
     pub(super) fn scan(text: &str) -> Self {
         let mut bindings = Self::default();
-        for line in logical_lines(text) {
-            // `x = 1; suppress = 2` is two statements.
-            for statement in line.split(';') {
-                bindings.read_line(statement.trim());
+        let mut lines = logical_lines(text);
+        lines.extend(bracket_joined_lines(text));
+        // An alias may read a name that a later line binds (`t = s` before
+        // `s = suppress`), so rescan until no new alias appears.
+        for _ in 0..8 {
+            let known = bindings.names.len() + bindings.attributes.len();
+            for line in &lines {
+                // `x = 1; suppress = 2` is two statements.
+                for statement in line.split(';') {
+                    bindings.read_line(statement.trim());
+                }
+            }
+            if bindings.names.len() + bindings.attributes.len() == known {
+                break;
             }
         }
         bindings
@@ -45,6 +58,9 @@ impl SuppressBindings {
 
     pub(super) fn resolve(&self, spelling: &str) -> SuppressSpelling {
         if let Some((prefix, attr)) = spelling.rsplit_once('.') {
+            if self.attributes.contains(spelling) {
+                return SuppressSpelling::Unresolved;
+            }
             if attr != "suppress" {
                 return SuppressSpelling::NotSuppress;
             }
@@ -114,8 +130,20 @@ impl SuppressBindings {
             return;
         }
         for keyword in ["def ", "async def ", "class ", "global ", "nonlocal "] {
-            if let Some(name) = line.strip_prefix(keyword).and_then(leading_identifier) {
+            let Some(rest) = line.strip_prefix(keyword) else {
+                continue;
+            };
+            if let Some(name) = leading_identifier(rest) {
                 self.other.insert(name.to_string());
+                // `def f(suppress)` binds its parameters, and `class
+                // Quiet(contextlib.suppress)` may swallow like its base.
+                let inner = bracketed(rest.get(name.len()..).unwrap_or_default());
+                if keyword == "class " && self.value_may_alias(inner) && !inner.is_empty() {
+                    self.names.insert(name.to_string());
+                }
+                if keyword.ends_with("def ") {
+                    self.other.extend(parameter_names(inner));
+                }
             }
         }
         // `for a, suppress in ...` and `del a, suppress` bind or unbind every
@@ -140,6 +168,7 @@ impl SuppressBindings {
             // may bind a swallowing manager under a name no import shows.
             if self.value_may_alias(value) {
                 self.names.extend(names.iter().cloned());
+                self.attributes.extend(attribute_targets(targets));
             }
             self.other.extend(names);
             rest = value.trim();
@@ -201,6 +230,16 @@ fn assignment_split(line: &str) -> Option<(&str, &str)> {
             | "finally"
             | "match"
             | "case"
+            | "class"
+            | "def"
+            | "async"
+            | "for"
+            | "from"
+            | "import"
+            | "del"
+            | "global"
+            | "nonlocal"
+            | "raise"
     ) {
         return None;
     }
@@ -257,6 +296,53 @@ fn compound_body(line: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// The text inside the first bracket pair of `text` (`(a, b=1)` -> `a, b=1`),
+/// or the rest of the text when the pair does not close on this line.
+fn bracketed(text: &str) -> &str {
+    let Some(open) = text.find('(') else {
+        return "";
+    };
+    let mut depth = 0usize;
+    for (index, ch) in text.char_indices().skip_while(|(at, _)| *at < open) {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return text.get(open + 1..index).unwrap_or_default();
+                }
+            }
+            _ => {}
+        }
+    }
+    text.get(open + 1..).unwrap_or_default()
+}
+
+/// Parameter names of a `def` parameter list such as
+/// `a, *args, b: int = 1, **kw` (annotations and defaults dropped).
+fn parameter_names(params: &str) -> Vec<String> {
+    params
+        .split(',')
+        .filter_map(|param| leading_identifier(param.trim().trim_start_matches('*')))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Dotted attribute targets in a target list, such as `self.quiet`.
+fn attribute_targets(targets: &str) -> Vec<String> {
+    targets
+        .split(',')
+        .map(str::trim)
+        .filter(|target| {
+            target.contains('.')
+                && target
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// Every plain name in a target list such as `a, (b, *suppress)`. Attribute
@@ -349,6 +435,48 @@ fn logical_lines(text: &str) -> Vec<String> {
         lines.push(std::mem::take(&mut current));
     }
     if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// Statements whose brackets span several physical lines, joined into one
+/// line (`quiet = (flag and\n    suppress)`). They are read in addition to
+/// the physical lines, so a join that runs on (an unbalanced bracket in a
+/// string) can only add bindings, never hide one. A join stops after 64
+/// lines.
+fn bracket_joined_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut joined = 0usize;
+    for raw in text.lines() {
+        let line = strip_comment(raw).trim();
+        let mut quote: Option<char> = None;
+        for ch in line.chars() {
+            match (quote, ch) {
+                (None, '\'' | '"') => quote = Some(ch),
+                (Some(open), _) if ch == open => quote = None,
+                (None, '(' | '[' | '{') => depth += 1,
+                (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(line);
+        joined += 1;
+        if depth == 0 || joined >= 64 {
+            if joined > 1 {
+                lines.push(std::mem::take(&mut current));
+            }
+            current.clear();
+            depth = 0;
+            joined = 0;
+        }
+    }
+    if joined > 1 {
         lines.push(current);
     }
     lines

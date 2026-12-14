@@ -374,7 +374,15 @@ enum WithBodyCredit {
 
 fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCredit {
     let Expr::Call(call) = &item.context_expr else {
-        return WithBodyCredit::Full;
+        // `cm = suppress(AssertionError)` then `with cm:` swallows too.
+        return match expr_full_name(&item.context_expr)
+            .map(|name| source.suppress_bindings().resolve(&name))
+        {
+            Some(SuppressSpelling::Suppress | SuppressSpelling::Unresolved) => {
+                WithBodyCredit::Unknown
+            }
+            _ => WithBodyCredit::Full,
+        };
     };
     let Some(name) = expr_full_name(call.func.as_ref()) else {
         return WithBodyCredit::Full;

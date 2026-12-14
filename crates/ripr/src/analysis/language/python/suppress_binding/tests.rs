@@ -203,3 +203,67 @@ fn second_review_aliases_and_rebinds_resolve_unresolved() {
         SuppressSpelling::Suppress
     );
 }
+
+#[test]
+fn third_review_late_aliases_multi_line_values_and_bases_resolve_unresolved() {
+    use SuppressSpelling::Unresolved;
+    for (source, spelling) in [
+        // An alias read before the line that makes its source an alias.
+        (
+            "from contextlib import suppress\ndef f():\n    t = s\ns = suppress\n",
+            "t",
+        ),
+        // Assignment-derived chains and `\\` continuations.
+        (
+            "from contextlib import suppress\ns = suppress\nt = s\n",
+            "t",
+        ),
+        ("import contextlib\nq = \\\n    contextlib.suppress\n", "q"),
+        // Values whose brackets span lines without ending a line open.
+        (
+            "from contextlib import suppress\nquiet = (flag and\n    suppress)\n",
+            "quiet",
+        ),
+        (
+            "from contextlib import suppress\nquiet = pick(a,\n    suppress)\n",
+            "quiet",
+        ),
+        // A subclass of the swallowing manager.
+        (
+            "import contextlib\nclass Quiet(contextlib.suppress):\n    pass\n",
+            "Quiet",
+        ),
+        // An attribute alias.
+        (
+            "from contextlib import suppress\nself.quiet = suppress\n",
+            "self.quiet",
+        ),
+        // A parameter shadows the import inside its function.
+        (
+            "from contextlib import suppress\ndef f(x, suppress=None):\n    pass\n",
+            "suppress",
+        ),
+        (
+            "from contextlib import suppress\ndef f(\n    x,\n    *, suppress,\n):\n    pass\n",
+            "suppress",
+        ),
+    ] {
+        assert_eq!(
+            resolve(source, spelling),
+            Unresolved,
+            "{spelling} in {source:?}"
+        );
+    }
+    // Ordinary classes, parameters and attributes stay ordinary.
+    for (source, spelling) in [
+        ("class Quiet(Base):\n    pass\n", "Quiet"),
+        ("def f(quiet):\n    pass\n", "quiet"),
+        ("self.lock = threading.Lock()\n", "self.lock"),
+    ] {
+        assert_eq!(
+            resolve(source, spelling),
+            SuppressSpelling::NotSuppress,
+            "{spelling} in {source:?}"
+        );
+    }
+}
