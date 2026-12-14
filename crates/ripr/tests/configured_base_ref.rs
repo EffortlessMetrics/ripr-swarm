@@ -225,8 +225,16 @@ fn unresolvable_configured_ref_refuses_naming_the_key() -> Result<(), String> {
     // `root_path_display`: Windows spells `\` as `/`, Unix keeps the selected
     // path's characters exactly. Assert the one spelling this host documents,
     // so a regression back to a native `display()` on Windows fails here
-    // instead of matching the other spelling. `shell_arg` leaves a path with
-    // no spaces unquoted; the fixture's temp root has none.
+    // instead of matching the other spelling.
+    // Residual: the fixture temp root has no whitespace, so `shell_arg` leaves
+    // it unquoted and this asserts the unquoted `git -C <shown>` form. A
+    // spaced root path would be rendered quoted by `shell_arg`; that quoting
+    // case is not covered by this fixture.
+    if root.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "fixture precondition: temp root `{root}` contains whitespace; this assertion covers only an unquoted root"
+        ));
+    }
     let shown = if cfg!(windows) {
         root.replace('\\', "/")
     } else {
