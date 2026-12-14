@@ -798,14 +798,25 @@ wrong credits.
      is its enclosing scope beyond its own file, except the parent root
      holding a root-level owner, which is the production scope. A
      qualified call `Type::name(..)` whose type the test's own file
-     declares (a `struct`, `enum`, `union`, `trait` or a `type` alias that
-     reads to one) and brings into the call's scope by a declaration in the
-     same module or block, an explicit `use`, or a glob of an inline module
-     of that file, runs the test-file type, so it keeps a name-only relation
-     rather than `direct_owner_call` (#19619). The reading withholds only:
-     an explicit import or declaration beats a glob, a longer path or
-     method call keeps the credit, and a path that leaves the file, a
-     `use ... as` rename, an out-of-line module, a cfg or other rewriting
+     declares (a `struct`, `enum`, `union` or a `type` alias that reads to
+     one) and brings into the call's scope by a declaration in the same
+     module or block, an explicit `use`, or a glob of an inline module of
+     that file, runs the test-file type, so it keeps a name-only relation
+     rather than `direct_owner_call` (#19619). The reading withholds only
+     on positive evidence that the test-file function cannot run crate
+     code: the file holds exactly one inherent `impl <Type>` method of the
+     owner's name for the bound type (in the declaration's own module or
+     block, no generics, no trait impl of the type defining the name, no
+     impl through an alias or rename), and that method's body holds no call,
+     method call, macro invocation, `?`, `.await` or `::` path. A rival
+     that forwards to the crate (directly, through a helper, a renamed
+     import or a wrapper) keeps the credit, as do no body found, two
+     candidates and an out-of-line module in the file. The reader also
+     stands down when the test fn's masked text holds more `use` keywords or
+     declarations of the type name than the syntax walk saw (a block-local
+     import inside macro arguments). An explicit import or declaration
+     beats a glob, a longer path or method call keeps the credit, and a path
+     that leaves the file, a `use ... as` rename, a cfg or other rewriting
      attribute on a binding item, a macro definition or item-position
      macro in the file, or a `#[path]` leaves the credit as before. A
      root-level `use ... as <name>` rebinds the name to a different type

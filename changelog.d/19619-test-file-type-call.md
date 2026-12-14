@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- A test that calls `Type::name(..)` on a type its own file declares, or imports from an inline module of that file, is no longer credited as pinning the same-named associated function of the changed crate type (#19619).
+- A test that calls `Type::name(..)` on a type its own file declares, or imports from an inline module of that file, is no longer credited as pinning the same-named associated function of the changed crate type, but only when the file's single inherent method of that name has a call-free body; a test-file type that forwards to the crate, a block-local import inside macro arguments, an out-of-line module or any other unreadable shape keeps the credit. The per-file reading is built once per test file (#19619).

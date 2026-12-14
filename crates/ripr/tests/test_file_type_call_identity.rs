@@ -251,3 +251,72 @@ fn an_unreadable_binding_keeps_the_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_test_file_type_that_forwards_to_the_crate_keeps_the_credit() -> Result<(), String> {
+    let call = "#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n";
+    let rival = |body: &str| {
+        format!(
+            "pub struct C;\n\nimpl C {{\n    pub fn check(q: u32) -> bool {{\n        {body}\n    }}\n}}\n"
+        )
+    };
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "direct forward",
+            format!("{}\n{call}", rival("demo::C::check(q)")),
+        ),
+        (
+            "forward through a helper fn",
+            format!(
+                "fn helper(q: u32) -> bool {{\n    demo::C::check(q)\n}}\n\n{}\n{call}",
+                rival("helper(q)")
+            ),
+        ),
+        (
+            "forward through a renamed import",
+            format!(
+                "use demo::C as Real;\n\n{}\n{call}",
+                rival("Real::check(q)")
+            ),
+        ),
+        (
+            "forward from a rival module",
+            format!(
+                "use other::C;\n\nmod other {{\n    pub struct C;\n\n    impl C {{\n        pub fn check(q: u32) -> bool {{\n            demo::C::check(q)\n        }}\n    }}\n}}\n\n{call}"
+            ),
+        ),
+        (
+            "forward by a method call",
+            format!("{}\n{call}", rival("(q as u64).max(0) > 10 && demo::C::check(q)")),
+        ),
+        (
+            "wrapper struct behind a type alias",
+            "struct W;\n\nimpl W {\n    fn check(q: u32) -> bool {\n        demo::C::check(q)\n    }\n}\n\ntype C = W;\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
+            "two inherent methods are not one candidate",
+            "pub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 11\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
+            "a trait impl of the rival providing the name",
+            "pub struct C;\n\ntrait Check {\n    fn check(q: u32) -> bool;\n}\n\nimpl Check for C {\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
+            "a block-local import inside macro arguments",
+            "pub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!({ use demo::C; C::check(10) }, false);\n}\n"
+                .to_string(),
+        ),
+        (
+            "a block-local import over a rival import, inside macro arguments",
+            "mod other {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\nuse other::C;\n\n#[test]\nfn t() {\n    assert_eq!({ use demo::C; C::check(10) }, false);\n}\n"
+                .to_string(),
+        ),
+    ];
+    for (name, test) in &cases {
+        kept(name, LIB, test)?;
+    }
+    Ok(())
+}
