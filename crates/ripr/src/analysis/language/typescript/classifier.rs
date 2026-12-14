@@ -1785,7 +1785,9 @@ fn ts_effect_observed_may_reach_changed_statement(
         .filter(|segment| !segment.is_empty())
         .nth(1)
         == Some("mock");
-    let binding = if reads_call_record {
+    // A literal or a computed expression (`'old'`, `[...x]`) has no root
+    // name to resolve.
+    let binding = if reads_call_record || root.is_empty() {
         effect_target::ObservedRoot::Opaque
     } else if let Some(import) = test
         .imports_in_file
