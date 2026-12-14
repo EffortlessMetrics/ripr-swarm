@@ -332,7 +332,11 @@ must not use runtime mutation vocabulary.
 
 ## Test Mapping
 
-The implementation should add tests or fixtures for:
+- `crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_matches_canonical_fixture`
+- `crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_reports_incomplete_without_selected_seam`
+- `crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_warns_for_invalid_supplied_inputs`
+
+The original test plan included these scenarios.
 
 - selecting the canonical boundary-gap seam from PR guidance;
 - preserving changed-line and summary-only placement states;
