@@ -559,7 +559,9 @@ struct FileCalls {
     impl_fns: BTreeSet<(String, String)>,
     /// Names a `use` item brings in, which may shadow a same-file name.
     imported: BTreeSet<String>,
-    /// A glob `use` other than `super::*` or `self::*` can bring in any name.
+    /// Some name may come from outside what the file declares: a glob `use`
+    /// (any but `self::*`, and `super::*` except inside an inline `mod`) or a
+    /// macro call in item position.
     glob: bool,
     /// Every name an item or enum variant in this file declares.
     items: BTreeSet<String>,
@@ -724,12 +726,12 @@ impl FileCalls {
                         .map(|token| token.text().to_string()),
                 );
             } else if let Some(item) = ast::Impl::cast(node.clone())
-                && let (Some(self_ty), Some(items)) = (
+                && let (Some(self_ty), Some(assoc_list)) = (
                     item.self_ty().and_then(|ty| last_segment(&ty)),
                     item.assoc_item_list(),
                 )
             {
-                for name in items.assoc_items().filter_map(|assoc| match assoc {
+                for name in assoc_list.assoc_items().filter_map(|assoc| match assoc {
                     ast::AssocItem::Fn(function) => function.name(),
                     _ => None,
                 }) {
