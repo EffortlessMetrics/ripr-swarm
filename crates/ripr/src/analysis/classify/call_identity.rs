@@ -254,6 +254,11 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
+    /// Whole-index facts about workspace `use`/`extern crate` bindings
+    /// (does any file bind a name, rebind a std root), keyed by fact. Each
+    /// answer masks and flattens every indexed file and depends on the
+    /// indexed sources alone, so it is read once per index.
+    workspace_import_facts: Mutex<BTreeMap<String, bool>>,
     /// Whether a bare name in one test file is an imported unit variant of
     /// one enum (#12940). The receiver check asks this for every bare
     /// receiver of every (owner, test) pair, and each answer parses the
@@ -390,6 +395,21 @@ impl CallIdentityMemos {
         let answer = compute();
         if let Ok(mut cache) = self.std_impl_sources.lock() {
             cache.insert(key, answer);
+        }
+        answer
+    }
+
+    /// The memoized whole-index import fact `key`, computed by `compute` on
+    /// first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn workspace_import_fact(&self, key: &str, compute: impl FnOnce() -> bool) -> bool {
+        if let Ok(cache) = self.workspace_import_facts.lock()
+            && let Some(found) = cache.get(key)
+        {
+            return *found;
+        }
+        let answer = compute();
+        if let Ok(mut cache) = self.workspace_import_facts.lock() {
+            cache.insert(key.to_string(), answer);
         }
         answer
     }
@@ -1470,7 +1490,7 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
-            if scope.block_binds(name) {
+            if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
             let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
@@ -4458,6 +4478,33 @@ pub(super) fn test_calls_only_name_other_crates(
     })
 }
 
+/// Whether an item-position macro invocation in a scope a bare `name` can
+/// see may emit or import an item of that name (#14087 shape C): the
+/// function body, then the first module, then each module a `use super::*;`
+/// reaches. The macro's expansion is not read, so the call may run the
+/// macro's item and not the owner even with no other definition indexed; the
+/// name-only admission of an unsettled call does not apply.
+fn macro_may_bind_bare_name(scopes: &[Arc<NameScope>], name: &str) -> bool {
+    let name = name.trim_start_matches("r#");
+    for scope in scopes {
+        if scope.macro_may_bind(name) {
+            return true;
+        }
+        if scope.defines.contains(name) {
+            return false;
+        }
+        if !scope.fn_body
+            && !scope
+                .globs
+                .iter()
+                .any(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
+        {
+            return false;
+        }
+    }
+    false
+}
+
 /// Whether a bare call of the owner's name may supply a boundary input.
 /// With same-named rivals the call must settle on the owner; without rivals
 /// only a settled-away (`Other`) reading declines, while an unsettled
@@ -4481,11 +4528,16 @@ fn bare_owner_call_names_owner(
     }
     if let Some(identity) = shared_solo_owner_call_identity(index, owner) {
         let scope = identity.test_scope(test, index);
+        let scope_chain: &[Arc<NameScope>] = scope
+            .scopes
+            .as_deref()
+            .map_or(&[], |scopes| scopes.scopes.as_slice());
         match identity.target_of(&identity.resolve_spelled(&[], &scope)) {
             CallTarget::Owner => true,
             CallTarget::Other => false,
             CallTarget::Unsettled => {
-                !name_bound_outside_owner_crate(index, owner, test)
+                !macro_may_bind_bare_name(scope_chain, &owner.name)
+                    && !name_bound_outside_owner_crate(index, owner, test)
                     && !bare_name_renames_another_function(index, owner, test)
                     && !bare_name_renamed_in_nested_blocks(index, owner, test)
                     && !super::helper_transfer::test_body_shadows_name(
@@ -4815,7 +4867,7 @@ fn renamed_path_places_another_function(
 /// file directly under `tests/`, `benches/` or `examples/` that automatic
 /// target discovery alone makes a root and no sibling root mounts. A synthetic index without manifest authority keeps the path
 /// shape alone, as the other crate-identity checks do (#7097).
-fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
+pub(super) fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
     let members = &index.member_crates;
     if !members.has_manifest_root() {
         return true;
