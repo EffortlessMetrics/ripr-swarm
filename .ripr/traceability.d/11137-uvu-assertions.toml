@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::direct_uvu_tests_distinguish_identity_deep_equality_and_truthiness",
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::uvu_assertions_need_real_bindings_and_a_run_after_the_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs::runs_uvu_tests",
+]

@@ -1269,8 +1269,10 @@ The normal required workflow does not query runner inventory, read
 report consumers. Ordinary H admission allocates neither hosted producer, the
 docs gate, nor extension product jobs. It runs one job, `Repository policy
 preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
-admitted PR preview so a PR-local policy finding is refused before enqueue
-instead of failing every deeper queue composition (#17438; rationale and
+admitted PR preview, deferring only the test-valued `covered_by` build and
+listing to G (enumerated in full on the Rust route; the docs-only route skips
+only an unaffected change set, which now also means one that deletes or renames no path and changes only valid UTF-8 text), so a PR-local policy finding is refused before
+enqueue instead of failing every deeper queue composition (#17438; rationale and
 numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
 Its Result requires current metadata verdicts, that preflight to succeed and all
 product children to be skipped, and reports the `admission` proof phase. Every
@@ -1337,6 +1339,28 @@ Unavailable, failed or skipped provider output remains missing evidence. The
 owner still performs substantive exact-head review and resolves current findings
 before conditional admission. The separately purposed scheduled Droid security
 scan retains its existing safeguards.
+
+For historical ub-review runs and other Actions triage, `cargo xtask ci-budget`
+lists each observed terminal failed or cancelled job with its run, selected
+attempt, head, job ID and evidence. A completed failing routed test, build or
+Clippy step on a job with a recorded runner assignment and start is a
+product-step failure even if a diagnostic mentions shutdown. A shard step counts
+only as a canonical `shard n of total` with `1 <= n <= total`.
+A cancelled check with GitHub's explicit higher-priority-request message reports
+supersession. A shutdown or lost-communication message on a terminal job
+with a recorded runner assignment and start reports an apparent runner interruption. Check annotations do not authenticate
+the emitter or establish provider preemption. A bare exit 143, attempt count,
+nearby push or empty job inventory leaves the cause unknown. A cancelled run
+supplies no passing test result. Use the step, job and queue timestamps for
+different questions; delayed finalization alone does not measure runner work.
+
+Offline `ci-budget --input` accepts the existing run-list JSON with `headSha`
+and `attempt`. Each embedded `jobs` row can include the corresponding Actions
+job REST object in `native_job` and the check-run annotations array in
+`annotations`. The live report obtains these from read-only endpoints for
+terminal failures and cancellations. Missing, inconsistent or ambiguous evidence
+stays visible. A run ID of zero, or two records for the same run, attempt and
+job, leaves every affected row unknown with its diagnostics shown. Supplied snapshots are diagnostic inputs.
 
 The retained `.ub-review.toml` still names `opened`, `synchronize` and `reopened`
 as its publication policy for explicit tool consumers. That configuration does
@@ -1829,7 +1853,11 @@ check listing can omit older suites, and an older attempt in the same suite
 can retain its Result. An unreadable or ambiguous read defers the head. When
 preparing a re-apply notice, the watchdog finishes its comment census and final
 eligibility read before publishing the verdict or writing on that head
-(#15577). Mergeability is read once per head and never retried
+(#15577). The sweep stops starting heads after a time budget
+(`WATCHDOG_BUDGET_SECONDS`, default 420 s, under the 10-minute job cap). It
+reports the unreached heads in its totals and a `Partial sweep` warning, and
+it rotates its start by run number so successive sweeps cover different heads
+(#18642). Mergeability is read once per head and never retried
 in-sweep (#14636): `mergeable_state` is not resolved for heads in the merge
 queue, which read `unknown` on repeated polls, and the former in-sweep retry
 spent 10 s of sleep per queued head, which alone exceeded the job cap once most
@@ -2656,9 +2684,11 @@ configure the workflow, so changing a mode never means editing the file:
   result without opening the Actions run; `false` turns it off. Each row names
   where the change is, the changed code with its function's short name, and
   what the tests may miss: the missing check when RIPR has one, otherwise the
-  row's reason (#17807). A clean pull
-  request gets no comment, and a comment left by an earlier push is updated to
-  say the findings are gone. It is skipped for fork and Dependabot pull
+  row's reason (#17807). A pull request with nothing to look at on its changed
+  lines gets no comment, and a comment left by an earlier push is updated to
+  say the findings are gone. Spots in unchanged code near the change never
+  post a comment on their own; when the comment is shown they are one line
+  after the findings (#17806). It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check
   annotations and SARIF. Only the comment `github-actions[bot]` posted is ever
   updated. When `RIPR_GATE_MODE` lets the gate fail the job (any value other
@@ -2682,8 +2712,12 @@ configure the workflow, so changing a mode never means editing the file:
   not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
   left out of the uploaded file, which records how many in its run property
   `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
-  and the `ripr-reports` artifact (#17422). `ripr check --format sarif` run
-  directly, for example through the `ripr-check` action, still lists them.
+  and the `ripr-reports` artifact (#17422). Findings that tests appear to
+  notice (`exposed`) are left out the same way, counted in
+  `ripr_omitted_exposed_findings`, so a code-scanning comment always names a
+  gap and a well-tested changed line gets none (#18963). `ripr check --format
+  sarif` run directly, for example through the `ripr-check` action, still
+  lists both kinds.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a

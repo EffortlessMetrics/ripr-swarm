@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
+mod owner_name_reference;
 mod route_json;
 use route_json::{json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
@@ -205,7 +206,7 @@ pub(super) fn classify_sink_alignment(
         None,
         related,
         all_tests,
-        false,
+        Default::default(),
         AlignmentSite::default(),
     )
 }
@@ -250,6 +251,72 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || trimmed.starts_with("except* ")
         || trimmed.starts_with("finally:")
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
+}
+
+/// Names the Python `builtins` module binds that a changed line spells as an
+/// annotation or a call (#19068). They identify no changed sink, so the
+/// changed-sink-token credit never matches on them.
+const PYTHON_BUILTIN_NAMES: &[&str] = &[
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "complex",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "hasattr",
+    "hash",
+    "hex",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "vars",
+    "zip",
+];
+
+fn is_python_builtin_name(token: &str) -> bool {
+    PYTHON_BUILTIN_NAMES.contains(&token)
 }
 
 /// The plain name a function or method owner's changed line assigns
@@ -801,11 +868,18 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
     !(trimmed.len() >= 2 && oracle.contains(trimmed))
 }
 
-/// Per-finding state that does not depend on the related rows: the test index
-/// and the owner's import-alias locals across every test. Built once so a
-/// caller that aligns many rows separately does not rebuild it per row. The
-/// index covers every test, not one owner, so a run shares one across all of
-/// its owners and only the alias tokens are per owner.
+/// What the classifier read about the changed line from the owner's source,
+/// for every sink-alignment read of that line (finding, rows, row misses).
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::analysis::language::python) struct ChangedLineFacts {
+    /// Every strong related call provably enters the guards around the line
+    /// (#9833), so a guarded write is read as run.
+    pub(in crate::analysis::language::python) guard_entered: bool,
+    /// The owner's result cannot carry the changed effect (#17962,
+    /// [`super::effect_alignment::result_cannot_read_effect`]).
+    pub(in crate::analysis::language::python) result_unread_effect: bool,
+}
+
 /// What the owner source says about the changed line beyond its text: the
 /// enclosing literal pair, and the keys and attributes it writes into the
 /// owner's result (#17865).
@@ -815,6 +889,11 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) result_selectors: Option<&'a [String]>,
 }
 
+/// Per-finding state that does not depend on the related rows: the test index
+/// and the owner's import-alias locals across every test. Built once so a
+/// caller that aligns many rows separately does not rebuild it per row. The
+/// index covers every test, not one owner, so a run shares one across all of
+/// its owners and only the alias tokens are per owner.
 pub(super) struct AlignmentPrep<'a> {
     lookup: Rc<TestLookup<'a>>,
     alias_tokens: Vec<String>,
@@ -898,7 +977,7 @@ pub(super) fn classify_sink_alignment_with_old(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     all_tests: &[PythonTest],
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
 ) -> SinkAlignment {
     let prep = AlignmentPrep::new(owner, all_tests);
@@ -908,7 +987,7 @@ pub(super) fn classify_sink_alignment_with_old(
         old_line_text,
         related,
         &prep,
-        guard_entered,
+        line_facts,
         site,
     )
 }
@@ -920,7 +999,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
@@ -929,7 +1008,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         old_line_text,
         related,
         prep,
-        guard_entered,
+        line_facts,
         site,
     )
     .1
@@ -1155,7 +1234,7 @@ pub(super) fn classify_sink_alignment_prepared(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
@@ -1164,7 +1243,7 @@ pub(super) fn classify_sink_alignment_prepared(
         old_line_text,
         related,
         prep,
-        guard_entered,
+        line_facts,
         site,
     )
     .0
@@ -1176,9 +1255,13 @@ pub(super) fn sink_alignment_and_rows(
     old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
-    guard_entered: bool,
+    line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+    let ChangedLineFacts {
+        guard_entered,
+        result_unread_effect,
+    } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
     // `changed_sink_token` from bare line operands when the token delta is empty
@@ -1335,6 +1418,11 @@ pub(super) fn sink_alignment_and_rows(
     let method_name_token = method_name_token.filter(|token| token.len() >= 2);
     alias_tokens.retain(|token| token.len() >= 2);
     change_only.retain(|token| token.len() >= 2);
+    // A Python builtin name (`str`, `int`, `len`, `isinstance`, ...) on the
+    // changed line is an annotation or a call of the language, not the
+    // changed sink: an assertion that also spells `str` observes nothing the
+    // edit changed (#19068, schema `self._flags_names: str = ...`).
+    change_only.retain(|token| !is_python_builtin_name(token));
     // Delta tokens: the changed-sink-token credit must reflect what actually
     // CHANGED on the line, not every operand on it. A token that is unchanged
     // between the old and new line (e.g. `valid_tokens` in `token in valid_tokens`
@@ -1409,7 +1497,7 @@ pub(super) fn sink_alignment_and_rows(
     // the assertion is not observation of the production return (#8247).
     let observes_imported_owner = |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
         group.iter().any(|token| {
-            oracle_text_observes_token(&unit.text, token)
+            owner_name_reference::names_in_code(&unit.text, token)
                 && !unit
                     .test
                     .is_some_and(|test| function_scope_stand_in(test, token, owner))
@@ -1737,11 +1825,36 @@ pub(super) fn sink_alignment_and_rows(
         Some(ChangedEffect::SelfField { .. } | ChangedEffect::ModuleField { .. })
     ) && owner.term_facts.returns_no_value()
         && !(owner.name.starts_with("__") && owner.name.ends_with("__"));
+    // A changed print, stream write, file write or collaborator call whose
+    // channel the owner never reads back cannot change the call's result at
+    // all, whatever the owner returns (#17962, `result_cannot_read_effect`).
+    // The gate holds only for a test with no other way to read the channel:
+    // one that may read it keeps the result credit it had, rather than a
+    // repair card asking for a check it may already make.
+    // A strong related test that reaches the owner only through a caller
+    // may see the effect through that caller (a caller that captures the
+    // owner's output and returns it), so the gate needs direct calls only.
+    let every_strong_test_calls_owner = result_unread_effect
+        && units.iter().all(|unit| {
+            unit.test
+                .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
+        });
+    let unread_by_test = |unit: &AlignmentUnit<'_>| {
+        every_strong_test_calls_owner
+            && effect
+                .as_ref()
+                .zip(unit.test)
+                .is_some_and(|(effect, test)| {
+                    !super::effect_alignment::test_may_read_effect(effect, test, owner)
+                })
+    };
     let gates_ok = |unit: &AlignmentUnit<'_>| !unit.effect_only && gates_ok(unit);
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
-    let result_gates_ok = |unit: &AlignmentUnit<'_>| !result_cannot_observe_write && gates_ok(unit);
+    let result_gates_ok = |unit: &AlignmentUnit<'_>| {
+        !result_cannot_observe_write && !unread_by_test(unit) && gates_ok(unit)
+    };
     // What each related test can read of the changed effect, with its owner
     // identity, is a per-test fact: built once, then checked per assertion.
     let effect_reads = per_related_test(|unit: &AlignmentUnit<'_>| {
@@ -1821,10 +1934,9 @@ pub(super) fn sink_alignment_and_rows(
             "direct",
             "strong_oracle_observes_owner_method_on_bound_receiver",
             &|unit| {
-                (method_name_token
-                    .as_ref()
-                    .is_some_and(|token| observes(unit, std::slice::from_ref(token)))
-                    || method_result_local_observed(unit))
+                (method_name_token.as_ref().is_some_and(|token| {
+                    owner_name_reference::references_method_in_code(&unit.text, token)
+                }) || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)
@@ -1869,6 +1981,9 @@ pub(super) fn sink_alignment_and_rows(
             &|unit| {
                 observes_body_scoped(unit, &delta_tokens)
                     && change_only_credit_ok(unit)
+                    // A changed token in an assertion reads the channel only
+                    // through the effect branch below (#17962).
+                    && !unread_by_test(unit)
                     && gates_ok(unit)
                     && (method_owner_identity(unit) || free_fn_module_identity(unit))
             },
@@ -2350,6 +2465,9 @@ fn dedent_python(source: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[cfg(test)]
+mod builtin_token_tests;
 
 #[cfg(test)]
 mod helper_origin_tests;

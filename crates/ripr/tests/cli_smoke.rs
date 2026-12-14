@@ -118,6 +118,8 @@ mod human_full_shared;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/implicit_git_root.rs"]
 mod implicit_git_root;
+#[path = "cli_smoke/implicit_inputs.rs"]
+mod implicit_inputs;
 #[path = "cli_smoke/init_ci_guidance.rs"]
 mod init_ci_guidance;
 #[cfg(feature = "lang-rust")]
@@ -186,6 +188,9 @@ mod pilot_wall_budget;
 #[cfg(all(feature = "lang-rust", feature = "lang-python"))]
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
+#[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_related_miss.rs"]
+mod python_related_miss;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_source_admission.rs"]
 mod python_source_admission;
@@ -7519,7 +7524,7 @@ fn first_action_cli_writes_actionable_report() -> Result<(), Box<dyn std::error:
     );
     assert_eq!(
         json_pointer_str(&report, "/target/suggested_test_name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(&report, "/inputs/assistant_proof")?,
@@ -9696,7 +9701,7 @@ fn test_oracle_assistant_canonical_review_loop_fixture_pins_expected_surfaces()
     );
     assert_eq!(
         json_pointer_str(&agent_packet, "/top_seams/0/recommended_test/name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(
@@ -29512,7 +29517,8 @@ fn check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed() 
 /// all-limited; an owner nothing names reads as a gap instead (see
 /// `tests/agent_unreferenced_owner_gap.rs`).
 #[test]
-fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Result<(), String> {
+fn check_format_agent_all_static_limited_names_each_finding_without_missing() -> Result<(), String>
+{
     let root = unique_temp_workspace("agent-format-all-limited");
     std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
     run_git(&root, &["init", "-b", "main"])?;
@@ -29551,11 +29557,16 @@ fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Resu
             "expected both new functions counted as no_static_path (predicate + return_value probes):\n{stdout}"
         ));
     }
-    // #13594: static-limited findings carry no concrete next step, so no
-    // `missing=-` record is printed; `limits=` and the drill-in carry the route.
-    if stdout.contains("no_static_path|src/lib.rs:") || stdout.contains("missing=-") {
+    // Static-limited findings carry no concrete discriminator, so their rows
+    // name the owner instead of `missing=` (#13594): the agent
+    // learns each finding exists and which function it is in.
+    if stdout.contains("missing=")
+        || !stdout.contains("no_static_path|src/lib.rs:5|pct >= 50|test=-|id=")
+        || !stdout.contains("\nowner=levy\n")
+        || !stdout.contains("\nowner=fee\n")
+    {
         return Err(format!(
-            "the all-limited run must not emit missing=- records:\n{stdout}"
+            "the all-limited run must name each finding with an owner= line, never missing=:\n{stdout}"
         ));
     }
     if !stdout.contains("next=ripr explain ") {
@@ -30328,13 +30339,13 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     .map_err(|err| format!("write alpha manifest: {err}"))?;
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 1 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 1 }\n",
     )
     .map_err(|err| format!("write alpha lib.rs: {err}"))?;
     std::fs::write(
         root.join(".gitignore"),
         "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
-crates/alpha/src/proto_out.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
+crates/alpha/src/proto_out.rs\ncrates/alpha/src/stray.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
 src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
@@ -30365,6 +30376,14 @@ src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
         "pub fn built() -> u8 { 3 }\n",
     )
     .map_err(|err| format!("write bgen.rs: {err}"))?;
+    // #17747: an ignored Rust file that sits beside the crate root and that
+    // the root never declares is not part of the crate, so the note must not
+    // name it. `ignored_gen.rs` and `proto_out.rs` are declared in `lib.rs`.
+    std::fs::write(
+        root.join("crates/alpha/src/stray.rs"),
+        "pub fn stray() -> u8 { 5 }\n",
+    )
+    .map_err(|err| format!("write stray.rs: {err}"))?;
     // #17747: an ignored file whose header says a tool generated it is build
     // output (hatch-vcs / setuptools-scm `_version.py`, prost `@generated`),
     // so the `git add -f` advice must not name it. A file that only mentions
@@ -30454,6 +30473,14 @@ __version__ = version = '1.0'\n",
             ));
         }
     }
+    if ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+    {
+        return Err(format!(
+            "JSON must not name an ignored Rust file no module declares; got:\n{report}"
+        ));
+    }
     for generated in [
         "src/pkg/_version.py",
         "crates/alpha/src/proto_out.rs",
@@ -30520,7 +30547,7 @@ __version__ = version = '1.0'\n",
     // working-tree diff rather than the committed-history one.
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 2 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 2 }\n",
     )
     .map_err(|err| format!("dirty alpha lib.rs: {err}"))?;
     let dirty = human(&["check", "--root", &root_str, "--worktree"]);
@@ -30570,6 +30597,15 @@ __version__ = version = '1.0'\n",
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
             ));
         }
+    }
+    if dirty_ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+        || dirty.contains("stray.rs")
+    {
+        return Err(format!(
+            "worktree read must not name an ignored Rust file no module declares; got:\n{dirty_report}"
+        ));
     }
     for generated in [
         "src/pkg/_version.py",
@@ -39864,6 +39900,61 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
         "doctor must name the configured languages: {line}"
     );
     let _ = std::fs::remove_dir_all(&repo);
+    Ok(())
+}
+
+/// #17751: `ripr init` lists only the detected languages when the repository
+/// has no Rust, keeps `rust` first when it does, and keeps `["rust"]` when
+/// nothing is detected.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_dry_run_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 4] = [
+        (
+            "ts-only",
+            &[
+                ("tsconfig.json", "{}\n"),
+                ("package.json", "{}\n"),
+                ("src/a.ts", "export const f = (x: number) => x;\n"),
+            ],
+            "enabled = [\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "enabled = [\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "enabled = [\"rust\", \"python\"]",
+        ),
+        ("empty", &[], "enabled = [\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let repo = unique_temp_workspace(&format!("init-detected-{label}"));
+        std::fs::create_dir_all(&repo).map_err(|e| format!("mkdir: {e}"))?;
+        for (path, body) in files {
+            let target = repo.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {path}: {e}"))?;
+            }
+            std::fs::write(&target, body).map_err(|e| format!("write {path}: {e}"))?;
+        }
+        let root = repo.display().to_string();
+        let output = run_ripr(&["init", "--root", &root, "--dry-run"]);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| line.trim() == expected),
+            "{label}: expected `{expected}` in:\n{stdout}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
     Ok(())
 }
 

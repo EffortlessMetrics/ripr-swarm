@@ -435,8 +435,16 @@ not yet satisfy all of it, and these gaps are tracked rather than claimed away:
   navigation retain their own eligibility and ranking. The TypeScript repair
   preview can still identify a place to add the missing assertion when no
   existing assertion supplies a headline.
-  For a modeled Python predicate, the credited assertion must contain the
-  located call at the edited boundary. A name-only or file-only preview
+  For a modeled Python predicate, the credited assertion must observe the
+  located call at the edited boundary directly or through a once-bound
+  result local (#17225). Parameter cases from a
+  single source call share its original statement, even when the boundary
+  value appears in a later case. Multiple calls on one line remain ambiguous.
+  A lone test that discards the located boundary call and asserts on a
+  different input cannot supply the headline. For Python namesakes, qualify
+  an uncertain relation with the file and test start line so it affects only
+  the corresponding row. Legacy name-only evidence remains conservative.
+  A name-only or file-only preview
   relation remains navigational even when the legacy row omits a domain
   relation. Artifact replay preserves a unique observer’s source identity
   and abstains when that identity is ambiguous.
@@ -793,6 +801,27 @@ stage, missing text, actionability or rendered output: the finding-wide
 witness it reduces to is the RIPR-SPEC-0027 boundary witness, so only a
 change to the witness rules (such as the owner-call spellings in state 2,
 #16452) moves a class.
+
+### Exact discriminator coverage (TypeScript)
+
+Each ordinary TypeScript candidate retains its owner path, complete assertion
+inventory, family selection and predicate activation together (#5504).
+The public row and the changed-sink check read that same selection. A strong
+assertion on a different surface cannot donate its observation to the selected
+one. Aggregate classification continues to consider all eligible assertions.
+
+For a concrete gap, the selected assertion can establish exact coverage of
+a returned literal, the changed field's literal, a built-in error class swap
+or a credited mock call's literal argument (#5529). A direct relational check,
+a broad throw check or an unchanged class check across a message edit can
+observe the surface without pinning its changed value. Only that latter
+coverage state carries a reference to the changed discriminator. A sibling
+field retains its other-sink result. Dynamic operands and unresolved targets
+cannot claim exact coverage. Predicates keep their own boundary activation,
+and TypeScript produces no match-arm discriminator.
+
+This internal evidence leaves the verdict, public miss vocabulary and
+finding-wide missing discriminators unchanged.
 
 ## Required Evidence
 

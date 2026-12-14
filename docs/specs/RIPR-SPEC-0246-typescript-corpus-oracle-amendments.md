@@ -251,6 +251,15 @@ the receiver (`f().owner(x)`, `f().a.owner(x)`, `a[0].owner(x)`) is some other r
 does not tie (#9354).
 
 **Rule 5. An edit to a fallback `??` operand needs an input that reaches it.**
+For an option parameter defaulting to `{}`, a direct equality on a call that
+omits the parameter observes a promise or iterator when the function is
+asynchronous or a generator. If every related test compares only the direct
+call and the sole return changes the literal in `options.key ?? literal`,
+`exposed` becomes `weakly_exposed`. For a binary operation on the fallback,
+this applies only when the literal comparison misses both computed results.
+An awaited or resolved promise, an advanced iterator or another use of the
+call keeps the earlier reading (#19164).
+
 (Added 2026-10-22, #9437.) When the changed line's removed and added text are
 both `return a ?? b ?? ...;`, or both `const x = a ?? ...;` / `let x = a ?? ...;` with the same head (#15357) (operands are `param?.prop`, `param.prop` or a
 literal; no `||`, `&&`, ternary, call or bracket; at least two operands) and
@@ -275,8 +284,19 @@ unreadable parameter list fails open. An empty-object default
 `{}` (so an inherited member stays unreadable), and an omitted argument is
 unreadable (#15357). Only direct owner calls with a strong whole-result assertion count, so a
 test routed through a wrapper is ignored (a false gap, never a false
-credit). A `__proto__` entry in an argument literal is unreadable. If one observed input tells them apart, or any observed input cannot be read
-(a spread, a non-literal value, a non-literal argument, a non-optional read
+credit). A `__proto__` entry in an argument literal is unreadable.
+
+For a synchronous one-parameter function whose only statement returns
+`options.x ?? literal`,
+the exposure check also reads a sole spread `{ ...opts }` that copies a
+non-nullish literal `x` (#19250). The synchronous `test` or `it` callback
+must declare the one-property object as a local `const`, then use it once
+in the asserted call. This copy can withhold exposure. It cannot supply
+missing-input guidance. An accessor, another use, a write, or another
+entry in the copy withholds the inference.
+
+If one observed input tells them apart, or any observed input cannot be read
+(another spread, a non-literal value, a non-literal argument, a non-optional read
 of `undefined`), the ladder result stands. Otherwise, when at least one
 whole-result call is observed, an `exposed` ladder result reads
 `weakly_exposed` with the missing line that no related test passes an input
@@ -332,6 +352,24 @@ reference to `JSON` in the owner, or a call the enumeration cannot read keeps
 the ladder result. A `try` header is recognized when the last line of the
 text before its `{` is `try`, so code without semicolons is read, and a bare
 `catch {` binds no parameter name.
+
+**Constructor message fallback (#18992).** A changed assignment in an
+`Error` constructor can be observed through `.message`. Read a module with
+a single exported subclass and only a constructor. It assigns
+`JSON.stringify(input)` to a local inside `try`, changes the catch assignment
+from `String(input)` to a string literal, and interpolates only that local
+in the message passed to `super`.
+
+The conversion itself may sit in a nested `try` with a last-resort literal
+and no `finally`. A BigInt literal or a plain object made cyclic by one
+self-assignment forces the first catch. Conversion to a string succeeds for
+both inputs. The class import may come through a resolved barrel. The first
+assertion of a direct Jest or Vitest case can witness the fallback even
+inside nested suites. An exact string assertion
+on `new Class(input).message` must match one of the two different messages.
+That check witnesses the public return value and earns `exposed`. A
+serializable input, an overwritten or shadowed local, or an expected message
+matching neither version leaves the previous classification unchanged.
 
 **Rule 7. A mocha setup hook that calls the owner makes the gap unknown.**
 (Added 2026-10-22, #9496.) When all of these hold, a `weakly_exposed` result
@@ -455,10 +493,12 @@ the bounded witness below, neither a gap nor credit is established.
 **Bounded retry-count witness (#9874).** A single-line replacement may read
 `exposed` when the changed line is the new header in the current source file, which consists
 of one exact async retry function: a zero-based, increment-by-one `<` loop calls its callback once in a `try`,
-records the caught rejection, and throws it after the loop. Both bounds must
-be the literal test input parameter, optionally plus or minus a bounded
-nonnegative integer; the resulting counts must be positive, differ, and stay
-within the evaluator's bound. A direct, unconditional `node:test` test must
+records the caught rejection, and throws it after the loop. Bounds can contain
+the attempts parameter, unsigned decimal integers, grouping, addition,
+subtraction and multiplication. For example, `3 - attempts` gives one call
+when the test passes two attempts. Each expression path is limited to 16
+nodes. All intermediate magnitudes must be at most 10,000. The old and new
+counts must both be positive and differ. A direct, unconditional `node:test` test must
 pass a fresh `mock.fn` whose async callback always throws a literal error,
 await the matching `assert.rejects`, and compare that same mock's call count
 to the old count using an unsigned decimal integer literal. The witness
@@ -545,6 +585,32 @@ names itself, or whose own file calls it from other code (a helper it may
 call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
+
+**Rule 12. A closure the owner only hands to another call needs a test in
+which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
+function around the changed line's last character is a closure that opens
+on an earlier line inside a function of the owner (not the owner's own body
+handed to a wrapper), and the owner only passes it as an argument (inline,
+or bound to a `const`/`let` local whose every use in its declaring function
+is an argument of a call), an `exposed` ladder result reads `weakly_exposed`.
+The missing line names the closure and the callee (a chained or long member
+callee by its last member, `.tap`) and says ripr did not establish that the
+callee calls it. A closure the owner calls directly, returns, stores, aliases
+or immediately invokes, one handed to an always-invoking member callee in
+the position it runs (first argument of `map`, `forEach`, `filter`,
+`reduce`, `reduceRight`, `some`, `every`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `flatMap`, `sort`, `toSorted`, `catch` and `finally`;
+either argument of `then`; second argument of `from`, `replace` and
+`replaceAll`) or to `new Promise`, and any file the reader cannot parse or whose analyzed line
+text differs from disk, keep the ladder result. Rule 12 runs after rule 6
+(and its #17777 `JSON.parse` catch-arm reading) and before the value-seam
+and dropped-term demotions, and removes credit only.
+
+Known limits: the reader does not follow the callee, so a same-file helper
+that always calls its argument or a bare imported iterator (`map(xs, f)`)
+still demotes (a false gap, never false credit). A computed or call-result
+callee (an indexed function value, `getFn()(cb)`) has no name to show, so
+the rule does not apply and the ladder result stands.
 
 ### Decisions
 
@@ -745,6 +811,14 @@ and the rejected alternative.
     An argument the RIPR-SPEC-0243 rule 18 evaluator cannot read (a variable,
     a missing argument): `exposed`; one only that evaluator can read
     (`1 + 1`) reads `weakly_exposed` with the generic unexercised-arm note.
+20. `const add = (x) => { sum = sum + x; }; each(xs, add); return sum;`
+    with `sum = sum + x` changed, test `expect(total([1, 2])).toBe(3)`:
+    `weakly_exposed`, naming `each`. The same closure inline in `each(...)`
+    or as a `function` expression: `weakly_exposed`. Called as `add(x)`,
+    also called once before `each(xs, add)`, handed to `xs.forEach`,
+    `xs.map`, `Array.from`, or `new Promise`, or with the change on the line
+    that opens the closure: `exposed`. Passed as `map`'s `thisArg`
+    (`xs.map((x) => x, add)`): `weakly_exposed`.
 
 ## Test Mapping
 
@@ -774,6 +848,9 @@ and the rejected alternative.
   rule 11 operand amendment through the built binary; fixture
   `typescript_field_comparison_far_input` and its honesty-corpus case pin
   the field form.
+- `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
+  pins rule 12 (example 20): the classifier verdicts, the reader's callee
+  naming, the stale-line refusal and the wrapper-owner refusal.
 
 ## Implementation Mapping
 
@@ -803,6 +880,9 @@ and the rejected alternative.
 - `crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs`,
   `rounding_mode_guard.rs`: `observed_numeric_calls`; `classifier.rs`: the
   rule 11 hook in `ts_apply_post_ladder_rules`.
+- `crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs`:
+  `changed_line_in_passed_closure`; `classifier.rs`: `ts_passed_closure`
+  (rule 12).
 - `crates/ripr/src/analysis/language/typescript/table_rows.rs`:
   `callback_case_assertions`, shared with RIPR-SPEC-0243 rule 11.
 - `crates/ripr/src/analysis/language/typescript/literal_matcher_guard.rs`:
@@ -817,3 +897,23 @@ and the rejected alternative.
 
 - `typescript_corpus_amendment_mismatch`: acceptance examples whose
   observed reading differs from this spec. Target: zero.
+
+### Query getter string inputs (#13726)
+
+A getter that builds native `URLSearchParams` from a receiver field may append
+array items individually and serialize other non-string values. Replacing only
+its `typeof value === "string"` selector with `true` reads `infection_unknown`
+when the related tests show literal construction and direct property assertions,
+and the simple string entries observed on the receiver account for the complete
+expected query string. The constructor's runtime values at the type check
+remain unresolved. RIPR does not infer a stable map or an untaken branch from
+field types, a partial matcher or the relative position of two assertions.
+
+The bounded reader examines the complete callback. It accepts an additional
+equality between a zero-argument instance call and a property of the same
+receiver only when the unique class method simply returns that property.
+An opaque, replaced or decorated method keeps the previous verdict.
+A computed access, a write,
+an accessor, an unrecognized observer or setup, and the opposite mutation keep
+their earlier verdicts. An additional test that assigns an object value and
+checks its serialized form also preserves the existing exposure.

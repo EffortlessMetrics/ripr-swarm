@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod blueprint_prefix;
 mod bounded_read;
 mod fact_serde;
 mod fact_store;
@@ -318,6 +319,7 @@ mod deleted_lines;
 mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
+pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
@@ -366,11 +368,13 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
 mod method_result_local;
 mod module_constants;
+mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
@@ -401,6 +405,7 @@ mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
 mod source_facts;
+mod table_readers;
 mod table_reads;
 mod table_rows;
 mod value_helpers;
@@ -763,6 +768,11 @@ struct PythonOwner {
     /// workspace pass fills it, which leaves such clients unidentified.
     #[serde(default)]
     route_app_aliases: Vec<route_apps::RouteAppAlias>,
+    /// Registered generated Hypothesis state machines whose class calls this
+    /// owner (`generated_machine.rs`, #10761). Empty until the workspace pass
+    /// fills it, which keeps every consumer on today's reading.
+    #[serde(default)]
+    generated_machine_reach: Vec<generated_machine::PythonGeneratedMachineReach>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -949,6 +959,23 @@ struct PythonFixtureDef {
     /// `fixture_owner_call` relation.
     #[serde(default)]
     client_fixture_chain: Vec<PythonFixtureDef>,
+    /// The def carries a decorator besides its fixture decorator. Such a
+    /// decorator can replace the value pytest registers, so the recorded body
+    /// no longer says what the test receives (#19385).
+    #[serde(default)]
+    extra_decorators: bool,
+    /// The fixture decorator passes `autouse` with anything but a literal
+    /// `False`, so pytest may run it for tests that never request it.
+    #[serde(default)]
+    autouse: bool,
+    /// Set when attached, for a route-client fixture: another fixture that can
+    /// run in the test spells this fixture's name, so the client the test
+    /// receives may be patched before the request (#19385). That covers a
+    /// fixture the test requests, and an autouse fixture in the test's module,
+    /// its conftest chain, or a workspace module they import. An imported
+    /// module this read cannot fully parse counts too.
+    #[serde(default)]
+    client_patch_possible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1521,21 +1548,47 @@ fn pep758_except_clause(line: &str) -> bool {
     if !rest.starts_with(char::is_whitespace) {
         return false;
     }
-    let Some((types, _)) = rest.split_once(':') else {
-        return false;
-    };
-    let types = types.trim();
+    // The clause ends at the first colon outside brackets, so a slice in a
+    // type expression (`errors.A[1:2]`) stays part of the types. A stray
+    // closer means the line is not a well-formed clause.
     let mut depth = 0usize;
     let mut top_level_comma = false;
-    for ch in types.chars() {
+    let mut end = None;
+    for (index, ch) in rest.char_indices() {
         match ch {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ')' | ']' | '}' => {
+                let Some(outer) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = outer;
+            }
             ',' if depth == 0 => top_level_comma = true,
+            ':' if depth == 0 => {
+                end = Some(index);
+                break;
+            }
             _ => {}
         }
     }
-    top_level_comma && !types.split_whitespace().any(|word| word == "as")
+    let Some(end) = end else {
+        return false;
+    };
+    let types = rest[..end].trim();
+    if !top_level_comma || types.split_whitespace().any(|word| word == "as") {
+        return false;
+    }
+    // #17710 review: a top-level comma alone also matches real syntax errors
+    // such as `except A,, B:`. Name PEP 758 only when the parenthesized
+    // rewrite the recovery suggests parses; otherwise keep the ordinary
+    // parse-failure recovery.
+    let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
+    rustpython_parser::parse(
+        &rewrite,
+        rustpython_parser::Mode::Module,
+        "<pep758-rewrite>",
+    )
+    .is_ok()
 }
 
 impl LanguageAdapter for PythonAdapter {
@@ -1702,6 +1755,10 @@ impl PythonAdapter {
             PathBuf,
             Vec<module_constants::PythonModuleAttributeWrite>,
         )> = Vec::new();
+        let mut generated_machines_by_file: BTreeMap<
+            PathBuf,
+            Vec<generated_machine::PythonGeneratedMachine>,
+        > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
         // The diff-scoped limitation set describes the changed scope (the
@@ -1812,6 +1869,10 @@ impl PythonAdapter {
                 }
                 module_attribute_writes.push((relative.clone(), facts.module_attribute_writes));
                 if is_test_file(relative) {
+                    if !facts.generated_machines.is_empty() {
+                        generated_machines_by_file
+                            .insert(relative.clone(), facts.generated_machines);
+                    }
                     all_tests.extend(facts.tests);
                 } else {
                     all_owners.extend(facts.owners);
@@ -2030,7 +2091,8 @@ impl PythonAdapter {
                         &python_config.excluded_file_patterns,
                         &changed.path,
                     )
-                    && (!is_detectable_excluded_python_path(&changed.path)
+                    && (!(is_detectable_excluded_python_path(&changed.path)
+                        || crate::config::is_python_non_product_path(&changed.path))
                         || crate::config::is_declared_handwritten_python_path(
                             &python_config.handwritten_files,
                             &changed.path,
@@ -2233,6 +2295,14 @@ impl PythonAdapter {
                 glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
+        generated_machine::attach_generated_machine_reach(
+            &mut all_owners,
+            &generated_machines_by_file,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.clone())
+                .collect(),
+        );
         for test in &mut all_tests {
             // A doctest example's file is where its prompt is written (a
             // docstring prompt sits in the changed module itself), not an
@@ -2848,6 +2918,8 @@ mod dunder_class_method_relation_tests;
 mod dunder_entry_tests;
 #[cfg(test)]
 mod dunder_truthiness_tests;
+#[cfg(test)]
+mod generated_machine_tests;
 
 #[cfg(test)]
 mod module_field_tests;
@@ -2960,6 +3032,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod table_readers_tests;
 #[cfg(test)]
 mod type_checking_block_tests;
 #[cfg(test)]
