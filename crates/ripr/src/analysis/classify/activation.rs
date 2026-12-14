@@ -3844,8 +3844,7 @@ fn missing_boundary_discriminator_in(
     // not a missing input a new row would be told apart from.
     if let Some(reason) = earlier_exit::boundary_rows_leave_first(
         probe,
-        owner,
-        owner_source,
+        (owner, owner_source),
         (&left, &right),
         related_tests,
         helper_chain,

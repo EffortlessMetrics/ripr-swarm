@@ -1065,11 +1065,11 @@ pub(super) fn reaching_rows(
 
 /// The unresolved-boundary reason when a related call passes the boundary
 /// value of the changed comparison but is shown to leave the owner first,
-/// and no call that reaches the comparison sits on the boundary.
+/// and no call that reaches the comparison sits on the boundary. The owner
+/// comes with its file's source, which the caller has already looked up.
 pub(super) fn boundary_rows_leave_first(
     probe: &crate::domain::Probe,
-    owner: &FunctionSummary,
-    file_source: Option<&str>,
+    (owner, file_source): (&FunctionSummary, Option<&str>),
     (left, right): (&str, &str),
     related_tests: &[&super::TestSummary],
     helper_chain: Option<&crate::analysis::classify::helper_transfer::HelperChain>,
