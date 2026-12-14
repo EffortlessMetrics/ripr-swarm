@@ -261,15 +261,25 @@ fn content_identity_for_path(root: &Path, index: &RustIndex, path: &Path) -> Str
     if let Some(facts) = index.files.get(path) {
         return format!("source:{}", source_digest(facts.source.as_ref()));
     }
-    let disk_path = root.join(path);
-    match std::fs::read(&disk_path) {
-        Ok(bytes) => format!("bytes:{}", source_digest_bytes(&bytes)),
+    match streamed_file_digest(&root.join(path)) {
+        Ok(digest) => format!("bytes:{digest}"),
         Err(_) => "source:missing".to_string(),
     }
 }
 
-fn source_digest_bytes(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+/// SHA-256 of a regular file, streamed so an `include_bytes!` target is
+/// never buffered whole. Anything else is refused before `open`: a FIFO
+/// named by `include_str!` blocked `ripr check` forever (#18168).
+fn streamed_file_digest(path: &Path) -> std::io::Result<String> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "is not a regular file",
+        ));
+    }
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
 fn source_digest(source: &str) -> String {

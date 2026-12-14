@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod beside_owner_type;
 mod call_term_fold;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -55,6 +56,7 @@ mod fallible_check;
 mod fixture_receiver;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
+mod persisted_macro_scan;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -62,6 +64,7 @@ mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
 mod unseen_member;
+mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -79,7 +82,7 @@ use crate::analysis::extract::{
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
     test_body_let_shadow_line,
 };
-use crate::analysis::facts::drop_in::DropInManifests;
+use crate::analysis::facts::drop_in::{DOCTEST_CLAIMS_ROOT, DropInManifests};
 use crate::analysis::facts::expanded_assertion_view;
 use crate::analysis::facts::member_crates::LibraryExportSummary;
 use crate::analysis::facts::{
@@ -94,7 +97,7 @@ use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
     MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
     RootShadow, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome, cfg_if_module_name,
-    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf,
+    claims_macro_names, claims_payload_variant, drop_in_assertion_leaf, eager_doctest_let_macros,
     empty_macro_binding_ambiguities, err_return_guard_key, generated_test_pins,
     is_test_scoped_trusted_macro, local_empty_macro_names, macro_binding_scan, module_path_targets,
     owner_pin_assertions, owner_pin_assertions_with_default_features, parse_clean_source_file,
@@ -170,6 +173,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// Per test file: whether the owner's trait is in scope. The trait is
     /// fixed per pin and the scan masks the whole file, so it runs once.
     trait_scope_by_file: SyncMemo<BTreeMap<PathBuf, bool>>,
+    /// #17762: whether the owner's trait is declared exactly once, at the
+    /// top level of the owner crate's root file (one workspace scan per pin).
+    root_glob_trait: SyncMemo<Option<bool>>,
     /// Same-named module-level rivals in the owner's package, settled per
     /// test by the call's spelled path (#6544). `None` when there are none.
     /// Shared per analysis run with the relation stage's identity (#7716).
@@ -186,6 +192,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// #13005: set only while [`Self::literal_check_withholds`] asks whether
     /// the current-owner literal check is the one gate refusing an assertion.
     skip_current_literal_check: Cell<bool>,
+    /// #18602: the changed line is the payload line of a multi-line
+    /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
+    /// that enclosing construction and the line's own text holds no `Err(`.
+    err_payload_line: bool,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -630,6 +640,7 @@ struct ProjectedCollectionWorkspaceMemo {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ProjectedCollectionWorkspaceKey {
     StandardRoots,
+    IntegerVector(PathBuf, String),
     Constructor(PathBuf, String),
 }
 
@@ -780,6 +791,12 @@ impl WithheldMacroBindings {
                 .or_insert_with(|| (path.to_path_buf(), site));
         }
         self.any_name
+    }
+
+    /// Files whose withheld assertion bindings still depend on a particular
+    /// crate root. A literal mount can give one of these files more roots.
+    pub(in crate::analysis) fn confined_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.by_root.keys()
     }
 
     /// A withheld unparsable file disables crate-root routing the way
@@ -1629,6 +1646,44 @@ impl OwnerPinSyntax {
     ) -> Arc<Option<ExecutionContext>> {
         self.execution_contexts
             .get_or_build(file, || index.execution_context(file))
+    }
+
+    /// An unresolved macro-use declaration may bind every assertion name.
+    /// For an invisible-change reading only, follow declarations to indexed
+    /// module files whose binding sites this same scan examines (#17911).
+    pub(in crate::analysis) fn input_assertion_rebinding(
+        &self,
+        index: &RustIndex,
+    ) -> super::infection::InputAssertionRebinding {
+        *index
+            .call_identity_memos
+            .input_assertion_rebinding
+            .get_or_init(|| {
+                // The invisible-change reading also reads nested literal `matches!` (#15414).
+                let names = [
+                    "assert",
+                    "debug_assert",
+                    "assert_eq",
+                    "assert_ne",
+                    "matches",
+                ];
+                let possible = super::activation::macro_names_rebound(index, &names);
+                let resolved = |path: &Path, line: usize, declaration: &str| {
+                    module_declaration_resolved(
+                        self.resolved_module_declarations(index),
+                        index,
+                        path,
+                        line,
+                        declaration,
+                    )
+                };
+                let after_module_resolution =
+                    possible && super::activation::rebound_scan(index, &names, &resolved);
+                super::infection::InputAssertionRebinding {
+                    possible,
+                    after_module_resolution,
+                }
+            })
     }
 
     /// Every out-of-line `mod name;` the module composition resolved to an
@@ -2585,9 +2640,10 @@ impl OwnerPinSyntax {
         match refusal {
             AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition)) => {
                 match value_guard_subject(&condition, &assertion.text) {
-                    Some(subject) => AssertionRefusal::ValueGuard {
+                    Some((subject, fires_at_expected)) => AssertionRefusal::ValueGuard {
                         condition,
                         subject: subject.to_string(),
+                        fires_at_expected,
                     },
                     None => {
                         AssertionRefusal::Syntax(AssertionContextRefusal::GuardedReturn(condition))
@@ -2907,8 +2963,9 @@ impl OwnerPinSyntax {
     /// synthetic source. `ambiguous` already holds what the workspace and
     /// the holding file may rebind (conservative: that file's items are not
     /// in the example's scope, but its exported macros may be). The
-    /// example's own bindings are added on top; no module of it resolves
-    /// and no drop-in crate is verified for it, so each stays broad. A
+    /// example's own bindings are added on top. Only its claims imports can
+    /// use registry-package proof from the holding target. Other drop-ins
+    /// and unresolved modules keep their conservative binding refusal. A
     /// `std::`/`core::`-rooted `assert_eq!` needs root proof this path does
     /// not establish for the example's crate, so it refuses.
     fn doctest_refusal(
@@ -2926,7 +2983,15 @@ impl OwnerPinSyntax {
                 index.macro_scope_crates(),
                 &context_macros,
                 &|_, _| false,
-                &|_| false,
+                &|krate| {
+                    krate == "claims"
+                        && macro_root_verified_in_contexts(
+                            &test.file,
+                            DOCTEST_CLAIMS_ROOT,
+                            index,
+                            self.target_roots(index),
+                        )
+                },
             )
             .into_iter()
             .map(|(name, _)| name),
@@ -3611,6 +3676,12 @@ fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String
     if !target.starts_with(&canonical_root) {
         return None;
     }
+    // A FIFO named by `include!` would block `open` forever (#18168); an
+    // oversized fragment is refused before it is buffered.
+    let metadata = std::fs::metadata(&target).ok()?;
+    if !metadata.is_file() || metadata.len() > UNINDEXED_MEMBER_SOURCE_BYTES as u64 {
+        return None;
+    }
     let bytes = std::fs::read(&target).ok()?;
     if bytes.len() > UNINDEXED_MEMBER_SOURCE_BYTES {
         return None;
@@ -4216,8 +4287,15 @@ pub(in crate::analysis) enum AssertionRefusal {
     /// whose condition compares `subject` (the call the assertion compares)
     /// with a literal and does not hold for the value the assertion
     /// expects: the assertion runs for that value, and whether it runs for
-    /// another depends on a value ripr does not evaluate.
-    ValueGuard { condition: String, subject: String },
+    /// another depends on a value ripr does not evaluate. With
+    /// `fires_at_expected`, the condition is `subject == e` instead (#7044):
+    /// it returns only at the expected value, so every wrong value reaches
+    /// the assertion, which ripr still does not evaluate.
+    ValueGuard {
+        condition: String,
+        subject: String,
+        fires_at_expected: bool,
+    },
     /// A sole expected-panic matches assertion can invert its check, but
     /// another panic in its owner, arguments or destructor is unresolved.
     ExpectedPanicUnresolved,
@@ -4423,8 +4501,19 @@ impl AssertionRefusal {
                     "the test's source changed while ripr was reading it".into()
                 }
             },
-            Self::ValueGuard { condition, subject } => format!(
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: false,
+            } => format!(
                 "an earlier `if {condition} {{ return; }}` spares the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
+            ),
+            Self::ValueGuard {
+                condition,
+                subject,
+                fires_at_expected: true,
+            } => format!(
+                "an earlier `if {condition} {{ return; }}` returns only at the value the assertion expects, so whether the assertion runs depends on the value of `{subject}`, which ripr does not evaluate"
             ),
             Self::ExpectedPanicUnresolved => "the expected-panic matches check has an unresolved panic source or expected diagnostic, which ripr cannot establish".into(),
             Self::MacroBinding {
@@ -4987,6 +5076,11 @@ fn scan_macro_sites(
         }
     }
     let names = assertion_context_macros();
+    // #11613: a stored scan of the same text replays instead of reparsing.
+    let reuse = index
+        .drop_in_manifests
+        .root()
+        .map(persisted_macro_scan::macro_site_scan_cache);
     let scan_file = |(path, source, candidates): &MacroScanFile<'_>| {
         // Composition established that this parser-refused text cannot be
         // compiled. Its fallback cannot make a real test's macro ambiguous.
@@ -5008,7 +5102,8 @@ fn scan_macro_sites(
                 .copied()
                 .filter(|name| candidates.is_none_or(|c| c.may_bind(name)))
                 .collect();
-            let (union, singleton) = trusted_macro_binding_site_sets(
+            let (union, singleton) = persisted_macro_scan::trusted_macro_binding_site_sets_reused(
+                reuse.as_deref(),
                 source,
                 index.macro_scope_crates(),
                 &names,
@@ -5209,7 +5304,7 @@ fn own_scope_manifests_defeat_names(
         return true;
     };
     let read = |directory: &str| {
-        std::fs::read_to_string(workspace.join(directory).join("Cargo.toml")).ok()
+        crate::bounded_input::read_metadata_toml(workspace.join(directory).join("Cargo.toml")).ok()
     };
     let renames = |text: &str| {
         text.match_indices("package").any(|(at, _)| {
@@ -5724,6 +5819,20 @@ pub(in crate::analysis) fn returned_closure_pin_required(
 }
 
 impl OwnerReturnPin {
+    /// #18860: a call a derived pin (a rendered template, an exact integer
+    /// projection, a one-element `vec![call][0]`) reads through is the call's
+    /// own value, so it separates the two versions exactly where the bare
+    /// call does. The bare-call fold refuses a literal call at which the old
+    /// and new owner agree (`weight(0)` under `input * 2` and `input * 3`);
+    /// the same fold refuses the derived pin here. Withhold-only: an unknown
+    /// fold, or no recorded baseline, keeps the pin.
+    fn derived_call_is_visible(&self, call: &str) -> bool {
+        !self
+            .pointer_return_change
+            .as_ref()
+            .is_some_and(|change| change.is_invisible_at_call(call))
+    }
+
     /// #15345: the call text the closed owner subset evaluates. An admitted
     /// associated `T::name(..)` call is read as the bare `name(..)` it
     /// resolves to, so a value neither version computes is refused for an
@@ -5797,19 +5906,38 @@ impl OwnerReturnPin {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
     }
 
-    /// #14387: whether a guard-return pin's rebuilt old line is the diff's own
-    /// old text for the owner's only changed line (`sole_change`). Every
-    /// other gate does not read it and answers `true`.
-    pub(in crate::analysis) fn closed_guard_old_line_matches(
-        &self,
+    /// #14387: bind a guard-return pin to the diff's real old owner. The
+    /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
+    /// one-line tail `if` when its condition changed beside the arm. Every
+    /// other gate passes through unchanged.
+    pub(in crate::analysis) fn with_closed_guard_old_owner(
+        mut self,
         sole_change: Option<&str>,
-    ) -> bool {
-        match &self.path {
-            ReturnPathGate::ClosedGuardReturn { old_line, .. } => {
-                sole_change.is_some_and(|old| old.trim() == old_line.trim())
-            }
-            _ => true,
+        owner: &FunctionSummary,
+        probe_line: usize,
+    ) -> Option<Self> {
+        let ReturnPathGate::ClosedGuardReturn { change, old_line } = &mut self.path else {
+            return Some(self);
+        };
+        let old = sole_change?;
+        if old.trim() == old_line.trim() {
+            return Some(self);
         }
+        // #17440 item 12: a one-line tail `if` can change its condition and
+        // one arm in the same replaced line. The arm pin must compare the
+        // real owners, not the synthetic owner made by swapping only the arm
+        // back. Keep the broader changed-guard refusal for multi-line guards
+        // and other owner shapes.
+        let old = old.trim();
+        if super::flow::inline_tail_if_condition_context(old)?
+            != super::flow::inline_tail_if_condition_context(old_line)?
+        {
+            return None;
+        }
+        let changed_line = probe_line.checked_sub(owner.start_line)?;
+        *change =
+            super::owner_value::ClosedChange::read(&owner.body, &self.name, changed_line, old)?;
+        Some(self)
     }
 
     /// #15274 (#17301 review 7491260436): whether an error-variant pin
@@ -5834,7 +5962,10 @@ impl OwnerReturnPin {
         if removes_unpaired {
             return false;
         }
-        sole_change.is_none_or(|(old, new)| edit_inside_one_err_payload(old, new))
+        sole_change.is_none_or(|(old, new)| {
+            edit_inside_one_err_payload(old, new)
+                || self.err_payload_line && payload_line_edit_stays_inside(old, new)
+        })
     }
 
     /// #16968: whether this is a guard-return / tail-branch pin
@@ -5866,6 +5997,11 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        // #6900: a crate's own binding of a trusted macro name the owner
+        // invokes may hide a `return`, so no return path is established.
+        if owner_trusted_macro_may_be_rebound(owner, index) {
+            return None;
+        }
         if matches!(probe.family, ProbeFamily::FieldConstruction) {
             // A `clone` owner is #6692's alone: which `Clone` impl a call
             // runs is that path's question, not one this one asks.
@@ -5896,9 +6032,31 @@ impl OwnerReturnPin {
         }
         let name = owner.name.as_str();
         let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+        // #18602: a change confined to the payload line of a multi-line
+        // `Err(\n    E::V(..),\n)` reads its return path through the
+        // enclosing construction, as the one-line spelling does.
+        let enclosing_err = matches!(
+            probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
+        .then(|| {
+            super::text::changed_error_variant(&probe.expression)
+                .is_none()
+                .then(|| {
+                    super::text::enclosing_err_construction(
+                        &owner.body,
+                        owner.start_line,
+                        probe.location.line,
+                        &probe.expression,
+                    )
+                })
+                .flatten()
+        })
+        .flatten();
+        let gate_expression = enclosing_err.as_deref().unwrap_or(&probe.expression);
         let path = match return_path_gate_from(
             &owner.body,
-            &probe.expression,
+            gate_expression,
             probe.before.as_deref(),
             changed_line,
         ) {
@@ -5960,8 +6118,25 @@ impl OwnerReturnPin {
                         // #14387: a changed early `return` inside a guard of
                         // an owner the closed subset reads in both versions.
                         .or_else(|| {
+                            // Function facts start at the `fn` token. A compact
+                            // owner's diff and its arm column include visibility
+                            // and indentation, so match both on the physical line.
+                            let definition = if changed_line == 0
+                                && owner.start_line == owner.end_line
+                                && owner.body.contains("else")
+                            {
+                                index
+                                    .files()
+                                    .get(&owner.file)?
+                                    .data()
+                                    .source
+                                    .lines()
+                                    .nth(owner.start_line.checked_sub(1)?)?
+                            } else {
+                                owner.body.as_str()
+                            };
                             closed_guard_return(
-                                &owner.body,
+                                definition,
                                 name,
                                 changed_line,
                                 &probe.expression,
@@ -5982,10 +6157,12 @@ impl OwnerReturnPin {
         // (RIPR-SPEC-0197 early error-variant pins, rule 3). An associated
         // function call (`Err(String::from(..))`) keeps the `Err` head gate.
         let path = match path {
-            ReturnPathGate::Head("Err") => match payload_variant_construction(&probe.expression)
-                .filter(|(qualifier, variant)| {
-                    workspace_enum_declares_variant(qualifier, variant, index)
-                }) {
+            ReturnPathGate::Head("Err") => match payload_variant_construction(
+                &super::text::one_line_call_text(gate_expression),
+            )
+            .filter(|(qualifier, variant)| {
+                workspace_enum_declares_variant(qualifier, variant, index)
+            }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
                     qualifier,
                     variant,
@@ -6014,6 +6191,20 @@ impl OwnerReturnPin {
                 .get(&owner.file)
                 .is_none_or(|facts| source_binds_value_name(&facts.source, name))
         }) {
+            return None;
+        }
+        // #17872: a value-collapsing call around the changed part of the
+        // tail can return one value for both versions at the pinned input.
+        if matches!(
+            path,
+            ReturnPathGate::Any | ReturnPathGate::FallbackReceiver(_)
+        ) && probe.family == ProbeFamily::ReturnValue
+            && value_collapse::change_may_collapse_unproven(
+                owner,
+                &probe.expression,
+                probe.before.as_deref(),
+            )
+        {
             return None;
         }
         if matches!(path, ReturnPathGate::ClosedGuardReturn { .. })
@@ -6105,10 +6296,12 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
             guard_operands,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: enclosing_err.is_some(),
         })
     }
 
@@ -6224,6 +6417,7 @@ impl OwnerReturnPin {
             closed_owner: None,
             guard_operands: None,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_helpers(index)
@@ -6234,6 +6428,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6361,6 +6556,7 @@ impl OwnerReturnPin {
             closed_owner: None,
             guard_operands: None,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_helpers(index)
@@ -6371,6 +6567,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6467,6 +6664,7 @@ impl OwnerReturnPin {
             closed_owner: None,
             guard_operands: None,
             skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_helpers(index)
@@ -6477,6 +6675,7 @@ impl OwnerReturnPin {
             owner_file: owner.file.clone(),
             owner_start_line: owner.start_line,
             trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
             identity: None,
         })
     }
@@ -6664,6 +6863,72 @@ impl OwnerReturnPin {
                     .flatten()
             }),
         }
+    }
+
+    /// #19142: `helper(owner(1, 2))` compared with a literal, where `helper`
+    /// is one uniquely resolved same-file free integer function the closed
+    /// subset reads. Returns the inner owner call with its shape and the
+    /// owner-level value the literal stands for, so every gate below reads
+    /// the pin as the bare call. Only a plain-tail integer owner whose two
+    /// versions the closed reader runs qualifies, and only where the helper
+    /// tells the two versions' values apart (see
+    /// `ClosedChange::through_helper_value`). Anything else is `None`.
+    fn helper_wrapped_pin<'a>(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        spelling: &str,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        operands: [&'a str; 2],
+    ) -> Option<(CallShape<'a>, &'a str, String)> {
+        let closed = self.closed_owner.as_ref()?;
+        // Only the plain `assert_eq!` reads through a helper: every other
+        // spelling keeps its reading unchanged.
+        let owner_type = closed.fixed_width_return_type()?;
+        if !(spelling == "assert_eq"
+            && matches!(self.call, PinCall::Bare)
+            && matches!(self.path, ReturnPathGate::Any)
+            && self.returns_integer
+            && !self.awaited
+            && (test.start_line..=test.end_line).contains(&assertion.line))
+        {
+            return None;
+        }
+        [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+            let operand = operands[at].trim();
+            let name_end = operand.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))?;
+            let helper_name = &operand[..name_end];
+            let inner = operand[name_end..]
+                .strip_prefix('(')?
+                .strip_suffix(')')?
+                .trim();
+            if helper_name.is_empty()
+                || helper_name == self.name
+                || helper_name.starts_with(|ch: char| ch.is_ascii_digit())
+            {
+                return None;
+            }
+            let shape = self.awaited_call_shape(None, inner, &self.name)?;
+            if !matches!(shape, CallShape::Bare) {
+                return None;
+            }
+            // The wrapped call is the only mention of the helper and of the
+            // owner in the whole test: another assertion could contradict the
+            // pin, and nothing here reads one through the helper.
+            let masked = mask_comments_and_strings(&test.body);
+            if whole_word_offsets(&masked, helper_name).len() != 1
+                || whole_word_offsets(&masked, &self.name).len() != 1
+            {
+                return None;
+            }
+            let helper =
+                unique_same_file_integer_helper(test, helper_name, owner_type, index, syntax)?;
+            let reader = super::owner_value::ClosedOwner::read(&helper.body, helper_name)?;
+            let owner_expected =
+                closed.through_helper_value(&self.name, inner, &reader, operands[other])?;
+            Some((shape, inner, owner_expected))
+        })
     }
 
     pub(in crate::analysis) fn admits(
@@ -6864,10 +7129,9 @@ impl OwnerReturnPin {
         };
         // A nested `format!` is read only as a rendered scalar pin, and a
         // nested `vec!` only as a single-element index.
-        let renders =
-            !claims_eq && !is_guard && is_assert_eq_over(&assertion.text, spelling, "format");
-        let indexes =
-            !claims_eq && !is_guard && is_assert_eq_over(&assertion.text, spelling, "vec");
+        let projection = equality_projection_text(&assertion.text, spelling);
+        let renders = !claims_eq && !is_guard && is_assert_eq_over(projection, spelling, "format");
+        let indexes = !claims_eq && !is_guard && is_assert_eq_over(projection, spelling, "vec");
         let reads_assert_eq = renders
             || indexes
             || (!claims_eq
@@ -6875,9 +7139,9 @@ impl OwnerReturnPin {
                 // #8637: the `debug_` spelling takes the same `std`/`core`
                 // root, under the same root proof (#7857).
                 && if spelling == "assert_eq" || spelling == "debug_assert_eq" {
-                    is_plain_or_std_macro(&assertion.text, spelling)
+                    is_plain_or_std_macro(projection, spelling)
                 } else {
-                    is_plain_macro(&assertion.text, spelling)
+                    is_plain_macro(projection, spelling)
                 });
         let equality = if reads_assert_eq || claims_eq {
             None
@@ -6943,6 +7207,7 @@ impl OwnerReturnPin {
         }
         probe.selected.set(substituted.is_some());
         let substituted_expected;
+        let helper_expected: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
@@ -7096,6 +7361,7 @@ impl OwnerReturnPin {
                 .then(|| {
                     [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                         helper_arguments::rendered_template_call(operands[at], operands[other])
+                            .filter(|call| self.derived_call_is_visible(call))
                             .and_then(|call| {
                                 let shape =
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
@@ -7115,6 +7381,7 @@ impl OwnerReturnPin {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 exact_integer_projection(operands[at], operands[other])
                                     .filter(|_| !ord_method_rebindable(operands[at], test, index))
+                                    .filter(|call| self.derived_call_is_visible(call))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7136,6 +7403,7 @@ impl OwnerReturnPin {
                         .then(|| {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 single_element_index(operands[at])
+                                    .filter(|call| self.derived_call_is_visible(call))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7161,13 +7429,15 @@ impl OwnerReturnPin {
                     _ => None,
                 }
             });
+            let helper_wrapped =
+                self.helper_wrapped_pin(test, assertion, spelling, index, syntax, operands);
             match (
                 self.awaited_call_shape(poll_context, operands[0], &self.name),
                 self.awaited_call_shape(poll_context, operands[1], &self.name),
                 rendered,
             ) {
                 (_, _, Some(pin)) if renders || indexes => pin,
-                // A `vec!` elsewhere (the expected value, the message) leaves
+                // A `vec!` in the expected value leaves
                 // the direct readings below.
                 _ if renders => return false,
                 (Some(call), None, _) => (call, operands[1], Some(operands[0])),
@@ -7179,6 +7449,15 @@ impl OwnerReturnPin {
                     };
                     unwrapped = true;
                     pair
+                }
+                // #19142: `helper(owner(..))` through one same-file integer
+                // helper, read as the bare call's owner-level value.
+                (None, None, None) if helper_wrapped.is_some() => {
+                    let Some((call, inner, owner_expected)) = helper_wrapped else {
+                        return false;
+                    };
+                    helper_expected = owner_expected;
+                    (call, helper_expected.as_str(), Some(inner))
                 }
                 // #6974: `let result = owner(..); assert_eq!(result, 7);`.
                 // Only a test that names the owner outside this assertion
@@ -8080,6 +8359,10 @@ impl OwnerReturnPin {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        // #17892: a test beside the type's declaration in the owner's file.
+        if self.associated_type_beside_owner(type_name, test, test_source, index, syntax) {
+            return true;
+        }
         // Only file-level imports reach a test at the file's top level.
         if syntax
             .item_nesting(index, &test.file, &test.name, test.start_line)
@@ -8158,12 +8441,147 @@ impl OwnerReturnPin {
         if let Some(known) = self.trait_scope_by_file.borrow().get(&test.file) {
             return *known;
         }
-        let in_scope = trait_in_scope(source, trait_name, index);
+        let in_scope = trait_in_scope(source, trait_name, index)
+            || self.crate_root_glob_delivers_trait(test, source, trait_name, index);
         self.trait_scope_by_file
             .borrow_mut()
             .insert(test.file.clone(), in_scope);
         in_scope
     }
+
+    /// #17762: a test's `use <owner crate>::*;` brings the owner's trait
+    /// into scope when that trait is declared at the top level of the
+    /// owner's crate-root file, so `W(14).a(16)` resolves to `impl T2 for W`
+    /// the way the same call to an inherent method does. Fail-closed: the
+    /// glob must be exactly the owner crate's root, the trait name must be
+    /// declared nowhere else in the workspace, and a trait in a submodule
+    /// (which the root glob does not deliver unless re-exported) is refused.
+    fn crate_root_glob_delivers_trait(
+        &self,
+        test: &TestSummary,
+        test_source: &str,
+        trait_name: &str,
+        index: &RustIndex,
+    ) -> bool {
+        // An explicit import of a foreign item with the trait's name shadows
+        // the glob's, so the call may bind to that other trait.
+        if file_imports_foreign_callee_name(test_source, trait_name, &index.package_names) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(test_source);
+        let glob_of_owner_root =
+            super::reveal::all_use_statements(&masked)
+                .iter()
+                .any(|statement| {
+                    let statement = statement.trim();
+                    let statement = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+                    statement
+                        .strip_prefix("use")
+                        .map(str::trim)
+                        .and_then(split_glob_prefix)
+                        .is_some_and(|(first, rest)| {
+                            rest.is_empty()
+                                && self
+                                    .binding(index.doctest_source(test).is_some())
+                                    .krate_root_names_owner_crate(
+                                        first,
+                                        &test.file,
+                                        test_source,
+                                        index,
+                                    )
+                        })
+                });
+        if !glob_of_owner_root {
+            return false;
+        }
+        if let Some(known) = *self.root_glob_trait.borrow() {
+            return known;
+        }
+        let declared = self.trait_declared_once_at_owner_root(trait_name, index);
+        *self.root_glob_trait.borrow_mut() = Some(declared);
+        declared
+    }
+
+    /// The trait is declared exactly once in the workspace, at brace depth 0
+    /// of the owner crate's root file, and nowhere nested (#17762).
+    fn trait_declared_once_at_owner_root(&self, trait_name: &str, index: &RustIndex) -> bool {
+        let root = composed_root(&self.owner_file, index);
+        let mut declared_at_root = false;
+        for (file, facts) in index.files().iter() {
+            let declarations = top_level_trait_declarations(&facts.source, trait_name);
+            if declarations.nested > 0 || declarations.top_level > 1 {
+                return false;
+            }
+            if declarations.top_level == 1 {
+                // The glob reaches only a plain `pub` trait; a private or
+                // `pub(crate)` root trait is not imported into a test crate.
+                if *file != root || !declarations.public {
+                    return false;
+                }
+                declared_at_root = true;
+            }
+        }
+        declared_at_root
+    }
+}
+
+/// How often a source declares a trait: at brace depth 0, and anywhere
+/// deeper (an inline module or a function body). `public` records whether
+/// every depth-0 declaration is plain `pub` (optionally `pub unsafe`).
+struct TraitDeclarations {
+    top_level: usize,
+    nested: usize,
+    public: bool,
+}
+
+fn top_level_trait_declarations(source: &str, trait_name: &str) -> TraitDeclarations {
+    let masked = mask_comments_and_strings(source);
+    let mut declarations = TraitDeclarations {
+        top_level: 0,
+        nested: 0,
+        public: true,
+    };
+    for offset in whole_word_offsets(&masked, "trait") {
+        let names_trait = masked[offset + "trait".len()..]
+            .trim_start()
+            .strip_prefix(trait_name)
+            .is_some_and(|after| {
+                !after.starts_with(|character: char| {
+                    character.is_ascii_alphanumeric() || character == '_'
+                })
+            });
+        if !names_trait {
+            continue;
+        }
+        let depth = masked[..offset]
+            .chars()
+            .fold(0i32, |depth, character| match character {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            });
+        if depth == 0 {
+            declarations.top_level += 1;
+            declarations.public &= declared_plain_pub(&masked[..offset]);
+        } else {
+            declarations.nested += 1;
+        }
+    }
+    declarations
+}
+
+/// Whether the text before a `trait` keyword ends in a plain `pub`
+/// visibility, allowing one `unsafe` between them. `pub(crate)` and a
+/// missing visibility both answer false.
+fn declared_plain_pub(before: &str) -> bool {
+    let before = before.trim_end();
+    let before = before
+        .strip_suffix("unsafe")
+        .filter(|rest| rest.ends_with(char::is_whitespace))
+        .map_or(before, str::trim_end);
+    before.strip_suffix("pub").is_some_and(|rest| {
+        !rest.ends_with(|character: char| character.is_ascii_alphanumeric() || character == '_')
+    })
 }
 
 /// Identity-only view shared by return pins and targeted owner selection.
@@ -10502,6 +10920,12 @@ fn err_variant_gate(
     changed: &str,
     spans_changed_line: &dyn Fn(usize, usize) -> bool,
 ) -> Option<ReturnPathGate> {
+    // #18602: rustfmt spells a long exit over several lines
+    // (`Err(\n    E::V(8),\n)`); every exit and the changed value are read
+    // in their one-line form, so the trailing comma does not hide a variant.
+    let one_line = super::text::one_line_call_text;
+    let changed = one_line(changed);
+    let changed = changed.as_str();
     constructor_call_span(changed, "Err")?;
     let (qualifier, variant) = error_variant_key(changed)?;
     if inner.contains('?')
@@ -10529,7 +10953,7 @@ fn err_variant_gate(
     for offset in whole_word_offsets(inner, "return") {
         let value_start = offset + "return".len();
         let value_end = value_start + inner[value_start..].find(';')?;
-        let value = collapse_whitespace(&inner_text[value_start..value_end]);
+        let value = one_line(&inner_text[value_start..value_end]);
         let value = value.trim();
         if other_exit(value) {
             continue;
@@ -10540,7 +10964,7 @@ fn err_variant_gate(
         changed_returns += 1;
     }
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
-    let tail = collapse_whitespace(&inner_text[after_semicolon.max(after_brace)..]);
+    let tail = one_line(&inner_text[after_semicolon.max(after_brace)..]);
     // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
     // tail `if C1 { A } else if C2 { B } .. else { Z }`, and no `return`
     // builds it. Every other arm must then be an exit that cannot build the
@@ -10548,7 +10972,7 @@ fn err_variant_gate(
     // the owner's only source of it whichever conditions hold.
     let tail_arm = || {
         let arms = tail_if_chain_arms(inner)?;
-        let arm = |(start, end): (usize, usize)| collapse_whitespace(&inner_text[start..end]);
+        let arm = |(start, end): (usize, usize)| one_line(&inner_text[start..end]);
         let mut changed_arms = 0usize;
         for span in arms {
             let value = arm(span);
@@ -10724,6 +11148,112 @@ fn is_bounded_macro(name: &str) -> bool {
         && !matches!(name, "include_bytes" | "include_str")
 }
 
+/// #6900: whether a trusted non-returning macro the owner body invokes
+/// (`vec!`, `format!`, ..) may be rebound where the owner is compiled.
+/// [`has_unbounded_macro`] trusts those names by spelling alone, so a
+/// crate's own `macro_rules! vec` that expands to `return` would hide a
+/// second source of the pinned value. A binding site counts when it is
+/// scoped around the owner in the owner's file, or unscoped in a file that
+/// shares a crate root with the owner's file; a file with no established
+/// module context shares every crate (fails closed).
+fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let masked = mask_comments_and_strings(&owner.body);
+    let names: BTreeSet<&str> = macro_invocations(&masked)
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| is_bounded_macro(name))
+        .collect();
+    if names.is_empty() {
+        return false;
+    }
+    let owner_roots = OnceCell::new();
+    let mut relevant = owner_macro_binding_sites(index)
+        .iter()
+        .filter(|site| names.contains(site.name.as_str()));
+    relevant.any(|site| match site.site.scope {
+        Some((first, last)) => {
+            site.file == owner.file && first <= owner.end_line && owner.start_line <= last
+        }
+        None => {
+            let owner_roots = owner_roots.get_or_init(|| {
+                index
+                    .execution_context(&owner.file)
+                    .map(|context| context.roots)
+            });
+            match (owner_roots, &site.roots) {
+                (Some(owner_roots), Some(roots)) => !roots.is_disjoint(owner_roots),
+                _ => true,
+            }
+        }
+    })
+}
+
+/// One workspace binding site of a trusted non-returning macro name, with
+/// the crate roots of its file's module context (`None` when the context is
+/// not established), resolved once per index.
+pub(super) struct OwnerMacroBindingSite {
+    file: PathBuf,
+    name: String,
+    site: MacroBindingSite,
+    roots: Option<BTreeSet<PathBuf>>,
+}
+
+/// Every workspace binding site of a trusted non-returning macro name, with
+/// its file and name. Memoized per index. Module declarations resolve
+/// through the composition's approved parents, so a `#[macro_use] mod m;`
+/// adds no unseen binding; an unresolved one stays ambiguous for every name.
+fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
+    index
+        .call_identity_memos
+        .owner_macro_binding_sites
+        .get_or_init(|| {
+            let resolved: BTreeSet<(PathBuf, usize, String)> = index
+                .execution_module_parents
+                .as_ref()
+                .into_iter()
+                .flat_map(|parents| parents.values())
+                .flatten()
+                .map(|edge| (edge.parent.clone(), edge.line, edge.declaration.clone()))
+                .collect();
+            let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
+                index.files().iter().collect();
+            map_scans(&files, |(file, facts)| {
+                if facts.macro_candidates.as_deref().is_some_and(|candidates| {
+                    !NON_RETURNING_MACROS
+                        .iter()
+                        .any(|name| candidates.may_bind(name))
+                }) {
+                    return Vec::new();
+                }
+                let module_resolved = |line: usize, declaration: &str| {
+                    module_declaration_resolved(&resolved, index, file, line, declaration)
+                };
+                trusted_macro_binding_sites(
+                    &facts.source,
+                    index.macro_scope_crates(),
+                    NON_RETURNING_MACROS,
+                    &module_resolved,
+                    &|_| false,
+                )
+                .into_iter()
+                .map(|(name, site)| OwnerMacroBindingSite {
+                    file: (*file).clone(),
+                    name,
+                    roots: site
+                        .scope
+                        .is_none()
+                        .then(|| index.execution_context(file).map(|context| context.roots))
+                        .flatten(),
+                    site,
+                })
+                .collect::<Vec<_>>()
+            })
+            .into_iter()
+            .flatten()
+            .collect()
+        })
+}
+
 fn has_unbounded_macro(masked: &str) -> bool {
     macro_invocations(masked)
         .into_iter()
@@ -10862,7 +11392,7 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
     }
     let mut fallback = None;
     for (ancestor, child) in span.enclosing() {
-        if evaluates_every_operand(&ancestor) {
+        if evaluates_every_operand(&ancestor) || receiver_always_flows(&ancestor, &child) {
             continue;
         }
         if fallback.is_none()
@@ -10875,6 +11405,37 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
         return None;
     }
     Some(fallback)
+}
+
+/// #19471: a method call evaluates its receiver first on every call. A
+/// method that is not a conditional combinator (`collect`, `to_vec`), or an
+/// element-wise `map` through a named function (`map(String::from)`),
+/// returns a value built from that receiver, so a change inside the receiver
+/// runs on every input and reaches the result. Its own arguments must hold no
+/// closure: a value that flows through a closure beside it may be dropped
+/// there (#6578 keeps `lines[..1].iter().map(|l| ..)` unread). A combinator
+/// that may return something other than the receiver's contents
+/// (`unwrap_or`, `and`, `or_else`) stays conditional, which keeps the
+/// `.unwrap_or(..)` fallback reading (#17345) its own.
+fn receiver_always_flows(ancestor: &SyntaxNode, child: &SyntaxNode) -> bool {
+    let Some(method) = ast::MethodCallExpr::cast(ancestor.clone()) else {
+        return false;
+    };
+    let receives = method
+        .receiver()
+        .is_some_and(|receiver| receiver.syntax() == child);
+    let closure_argument = method.arg_list().is_some_and(|arguments| {
+        arguments
+            .syntax()
+            .descendants()
+            .any(|node| ast::ClosureExpr::can_cast(node.kind()))
+    });
+    receives
+        && !closure_argument
+        && method.name_ref().is_some_and(|name| {
+            let name = name.text().to_string();
+            name == "map" || !CONDITIONAL_COMBINATORS.contains(&name.as_str())
+        })
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
@@ -11906,6 +12467,45 @@ pub(in crate::analysis) fn derived_fields_compare_by_value(
     })
 }
 
+/// A built-in derived Clone copies every scalar field of this single record.
+pub(super) fn derives_scalar_clone(name: &str, index: &RustIndex) -> bool {
+    if !closed_dispatch::compute_sources_closed(index)
+        || workspace_declares_trait(index, "Clone")
+        || workspace_declares_trait(index, "Default")
+        || index
+            .functions()
+            .iter()
+            .any(|f| f.name == "default" || f.name == "clone" && f.item.has_self_param)
+    {
+        return false;
+    }
+    let mut definitions = index.files().values().filter_map(|file| {
+        let source = &*file.data().source;
+        Some((local_type_equality(source, name)?, source))
+    });
+    let Some((record, source)) = definitions.next() else {
+        return false;
+    };
+    definitions.next().is_none()
+        && record.derives.iter().any(|d| d == "Clone")
+        && record.derives.iter().any(|d| d == "Default")
+        && !record.other_attributes
+        && !record.qualified_derives
+        && !record.generic_params
+        && !declaring_file_rebinds(source, "Clone", false, index)
+        && !declaring_file_rebinds(source, "Default", false, index)
+        && record.fields.iter().all(|field| {
+            !field.has_attributes
+                && (field.ty == "bool" || BUILTIN_INTEGERS.contains(&field.ty.as_str()))
+                && !declaring_file_rebinds(source, &field.ty, false, index)
+                && !targeted_name_is_alias(index, &field.ty)
+                && !index
+                    .files()
+                    .values()
+                    .any(|file| declares_type(&mask_comments_and_strings(&file.source), &field.ty))
+        })
+}
+
 /// Whether `type_name` also derives `Clone` (a hand-written `impl Clone`
 /// beside it is cfg-gated or otherwise not the one every build runs).
 fn derives_clone(type_name: &str, index: &RustIndex) -> bool {
@@ -11950,19 +12550,7 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     else {
         return false;
     };
-    if !index
-        .drop_in_manifests
-        .unbound_standard_root(&test.file, "std")
-        || !index
-            .drop_in_manifests
-            .unbound_standard_root(&test.file, "core")
-        || ProjectedCollectionWorkspaceMemo::verdict(
-            &syntax.projected_collection_workspace,
-            index,
-            ProjectedCollectionWorkspaceKey::StandardRoots,
-            || projected_standard_roots_shadowed(index),
-        )
-    {
+    if !collection_has_standard_roots(&test.file, index, syntax) {
         return false;
     }
     let scope = OwnerScope::new(&owner.name, owner.start_line, &owner.file);
@@ -12038,40 +12626,83 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     // Raw type bindings denote the same names. Give the existing lexical
     // equality authority their normalized spelling, without changing source.
     let declaring = mask_comments_and_strings(source).replace("r#", "");
-    let standard_vec = |ty: &str| {
-        let ty = collapse_whitespace(ty);
-        let (path, arguments) = ty.split_once('<')?;
-        let arguments = arguments.strip_suffix('>')?;
-        let elements = top_level_arguments(arguments);
-        let [element] = elements.as_slice() else {
-            return None;
-        };
-        (matches!(path, "Vec" | "std::vec::Vec" | "::std::vec::Vec")
-            && INTEGER_TYPES.contains(element)
-            && !index.files().values().any(|facts| {
-                let masked = mask_comments_and_strings(&facts.source).replace("r#", "");
-                ["Vec", *element].iter().any(|name| {
-                    declares_type(&masked, name)
-                        || file_aliases_type(&masked, name)
-                        || file_renames_to(&masked, name)
-                        || flattened_use_paths(&masked).iter().any(|import| {
-                            let segments: Vec<_> =
-                                import.path.trim_start_matches("::").split("::").collect();
-                            segments.first() == Some(&"alloc")
-                                && segments
-                                    .last()
-                                    .is_some_and(|last| *last == *name || *last == "*")
-                        })
-                })
-            })
-            && !declares_type(&declaring, "Vec")
-            && !type_declared_in_workspace("Vec", index)
-            && type_compares_by_value(&ty, &declaring, index, 0))
-        .then_some(collapse_whitespace(arguments))
-    };
-    standard_vec(&selected.ty)
-        .zip(standard_vec(receiver_type))
+    standard_integer_vec_element(&selected.ty, &declaring, index)
+        .zip(standard_integer_vec_element(
+            receiver_type,
+            &declaring,
+            index,
+        ))
         .is_some_and(|(field, receiver)| field == receiver)
+}
+
+/// Verify that the bare vector and its element comparison have their
+/// standard meanings, as for a vector projected from a fixture field.
+pub(in crate::analysis::classify) fn integer_vec_compares_by_value(
+    ty: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let Some(file) = index.files().get(&owner.file) else {
+        return false;
+    };
+    collection_has_standard_roots(&owner.file, index, syntax)
+        && ProjectedCollectionWorkspaceMemo::verdict(
+            &syntax.projected_collection_workspace,
+            index,
+            ProjectedCollectionWorkspaceKey::IntegerVector(owner.file.clone(), ty.to_string()),
+            || {
+                standard_integer_vec_element(
+                    ty,
+                    &mask_comments_and_strings(&file.source).replace("r#", ""),
+                    index,
+                )
+                .is_some()
+            },
+        )
+}
+
+fn collection_has_standard_roots(file: &Path, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+    index.drop_in_manifests.unbound_standard_root(file, "std")
+        && index.drop_in_manifests.unbound_standard_root(file, "core")
+        && !ProjectedCollectionWorkspaceMemo::verdict(
+            &syntax.projected_collection_workspace,
+            index,
+            ProjectedCollectionWorkspaceKey::StandardRoots,
+            || projected_standard_roots_shadowed(index),
+        )
+}
+
+fn standard_integer_vec_element(ty: &str, declaring: &str, index: &RustIndex) -> Option<String> {
+    let ty = collapse_whitespace(ty);
+    let (path, arguments) = ty.split_once('<')?;
+    let arguments = arguments.strip_suffix('>')?;
+    let elements = top_level_arguments(arguments);
+    let [element] = elements.as_slice() else {
+        return None;
+    };
+    (matches!(path, "Vec" | "std::vec::Vec" | "::std::vec::Vec")
+        && INTEGER_TYPES.contains(element)
+        && !index.files().values().any(|facts| {
+            let masked = mask_comments_and_strings(&facts.source).replace("r#", "");
+            ["Vec", *element].iter().any(|name| {
+                declares_type(&masked, name)
+                    || file_aliases_type(&masked, name)
+                    || file_renames_to(&masked, name)
+                    || flattened_use_paths(&masked).iter().any(|import| {
+                        let segments: Vec<_> =
+                            import.path.trim_start_matches("::").split("::").collect();
+                        segments.first() == Some(&"alloc")
+                            && segments
+                                .last()
+                                .is_some_and(|last| *last == *name || *last == "*")
+                    })
+            })
+        })
+        && !declares_type(declaring, "Vec")
+        && !type_declared_in_workspace("Vec", index)
+        && type_compares_by_value(&ty, declaring, index, 0))
+    .then_some(collapse_whitespace(arguments))
 }
 
 fn projected_standard_roots_shadowed(index: &RustIndex) -> bool {
@@ -12326,10 +12957,7 @@ pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, nam
     // the summary, `declares_value_named` and the public-use check are asked
     // per name.
     summary.always_exports
-        || summary
-            .masked_files
-            .iter()
-            .any(|masked| declares_value_named(masked, name))
+        || library_declares_value_named(&summary, name)
         || summary.public_uses.iter().any(|statement| {
             (contains_as_whole_word(statement, name) || statement.contains('*'))
                 && !reexports_library_module(statement, &summary.modules)
@@ -12394,16 +13022,27 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
     // Keep extraction lazy: a library that declares no module extracts none.
     let library_uses: Vec<OnceCell<Vec<String>>> =
         (0..library.len()).map(|_| OnceCell::new()).collect();
+    // Every name an `extern crate` binds anywhere in the library, read once
+    // (on the first declared module) rather than rescanning every file per
+    // declared module (#11613).
+    let extern_crate_names: OnceCell<BTreeSet<&str>> = OnceCell::new();
     let modules: BTreeSet<String> = library
         .iter()
         .flat_map(|masked| declared_module_names(masked))
         .filter(|module| {
-            !library.iter().zip(&library_uses).any(|(masked, uses)| {
-                uses.get_or_init(|| library_import_statements(masked))
-                    .iter()
-                    .any(|statement| use_statement_binds_name(statement, module))
-                    || binds_extern_crate(masked, module)
-            })
+            !extern_crate_names
+                .get_or_init(|| {
+                    library
+                        .iter()
+                        .flat_map(|masked| extern_crate_bound_names(masked))
+                        .collect()
+                })
+                .contains(module)
+                && !library.iter().zip(&library_uses).any(|(masked, uses)| {
+                    uses.get_or_init(|| library_import_statements(masked))
+                        .iter()
+                        .any(|statement| use_statement_binds_name(statement, module))
+                })
         })
         .map(String::from)
         .collect();
@@ -12412,6 +13051,7 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         masked_files: library,
         modules,
         public_uses,
+        value_names: OnceLock::new(),
     }
 }
 
@@ -12485,19 +13125,24 @@ fn top_level_items(body: &str) -> Vec<&str> {
 /// Whether masked source has `extern crate <name>` or `extern crate .. as
 /// <name>`.
 fn binds_extern_crate(masked: &str, name: &str) -> bool {
+    extern_crate_bound_names(masked).any(|bound| bound == name)
+}
+
+/// The name each `extern crate` declaration in masked source binds (its
+/// alias when it has one), in source order.
+fn extern_crate_bound_names(masked: &str) -> impl Iterator<Item = &str> {
     whole_word_offsets(masked, "extern")
         .into_iter()
-        .any(|offset| {
+        .filter_map(move |offset| {
             let rest = masked[offset + "extern".len()..].trim_start();
-            let Some(rest) = rest.strip_prefix("crate") else {
-                return false;
-            };
+            let rest = rest.strip_prefix("crate")?;
             let declaration = rest.split(';').next().unwrap_or_default();
-            let bound = declaration
-                .rsplit_once(" as ")
-                .map_or(declaration, |(_, alias)| alias)
-                .trim();
-            bound == name
+            Some(
+                declaration
+                    .rsplit_once(" as ")
+                    .map_or(declaration, |(_, alias)| alias)
+                    .trim(),
+            )
         })
 }
 
@@ -12518,22 +13163,67 @@ fn declared_module_names(masked: &str) -> Vec<&str> {
 /// Whether masked source declares a `const` or `static` (optionally `mut`)
 /// named `name`.
 fn declares_value_named(masked: &str, name: &str) -> bool {
-    ["const", "static"].iter().any(|keyword| {
+    value_declaration_rests(masked).any(|rest| {
+        rest.strip_prefix(name).is_some_and(|after| {
+            !after.starts_with(|character: char| {
+                character.is_ascii_alphanumeric() || character == '_'
+            })
+        })
+    })
+}
+
+/// The text after each `const` or `static` keyword (and a following `mut`)
+/// in masked source: where [`declares_value_named`] reads the declared name.
+fn value_declaration_rests(masked: &str) -> impl Iterator<Item = &str> {
+    ["const", "static"].into_iter().flat_map(move |keyword| {
         whole_word_offsets(masked, keyword)
             .into_iter()
-            .any(|offset| {
+            .map(move |offset| {
                 let rest = masked[offset + keyword.len()..].trim_start();
-                let rest = rest
-                    .strip_prefix("mut")
+                rest.strip_prefix("mut")
                     .filter(|after| after.starts_with(char::is_whitespace))
-                    .map_or(rest, str::trim_start);
-                rest.strip_prefix(name).is_some_and(|after| {
-                    !after.starts_with(|character: char| {
-                        character.is_ascii_alphanumeric() || character == '_'
-                    })
-                })
+                    .map_or(rest, str::trim_start)
             })
     })
+}
+
+/// The leading `[A-Za-z0-9_]` run of each [`value_declaration_rests`] entry
+/// (empty runs skipped). For a non-empty `name` of those characters only,
+/// [`declares_value_named`] holds exactly when its run equals `name`.
+fn declared_value_leads(masked: &str) -> impl Iterator<Item = &str> {
+    value_declaration_rests(masked).filter_map(|rest| {
+        let end = rest
+            .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+            .unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
+    })
+}
+
+/// [`declares_value_named`] over every library file of `summary`, answered
+/// from the summary's precomputed `value_names` for a plain ASCII
+/// identifier and by rescanning the files for any other name (#11613).
+fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> bool {
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        return summary
+            .value_names
+            .get_or_init(|| {
+                summary
+                    .masked_files
+                    .iter()
+                    .flat_map(|masked| declared_value_leads(masked))
+                    .map(String::from)
+                    .collect()
+            })
+            .contains(name);
+    }
+    summary
+        .masked_files
+        .iter()
+        .any(|masked| declares_value_named(masked, name))
 }
 
 /// The `use ..;` text of every `pub use` declaration in `source` (plain
@@ -13413,6 +14103,85 @@ fn std_rooted_macro_path(text: &str, macro_name: &str) -> Option<String> {
         .then(|| format!("{root}{macro_name}"))
 }
 
+/// The outer macro path and both compared operands for projection selection.
+/// The syntax gate still checks the full invocation, including exits or
+/// shadowed macros in a failure message (#7953).
+fn equality_projection_text<'a>(text: &'a str, spelling: &str) -> &'a str {
+    if !matches!(spelling, "assert_eq" | "debug_assert_eq") || text.matches('!').nth(1).is_none() {
+        return text;
+    }
+    let Some((path, args)) = text.split_once('!') else {
+        return text;
+    };
+    if path.trim().rsplit("::").next() != Some(spelling) || !args.trim_start().starts_with('(') {
+        return text;
+    }
+    let open = text.len() - args.trim_start().len();
+    let Some(close) = super::reveal::matching_parenthesis(text, open) else {
+        return text;
+    };
+    if !matches!(text[close + 1..].trim(), "" | ";") {
+        return text;
+    }
+    let Some(arguments) = split_top_level_arguments(&text[open + 1..close]) else {
+        return text;
+    };
+    let [_, right, message @ ..] = arguments.as_slice() else {
+        return text;
+    };
+    // A diagnostic can itself terminate the process, including through a
+    // custom Display or Debug implementation. Ignore its macro spelling only
+    // when its evaluation and formatting use independently literal values.
+    if !literal_projection_message(message) {
+        return text;
+    }
+    let end = right.as_ptr() as usize - text.as_ptr() as usize + right.len();
+    &text[..end]
+}
+
+fn literal_projection_message(message: &[&str]) -> bool {
+    fn template(text: &str) -> bool {
+        is_string_literal(text)
+            && !text
+                .replace("{{", "")
+                .replace("}}", "")
+                .replace("{}", "")
+                .replace("{:?}", "")
+                .contains(['{', '}'])
+    }
+    fn literal(text: &str) -> bool {
+        (text.as_bytes().first().is_some_and(u8::is_ascii_digit) && is_numeric_literal(text))
+            || is_string_literal(text)
+            || matches!(text, "true" | "false")
+    }
+    let Some((format, values)) = message.split_first() else {
+        return false;
+    };
+    template(format)
+        && values
+            .iter()
+            .filter(|value| !value.is_empty())
+            .all(|value| {
+                if literal(value) {
+                    return true;
+                }
+                if let Some(inner) = value
+                    .strip_prefix("format!")
+                    .and_then(|rest| group_inner(rest.trim(), '(', ')'))
+                    && let Some(args) = split_top_level_arguments(inner)
+                    && let Some((format, rest)) = args.split_first()
+                {
+                    return template(format)
+                        && rest.iter().all(|arg| arg.is_empty() || literal(arg));
+                }
+                value
+                    .strip_prefix("vec!")
+                    .and_then(|rest| group_inner(rest.trim(), '[', ']'))
+                    .and_then(split_top_level_arguments)
+                    .is_some_and(|args| args.iter().all(|arg| arg.is_empty() || literal(arg)))
+            })
+}
+
 /// `spelling` (`assert_eq` or `debug_assert_eq`) whose only nested macros are `expansion` (`format!`, which
 /// [`helper_arguments::rendered_template_call`] reads, or `vec!`, which
 /// [`single_element_index`] reads).
@@ -13440,9 +14209,17 @@ fn bound_by_macro(masked: &str, name: &str) -> bool {
 /// [`bound_by_macro`] where the macros in `bounded` are also known to bind
 /// nothing: the caller verified their import (claims' assertion macros).
 fn bound_by_macro_with(masked: &str, name: &str, bounded: &[&str]) -> bool {
+    bound_by_macro_unless(masked, name, |macro_name, _| bounded.contains(&macro_name))
+}
+
+/// A caller can certify individual invocations by the offset of their opening
+/// delimiter, without granting other macros that share the final path segment.
+fn bound_by_macro_unless(masked: &str, name: &str, admitted: impl Fn(&str, usize) -> bool) -> bool {
     macro_invocations(masked)
         .into_iter()
-        .filter(|(macro_name, _)| !is_bounded_macro(macro_name) && !bounded.contains(macro_name))
+        .filter(|&(macro_name, delimiter)| {
+            !is_bounded_macro(macro_name) && !admitted(macro_name, delimiter)
+        })
         .any(|(_, delimiter)| {
             let (open, close) = match masked.as_bytes()[delimiter] {
                 b'(' => (b'(', b')'),
@@ -13504,12 +14281,24 @@ fn word_after_as(rest: &str) -> &str {
     &rest[..rest.len() - body.len() + len]
 }
 
+/// Bytes of copied source text the rename memo may hold (#18035).
+const RENAME_MEMO_MAX_RESIDENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// The rename memo's resident source bytes as this thread's last lookup
+    /// saw them on entry.
+    static RENAME_MEMO_RESIDENT_PROBE: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// Every word that follows an `as` inside a renaming item of `source`,
 /// computed once per distinct source text. A pilot asks `file_renames_to`
 /// for each (seam, test, type) triple; masking and scanning the whole test
 /// file each time dominated ripgrep's evidence stage. Content-keyed and verified against the stored text, so a
-/// changed file can never read a stale answer; bounded so a long-lived
-/// process cannot grow without limit. `None` if the lock is poisoned.
+/// changed file can never read a stale answer; bounded (2,048 entries and
+/// [`RENAME_MEMO_MAX_RESIDENT_BYTES`] of copied text) so a long-lived process
+/// cannot grow without limit. `None` if the lock is poisoned.
 fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // The full text is kept beside its answer and compared on a hit, so a
     // key collision can only miss, never hand one file another's renames
@@ -13518,12 +14307,24 @@ fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
     // whole file each time (SipHash over every byte) was a third of ripgrep's
     // evidence stage. Files that share a key sit side by side in one bucket.
     type Entry = (Arc<str>, Arc<BTreeSet<String>>);
-    static MEMO: std::sync::Mutex<BTreeMap<u64, Vec<Entry>>> =
-        std::sync::Mutex::new(BTreeMap::new());
+    // Buckets by key, plus the bytes of source text they hold.
+    static MEMO: std::sync::Mutex<(BTreeMap<u64, Vec<Entry>>, usize)> =
+        std::sync::Mutex::new((BTreeMap::new(), 0));
     const MAX_ENTRIES: usize = 2048;
+    // Each entry keeps a full copy of its text. An entry cap alone let the
+    // memo hold about 53 MB of copies at the peak of ripr-swarm's own check
+    // (#18035); bound the copied bytes too.
+    const MAX_RESIDENT_BYTES: usize = RENAME_MEMO_MAX_RESIDENT_BYTES;
     let key = source_sample_key(source);
+    #[cfg(test)]
+    RENAME_MEMO_RESIDENT_PROBE.with(|probe| {
+        if let Ok(memo) = MEMO.lock() {
+            probe.set(memo.1);
+        }
+    });
     if let Ok(memo) = MEMO.lock()
         && let Some((_, found)) = memo
+            .0
             .get(&key)
             .and_then(|bucket| bucket.iter().find(|(text, _)| &**text == source))
     {
@@ -13544,13 +14345,22 @@ fn renamed_names_memoized(source: &str) -> Option<Arc<BTreeSet<String>>> {
         .map(str::to_string)
         .collect();
     let renamed = Arc::new(renamed);
-    let mut memo = MEMO.lock().ok()?;
-    if memo.values().map(Vec::len).sum::<usize>() >= MAX_ENTRIES {
-        memo.clear();
+    // A text larger than the whole budget is answered but not kept.
+    if source.len() > MAX_RESIDENT_BYTES {
+        return Some(renamed);
     }
-    let bucket = memo.entry(key).or_default();
+    let mut memo = MEMO.lock().ok()?;
+    let (buckets, resident_bytes) = &mut *memo;
+    if buckets.values().map(Vec::len).sum::<usize>() >= MAX_ENTRIES
+        || *resident_bytes + source.len() > MAX_RESIDENT_BYTES
+    {
+        buckets.clear();
+        *resident_bytes = 0;
+    }
+    let bucket = buckets.entry(key).or_default();
     if !bucket.iter().any(|(text, _)| &**text == source) {
         bucket.push((Arc::from(source), Arc::clone(&renamed)));
+        *resident_bytes += source.len();
     }
     Some(renamed)
 }
@@ -13745,13 +14555,74 @@ fn free_call_reaches_definition(
             && !syntax.file_cfg_gated(index, &owner.file)))
         && !test_body_shadows_owner(test, &owner.name)
         && !binds_outside_let(&masked_body, &owner.name)
-        && !bound_by_macro(&masked_body, &owner.name)
+        && (!bound_by_macro(&masked_body, &owner.name)
+            || index.doctest_source(test).is_some_and(|source| {
+                doctest_reads_claims_operand(test, source, &owner.name, index, syntax)
+            }))
         && !file_renames_to(&facts.source, &owner.name)
         && if test_build_helper {
             binding.bare_call_reaches_owner_uncached(test, &facts.source, index, syntax, true)
         } else {
             binding.bare_call_reaches_owner(test, &facts.source, index, syntax)
         }
+}
+
+/// A direct owner call in a verified claims payload is evaluated. Use the
+/// registered example's own top-level statements and bindings. A nested,
+/// qualified, or unrelated invocation keeps its original binding treatment.
+fn doctest_reads_claims_operand(
+    test: &TestSummary,
+    source: &str,
+    owner: &str,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let imported = source_imported_claims_macros(source, (test.start_line, test.end_line));
+    if imported.is_empty()
+        || !macro_root_verified_in_contexts(
+            &test.file,
+            DOCTEST_CLAIMS_ROOT,
+            index,
+            syntax.target_roots(index),
+        )
+    {
+        return false;
+    }
+    let masked = mask_comments_and_strings(source);
+    let ambiguous: BTreeSet<_> = trusted_macro_binding_sites(
+        source,
+        index.macro_scope_crates(),
+        &assertion_context_macros(),
+        &|_, _| false,
+        &|krate| krate == "claims",
+    )
+    .into_iter()
+    .map(|(name, _)| name)
+    .collect();
+    // A rebound assertion before the call may expand to an early return.
+    if macro_invocations(&masked)
+        .iter()
+        .any(|(name, _)| ambiguous.contains(*name))
+    {
+        return false;
+    }
+    let admitted_offsets: BTreeSet<_> = eager_doctest_let_macros(source)
+        .into_iter()
+        .filter_map(|call| {
+            let text = call.syntax().text().to_string();
+            let (name, operand) = claims_payload_call(&text)?;
+            if !imported.contains(&name) || !is_bare_owner_call(operand, owner) {
+                return None;
+            }
+            Some(usize::from(
+                call.token_tree()?.syntax().text_range().start(),
+            ))
+        })
+        .collect();
+    !admitted_offsets.is_empty()
+        && !bound_by_macro_unless(&masked, owner, |_, offset| {
+            admitted_offsets.contains(&offset)
+        })
 }
 
 /// Executable helper admission shares lexical call identity and item refusal,
@@ -13805,6 +14676,128 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         index,
         syntax,
     )
+}
+
+/// #19142: the one function named `name` in the workspace, when it is a
+/// plain free integer `fn` of the test's own file that a bare call from the
+/// test provably reaches: no same-named rival anywhere, a plain `fn` whose one
+/// parameter and return are both `owner_type` (the owner's own bare
+/// fixed-width integer return type), only inert attributes on it and on every
+/// enclosing module (a `cfg` may hide another body), a file that leaves
+/// integer type names unbound, and a test body that mentions the name only as
+/// a bare call (no binding, path or method).
+fn unique_same_file_integer_helper<'a>(
+    test: &TestSummary,
+    name: &str,
+    owner_type: &str,
+    index: &'a RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> Option<&'a FunctionSummary> {
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| function.name == name);
+    let (Some(helper), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    if helper.file != test.file
+        || helper.item.container != FunctionContainer::Free
+        || !helper.item.has_body
+        || !owner_file_keeps_integer_names(helper, index)
+        || !same_file_free_helper_call_reaches_owner(test, helper, None, index, syntax)
+    {
+        return None;
+    }
+    // The helper sits in the test's own inline module, so no import or glob
+    // decides which `name` the call reaches.
+    let nesting = |file: &std::path::Path, item: &str, line: usize| {
+        syntax
+            .item_nesting(index, file, item, line)
+            .map(|nesting| nesting.modules)
+    };
+    if nesting(&helper.file, name, helper.start_line)
+        .is_none_or(|modules| Some(modules) != nesting(&test.file, &test.name, test.start_line))
+    {
+        return None;
+    }
+    let source = &index.files().get(&helper.file)?.source;
+    if !helper_item_is_plain_integer_fn(source, name, owner_type) {
+        return None;
+    }
+    let masked = mask_comments_and_strings(&test.body);
+    let bare_calls_only = whole_word_offsets(&masked, name).into_iter().all(|offset| {
+        masked[offset + name.len()..].starts_with('(')
+            && !masked[..offset].trim_end().ends_with(['.', ':', '|'])
+            && !masked[..offset].trim_end().ends_with("fn")
+    });
+    bare_calls_only.then_some(helper)
+}
+
+/// #19142: whether `source` declares exactly one `fn name`, a plain
+/// (not `unsafe`, `async`, `extern`, `default`, generic or `where`-bound) free
+/// function of one by-name parameter whose type and whose return type are both
+/// the bare integer `owner_type`, read from the parsed syntax tree. Every outer
+/// attribute of the item must be inert (`inline`, `must_use`, `allow`, `warn`,
+/// `deny`, `doc`), wherever it sits and however many share a line; every
+/// enclosing module may carry only `#[cfg(test)]`. A parse with errors refuses.
+fn helper_item_is_plain_integer_fn(source: &str, name: &str, owner_type: &str) -> bool {
+    const INERT: [&str; 6] = ["inline", "must_use", "allow", "warn", "deny", "doc"];
+    const FIXED_WIDTH: [&str; 8] = ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"];
+    let Some(parse) = parse_clean_source_file(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let mut named = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.name().is_some_and(|found| found.text() == name));
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return false;
+    };
+    let type_text = |ty: Option<ast::Type>| ty.map(|ty| ty.syntax().text().to_string());
+    let one_parameter = function.param_list().and_then(|list| {
+        let mut params = list.params();
+        match (list.self_param(), params.next(), params.next()) {
+            (None, Some(param), None) => type_text(param.ty()),
+            _ => None,
+        }
+    });
+    let returned = function.ret_type().and_then(|ret| type_text(ret.ty()));
+    let in_item_list = function.syntax().parent().is_some_and(|parent| {
+        matches!(
+            parent.kind(),
+            ra_ap_syntax::SyntaxKind::SOURCE_FILE | ra_ap_syntax::SyntaxKind::ITEM_LIST
+        )
+    });
+    if !(in_item_list
+        && FIXED_WIDTH.contains(&owner_type)
+        && function.unsafe_token().is_none()
+        && function.async_token().is_none()
+        && function.abi().is_none()
+        && function.default_token().is_none()
+        && function.generic_param_list().is_none()
+        && function.where_clause().is_none()
+        && one_parameter.as_deref().map(str::trim) == Some(owner_type)
+        && returned.as_deref().map(str::trim) == Some(owner_type))
+    {
+        return false;
+    }
+    let inert = function.attrs().all(|attr| {
+        attr.meta()
+            .and_then(|meta| meta.simple_name())
+            .is_some_and(|attr_name| INERT.contains(&attr_name.as_str()))
+    });
+    let modules_plain = function
+        .syntax()
+        .ancestors()
+        .filter_map(ast::Module::cast)
+        .all(|module| {
+            module.attrs().all(|attr| {
+                crate::analysis::attribute_is_plain_test_gate(&attr.syntax().text().to_string())
+            })
+        });
+    inert && modules_plain
 }
 
 /// Whether the file declares a type alias `type name`.
@@ -15615,10 +16608,12 @@ pub(in crate::analysis) fn direct_call_name(subject: &str) -> Option<&str> {
 /// `assert_eq!(subject, e)` (either order, `e` an integer literal) and
 /// `condition` is `subject <op> k` or `k <op> subject` (one comparison,
 /// `k` an integer literal) that does not hold at `e`, so an
-/// `if condition { return; }` before it spares the expected value. `None`
-/// when the guard fires at `e` (left to the guarded-return refusal) or
-/// either shape is anything else.
-fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a str> {
+/// `if condition { return; }` before it spares the expected value, with
+/// `false`. #7044: a guard `subject == e` fires at `e` alone, so every wrong
+/// value reaches the assertion; it is returned with `true` (fires at the
+/// expected value). `None` when any other guard fires at `e` (left to the
+/// guarded-return refusal) or either shape is anything else.
+fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<(&'a str, bool)> {
     let integer = |text: &str| -> Option<i128> {
         let text = text.trim();
         let digits = text.strip_prefix('-').unwrap_or(text);
@@ -15718,6 +16713,13 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
     ];
     let below = expected >= 1 || (expected < 0 && !minima.contains(&expected));
     let above = !maxima.contains(&expected);
+    // #7044: `== e` returns only when the owner yields the expected value;
+    // every wrong value runs the assertion. Unlike the other guards that
+    // hold at `e` (`< 1000` at 18, trap-steps-early-return), it returns
+    // for no wrong value, so a missed check is not established.
+    if operator == "==" && bound == expected {
+        return Some((subject, true));
+    }
     let spares_wrong = match operator {
         // Fires only at `k`: every other wrong value runs the assertion.
         "==" => bound != expected,
@@ -15729,7 +16731,7 @@ fn value_guard_subject<'a>(condition: &str, assertion: &'a str) -> Option<&'a st
         "<=" => expected > bound && (expected.checked_sub(1)? > bound || above),
         _ => false,
     };
-    spares_wrong.then_some(subject)
+    spares_wrong.then_some((subject, false))
 }
 
 /// cell-0094: whether `owner` declares a primitive scalar return type that
@@ -18561,12 +19563,15 @@ fn same_file_root_enum_variant_import(
 }
 
 fn is_conditional_variant_attr(attr: ast::Attr) -> bool {
-    attr.path().is_some_and(|path| {
-        matches!(
-            path.syntax().text().to_string().as_str(),
-            "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
-        )
-    })
+    // `#[cfg(..)]` and `#[cfg_attr(..)]` parse as their own meta kinds with
+    // no path child, so the name comes from `simple_name` (#17892 review).
+    matches!(attr.simple_name().as_deref(), Some("cfg" | "cfg_attr"))
+        || attr.path().is_some_and(|path| {
+            matches!(
+                path.syntax().text().to_string().as_str(),
+                "cfg" | "cfg_attr" | "r#cfg" | "r#cfg_attr"
+            )
+        })
 }
 
 fn enum_variant_name_is_rebound(masked: &str, name: &str) -> bool {
@@ -18896,6 +19901,10 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
                             .unwrap_or(rest.len());
                         if end > 0 {
                             *counts.entry(rest[..end].to_string()).or_default() += 1;
+                        } else if rest.starts_with('$') {
+                            // `type $n = ..;` in a macro body: the generated
+                            // name is unknown, counted under `$` (#7666).
+                            *counts.entry("$".to_string()).or_default() += 1;
                         }
                     }
                 }
@@ -20248,6 +21257,31 @@ struct HelperCallProbe {
 /// matching `)`. Brackets are matched with string bodies masked; a line with
 /// a raw string, char literal or comment answers `false` (fail closed). An
 /// identical line answers `true` (nothing changed there).
+/// #18602: an edit to the payload line of a multi-line `Err(..)` stays inside
+/// that construction's parentheses when both versions of the line keep their
+/// own brackets balanced: neither closes the enclosing `Err(` early or opens
+/// one that a later line closes. Comments and quotes refuse, as in
+/// [`edit_inside_one_err_payload`].
+fn payload_line_edit_stays_inside(old: &str, new: &str) -> bool {
+    [old, new].iter().all(|line| {
+        if line.contains(['\'', '#', '"']) || line.contains("//") || line.contains("/*") {
+            return false;
+        }
+        let mut depth = 0usize;
+        for byte in line.bytes() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => match depth.checked_sub(1) {
+                    Some(next) => depth = next,
+                    None => return false,
+                },
+                _ => {}
+            }
+        }
+        depth == 0
+    })
+}
+
 fn edit_inside_one_err_payload(old: &str, new: &str) -> bool {
     let (old, new) = (old.trim(), new.trim());
     if old == new {

@@ -1622,7 +1622,7 @@ fn policy_suppression_health_rejects_missing_root_without_writing() -> Result<()
     .err()
     .ok_or_else(|| "missing --root must fail".to_string())?;
 
-    assert!(err.contains("cannot be read"), "{err}");
+    assert!(err.contains("does not exist"), "{err}");
     assert!(err.contains("does-not-exist"), "{err}");
     assert!(
         !out.exists() && !out_md.exists(),
@@ -3379,7 +3379,8 @@ fn generated_workflow_env_comments_match_the_gate_contract() -> Result<(), Strin
         "generated workflow no longer passes RIPR_GATE_BASELINE to --baseline"
     );
     // #5409: the long setting docs live in docs/CI.md; the workflow keeps
-    // a one-line mode list and points there.
+    // a one-line mode list and its header links the adoption guide, which
+    // links there.
     let baseline = ci_doc_setting("RIPR_GATE_BASELINE")?;
     // The path comes from `ripr baseline create`'s own default rather than
     // from a copy of the docs, so renaming the ledger fails here.
@@ -3462,7 +3463,7 @@ fn generated_workflow_env_comments_match_the_gate_contract() -> Result<(), Strin
     );
     assert!(
         workflow.contains(
-            "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\n"
+            "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
         ),
         "the workflow no longer gives the adopter a public CI guide URL"
     );
@@ -4156,6 +4157,19 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
             && explain.contains("log of the failed upload step"),
         "the warning must hedge the cause and point at the failed step's log: {explain}"
     );
+    // #17655: a read-only `pull-requests` token fails a publish step with a
+    // bare HTTP 403 behind continue-on-error. The failing write itself
+    // prints one warning that names the permission and the switches, and
+    // still fails the step; no extra step, so the workflow stays in budget.
+    let publish_failed = "</dev/null >/dev/null || { echo \"::warning title=RIPR comment publish failed::RIPR could not write to this pull request (gh error above). The usual cause is a job token without pull-requests: write. To stop writing, set the RIPR_SUMMARY_COMMENT variable to false and keep RIPR_COMMENT_MODE off.\"; exit 1; }\n";
+    for step in [
+        "Publish RIPR summary comment",
+        "Publish RIPR inline comments",
+    ] {
+        let block = workflow_step(&workflow, step);
+        assert_eq!(block.matches(publish_failed).count(), 1, "{block}");
+        assert_eq!(block.matches("gh api --method").count(), 1, "{block}");
+    }
     // The SARIF renders stay gated by RIPR_UPLOAD_SARIF inside the packet.
     assert!(packet.contains("--format sarif"));
     // The repo seam SARIF renders on manual runs only (#14300); the

@@ -101,3 +101,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — hidden_row_span_fallback (9)
+
+Reason:
+RIPR-SPEC-0243: the fixture's only link was expect(() => owner(...)).toBeTruthy(), which inspects the arrow and never calls the owner (#19280), so the findings lose that test link
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- SARIF: an incomplete diff-scoped run (partial scope, unsupported input, or a failed analysis) now carries a `toolExecutionNotifications` entry (`analysis_incomplete`) in `runs[0].invocations`, so the run discloses its outcome in a standard SARIF field even when `results` is empty. When ripr could not analyze the input (unsupported input or a failed analysis) the entry is an error and `executionSuccessful` is `false`; for a partial run it is a warning and `executionSuccessful` stays `true` (#17337).
