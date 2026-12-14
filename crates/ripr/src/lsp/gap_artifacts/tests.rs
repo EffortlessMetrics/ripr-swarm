@@ -2626,6 +2626,39 @@ fn command_tokens_for_windows_agrees_with_the_recovery_parser() -> Result<(), St
     Ok(())
 }
 
+/// #8153: the fallback walk (taken when the recovery parser withholds a
+/// quoted comparison operator) reads the same console shape, so an unquoted
+/// pasted native root stays one token there too. The bash walk is untouched.
+#[test]
+fn windows_console_fallback_keeps_an_unquoted_native_root_one_token() -> Result<(), String> {
+    use crate::agent::command_specs::shell_words_for;
+
+    // A pasted native root, not a rendered one: `shell_arg_for` would quote
+    // the separators, so only this unquoted spelling reaches the rule.
+    let value = r"C:\repo\fallback";
+    // A quoted `>` is data for gap identities but makes the recovery parser
+    // withhold, so `command_tokens_for(..., true)` uses the fallback walk.
+    let command = format!(
+        "ripr receipt write --gap 'gap:amount > threshold' --root {value} --status not_run"
+    );
+    if shell_words_for(&command, true).is_some() {
+        return Err(format!(
+            "premise: the recovery parser must withhold {command}"
+        ));
+    }
+    let words = command_tokens_for(&command, true);
+    if !words.windows(2).any(|pair| pair == ["--root", value]) {
+        return Err(format!("fallback walk dropped a native root: {words:?}"));
+    }
+    // A foreign native root is still visible to the same walk, so the
+    // literal-separator rule does not hide a pasted command bound elsewhere.
+    let foreign = command.replace(value, r"D:\elsewhere");
+    if !command_names_foreign_root(Path::new(value), &foreign, true) {
+        return Err(format!("fallback walk lost the foreign root: {foreign}"));
+    }
+    Ok(())
+}
+
 /// #8153: `items.len()` is `shell_arg_for`-quoted on Windows (`"...()"`),
 /// which the bash-only metacharacter walk refused. The same double-quoted
 /// form stays refused on the bash core.
