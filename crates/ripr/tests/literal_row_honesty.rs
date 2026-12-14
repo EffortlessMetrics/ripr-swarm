@@ -565,7 +565,7 @@ fn refusals() -> Vec<Case> {
             "c: exiting call in the failure message",
             &OVER,
             FINISH,
-            "        assert_eq!(over(10), true, \"{}\", finish(0));\n        assert_eq!(over(9), false);",
+            "        assert_eq!(over(10), true, \"{}\", finish::<>(0));\n        assert_eq!(over(9), false);",
         ),
         // (d) a zero row hides the return-value change.
         case(

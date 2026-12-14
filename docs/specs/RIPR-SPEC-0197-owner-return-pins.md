@@ -524,8 +524,8 @@ wrong credits.
    exit) or calls by name (`f(..)`, `(f)(..)`, `m::f::<T>(..)`; not a variable,
    value or method so named) a same-file function that exits the process at its
    top level, directly or by a top-level call of another such function, refuses
-   every later invocation; an exit under an `if`, `match` arm, loop, closure or
-   nested function does not count. Helpers are read beside the test, in its
+   every later invocation; an exit some path can skip (one branch, a closure or
+   nested function) does not count. Helpers are read beside the test, in its
    body, and in an enclosing module imported by `use super::*` or `use
    super::name`, never from another file. A macro operand calling one refuses
    its own assertion. An asserted operand that discards the owner's value (`*

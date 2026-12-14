@@ -5624,6 +5624,7 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
         match text_at(at + 1) {
             Some("(") => true,
             Some("::") => text_at(at + 2) == Some("<"),
+            Some(":") => text_at(at + 2) == Some(":") && text_at(at + 3) == Some("<"),
             Some(")") if before == Some("(") => {
                 let mut after = at + 1;
                 while text_at(after) == Some(")") {
