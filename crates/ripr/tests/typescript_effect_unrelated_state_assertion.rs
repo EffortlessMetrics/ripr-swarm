@@ -561,7 +561,9 @@ fn a_line_inside_a_longer_statement_keeps_the_side_channel_reading() -> Result<(
     // see, so main's reading stands (queue clash with #18612's query rows).
     let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  log.push(\n    n > 1 ? 'big' : 'small',\n  );\n  return n * 2;\n}\n";
     let new = old.replace("n > 1 ? 'big' : 'small',", "true ? 'big' : 'small',");
-    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['big']);\n});";
+    // `process(0)` takes the `'small'` arm, so the collapsed `true` changes
+    // what is pushed and the exact assertion notices.
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(0);\n  expect(log).toEqual(['small']);\n});";
     assert_eq!(class(old, &new, test)?, "exposed");
     Ok(())
 }
