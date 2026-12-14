@@ -1663,6 +1663,11 @@ fn sink_alignment_and_rows(
                 super::related_tests::identified_route_response_names(test, owner)
                     .iter()
                     .any(|name| reads_response_json(&unit.text, name, &changed_response_keys))
+                    || super::related_tests::identified_route_response_inline_prefixes(
+                        test, owner, &unit.text,
+                    )
+                    .iter()
+                    .any(|prefix| reads_response_json(&unit.text, prefix, &changed_response_keys))
             })
             && gates_ok(unit)
     };

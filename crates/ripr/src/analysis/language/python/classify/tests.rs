@@ -5757,3 +5757,66 @@ fn changed_range_preserves_integer_types_before_offset_normalization() -> Result
     }
     Ok(())
 }
+
+// #14141: the exact assertion is inline through a client built by a
+// fixture over a second fixture returning the route's own app.
+#[test]
+fn nested_fixture_inline_exact_route_assertion_credits() -> Result<(), String> {
+    const MINI: &str = "class MiniApp:\n    def __init__(self):\n        self.routes = {}\n    def get(self, path):\n        def register(func):\n            self.routes[path] = func\n            return func\n        return register\n\nclass Response:\n    def __init__(self, body):\n        self._body = body\n    def json(self):\n        return self._body\n\nclass TestClient:\n    __test__ = False\n    def __init__(self, app):\n        self.app = app\n    def get(self, path):\n        return Response(self.app.routes[path]())\n";
+    const INVOICES: &str = "from routeclients.mini import MiniApp\n\napp = MiniApp()\n\n\n@app.get(\"/invoices\")\ndef invoices():\n    return {\"total\": 30}\n";
+    const RIVAL: &str = "from routeclients.mini import MiniApp\n\napp = MiniApp()\n";
+    let conftest = |import: &str| {
+        format!(
+            "import pytest\n\n{import}\nfrom routeclients.mini import TestClient\n\n\n@pytest.fixture\ndef invoice_app():\n    return app\n\n\n@pytest.fixture\ndef client(invoice_app):\n    return TestClient(invoice_app)\n"
+        )
+    };
+    let classify = |conftest: String, test_body: &str| -> Result<Finding, String> {
+        let test = format!("def test_invoices_total(client):\n    {test_body}\n");
+        let (owners, tests) = super::super::fixtures_tests::workspace(&[
+            ("routeclients/mini.py", MINI),
+            ("routeclients/invoices.py", INVOICES),
+            ("routeclients/rival.py", RIVAL),
+            ("tests/invoices/conftest.py", &conftest),
+            ("tests/invoices/test_invoices.py", &test),
+        ]);
+        super::classify_change_with_old(
+            Path::new("routeclients/invoices.py"),
+            8,
+            "    return {\"total\": 31}",
+            Some("    return {\"total\": 30}"),
+            &owners,
+            &tests,
+        )
+        .ok_or_else(|| "nested route change must produce a finding".to_string())
+    };
+    let own = conftest("from routeclients.invoices import app");
+    let exact = classify(
+        own.clone(),
+        "assert client.get(\"/invoices\").json()[\"total\"] == 30",
+    )?;
+    assert_eq!(exact.class, ExposureClass::Exposed, "{exact:?}");
+    // A bound response over the same chain keeps its existing credit.
+    let bound = classify(
+        own.clone(),
+        "response = client.get(\"/invoices\")\n    assert response.json()[\"total\"] == 30",
+    )?;
+    assert_eq!(bound.class, ExposureClass::Exposed, "{bound:?}");
+    for weak in [
+        "assert client.get(\"/invoices\").json() is not None",
+        "assert client.get(\"/invoices\").json()[\"total\"] > 0",
+        "assert client.get(\"/invoices\").json()[\"other\"] == 30",
+    ] {
+        let finding = classify(own.clone(), weak)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{weak}: {finding:?}"
+        );
+    }
+    let rival = classify(
+        conftest("from routeclients.rival import app"),
+        "assert client.get(\"/invoices\").json()[\"total\"] == 30",
+    )?;
+    assert_ne!(rival.class, ExposureClass::Exposed, "{rival:?}");
+    Ok(())
+}

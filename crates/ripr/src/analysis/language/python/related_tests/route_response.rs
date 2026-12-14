@@ -111,7 +111,7 @@ fn route_patterns_overlap(left: &str, right: &str) -> bool {
 /// call arguments, which may pass application options (a custom schema or
 /// docs path) under a name the source does not spell.
 pub(in super::super) fn workspace_reshapes_responses(source: &str) -> bool {
-    const MARKERS: [&str; 32] = [
+    const MARKERS: [&str; 30] = [
         "openapi_url",
         "docs_url",
         "redoc_url",
@@ -132,12 +132,10 @@ pub(in super::super) fn workspace_reshapes_responses(source: &str) -> bool {
         "dependency_overrides",
         "include_router(",
         "register_blueprint(",
-        "routes=",
         "route_class",
         "Route(",
         ".routes.",
         ".routes+=",
-        ".routes[",
         ",\"json\"",
         ",'json'",
         ".json=",
@@ -157,6 +155,10 @@ pub(in super::super) fn workspace_reshapes_responses(source: &str) -> bool {
         .collect();
     let contains = |marker: &str| compact.contains(marker) || uncommented.contains(marker);
     MARKERS.iter().any(|marker| contains(marker))
+        || routes_subscript_reshapes(&compact)
+        || routes_subscript_reshapes(&uncommented)
+        || routes_keyword_reshapes(&compact)
+        || routes_keyword_reshapes(&uncommented)
         // A `**` unpack in call arguments (`FastAPI(**{"openapi" "_url":
         // "/price"})`, `FastAPI(**options)`) passes options the source does
         // not spell, such as a schema or docs path that answers before a user
@@ -172,6 +174,52 @@ pub(in super::super) fn workspace_reshapes_responses(source: &str) -> bool {
             let name = verb.trim_start_matches('.').trim_end_matches('(');
             compact.contains(&format!("\"{name}\")")) || compact.contains(&format!("'{name}')"))
         })
+}
+
+/// Whether a `.routes[...]` use in whitespace-free `text` can register or
+/// replace a route the owners do not record. Two uses are proven safe: a
+/// dispatch read that calls the registered handler at once
+/// (`self.app.routes[path]()`), and a store into the registrar's own table
+/// (`self.routes[path] = func` inside the decorator that the owners do
+/// record). Any other subscript use — an external store
+/// (`app.routes["/x"] = handler`), a deletion, or a bare read of the table —
+/// fails closed.
+fn routes_subscript_reshapes(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find(".routes[") {
+        let after_open = &rest[at + ".routes[".len()..];
+        let Some(close) = after_open.find(']') else {
+            return true;
+        };
+        let after = &after_open[close + 1..];
+        let safe = if after.starts_with('(') {
+            true
+        } else if after.starts_with('=') && !after[1..].starts_with('=') {
+            let receiver = rest[..at]
+                .chars()
+                .rev()
+                .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                .collect::<Vec<_>>();
+            receiver.iter().rev().collect::<String>() == "self"
+        } else {
+            false
+        };
+        if !safe {
+            return true;
+        }
+        rest = after_open;
+    }
+    false
+}
+
+/// Whether a `routes=` in whitespace-free `text` passes a route collection
+/// the owners do not record: only a call keyword (`FastAPI(routes=...)`,
+/// `app(routes=..., ...)`) does. An attribute store initializing a
+/// registrar's own table (`self.routes = {}`) is that table's definition,
+/// not a route collection passed to an application.
+fn routes_keyword_reshapes(text: &str) -> bool {
+    text.match_indices("routes=")
+        .any(|(at, _)| matches!(text[..at].chars().next_back(), Some('(' | ',')))
 }
 
 /// Withdraws the response-body credit from every `-> dict` route handler
@@ -579,4 +627,30 @@ pub(in super::super) fn workspace_registers_routes_indirectly<'a>(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_reshapes_responses;
+
+    #[test]
+    fn a_framework_route_table_does_not_reshape_responses() {
+        // A registrar store into its own table and a client dispatch read
+        // of that table are the recorded routes' own mechanism (#14141).
+        let framework = "class MiniApp:\n    def __init__(self):\n        self.routes = {}\n    def get(self, path):\n        def register(func):\n            self.routes[path] = func\n            return func\n        return register\n\nclass TestClient:\n    def get(self, path):\n        return Response(self.app.routes[path]())\n";
+        assert!(!workspace_reshapes_responses(framework));
+    }
+
+    #[test]
+    fn an_external_route_table_use_still_reshapes_responses() {
+        for source in [
+            "app.routes[\"/x\"] = handler\n",
+            "del app.routes[0]\n",
+            "handler = app.routes[\"/x\"]\n",
+            "app.routes[\"/x\"] += handler\n",
+            "make_app(routes=[handler])\n",
+        ] {
+            assert!(workspace_reshapes_responses(source), "{source}");
+        }
+    }
 }
