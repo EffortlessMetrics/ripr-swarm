@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::infection"))]
 use super::{RangeConsumer, range_bound_change, range_endpoints_moved, several_range_change};
 
 #[test]
