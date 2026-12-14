@@ -1033,13 +1033,23 @@ fn equivalent_owner_histories(
     };
     let mut statements = Vec::new();
     let mut start = 0;
+    // Brace depth where each statement begins, so a rewrite inside an `if`,
+    // loop or closure body is told apart from one in the declaring block.
+    let mut depth = 0usize;
+    let mut start_depth = 0usize;
     for (at, ch) in before_masked.char_indices() {
         if matches!(ch, ';' | '{' | '}') {
-            statements.push((start, at));
+            statements.push((start, at, start_depth));
             start = at + 1;
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            start_depth = depth;
         }
     }
-    statements.push((start, before_masked.len()));
+    statements.push((start, before_masked.len(), start_depth));
     let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mentions = |text: &str, name: &str| {
         text.match_indices(name).any(|(at, found)| {
@@ -1069,11 +1079,15 @@ fn equivalent_owner_histories(
     for (binding, getter) in bindings {
         let mut history = Vec::new();
         let mut constructed = false;
+        // #19220: where the live declaration sits (history index, brace depth,
+        // whether it builds an empty collection), so an unconditional full
+        // rewrite of the compared field can drop the history it erases.
+        let mut declaration: Option<(usize, usize, bool)> = None;
         // Block conditions (`if f1 {`) are deliberately not part of the
         // history: two conditions cannot be shown to diverge from their text
         // (`if ready` against `if ready == true`), so a pair that matches
         // except for its guards stays refused.
-        for &(from, to) in &statements {
+        for &(from, to, stmt_depth) in &statements {
             let (Some(code), Some(text)) = (before_masked.get(from..to), before.get(from..to))
             else {
                 return true;
@@ -1102,7 +1116,31 @@ fn equivalent_owner_histories(
                     return true;
                 }
                 constructed = true;
+                declaration = Some((history.len(), stmt_depth, empty_constructor(rhs)));
                 entry = Some(format!("let {}", abstracted(rhs, binding)));
+            } else if let Some((index, decl_depth, empty)) = declaration
+                && stmt_depth == decl_depth
+                && let Some(rewrite) = full_rewrite(code, text, binding, path)
+                && !mentions(rewrite.rhs, binding)
+                && !bindings
+                    .keys()
+                    .any(|other| other != binding && mentions(rewrite.rhs, other))
+                && (rewrite.kind != RewriteKind::Clear || empty)
+            {
+                // Everything before an unconditional full rewrite of the
+                // compared field is erased, so the history restarts there.
+                match rewrite.kind {
+                    RewriteKind::Clear => history.truncate(index + 1),
+                    RewriteKind::Field => {
+                        history.truncate(index + 1);
+                        entry = Some(abstracted(text, binding));
+                    }
+                    RewriteKind::Owner => {
+                        history.truncate(index);
+                        declaration = Some((index, decl_depth, empty_constructor(rewrite.rhs)));
+                        entry = Some(format!("let {}", abstracted(rewrite.rhs, binding)));
+                    }
+                }
             } else if mentions(code, binding) && {
                 let stripped = strip_sibling_field_reads(code, binding, path);
                 !only_field_reads_between(&stripped, 0, stripped.len(), binding, *getter, path)
@@ -1119,6 +1157,73 @@ fn equivalent_owner_histories(
         histories.push(history);
     }
     histories.windows(2).all(|pair| pair[0] == pair[1])
+}
+
+/// How a statement rewrites the compared field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RewriteKind {
+    /// `b.items.clear()`: the field is emptied.
+    Clear,
+    /// `b.items = rhs`.
+    Field,
+    /// `b = rhs` / `*b = rhs`: the whole owner is replaced.
+    Owner,
+}
+
+struct FullRewrite<'a> {
+    kind: RewriteKind,
+    rhs: &'a str,
+}
+
+/// #19220: `rhs` builds an empty value without arguments (`Bag::new()`,
+/// `Vec::default()`), so a later `clear()` returns the field to that state.
+fn empty_constructor(rhs: &str) -> bool {
+    let rhs = rhs.trim();
+    ["::new()", "::default()"].iter().any(|tail| {
+        rhs.strip_suffix(tail).is_some_and(|head| {
+            !head.is_empty()
+                && head
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '<' | '>'))
+        })
+    })
+}
+
+/// #19220: whether the statement fully rewrites `binding`'s compared field
+/// (`path`): `b.path.clear()`, `b.path = rhs`, `b = rhs` or `*b = rhs`. A
+/// compound assignment, a comparison or anything else is not a full rewrite.
+fn full_rewrite<'a>(
+    code: &str,
+    text: &'a str,
+    binding: &str,
+    path: &str,
+) -> Option<FullRewrite<'a>> {
+    let trimmed = code.trim();
+    if trimmed == format!("{binding}.{path}.clear()") {
+        return Some(FullRewrite {
+            kind: RewriteKind::Clear,
+            rhs: "",
+        });
+    }
+    let (lhs, rhs) = text.split_once('=')?;
+    if rhs.starts_with(['=', '>'])
+        || lhs.ends_with(['=', '!', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^'])
+    {
+        return None;
+    }
+    let lhs = lhs.trim();
+    let kind = if lhs == format!("{binding}.{path}") {
+        RewriteKind::Field
+    } else if lhs == binding
+        || lhs
+            .strip_prefix('*')
+            .is_some_and(|rest| rest.trim() == binding)
+    {
+        RewriteKind::Owner
+    } else {
+        return None;
+    };
+    Some(FullRewrite { kind, rhs })
 }
 
 /// #7135: whether `binding` is declared with a right-hand side that calls the

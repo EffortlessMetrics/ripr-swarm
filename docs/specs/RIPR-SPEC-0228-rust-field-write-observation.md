@@ -186,6 +186,15 @@ found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
 fed when it is built any other way. For whole-field equality, an inline helper result or a local
 initialized from the result’s field must also be independent of the owner.
+Each owner-fed side's history starts at its last unconditional full rewrite of
+the compared field (#19220): `b.items.clear()`, `b.items = rhs`, `b = rhs` or
+`*b = rhs`, at the declaring block's brace depth, so a rewrite inside an `if`, loop
+or closure does not count and a rewrite that reads the binding or another compared
+binding does not either. A `clear()` erases only back to the declaration, and only
+when that declaration is a no-argument `new()` / `default()` (a seeded constructor
+may keep elements); `b = rhs` replaces the declaration. A twin that clears and runs
+the owner again then matches one that only ran it, and the credit is withheld;
+histories that still differ after the rewrite keep it. This only adds refusal.
 Both operand orders use the same rule (#18413). Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side

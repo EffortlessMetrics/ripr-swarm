@@ -350,6 +350,36 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nif left() {\nd.items.clear();\nd.items.push(20);\n}\nassert_eq!(c.items, d.items);",
             false,
         ),
+        // #19220: a clear erases the twin's earlier owner call; the owner then
+        // runs again, so both sides hold only the owner's value.
+        (
+            "cleared_then_rerun_twin_is_not_independent",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+        (
+            "owner_reset_then_rerun_twin_is_not_independent",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd = Bag::new();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            false,
+        ),
+        // The histories really differ after the clear.
+        (
+            "cleared_then_different_rerun_keeps_credit",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(21);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        // A clear that may not run does not erase the earlier call.
+        (
+            "conditional_clear_then_rerun_keeps_credit",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nif left() {\nd.items.clear();\n}\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        // Clearing a different field leaves the compared field's history.
+        (
+            "cleared_other_field_keeps_credit",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.tag.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
         (
             "different_guards_stay_refused",
             "let mut c = Bag::new();\nlet mut d = Bag::new();\nif left() {\nc.items.push(1);\n}\nif right() {\nd.items.push(1);\n}\nc.add(20);\nd.add(20);\nassert_eq!(c.items, d.items);",
