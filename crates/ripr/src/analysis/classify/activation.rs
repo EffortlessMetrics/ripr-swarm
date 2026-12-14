@@ -323,20 +323,40 @@ pub(in crate::analysis) fn record_field_argument(
 /// matched, borrowed whole, a shorthand `W { p }` field, named inside a
 /// macro's tokens) or no field read at all gives `None`, and the argument keeps all
 /// its values.
-/// Whether `field` is the target of an assignment or compound assignment,
-/// or is borrowed `&mut`.
+/// Whether `field` may be written rather than only read: after unwrapping
+/// parentheses, indexing and nested field access, the place is the target of
+/// an assignment or compound assignment, is borrowed `&mut`, or is the
+/// receiver of a method call (which may take `&mut self`, `add_assign`).
+/// Fail-closed: a read-only method receiver (`p.age.max(3)`) counts too.
 fn field_is_written(field: &ra_ap_syntax::ast::FieldExpr) -> bool {
     use ra_ap_syntax::{AstNode, ast};
-    let Some(parent) = field.syntax().parent() else {
-        return false;
-    };
-    if let Some(binary) = ast::BinExpr::cast(parent.clone()) {
-        return binary
-            .lhs()
-            .is_some_and(|lhs| lhs.syntax() == field.syntax())
-            && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }));
+    let mut place = field.syntax().clone();
+    loop {
+        let Some(parent) = place.parent() else {
+            return false;
+        };
+        let wraps_place = ast::ParenExpr::cast(parent.clone()).is_some()
+            || ast::IndexExpr::cast(parent.clone())
+                .and_then(|index| index.base())
+                .is_some_and(|base| base.syntax() == &place)
+            || ast::FieldExpr::cast(parent.clone())
+                .and_then(|outer| outer.expr())
+                .is_some_and(|base| base.syntax() == &place);
+        if wraps_place {
+            place = parent;
+            continue;
+        }
+        if let Some(binary) = ast::BinExpr::cast(parent.clone()) {
+            return binary.lhs().is_some_and(|lhs| lhs.syntax() == &place)
+                && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }));
+        }
+        if let Some(call) = ast::MethodCallExpr::cast(parent.clone()) {
+            return call
+                .receiver()
+                .is_some_and(|receiver| receiver.syntax() == &place);
+        }
+        return ast::RefExpr::cast(parent).is_some_and(|reference| reference.mut_token().is_some());
     }
-    ast::RefExpr::cast(parent).is_some_and(|reference| reference.mut_token().is_some())
 }
 
 fn parameter_fields_read(

@@ -213,32 +213,56 @@ fn an_owner_with_no_field_read_keeps_the_whole_argument() -> Result<(), String> 
     }
 }
 
-/// #16114 review: an owner that overwrites the compared field before the
+/// #16114 review: an owner that writes the compared field before the
 /// comparison never sees the literal's value, so `age: 18` is no boundary
 /// input and the whole-return pin is no discriminator: both versions return
-/// `true`. The test sits in `tests/`, where the pin is read as the owner's.
+/// `true`. Covers assignment, a `&mut self` method on the field and a
+/// parenthesized `&mut` loan. The test sits in `tests/`, where the pin is
+/// read as the owner's.
 #[test]
 fn an_owner_that_overwrites_the_read_field_is_no_boundary_input() -> Result<(), String> {
+    let writes = [
+        "p.age = 30;",
+        "std::ops::AddAssign::add_assign(&mut p.age, 12);",
+        "p.age.add_assign(12);",
+        "let r = &mut (p.age); *r = 30;",
+    ];
+    for write in writes {
+        let class = overwritten_field_classes(write)?;
+        if class.iter().any(|class| class == "exposed") {
+            return Err(format!(
+                "expected no exposed for `{write}`, found {class:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn overwritten_field_classes(write: &str) -> Result<Vec<String>, String> {
     let scratch = Scratch::create()?;
-    let write = |path: &str, text: &str| {
+    let write_file = |path: &str, text: &str| {
         std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())
     };
     std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
-    write(
+    write_file(
         "Cargo.toml",
         "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n",
     )?;
-    write(
+    write_file(
         "src/lib.rs",
-        "pub struct P { pub age: u32, pub score: u32 }\npub fn adult(p: &mut P) -> bool { p.age = 30; p.age >= 18 }\n",
+        &format!(
+            "use std::ops::AddAssign;\npub struct P {{ pub age: u32, pub score: u32 }}\npub fn adult(p: &mut P) -> bool {{ {write} p.age >= 18 }}\n"
+        ),
     )?;
-    write(
+    write_file(
         "tests/t.rs",
         "use t::*;\n#[test] fn a(){ assert!(adult(&mut P{age:18,score:7})); }\n",
     )?;
-    write(
+    write_file(
         "change.diff",
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-pub fn adult(p: &mut P) -> bool { p.age = 30; p.age > 18 }\n+pub fn adult(p: &mut P) -> bool { p.age = 30; p.age >= 18 }\n",
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,1 +3,1 @@\n-pub fn adult(p: &mut P) -> bool {{ {write} p.age > 18 }}\n+pub fn adult(p: &mut P) -> bool {{ {write} p.age >= 18 }}\n"
+        ),
     )?;
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
@@ -251,13 +275,10 @@ fn an_owner_that_overwrites_the_read_field_is_no_boundary_input() -> Result<(), 
         .map_err(|error| error.to_string())?;
     let findings = json["findings"].as_array().ok_or("missing findings")?;
     if findings.is_empty() {
-        return Err(format!("no findings: {json}"));
+        return Err(format!("no findings for `{write}`: {json}"));
     }
-    for finding in findings {
-        let class = classification(finding);
-        if class == "exposed" {
-            return Err(format!("expected no exposed, found {class}: {finding}"));
-        }
-    }
-    Ok(())
+    Ok(findings
+        .iter()
+        .map(|finding| classification(finding).to_string())
+        .collect())
 }

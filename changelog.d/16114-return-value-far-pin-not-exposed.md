@@ -10,4 +10,5 @@
   field (`adult(&P { age: 18, score: 7 })` for `p.age >= 18`) when the owner
   reads that parameter only through named fields, so such a test keeps
   `exposed` on both findings. A field the owner overwrites (`p.age = 30;`)
-  or lends `&mut` no longer counts as an input from the literal (#16114).
+  or touches through `&mut` or a method call (`p.age.add_assign(12)`) no
+  longer counts as an input from the literal (#16114).
