@@ -48,12 +48,15 @@
 //! - no binding on the way is read through `crate::`: the same file text can
 //!   be compiled under another root (`mod x;` in another test, `#[path]`
 //!   from `src/`, `include!`), where `crate::` names that root;
-//! - no indexed file may compile the test file's text again: the workspace
-//!   holds no `#[path]` and no `include!`, and no out-of-line `mod name;`
-//!   named like the file's stem (or, for `mod.rs` and `main.rs`, its
-//!   directory). A mounting file brings its own macros (`macro_rules!
-//!   assert` before `mod x;`), crate and edition. A file the index skips is
-//!   not read;
+//! - no indexed file may compile the test file's text again or change what
+//!   it means: the workspace holds no `#[path]`, no word `include`, no
+//!   `macro_use`, no `macro_rules!` named like an assertion macro, no
+//!   macro-built `mod $n;` or `#[$a]`, and no out-of-line `mod name;` named
+//!   like the file's stem (or, for `mod.rs` and `main.rs`, its directory;
+//!   case ignored). A mounting file brings its own macros (`macro_rules!
+//!   assert` before `mod x;`), crate and edition. A file the index skips
+//!   (`// @generated`, a default-ignored directory such as `fixtures/`) is
+//!   not read: such a file mounting the test file is a known limit;
 //! - the package reads paths as edition 2018 or later (own or inherited
 //!   edition, no target overriding it): edition 2015 reads `use a::C` from
 //!   the crate root;
@@ -909,10 +912,14 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
 /// What the indexed files say about mounting other files as modules.
 #[derive(Debug, Default)]
 pub(in crate::analysis) struct Mounts {
-    /// Some indexed file holds a `#[path]` or an `include!`, which can mount
-    /// any file.
+    /// Some indexed file may mount any file or change what the mounted text
+    /// means: a `#[path]`, the word `include` (`include!`, `use std::include
+    /// as inc;`, a macro argument), a `macro_use`, a `macro_rules!` named
+    /// like an assertion macro, or a `mod $name;` / `#[$meta]` a macro
+    /// builds.
     any_path_or_include: bool,
-    /// Every name an out-of-line `mod name;` declares, anywhere.
+    /// Every name an out-of-line `mod name;` declares, anywhere, lowercased
+    /// (a case-insensitive file system opens `tests/x.rs` for `mod X;`).
     declared: BTreeSet<String>,
 }
 
@@ -921,15 +928,23 @@ impl Mounts {
         let mut mounts = Self::default();
         for (_, file) in index.files().iter() {
             let source: &str = &file.source;
-            if !source.contains("mod") && !source.contains("include") && !source.contains("path") {
+            if !["mod", "include", "path", "macro"]
+                .iter()
+                .any(|word| source.contains(word))
+            {
                 continue;
             }
             let masked = mask_comments_and_strings(source);
-            if has_path_attribute(source) || calls_include(&masked) {
+            if has_path_attribute(source)
+                || mentions_include(&masked)
+                || masked.contains("macro_use")
+                || defines_assertion_macro(&masked)
+                || builds_attribute_from_fragment(&masked)
+                || out_of_line_module_names(&masked, &mut mounts.declared)
+            {
                 mounts.any_path_or_include = true;
                 return mounts;
             }
-            out_of_line_module_names(&masked, &mut mounts.declared);
         }
         mounts
     }
@@ -952,25 +967,85 @@ impl Mounts {
         [stem, directory]
             .into_iter()
             .flatten()
-            .any(|name| self.declared.contains(name))
+            .any(|name| self.declared.contains(&name.to_lowercase()))
     }
 }
 
-/// Whether masked text invokes `include!` (not `include_str!` or
-/// `include_bytes!`, which read data, not items).
-fn calls_include(masked: &str) -> bool {
+/// Whether masked text holds the whole word `include`: `include!`, an
+/// import of it under another name, or a macro argument that may become one
+/// (`include_str` and `include_bytes` read data and are other words).
+fn mentions_include(masked: &str) -> bool {
     masked.match_indices("include").any(|(at, _)| {
         let before = masked.get(..at).and_then(|text| text.chars().next_back());
         let after = masked
             .get(at + "include".len()..)
-            .map(str::trim_start)
             .and_then(|text| text.chars().next());
-        !before.is_some_and(is_ident_char) && after == Some('!')
+        !before.is_some_and(is_ident_char) && !after.is_some_and(is_ident_char)
     })
 }
 
-/// The names of `mod name;` declarations (no inline body) in masked text.
-fn out_of_line_module_names(masked: &str, out: &mut BTreeSet<String>) {
+/// Whether masked text defines `macro_rules! name` for an assertion macro's
+/// name: from that point on it replaces the macro in every module declared
+/// after it, a mounted file included.
+fn defines_assertion_macro(masked: &str) -> bool {
+    let chars: Vec<char> = masked.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        let Some(word) = read_word(&chars, &mut at) else {
+            at += 1;
+            continue;
+        };
+        if word != "macro_rules" {
+            continue;
+        }
+        let mut cursor = at;
+        skip_whitespace(&chars, &mut cursor);
+        if chars.get(cursor) != Some(&'!') {
+            continue;
+        }
+        cursor += 1;
+        skip_whitespace(&chars, &mut cursor);
+        let Some(mut name) = read_word(&chars, &mut cursor) else {
+            continue;
+        };
+        if name == "r" && chars.get(cursor) == Some(&'#') {
+            cursor += 1;
+            name = read_word(&chars, &mut cursor).unwrap_or_default();
+        }
+        if ASSERTION_MACROS.contains(&name.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether masked text has an attribute whose content starts with a macro
+/// fragment (`#[$a]`, `#![$a]`): a macro can spell `path = ".."` there.
+fn builds_attribute_from_fragment(masked: &str) -> bool {
+    let chars: Vec<char> = masked.chars().collect();
+    chars.iter().enumerate().any(|(at, ch)| {
+        if *ch != '#' {
+            return false;
+        }
+        let mut cursor = at + 1;
+        skip_whitespace(&chars, &mut cursor);
+        if chars.get(cursor) == Some(&'!') {
+            cursor += 1;
+            skip_whitespace(&chars, &mut cursor);
+        }
+        if chars.get(cursor) != Some(&'[') {
+            return false;
+        }
+        cursor += 1;
+        skip_whitespace(&chars, &mut cursor);
+        chars.get(cursor) == Some(&'$')
+    })
+}
+
+/// The names of `mod name;` declarations (no inline body) in masked text,
+/// lowercased. `true` when a `mod` is followed by a macro fragment
+/// (`mod $n;`), which can name any file.
+fn out_of_line_module_names(masked: &str, out: &mut BTreeSet<String>) -> bool {
     let chars: Vec<char> = masked.chars().collect();
     let mut at = 0;
     while at < chars.len() {
@@ -983,6 +1058,9 @@ fn out_of_line_module_names(masked: &str, out: &mut BTreeSet<String>) {
         }
         let mut cursor = at;
         skip_whitespace(&chars, &mut cursor);
+        if chars.get(cursor) == Some(&'$') {
+            return true;
+        }
         let Some(mut name) = read_word(&chars, &mut cursor) else {
             continue;
         };
@@ -995,9 +1073,10 @@ fn out_of_line_module_names(masked: &str, out: &mut BTreeSet<String>) {
         }
         skip_whitespace(&chars, &mut cursor);
         if chars.get(cursor) == Some(&';') {
-            out.insert(name.trim_start_matches("r#").to_string());
+            out.insert(name.trim_start_matches("r#").to_lowercase());
         }
     }
+    false
 }
 
 /// The scopes around a position, innermost first, ending at the enclosing

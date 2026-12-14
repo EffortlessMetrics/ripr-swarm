@@ -637,6 +637,18 @@ fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
     let mounts = [
         ("a `mod t;` in another test", "mod t;\n"),
         (
+            "a macro-built `mod $n;`",
+            "macro_rules! m {\n    ($n:ident) => {\n        mod $n;\n    };\n}\n\nm!(t);\n",
+        ),
+        (
+            "include! imported under another name",
+            "mod z {\n    use std::include as inc;\n\n    inc!(\"t.rs\");\n}\n",
+        ),
+        (
+            "a macro-built path attribute",
+            "macro_rules! at {\n    ($a:meta) => {\n        #[$a]\n        mod q;\n    };\n}\n\nat!(path = \"t.rs\");\n",
+        ),
+        (
             "an include! of the file",
             "mod inner {\n    include!(\"t.rs\");\n}\n",
         ),

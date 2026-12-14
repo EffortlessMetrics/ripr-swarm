@@ -827,9 +827,11 @@ wrong credits.
      read, because the same file text can be compiled under another root
      (`mod x;`, `#[path]` from `src/`, `include!`), and the package must read
      paths as edition 2018 or later. No indexed file may mount the test
-     file again (no `#[path]` or `include!` in the workspace, no
-     out-of-line `mod` named like the file), because the mounting file
-     brings its own macros, crate and edition. The rival method is plainly `pub`, because method
+     file again or change its meaning (no `#[path]`, word `include`,
+     `macro_use`, assertion-named `macro_rules!`, macro-built `mod $n;` or
+     `#[$a]` in the workspace, no out-of-line `mod` named like the file,
+     case ignored), because the mounting file brings its own macros, crate
+     and edition. A file the index skips is not read (a known limit). The rival method is plainly `pub`, because method
      resolution skips a method the test cannot see for a trait method.
      Any other shape keeps its earlier reading: a body with an operator on a
      crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
