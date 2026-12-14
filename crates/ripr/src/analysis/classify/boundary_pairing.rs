@@ -1970,17 +1970,34 @@ pub(in crate::analysis) fn every_owner_call_casts_an_argument(
         if sites.is_empty() {
             return None;
         }
+        // #19606 review: the call-site and argument splits are string-aware
+        // but not comment-aware, so a quote inside a comment can make a real
+        // cast look like string text. A test body holding any comment keeps
+        // the raw reading.
+        let commented = test.body.contains("//") || test.body.contains("/*");
         for arguments in sites {
             // A literal the target type keeps (`10u8 as u32`) is as resolved
             // as the literal itself.
             let cast = arguments.iter().find(|argument| {
-                super::reveal::contains_as_whole_word(argument, "as")
+                argument_has_cast_keyword(argument, commented)
                     && !literal_cast::is_exact_literal_cast(argument)
             })?;
             example.get_or_insert_with(|| format!("{}({cast})", owner.name));
         }
     }
     example
+}
+
+/// Whether `argument` spells `as` in code: a word inside a string, byte
+/// string, raw string or character literal (`over("sold as is")`) is not a
+/// cast (#19606). When the test body holds a comment (`raw_only`), or the
+/// fragment leaves a string open, the raw text is read: a hidden cast would
+/// lift the refusal.
+fn argument_has_cast_keyword(argument: &str, raw_only: bool) -> bool {
+    let code = (!raw_only)
+        .then(|| crate::analysis::extract::mask_closed_fragment(argument))
+        .flatten();
+    super::reveal::contains_as_whole_word(code.as_deref().unwrap_or(argument), "as")
 }
 
 fn assertion_subject(text: &str) -> String {
