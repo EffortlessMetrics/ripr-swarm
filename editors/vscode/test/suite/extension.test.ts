@@ -3972,7 +3972,7 @@ suite('Extension Smoke', () => {
           'Related test or target: tests/pricing.rs::premium_customer_gets_discount',
           'Verify command: ripr agent verify --root . --json',
           'Receipt state: missing; command available (ripr agent receipt --root . --json)',
-          'Next safe command: run ripr: Start Current Repair, or ripr: Copy Current Repair Packet.'
+          'Next safe command: run ripr: Start or Continue Repair.'
         ]);
         assertReportIncludes(statusOutput, [
           'Actionable gap queue: top repair ready; target/ripr/reports/actionable-gaps.json is advisory.',
@@ -5967,7 +5967,7 @@ suite('Extension Smoke', () => {
       '- src/pricing.rs:88',
       '',
       'Add a targeted test:',
-      '- Suggested name: discounted_total_boundary_discriminator'
+      '- Suggested name: discounted_total_boundary_test'
     ].join('\n');
 
     const context = createControllerTestContext({});

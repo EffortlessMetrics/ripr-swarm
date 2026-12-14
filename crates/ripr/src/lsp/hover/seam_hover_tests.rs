@@ -778,7 +778,7 @@ fn given_seam_hover_when_rendered_then_suggested_test_shape_is_visible() -> Resu
     for needle in [
         "## Suggested test shape",
         "- file: `tests/pricing.rs`",
-        "- name: `discounted_total_boundary_discriminator`",
+        "- name: `discounted_total_boundary_test`",
         "- candidate value: `discount_threshold (equality boundary)`",
         "- assertion shape: assert_eq!(discounted_total",
         "  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)",

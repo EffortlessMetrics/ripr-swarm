@@ -234,6 +234,7 @@ fn watched_file_batch_preserves_config_and_workspace_graph_signals() -> Result<(
             config_changed: true,
             workspace_graph_changed: true,
             typescript_input_changed: false,
+            python_doctest_input_changed: false,
             diagnostics_input_changed: false,
         }
     );
@@ -629,8 +630,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/package.json",
                 "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -10908,6 +10911,56 @@ fn diagnostic_severity_tracks_static_exposure_class() {
 
     for (class, expected) in cases {
         assert_eq!(diagnostic_severity_for_class(&class), expected);
+    }
+}
+
+/// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
+/// `reachable_unrevealed` finding at the same effective level as the human
+/// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
+/// Base-side evidence is lowered the same way. Reach `yes` (from
+/// `sample_finding`) is the control that keeps Warning.
+#[test]
+fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        let mut control = sample_finding();
+        control.class = class.clone();
+        assert_eq!(control.ripr.reach.state, StageState::Yes, "{class:?}");
+        assert_eq!(
+            diagnostic_for_finding(root, &control).severity,
+            Some(DiagnosticSeverity::WARNING),
+            "{class:?}: established reach keeps Warning"
+        );
+
+        let callee_only = format!(
+            "{}: observes_callee_outcome",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        for (state, summary) in [
+            (StageState::Weak, "tests share only a name token"),
+            (StageState::Unknown, "reach not established"),
+            (StageState::Yes, callee_only.as_str()),
+        ] {
+            let mut finding = control.clone();
+            finding.ripr.reach = StageEvidence::new(state, Confidence::Medium, summary);
+            assert_eq!(
+                diagnostic_for_finding(root, &finding).severity,
+                Some(DiagnosticSeverity::INFORMATION),
+                "{class:?}: {summary}"
+            );
+        }
+
+        let mut base_side = control.clone();
+        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        assert_eq!(
+            diagnostic_for_finding(root, &base_side).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{class:?}: base-side evidence"
+        );
     }
 }
 
@@ -23211,6 +23264,14 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         seed_successful_snapshot(backend)?;
+        // #18179: both commands name the server's workspace root, never the
+        // portable `--root .` an editor terminal elsewhere would misread.
+        let root_arg = crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::bound_root(&root.path().to_string_lossy()),
+            cfg!(windows),
+        );
+        let check_route = format!("`ripr check --root {root_arg}`");
+        let repair_route = format!("`ripr repair <id> --root {root_arg}` for Rust");
         for (arguments, subject) in [
             (vec![], "no repair packet:"),
             (
@@ -23233,10 +23294,11 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             assert!(
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
-                    && reason.contains("`ripr check --root .`")
+                    && reason.contains(&check_route)
                     && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
-                    && reason.contains("`ripr repair <id> --root .` for Rust")
+                    && reason.contains(&repair_route)
+                    && !reason.contains("--root .")
                     && !reason.contains("ripr pilot")
                     && !reason.contains("gap-ledger"),
                 "reason must name the sources and the check-then-repair route: {reason}"

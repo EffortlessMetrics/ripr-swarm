@@ -21,12 +21,15 @@ mod fstring_call_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod import_time_caller_tests;
+#[cfg(test)]
 mod method_result_local_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
+pub(super) mod import_time_calls;
 mod project_names;
 mod route_response;
 mod route_response_bindings;
@@ -212,6 +215,7 @@ pub(super) struct RelatedCandidateMemo<'a> {
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
+    table_readers: super::table_readers::TableReaderMemo,
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
@@ -229,6 +233,11 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
+    /// The run's table-reader memo (#16975).
+    pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
+        &mut self.table_readers
+    }
+
     pub(super) fn candidates(
         &mut self,
         owner: &PythonOwner,
@@ -528,6 +537,10 @@ pub(super) struct HelperOwnerCallCandidate<'a> {
     /// from another module that imports it (#12955). Such reach is never
     /// graded: the classifier reads it as `static_unknown`.
     pub(super) cross_module: bool,
+    /// The caller reaches the owner only by importing the owner's module,
+    /// whose module-level statements call it (#18964): the test is related
+    /// through the module import, not through a call the caller makes.
+    pub(super) import_time: bool,
 }
 
 /// Tests that call a caller of a changed top-level helper, for an owner no
@@ -632,14 +645,78 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
             return Vec::new();
         } else {
-            (module_function_callers(owner, owners), true)
+            let mut callers = module_function_callers(owner, owners);
+            // A method that bare-calls the helper is reached through the
+            // operators of its class too: `Version(1) < Version(2)` runs
+            // `__lt__`, which calls `self.compare`, which calls `_cmp`
+            // (#17472). Its same-class dunder entries are callers on the
+            // same path, after every direct caller.
+            // The dunder reaches the owner through the method, then the
+            // method's own path (#17855).
+            let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
+            for (caller, crossed, via) in &callers {
+                for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
+                    if !callers
+                        .iter()
+                        .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+                        && !dunders
+                            .iter()
+                            .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+                    {
+                        let through = std::iter::once(caller.name.clone())
+                            .chain(via.iter().cloned())
+                            .collect();
+                        dunders.push((dunder, *crossed, through));
+                    }
+                }
+            }
+            callers.extend(dunders);
+            callers.sort_by_key(|(_, crossed, _)| *crossed);
+            (callers, true)
         };
+    let import_time_callers = if dunder_module_helper {
+        import_time_calls::import_time_callers(owner, owners, &callers)
+    } else {
+        Vec::new()
+    };
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
     if dunder_module_helper {
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);
+        let imported =
+            import_time_candidates(owner, import_time_callers, all_tests, owners, &found);
+        found.extend(imported);
         sort_candidates(&mut found);
+    }
+    found
+}
+
+/// The weak relation for the same-module owners whose tests import the
+/// module that calls `owner` at import time (#18964), for a test no caller
+/// already related. Reach-only like every helper relation; marked
+/// `import_time` so the evidence names the module import, not a call.
+fn import_time_candidates<'a>(
+    owner: &PythonOwner,
+    callers: Vec<HelperCaller<'_>>,
+    all_tests: &'a [PythonTest],
+    owners: &[PythonOwner],
+    related: &[HelperOwnerCallCandidate<'a>],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    if callers.is_empty() {
+        return Vec::new();
+    }
+    let mut scan = CallerScan::default();
+    scan.seen.extend(related.iter().map(|helper| {
+        (
+            helper.candidate.test.file.as_path(),
+            helper.candidate.test.qualified_name.as_str(),
+        )
+    }));
+    let mut found =
+        push_candidates_from_callers(owner, callers, all_tests, false, owners, scan).found;
+    for helper in &mut found {
+        helper.import_time = true;
     }
     found
 }
@@ -990,6 +1067,7 @@ fn push_candidates_from_callers<'a>(
                     // owner itself (#14150).
                     via: if via_route { Vec::new() } else { via.clone() },
                     cross_module: cross_module && !via_route,
+                    import_time: false,
                 });
             }
         }
@@ -1025,7 +1103,10 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
 
 /// The owner is a top-level function, the only one of its name in its file,
 /// and still the binding that name resolves to there.
-fn helper_owner_is_unique_top_level_function(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+pub(super) fn helper_owner_is_unique_top_level_function(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
     top_level_function(owner)
         // A later module-level binding (`is_adult = lambda ...`) replaces the
         // definition, so a route that calls the name runs the replacement,
@@ -3027,7 +3108,9 @@ pub(super) fn owner_method_result_locals(
             && bracket_depth_at(body, start) == 0
             && assignment_count(body, target) == 1
             && !binds_other_than_assignment(test, target)
-            && !super::method_result_local::result_local_mutated(body, target)
+            && !super::method_result_local::result_local_mutated(body, target, &|name| {
+                builtin_is_shadowed(test, name)
+            })
             && !test.fixtures.iter().any(|fixture| fixture == target)
             && !locals.iter().any(|local| local == target)
         {
@@ -3903,7 +3986,7 @@ fn api_client_route_calls_owner(test: &PythonTest, owner: &PythonOwner) -> Optio
     if owner.route_paths.is_empty() {
         return None;
     }
-    let receivers = super::route_client::client_receivers(&test.body_text);
+    let receivers = super::route_client::test_client_receivers(test);
     let mut found = None;
     for (index, route) in owner.route_paths.iter().enumerate() {
         // An empty or missing verb list is an unknown verb, which keeps the
@@ -3986,6 +4069,12 @@ fn client_app_source(
         return None;
     }
     let def = test.fixture_defs.iter().find(|def| def.name == root)?;
+    // Another decorator can replace the value pytest registers, and another
+    // fixture that runs in this test can patch the client before the request,
+    // so neither body says which application answers (#19385).
+    if def.extra_decorators || def.client_patch_possible {
+        return None;
+    }
     let application = super::route_client::fixture_client_app_name(&def.body_text)?;
     // The fixture's own local bindings are not module imports.
     if super::route_client::rebinds_name(&def.body_text, application.spelled_name()) {
@@ -4022,7 +4111,7 @@ fn client_app_source(
     let mut chain = def.client_fixture_chain.iter();
     for _ in 0..super::route_client::MAX_CLIENT_FIXTURE_CHAIN {
         let next = chain.next()?;
-        if next.name != parameter {
+        if next.name != parameter || next.extra_decorators {
             return None;
         }
         let returned = super::route_client::fixture_returned_name(&next.body_text)?;
@@ -4661,8 +4750,13 @@ fn instance_bound_receivers(
 /// statically bound to the owner class (#8247). The relation-level evidence
 /// ([`strong_test_calls_owner_method_on_bound_receiver`]) reads the whole test
 /// body, so a test that calls the owner on `c = Cart()` and asserts a different
-/// object's `.total(...)` borrows the owner's identity. An assertion with no
-/// `.method(` call (it reads a result local, say) is not judged here.
+/// object's `.total(...)` borrows the owner's identity. A read of the name as
+/// an attribute without a call (`other.total == 3`) is judged the same way
+/// (#19180): a property owner is read like that, and so is a same-named
+/// attribute of an unrelated object. Only a call on a bound receiver clears
+/// the assertion: an uncalled `c.total` beside a foreign `.total(...)` is a
+/// method object and observes no result. An assertion that names the method
+/// neither way (it reads a result local, say) is not judged here.
 pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     test: &PythonTest,
     owner: &PythonOwner,
@@ -4670,15 +4764,25 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     method: &str,
     assertion_text: &str,
 ) -> bool {
-    let needle = format!(".{method}(");
+    let needle = format!(".{method}");
     let class_locals = owner_class_locals(test, owner, class);
     let bound_locals = owner_method_bound_locals(test, owner, class, method);
     let mut saw_call = false;
     for (dot, _) in assertion_text.match_indices(&needle) {
+        // `.total` must end the attribute name: `.totals` is another one.
+        if assertion_text[dot + needle.len()..]
+            .chars()
+            .next()
+            .is_some_and(is_python_identifier_char)
+        {
+            continue;
+        }
         if line_prefix_looks_like_comment_or_string(assertion_text, dot) {
             continue;
         }
-        saw_call = true;
+        let called = assertion_text[dot + needle.len()..]
+            .trim_start()
+            .starts_with('(');
         let before = assertion_text[..dot].trim_end();
         let receiver = if before.ends_with(')') {
             inline_construct_callee(before)
@@ -4693,8 +4797,14 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
                 || bound_locals.iter().any(|local| local == receiver)
         });
         if bound {
-            return false;
+            // A bound method object that is never called observes nothing of
+            // the owner's result, so it cannot clear a foreign call beside it.
+            if called {
+                return false;
+            }
+            continue;
         }
+        saw_call = true;
     }
     saw_call
 }

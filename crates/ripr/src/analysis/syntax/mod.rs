@@ -5,6 +5,7 @@ mod constant_return;
 pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
+mod generated_owner_macros;
 pub(crate) mod lexical;
 mod library_modules;
 mod local_assertion_macros;
@@ -22,6 +23,7 @@ mod parent_module_cfg_gate;
 mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
+pub(crate) mod renamed_import;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
 pub(crate) mod run_memo;
@@ -67,6 +69,9 @@ pub(crate) mod ra;
 
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
+};
+pub(crate) use generated_owner_macros::{
+    ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{

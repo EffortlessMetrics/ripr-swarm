@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A local bound once to the owner's class is a receiver even when the test
 //! constructs the class again elsewhere (#17495).
 use super::super::owners_tests::{extract_owners, extract_tests};
