@@ -349,14 +349,17 @@ fn spells_owner_call(text: &str, owner: OwnerName<'_>) -> bool {
 ///
 /// Every statement must be either one of `test.assertions` (the caller has
 /// already admitted each assertion) or a statement whose value is discarded
-/// and whose expression cannot panic or assert: `let _ = <literal, path,
-/// inert array/tuple, or direct owner call over inert values>;` or the same
-/// expression as an expression statement. Any other statement — an `if`,
-/// `panic!`, `.unwrap()`/`.expect()`, helper call or assertion macro not in
-/// the extracted set, binding local, nested item, tail expression — refuses,
-/// as does a body the parser cannot read cleanly. A zero-assertion test with
-/// only discarded calls such as `let _ = gate(10);` is inert and may agree
-/// vacuously.
+/// and whose expression cannot run user code: `let _ = <literal, tuple/array/
+/// paren over literals, or direct owner call with literal-only arguments>;`
+/// or the same expression as an expression statement. Paths and prefix
+/// operators are not inert (a user-defined `Drop`, `Not` or `Neg` can run code
+/// that calls the owner). Any other statement - an `if`, `panic!`,
+/// `.unwrap()`/`.expect()`, helper call or assertion macro not in the
+/// extracted set, binding local, path, prefix or operator expression, field,
+/// index, method call, block, closure, macro, nested item, tail expression -
+/// refuses, as does a body the parser cannot read cleanly. A zero-assertion
+/// test with only discarded calls such as `let _ = gate(10);` is inert and may
+/// agree vacuously.
 pub(in crate::analysis) fn body_is_admitted_assertions_or_discards(
     test: &TestSummary,
     owner_name: &str,
