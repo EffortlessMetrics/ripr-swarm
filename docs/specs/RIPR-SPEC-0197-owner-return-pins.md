@@ -3300,6 +3300,89 @@ function-item alias outside the macro whose statement discards the result
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
 
+### A statement that fails whatever the owner returns (#19186)
+
+A pin beside a top-level statement that always fails is not a discriminator:
+the test fails on the old source and on the changed one, so it cannot notice a
+wrong value. Execution admission refuses every assertion of such a test
+(`AlwaysFailingStatement`), named in the "not credited" note, whether the
+statement comes before or after the pin. The reading is lexical and closed.
+Only the test body's own top-level statements and `let` initializers count,
+never an `if`, loop, closure or nested block, and only these literal forms:
+
+- a statement-position `panic!`, `todo!`, `unimplemented!` or `unreachable!`
+  (a `let` initializer such as `let expected: i32 = todo!(..)` keeps the stub
+  reading and its own note);
+- `assert_eq!(a, b)` over two unequal plain literals, `assert_ne!(a, b)` over
+  two equal ones, `assert!(false)` and `assert!(!true)` (`debug_assert*` is not
+  read: whether it runs depends on the build profile);
+- `None.unwrap()` and `None.expect(..)`;
+- indexing `vec![]` or `[]` by an integer literal, directly or through an
+  immutable top-level `let` of that literal no later `let` rebinds.
+
+The scan follows control flow conservatively. It stops at the first top-level
+statement that can leave the test early: a `return`, a `?`, a `let ... else`,
+a `break` or `continue`, a macro token tree holding a `return`, `?`, `break`
+or `continue` token, a macro outside the standard non-exiting set (the
+assertion, panic, formatting and printing macros, `vec!`, `dbg!`, `matches!`
+and the literal expansions such as `concat!` and `stringify!`, spelled bare or
+through a `std::`/`core::` root the file does not rebind),
+a call or method call named `exit` or `abort`, a call of a function the same
+file declares `-> !`, or a call whose callee is not a plain path. A failing
+statement before that point still runs and
+counts; one after it may never run and does not (`return; assert_eq!(1, 2);`
+and `if cond { return; } assert_eq!(1, 2);` stay `exposed`). A statement under
+`#[cfg(..)]` or `#[cfg_attr(..)]` is never counted as failing, because the
+build may drop it (`#[cfg(any())] assert_eq!(1, 2);` stays `exposed`).
+The failing statement itself is held to the same test: one whose own operands
+can leave the test (`None.expect(if c { return; } else { ".." })`) is not
+counted. A `let` under `#[cfg]` clears what the scan knew about its name and
+never records an empty collection, so `let v = vec![1]; #[cfg(any())] let v:
+Vec<i32> = vec![]; v[0]` is not read as failing. A test refused only for a
+nested third-party comparison macro (`assert!(approx_eq!(..))`, #10389) keeps
+that strict refusal when a later statement always fails, so a caller that
+trusts the comparison macro does not credit it.
+`None.unwrap()` and `None.expect(..)` are not read when the file declares an
+enum variant, `struct`, `const`, `static` or `fn` named `None`, or imports a `None`
+through any `use`; the name may then not be `Option::None`. A `None` brought in
+from another file by a glob import is not visible to this reading.
+
+The forms are matched by macro name as text. A test whose file rebinds one of
+those names keeps the earlier macro-binding refusal, which names the macro
+and not a test defect; a local macro that can return keeps the hidden-expansion
+refusal. As a second guard this reading is skipped in a file that holds any
+`macro_rules!` or `macro` definition, a `macro_use` or `no_implicit_prelude`
+token, or an import that binds one of the read names, and in a file that names
+`exit` or `abort` anywhere outside a string or comment (an alias such as
+`use std::process::exit as quit;` or a same-file helper that ends the process
+could leave the test early with a passing status). A string literal that
+spans lines is not compared. A function in another file that never returns
+without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
+is not visible to the scan; that shape still reads the always-failing refusal
+and is a known boundary.
+
+The next step for this refusal names a test defect, not a placement problem:
+remove or fix the statement that fails on every run so the test can pass when
+the owner is right.
+
+A test that also holds `#[should_panic]` keeps its attribute refusal first, and
+is read as before. A rebound macro name keeps its binding refusal.
+
+The class follows the existing leading-`panic!` reading: the refused pin leaves
+no credited oracle, so the finding reads `reachable_unrevealed` (the test
+reaches the owner and no assertion is credited). A form with its own weak
+oracle (`None.unwrap()` is a smoke oracle) reads `weakly_exposed`. Neither can
+read `exposed`. Example:
+
+```rust
+assert_eq!(weight(4), 12);
+assert_eq!(1, 2); // the test fails before and after the change
+```
+
+Controls that keep reading `exposed`: the pin alone, a pin plus a passing
+literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
+a `Vec` the test mutates before indexing.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
