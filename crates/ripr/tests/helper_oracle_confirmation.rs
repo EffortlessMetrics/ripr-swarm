@@ -164,3 +164,60 @@ fn helper_assertion_naming_the_owner_parameter_matches_the_body_spelling() -> Re
     assert_confirmed(&finding(HELPER_SHARED_NAME)?);
     Ok(())
 }
+
+/// #18454: a constant equality has its own miss even when another assertion
+/// in the same test actually observes deletion of the refresh.
+#[test]
+fn constant_helper_receipt_and_observed_receipt_keep_separate_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    use ripr::domain::RelatedTestMiss;
+    use ripr::{ExposureClass, ProbeFamily};
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust_constant_helper_receipt");
+    let original = std::fs::read_to_string(fixture.join("input/tests/api.rs"))?;
+    let capture = "let actual = finish();";
+    let fixed = "assert_eq!(actual, Receipt { remaining: 0 });";
+    let observed =
+        "assert_eq!(Receipt { remaining: u32::from(inv.is_low()) }, Receipt { remaining: 1 });";
+    let (setup, _) = original
+        .split_once(capture)
+        .ok_or("missing fixture capture")?;
+    for body in [
+        vec![observed, capture, fixed],
+        vec![capture, observed, fixed],
+        vec![capture, fixed, observed],
+    ] {
+        let scratch = Scratch::create()?;
+        for path in ["Cargo.toml", "src/lib.rs"] {
+            std::fs::copy(fixture.join("input").join(path), scratch.0.join(path))?;
+        }
+        std::fs::write(
+            scratch.0.join("tests/api.rs"),
+            format!("{setup}{}\n}}\n", body.join("\n    ")),
+        )?;
+        let report = check_workspace(CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(fixture.join("diff.patch")),
+            ..CheckInput::default()
+        })?;
+        let [finding] = report.findings.as_slice() else {
+            return Err("expected one finding".into());
+        };
+        assert_eq!(finding.probe.family, ProbeFamily::CallDeletion);
+        assert_eq!(finding.class, ExposureClass::Exposed);
+        assert_eq!(finding.related_tests.len(), 2);
+        for (text, expected_miss) in [
+            (fixed, Some(RelatedTestMiss::ObservationUnconfirmed)),
+            (observed, None),
+        ] {
+            let row = finding
+                .related_tests
+                .iter()
+                .find(|row| row.oracle.as_deref() == Some(text))
+                .ok_or("missing asserted operand")?;
+            assert_eq!(row.miss, expected_miss, "{text}");
+        }
+    }
+    Ok(())
+}
