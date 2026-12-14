@@ -2788,11 +2788,11 @@ fn render_check_gap_ledger_badge(
             | OutputFormat::RepoBadgePlusShields
     ) {
         // A missing or unreadable path falls through to the read, which names it.
-        if let Err(err) = crate::bounded_input::refuse_non_regular_input(gap_ledger)
-            && err.kind() == std::io::ErrorKind::InvalidInput
+        if crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::InvalidInput)
         {
             return Err(format!(
-                "failed to read gap ledger {}: {err} to `--gap-ledger`",
+                "failed to read gap ledger {}: it is not a regular file (FIFO, device or socket); pass a regular file to `--gap-ledger`",
                 gap_ledger.display()
             ));
         }
