@@ -206,3 +206,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_pytest_config (18)
+
+Reason:
+RIPR-SPEC-0240: Python test-activation controls report test_activation_unresolved instead of decorator_indirection (#19342)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_pytest_config --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

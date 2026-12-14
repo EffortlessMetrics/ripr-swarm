@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::testing::fixture_workspace::{HermeticGateFixture, hermetic_gate_fixture_root};
 use sha2::{Digest, Sha256};
@@ -2024,6 +2025,7 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
         &mutation,
         r#"{
               "schema_version": "0.1",
+              "summary": {"matched_total": 1},
               "matches": [
                 {
                   "join_method": "seam_id",
@@ -2042,8 +2044,13 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
     .map_err(|err| format!("write mutation calibration failed: {err}"))?;
     let (_fixture_input, mut input) = fixture_input(GateMode::CalibratedGate)?;
     input.baseline = Some(baseline);
-    input.mutation_calibration = Some(mutation);
+    let bytes = fs::read(&mutation).map_err(|err| err.to_string())?;
+    input.mutation_calibration = Some(mutation.clone());
     let report = build_gate_decision_report(&input)?;
+    assert_eq!(
+        report.subject.inputs["mutation_calibration"].content_hash,
+        Some(format!("sha256:{:x}", Sha256::digest(&bytes)))
+    );
     assert_eq!(report.status, "blocked");
     assert_eq!(report.summary.blocking, 1);
     assert_eq!(
@@ -2058,6 +2065,26 @@ fn gate_calibrated_mode_uses_imported_mutation_support() -> Result<(), String> {
             .gate_reason
             .contains("imported mutation calibration")
     );
+
+    // Keep the matching record, remove only the required totals container.
+    let mut wrong: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    wrong
+        .as_object_mut()
+        .ok_or("expected object")?
+        .remove("summary");
+    fs::write(mutation, wrong.to_string()).map_err(|err| err.to_string())?;
+    let refused = build_gate_decision_report(&input)?;
+    assert_eq!(refused.status, "advisory");
+    assert!(!refused.decisions[0].evidence.mutation_calibration.available);
+    assert_eq!(
+        refused.subject.inputs["mutation_calibration"].content_hash,
+        None
+    );
+    assert!(refused.warnings.iter().any(
+        |warning| warning.contains("optional mutation_calibration")
+            && warning.contains("is unavailable")
+            && warning.contains("has no metrics object")
+    ));
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -3601,6 +3628,8 @@ fn gate_calibration_can_keep_candidates_advisory() -> Result<(), String> {
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "other-seam"},
@@ -4176,6 +4205,8 @@ fn given_mutation_calibration_with_unknown_outcome_then_confidence_effect_is_unk
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4209,6 +4240,8 @@ fn given_mutation_calibration_match_without_outcome_then_confidence_effect_is_no
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -4241,6 +4274,8 @@ fn given_mutation_calibration_match_without_seam_id_then_match_is_skipped() -> R
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {},
@@ -4384,6 +4419,8 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
         &dir,
         "mutation.json",
         r#"{
+              "schema_version": "0.3",
+              "metrics": {"matched_total": 1},
               "matches": [
                 {
                   "static": {"seam_id": "8f7fa8644fd12280"},
@@ -5920,6 +5957,7 @@ fn e2e_review_comments_doc_with_outcome(
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
     };
     let config = crate::config::RiprConfig::default();
     let context = ReviewCommentsRenderContext {

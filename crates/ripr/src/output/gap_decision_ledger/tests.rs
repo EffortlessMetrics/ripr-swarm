@@ -1,6 +1,13 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use std::fs;
 use std::path::Path;
+
+mod python_repair_card_inventory;
+use python_repair_card_inventory::PYTHON_REPAIR_CARD_INVENTORY;
+use python_repair_card_inventory::RepairCardAlignment::{
+    self, Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
+};
 
 fn corpus() -> String {
     include_str!("../../../../../fixtures/gap-decision-ledger/corpus.json").to_string()
@@ -25,6 +32,109 @@ fn python_wrong_owner_check_output() -> String {
 
 fn python_boundary_gap_check_output() -> String {
     include_str!("../../../../../fixtures/python_boundary_gap/expected/check.json").to_string()
+}
+
+/// Compares the observed Python repair cards per fixture and alignment
+/// category with the committed inventory (#18468), naming every fixture
+/// whose cards and row disagree.
+fn python_repair_card_inventory_drift(
+    rows: &[(&str, RepairCardAlignment, usize)],
+    expected: &BTreeMap<(String, RepairCardAlignment), usize>,
+    observed: &BTreeMap<(String, RepairCardAlignment), usize>,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for pair in rows.windows(2) {
+        if let [(left, left_category, _), (right, right_category, _)] = pair
+            && (left, left_category) >= (right, right_category)
+        {
+            problems.push(format!(
+                "inventory row `{right}` {right_category:?} is out of order or repeated after `{left}` {left_category:?}; keep rows sorted by fixture, then category"
+            ));
+        }
+    }
+    for ((fixture, category), count) in observed {
+        match expected.get(&(fixture.clone(), *category)) {
+            None => problems.push(format!(
+                "fixture `{fixture}` carries {count} {category:?} repair card(s) but has no inventory row; add (\"{fixture}\", {category:?}, {count})"
+            )),
+            Some(row) if row != count => problems.push(format!(
+                "fixture `{fixture}` carries {count} {category:?} repair card(s) but its inventory row says {row}"
+            )),
+            Some(_) => {}
+        }
+    }
+    for ((fixture, category), row) in expected {
+        if *row == 0 || !observed.contains_key(&(fixture.clone(), *category)) {
+            problems.push(format!(
+                "inventory row (\"{fixture}\", {category:?}, {row}) names no {category:?} repair card in that fixture; remove or correct it"
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Python repair-card inventory drift (crates/ripr/src/output/gap_decision_ledger/tests/python_repair_card_inventory.rs):\n{}",
+            problems.join("\n")
+        ))
+    }
+}
+
+#[test]
+fn python_repair_card_inventory_drift_names_each_disagreeing_fixture() -> Result<(), String> {
+    let rows = [
+        ("python_a", Direct, 1),
+        ("python_b", Orthogonal, 2),
+        ("python_c", NoStrongOracle, 1),
+    ];
+    let expected: BTreeMap<(String, RepairCardAlignment), usize> = rows
+        .iter()
+        .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+        .collect();
+    let mut observed = expected.clone();
+    python_repair_card_inventory_drift(&rows, &expected, &observed)?;
+
+    // A new card without a row, a changed count, a category move and a
+    // stale row are each named for their own fixture.
+    observed.insert(("python_d".to_string(), FamilySelection), 1);
+    observed.insert(("python_b".to_string(), Orthogonal), 3);
+    observed.remove(&("python_c".to_string(), NoStrongOracle));
+    observed.insert(("python_c".to_string(), DirectThroughModule), 1);
+    let error = python_repair_card_inventory_drift(&rows, &expected, &observed)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        error.contains(
+            "`python_d` carries 1 FamilySelection repair card(s) but has no inventory row"
+        )
+    );
+    assert!(
+        error.contains(
+            "`python_b` carries 3 Orthogonal repair card(s) but its inventory row says 2"
+        )
+    );
+    assert!(error.contains(
+        "`python_c` carries 1 DirectThroughModule repair card(s) but has no inventory row"
+    ));
+    assert!(
+        error.contains("(\"python_c\", NoStrongOracle, 1) names no NoStrongOracle repair card")
+    );
+    assert!(!error.contains("`python_a`"));
+
+    // Unsorted and repeated rows are refused even when the counts agree.
+    let unsorted = [("python_b", Orthogonal, 2), ("python_a", Direct, 1)];
+    let repeated = [("python_a", Direct, 1), ("python_a", Direct, 1)];
+    for rows in [&unsorted[..], &repeated[..]] {
+        let expected: BTreeMap<(String, RepairCardAlignment), usize> = rows
+            .iter()
+            .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+            .collect();
+        let error = python_repair_card_inventory_drift(rows, &expected, &expected)
+            .err()
+            .unwrap_or_default();
+        assert!(error.contains("out of order or repeated"), "{error}");
+    }
+    Ok(())
 }
 
 fn require_one_record_per_python_repair_card(
@@ -1030,6 +1140,81 @@ fn repo_exposure_whitespace_verify_cannot_authorize_rust_projections() -> Result
     Ok(())
 }
 
+/// #16329: a Rust row with typed routes carries the canonical
+/// `ripr receipt write` as its typed receipt route (same argv as the printed
+/// string, the default receipt path as its write), and a route whose display
+/// would fail validation stays string-only so the ledger remains readable.
+#[test]
+fn repo_exposure_typed_receipt_route_is_the_canonical_writer() -> Result<(), String> {
+    let verify_spec = crate::agent::command_specs::agent_verify_command_spec(
+        ".",
+        "target/ripr/pilot/repo-exposure.json",
+        "target/ripr/pilot/after.repo-exposure.json",
+        None,
+    );
+    let verify_value =
+        serde_json::to_value(&verify_spec).map_err(|error| format!("serialize: {error}"))?;
+    let long_verify = format!("cargo test {}", "x".repeat(480));
+    for (label, verify, typed) in [
+        ("short", verify_spec.display.clone(), true),
+        ("over the display cap", long_verify, false),
+    ] {
+        let mut seam =
+            make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+        seam["evidence_record"]["canonical_item"]["verify_command"] = Value::String(verify.clone());
+        seam["evidence_record"]["canonical_item"]["command_specs"] =
+            serde_json::json!({"verify": [verify_value.clone()]});
+        let payload = serde_json::json!({"seams": [seam]});
+        let records = gap_records_from_repo_exposure_json(&payload.to_string())
+            .map_err(|error| format!("{label}: bridge parse failed: {error}"))?;
+        let record = records
+            .first()
+            .ok_or_else(|| format!("{label}: no record"))?;
+        let printed = record
+            .receipt_command
+            .clone()
+            .ok_or_else(|| format!("{label}: no receipt_command"))?;
+        let specs = record
+            .command_specs
+            .as_ref()
+            .ok_or_else(|| format!("{label}: typed routes were dropped"))?;
+        assert_eq!(specs.verify.len(), 1, "{label}");
+        if !typed {
+            assert!(specs.receipt.is_empty(), "{label}: {:?}", specs.receipt);
+            continue;
+        }
+        assert_eq!(specs.receipt.len(), 1, "{label}");
+        let receipt = &specs.receipt[0];
+        assert_eq!(receipt.command_id, "ripr:receipt:write");
+        assert_eq!(receipt.role, crate::domain::CommandRole::Receipt);
+        assert_eq!(receipt.display, printed);
+        assert_eq!(
+            receipt.args,
+            vec![
+                "receipt".to_string(),
+                "write".to_string(),
+                "--gap".to_string(),
+                record.canonical_gap_id.clone(),
+                "--verify-command".to_string(),
+                verify.clone(),
+                "--status".to_string(),
+                "not_run".to_string(),
+            ]
+        );
+        assert_eq!(receipt.expected_writes.len(), 1);
+        assert!(
+            receipt.expected_writes[0].starts_with("target/ripr/receipts/")
+                && receipt.expected_writes[0].ends_with(".json"),
+            "{:?}",
+            receipt.expected_writes
+        );
+        receipt
+            .validate()
+            .map_err(|error| format!("typed receipt route must validate: {error:?}"))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn repo_exposure_null_typed_command_slots_remain_legacy_readable() -> Result<(), String> {
     let mut seam = make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
@@ -1046,17 +1231,18 @@ fn repo_exposure_null_typed_command_slots_remain_legacy_readable() -> Result<(),
 }
 
 /// #4307 (written non-claim fork): the repo-exposure → gap-record bridge
-/// must carry the record's canonical verify and receipt identity verbatim
-/// — the advisory Direct pilot-snapshot verify and the receipt reading the
-/// workflow loop's verify artifact — so the gate carry pinned by
+/// must carry the record's canonical verify identity verbatim — the advisory
+/// Direct pilot-snapshot verify — so the gate carry pinned by
 /// `gap_record_carry_keeps_the_direct_verify_and_the_receipt_input` cannot
-/// be reentered from the bridge side (a redirect, a snapshot-family swap,
-/// or a dropped receipt input). The ends alone are pinned at the record
-/// owner and the gate; this pins the seam between them.
+/// be reentered from the bridge side (a redirect or a snapshot-family swap).
+///
+/// #16329: the bridge prints the canonical receipt writer, keyed by the
+/// record's `canonical_gap_id`, not the packet's `ripr agent receipt`: the
+/// workflow document that writes fails `ripr receipt check --ledger`.
 #[test]
-fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result<(), String> {
+fn repo_exposure_seam_carries_the_record_verify_and_canonical_receipt() -> Result<(), String> {
     let verify = "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json";
-    let receipt = crate::agent::loop_commands::agent_receipt_command(
+    let legacy_receipt = crate::agent::loop_commands::agent_receipt_command(
         ".",
         crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
         "seam-pricing-threshold",
@@ -1064,7 +1250,8 @@ fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result
     );
     let mut seam = make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
     seam["evidence_record"]["canonical_item"]["verify_command"] = Value::String(verify.to_string());
-    seam["evidence_record"]["canonical_item"]["receipt_command"] = Value::String(receipt.clone());
+    seam["evidence_record"]["canonical_item"]["receipt_command"] =
+        Value::String(legacy_receipt.clone());
     let payload = serde_json::json!({"seams": [seam]});
     let records = gap_records_from_repo_exposure_json(&payload.to_string())
         .map_err(|error| format!("bridge parse failed: {error}"))?;
@@ -1085,21 +1272,40 @@ fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result
     let carried_receipt = record
         .receipt_command
         .as_deref()
-        .ok_or_else(|| "bridge must carry the record receipt command".to_string())?;
+        .ok_or_else(|| "a repairable record must carry a receipt command".to_string())?;
     assert_eq!(
-        carried_receipt, receipt,
-        "bridge must carry the record receipt identity verbatim"
+        carried_receipt,
+        format!(
+            "ripr receipt write --gap {} --verify-command '{verify}' --status not_run",
+            record.canonical_gap_id
+        ),
+        "the bridge must print the canonical writer, keyed by canonical_gap_id"
     );
-    let verify_json_at = carried_receipt
-        .split("--verify-json ")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').next())
-        .ok_or_else(|| "carried receipt must name its verify-json input".to_string())?;
-    assert_eq!(
-        verify_json_at,
-        crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
-        "bridged receipt must keep reading the workflow verify artifact"
-    );
+    assert_ne!(carried_receipt, legacy_receipt);
+    assert!(!carried_receipt.contains("--out"), "{carried_receipt}");
+    Ok(())
+}
+
+/// #16329: no verify command, no receipt command (`receipt write` requires
+/// `--verify-command`), and a non-repairable row never carries one.
+#[test]
+fn repo_exposure_receipt_command_needs_a_repairable_row_and_a_verify_command() -> Result<(), String>
+{
+    let mut no_verify =
+        make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+    no_verify["evidence_record"]["canonical_item"]["verify_command"] = Value::Null;
+    no_verify["evidence_record"]["recommendation"]["verify_command"] = Value::Null;
+    let mut gripped = make_repo_exposure_seam("observed", "none", "predicate_boundary");
+    gripped["evidence_record"]["canonical_item"]["receipt_command"] =
+        Value::String("ripr agent receipt --root . --json".to_string());
+    for (label, seam) in [("no verify", no_verify), ("not repairable", gripped)] {
+        let records =
+            gap_records_from_repo_exposure_json(&serde_json::json!({"seams": [seam]}).to_string())?;
+        let record = records
+            .first()
+            .ok_or_else(|| format!("{label}: no record"))?;
+        assert_eq!(record.receipt_command, None, "{label}");
+    }
     Ok(())
 }
 
@@ -1812,11 +2018,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
         .and_then(Path::parent)
         .ok_or_else(|| "workspace root missing".to_string())?
         .join("fixtures");
-    let mut direct = 0usize;
-    let mut no_strong = 0usize;
-    let mut orthogonal = 0usize;
-    let mut family_selection = 0usize;
-    let mut direct_through_module = 0usize;
+    let mut observed: BTreeMap<(String, RepairCardAlignment), usize> = BTreeMap::new();
     for entry in fs::read_dir(&fixture_root).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name().to_string_lossy().to_string();
@@ -1868,13 +2070,13 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 (Some("direct"), Some("strong_oracle_observes_owner_name"))
                 | (Some("direct"), Some("strong_oracle_observes_owner_method_on_bound_receiver")) =>
                 {
-                    direct += 1;
+                    *observed.entry((name.clone(), Direct)).or_default() += 1;
                     if !eligible {
                         return Err(format!("direct fixture denied: {name}"));
                     }
                 }
                 (Some("unknown"), Some("no_strong_oracle")) => {
-                    no_strong += 1;
+                    *observed.entry((name.clone(), NoStrongOracle)).or_default() += 1;
                     if !eligible {
                         return Err(format!("no-strong fixture denied: {name}"));
                     }
@@ -1884,26 +2086,28 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                 // delegatable route for that pair, so the card stays out of
                 // agent packets (fail-closed).
                 (Some("direct"), Some("strong_oracle_observes_owner_call_through_module")) => {
-                    direct_through_module += 1;
+                    *observed
+                        .entry((name.clone(), DirectThroughModule))
+                        .or_default() += 1;
                     if eligible {
                         return Err(format!("through-module fixture eligible: {name}"));
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
                 | (Some("unknown"), Some("other_behavior_assertion_passed_over")) => {
-                    family_selection += 1;
+                    *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
                     if eligible {
                         return Err(format!("no-family-relevant fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("strong_oracle_observes_different_sink")) => {
-                    orthogonal += 1;
+                    *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("other_behavior_assertion_passed_over")) => {
-                    orthogonal += 1;
+                    *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
                     }
@@ -1916,252 +2120,11 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
             }
         }
     }
-    // RIPR-SPEC-0028 boundary rule: downgrading the src-layout
-    // `bulk_discount` finding from `exposed` to `weakly_exposed` gives it a
-    // repair card it previously could not carry, raising the direct-aligned
-    // repair-card inventory from 2 to 3 (the boundary-downgraded card in
-    // `python_src_layout_package_import`). #4227: resolving module-level
-    // named-constant thresholds adds two more direct-aligned boundary cards
-    // (`python_named_constant_boundary_repair_gap` and the
-    // `DISCOUNT_THRESHOLD` boundary in
-    // `python_same_stem_sibling_owner_not_related`). A returned relational
-    // comparison read as a predicate adds one more direct-aligned boundary
-    // card (`python_return_comparison_boundary`). #6652: the smoke twin in
-    // `python_functools_memoization_not_indirection` adds one
-    // `no_strong_oracle` repair card; the credited exact twin is `exposed`
-    // and does not carry a card. #5572: the error-path card of
-    // `python_adversarial_error_path_untaken_branch` no longer surfaces the
-    // alignment of its normal-value assertion, which is not relevant to the
-    // changed raise, so it moves from eligible `direct` to the
-    // never-delegated `no_family_relevant_assertion` (RIPR-SPEC-0224).
-    // #6910: `python_family_selection_passed_over_card` adds one
-    // never-delegated `other_behavior_assertion_passed_over` repair card.
-    // #7526: `python_empty_sink_unrelated_short_function` contributes one
-    // orthogonal return-value card after unsupported observation credit is
-    // withheld; the per-record check above keeps it packet-ineligible.
-    // The genuine output assertion stays exposed and carries no card. The
-    // module-comparison control is weakly exposed without a module card.
-    // Both are therefore excluded from this repair-card inventory.
-    // #7556: `python_adversarial_replaced_block_non_delta_operand` adds one
-    // orthogonal card: the return of a two-line replacement block pairs
-    // its own old line, so its only test observes a non-delta operand.
-    // #7586: `python_call_argument_shape` and `python_mock_assert_called`
-    // pass a mock for the called parameter and pin the changed argument
-    // (RIPR-SPEC-0238 rule 17), so both are `exposed` and drop their
-    // `no_strong_oracle` cards.
-    // #8247: `python_cross_test_import_alias` withholds the owner credit an
-    // alias borrowed from another test's import, so its asserting test
-    // observes a different function and adds one orthogonal card.
-    // #8247: `python_local_owner_stand_ins` and
-    // `python_wrong_receiver_assertion` each withhold owner credit from an
-    // assertion on a different object and add one orthogonal card; the
-    // two controls stay exposed and carry no card.
-    // #9002: `python_fallthrough_return_early_exit` downgrades a changed
-    // fallthrough return to `weakly_exposed` because every strong call
-    // takes the preceding early exit (RIPR-SPEC-0260); the card names the
-    // missing `not (total > 1000)` discriminator and stays direct-aligned
-    // and packet-eligible.
-    // #8759: a test importing the name from another defining module is no
-    // longer related, so `python_adversarial_free_function_module_collision`
-    // and the `legacy.py` finding of `python_src_layout_package_import`
-    // read `no_static_path` and drop their two orthogonal cards.
-    // #9424: the `python_pytest_oracle_shapes` caplog finding now abstains
-    // (`static_unknown`), so it no longer carries a no-strong-oracle card.
-    // #9429: `python_unreached_match_arm` and `python_unreached_get_default`
-    // downgrade a changed arm or `.get` default no observed input reaches
-    // to `weakly_exposed` (RIPR-SPEC-0260); each card names the missing
-    // discriminator and stays direct-aligned. Their `_control` twins reach
-    // the edit, stay exposed and carry no card.
-    // #9184: `python_else_arm_no_exposed_credit` downgrades a changed else-arm
-    // return to `weakly_exposed` (RIPR-SPEC-0260); the card is direct-aligned.
-    // #9185: `python_message_pin_no_exposed_credit` downgrades a message-only
-    // `raise` edit under a pattern that fits both messages to `weakly_exposed`
-    // (RIPR-SPEC-0238); the card is direct-aligned.
-    // #9868: fourteen guarded self-field negative fixtures carry an
-    // orthogonal card and stay packet-ineligible; the entering/read-only
-    // positives are exposed and carry no card. Preserve the literal inventory.
-    // #10184 / #10289: a dynamic-namespace fixture's module-object write is a
-    // `mocked_module` static limit, not a weak finding, so it carries no
-    // card that would assert on the stale imported object. Its unresolved
-    // constant has no repair target and contributes no card either.
-    // #10151: `python_caplog_alias_in_literal` keeps a captured-log alias
-    // spelled inside the asserted literal a weak gap (RIPR-SPEC-0238 rule
-    // 22), which carries one no-strong-oracle card.
-    // #10178: both pre-call effect observations stay orthogonal and
-    // packet-ineligible; native fixture output adds two weak cards.
-    // #10832: `python_parametrize_tuple_unpack` reads a tuple argname's
-    // off-boundary rows through its leading unpack, so the boundary is
-    // `weakly_exposed` and carries one direct-aligned card.
-    // #10842: `python_rewrite_shifted_bound` names the row its shifted
-    // bound needs, one more direct-aligned `weakly_exposed` card.
-    // #9815: `python_factor_reorder` adds four direct-aligned weak cards
-    // for area, float_area, boxed_area and hashed_area. Their numeric rows
-    // observe the owners but need operands that distinguish product order.
-    // `python_factor_reorder_rebound` adds one direct-aligned weak card:
-    // its rebound table operand leaves multiplication order unresolved.
-    // RIPR-SPEC-0028: `python_adversarial_attribute_sink_same_value_other_receiver`
-    // adds one orthogonal card: the same value on a foreign receiver is
-    // not observation of the changed `self.status` sink.
-    // #9186: `python_truthiness_swap_no_exposed_credit` downgrades an
-    // `is None` -> `not x` swap that every strong call leaves unseparated to
-    // `weakly_exposed`; one more direct-aligned card. Its
-    // `python_truthiness_swap_falsy_input_control` stays exposed, no card.
-    // #11103: `python_len_local_boundary_repair_gap` derives its once-bound
-    // `visible = len(text)` operand, so the weak boundary finding names
-    // `visible == limit` and carries one direct-aligned card.
-    // #10707: `python_boundary_local_rebound_not_credited` keeps a rebound
-    // test local unresolved at the boundary, so its weak finding adds one
-    // direct-aligned card; `python_boundary_local_input_credited` is exposed.
-    // #9733: `python_while_counter_past_bound` keeps a generator loop whose
-    // counter steps by one past the changed bound `weakly_exposed` when its
-    // only test starts below it; the weak finding names the missing
-    // `start == 0` boundary and carries one direct-aligned card.
-    // #10707: `python_boundary_module_constant_rebound_not_credited` keeps a
-    // twice-bound test-module constant unresolved, one more direct card.
-    // #10391: nine conservative patch-scope fixtures
-    // (`python_bool_owner_{environment_protocol, escaped_patch_target,
-    // fake_environment, mock_comprehension, mock_equality,
-    // mock_inspection_override, mock_result_escape, parameter_patch,
-    // patched_callee}`) carry one packet-eligible `no_strong_oracle` card
-    // each; the admitted-environment positive stays exposed and the
-    // formatted-patch limit contributes no card.
-    // #9185: `python_message_pin_local_no_exposed_credit` is the two-step
-    // `msg = "..."` / `raise Exc(msg)` form of the same downgrade, one more
-    // direct-aligned weak card; `python_message_pin_local_control` is
-    // exposed, no card.
-    // #10990: `python_boundary_local_rebound_not_credited` and
-    // `python_boundary_module_constant_rebound_not_credited` keep rebound
-    // inputs no call binds unresolved, so their weak boundary findings
-    // name no discriminator and carry no repair card; the direct-aligned
-    // inventory drops by two.
-    // #12182: `python_nested_result_discarded` is a weak return finding
-    // that names the result of the nested def as its discriminator, one
-    // more direct-aligned card.
-    // #12952: the framework-shadow and dotted-module honesty fixtures each
-    // retain one weak `no_strong_oracle` error-path card. Their exact
-    // exception credit is withheld; both cards remain packet-eligible.
-    // #13621: `python_guarded_field_value_untaken` downgrades a guarded
-    // field value no test enters; its weak card names the `total < 0`
-    // discriminator, one more direct-aligned card.
-    // #12126: `python_coarse_{sign, residue, text_length}` keep a coarse
-    // projection of the changed owner result weakly exposed; each weak
-    // finding carries one orthogonal card, three more in total.
-    // #13869: `python_error_path_shape` pins a builtin `TypeError` ->
-    // `ValueError` swap with `pytest.raises(ValueError)`, which now reads as
-    // an exact error variant; its `no_strong_oracle` card is gone.
-    // #14267: `python_raises_bare_owner_outside_body_no_credit` keeps its
-    // assertion on the sibling's exception, not the changed owner's, so
-    // its weak finding carries one orthogonal card.
-    // #13869: `python_route_response_{sibling, json_patch,
-    // equivalent_number, float_floor_division, list_subscript,
-    // adjacent_list_tokens, duplicate_old_key, shadowed_dict,
-    // parenthesized_alias, compact_loop, replaced_content, docs_route,
-    // tuple_dict, unpacked_options}` keep a route response read of a key
-    // the diff did not change (or could not establish) weakly exposed;
-    // each weak finding carries one orthogonal card, fourteen more in
-    // total.
-    // #15357: a changed entry of a multi-line `return {` now names an
-    // exact key read, so two weak findings gain a repair card:
-    // `python_literal_value_inside_longer_number` (no strong oracle) and
-    // `python_multiline_literal_sibling_read` (orthogonal sibling read).
-    // #15250: `assert check_balance(5) is False` is now a strong exact pin,
-    // which a logging-only edit passes over, so the
-    // `python_caplog_alias_in_literal` card moves from no-strong-oracle to
-    // the never-delegated family-selection bucket.
-    // #15287: `python_boundary_float_coercion` reads the off-boundary
-    // literal through a leading `float` coercion; its weak card names the
-    // `value == 0` discriminator, one more direct-aligned card. The
-    // star-args and named-row controls are weak without a card.
-    // #15632: `python_membership_removed_member` keeps a removed
-    // literal-collection member no row passes weakly exposed; its weak
-    // finding names `val == "y"`, one more direct-aligned card.
-    // #15646: `python_class_attr_text_unobserved` reaches `Length` through
-    // strong assertions that carry no literal telling the old message
-    // from the new; its weak card is one more direct-aligned card. The
-    // multi-line conjunct control is `exposed` and carries none.
-    // #16009: `python_class_attr_value_unread_weakly_exposed` keeps a class
-    // attribute value no test reads through its readers weakly exposed;
-    // its card names `_PER_YEAR` and stays direct-aligned.
-    // #16011: `python_positional_only_marker_no_exposed_credit` keeps a
-    // `/` marker edit no related call passes by keyword weakly exposed;
-    // its card names the keyword call and stays direct-aligned.
-    // #16203: `python_connective_swap_no_exposed_credit` keeps an `and`/`or`
-    // swap whose operands agree on every related call weakly exposed; its
-    // card names a call where they differ and stays direct-aligned.
-    // `python_strip_side_no_exposed_credit` keeps a `strip` -> `lstrip`
-    // edit no related call separates weakly exposed; its card names a
-    // string with trailing whitespace, one more direct-aligned card.
-    // `python_round_digits_no_exposed_credit` and
-    // `python_sort_direction_no_exposed_credit` do the same for a `round`
-    // digit count and a sort direction, two more direct-aligned cards.
-    // #15691: python_match_or_missing_alternative asserts the owner result
-    // but misses "y", so its weak finding adds one direct-aligned repair card.
-    // `python_get_fallback_no_exposed_credit` keeps a `get` fallback edit
-    // whose calls all hold the key weakly exposed; its card names a dict
-    // without the key, one more direct-aligned card.
-    // #14083: `python_parent_collected_test_shadow` withholds owner credit
-    // from an import a helper in the parent test directory shadows; its
-    // strong assertion observes the helper, one more orthogonal card.
-    // #15287: `python_slice_comparison_no_witness` passes only inputs the
-    // old and the new `!=` comparison treat alike; its weak card names the
-    // pair of comparisons, one more direct-aligned card. The `"musx"`
-    // control is `exposed` and carries none.
-    // #15646: `python_class_attr_text_unrelated_operand` compares the old
-    // message on a local bound to a literal; its weak card names the
-    // class attribute text, one more direct-aligned card.
-    // #16010: `python_self_container_record_unread_no_exposed_credit`
-    // downgrades a recorded value no test reads back; its weak card
-    // names the values `tick` records in `self._seen`; its strong oracle
-    // observes `tick` on a bound receiver, one more direct-aligned card.
-    // #15970: `python_guarded_statement_unreached_arm_no_exposed_credit`
-    // downgrades an assignment in an arm no test enters; its weak card
-    // names the `months >= 1 and diff < 1000` guard, one more
-    // direct-aligned card.
-    // `python_public_container_record_unread_no_exposed_credit` (bound
-    // receiver) and `python_module_container_record_unread_no_exposed_credit`
-    // (owner name) are the same gap for `self.seen` and the module `LOG`,
-    // two more direct-aligned cards.
-    // #16569: `python_recorded_container_size_only_reader` observes only
-    // the size of `self._seen` after a value-only append edit; its weak
-    // card names the recorded values and stays direct-aligned through
-    // the strong result assertion on `tick`, one more direct-aligned card.
-    // The private-container assert-message fixture also pins the owner
-    // return on a bound receiver and needs a recorded-value discriminator.
-    // #16300: the row on the retained sequence misses the scalar in
-    // python_match_or_mixed_sequence, adding one direct-aligned card.
-    // #15292: `python_related_test_changed_parameter_keyword` places no
-    // input at `age >= max_age`; its weak card names the boundary, one
-    // more direct-aligned card.
-    // #16972: `python_sibling_raise_message_pattern_no_credit` downgrades a
-    // message-only raise edit whose only literal pattern pins a sibling
-    // raise; its card reads `no_family_relevant_assertion` and stays
-    // packet-ineligible, one more family-selection card. With #12539's
-    // `python_family_selection_passed_over_card` the inventory reads four.
-    // #15356: `python_imported_builtin_alias_raise_match` keeps an exact
-    // context on an imported class its module binds as a builtin alias
-    // weakly exposed; its card reads `no_family_relevant_assertion` and
-    // stays packet-ineligible, a fifth family-selection card.
-    // #16973: `python_constant_arithmetic_no_exposed_credit` keeps a changed
-    // divisor no related call separates weakly exposed; its card names a
-    // separating input and stays direct-aligned, one more direct card.
-    // `python_constant_arithmetic_qualified_import_no_exposed_credit` is the
-    // same gap through `import src.lib`; its card aligns through the module
-    // and is counted on its own below.
-    // #17971: `python_swallowed_assert` keeps three owners whose only
-    // assertion is swallowed, required to fail or unreached weakly exposed;
-    // one reads `no_strong_oracle` and two read `no_family_relevant_assertion`,
-    // one more no-strong card and two more family-selection cards.
-    if direct_through_module != 1 {
-        return Err(format!(
-            "corpus inventory drift: direct_through_module={direct_through_module}"
-        ));
-    }
-    if (direct, no_strong, orthogonal, family_selection) != (45, 38, 51, 7) {
-        return Err(format!(
-            "corpus inventory drift: direct={direct}, unknown={no_strong}, orthogonal={orthogonal}, family_selection={family_selection}"
-        ));
-    }
-    Ok(())
+    let expected: BTreeMap<(String, RepairCardAlignment), usize> = PYTHON_REPAIR_CARD_INVENTORY
+        .iter()
+        .map(|(fixture, category, count)| (((*fixture).to_string(), *category), *count))
+        .collect();
+    python_repair_card_inventory_drift(PYTHON_REPAIR_CARD_INVENTORY, &expected, &observed)
 }
 
 #[test]
@@ -2998,6 +2961,8 @@ fn check_output_typescript_fixture_synthesizes_receipt_write_for_packet() -> Res
     assert_eq!(record.repairability, "repairable");
     assert!(projection_eligible(record, "agent_packet"));
     assert!(!projection_eligible(record, "gate_candidate"));
+    // The recorded first-PR report predates #17346's coverage-off Jest form;
+    // the ledger replays the command that report saved.
     assert_eq!(
         record.verification_commands,
         vec!["npx --no-install jest tests/discount.test.ts".to_string()]
@@ -3033,6 +2998,38 @@ fn check_output_typescript_fixture_synthesizes_receipt_write_for_packet() -> Res
         !receipt_cmd.contains("ripr outcome"),
         "gap-ledger receipt command must not reuse outcome receipt syntax, got: {receipt_cmd}"
     );
+    Ok(())
+}
+
+/// #17346: a current check report carries the coverage-off Jest form; the
+/// ledger passes it through to the record and its synthesized receipt
+/// unchanged, as it passes the recorded report's plain form (previous test).
+#[test]
+fn check_output_typescript_current_jest_command_passes_through_to_record_and_receipt()
+-> Result<(), String> {
+    let recorded = "npx --no-install jest tests/discount.test.ts";
+    let current = "npx --no-install jest --coverage=false tests/discount.test.ts";
+    let saved = typescript_preview_gap_before_check_output();
+    assert!(
+        saved.contains(recorded),
+        "fixture carries the recorded command"
+    );
+    let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
+        root: ".".to_string(),
+        generated_at: "test".to_string(),
+        source_kind: GapDecisionLedgerSourceKind::CheckOutput,
+        records_path: "current-check.json".to_string(),
+        records_json: Ok(saved.replace(recorded, current)),
+    });
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let record = report.records.first().ok_or("one record")?;
+    assert_eq!(record.verification_commands, vec![current.to_string()]);
+    let receipt_cmd = record.receipt_command.as_deref().unwrap_or("");
+    assert!(
+        receipt_cmd.starts_with("ripr receipt write --gap "),
+        "{receipt_cmd}"
+    );
+    assert!(receipt_cmd.contains("--coverage=false"), "{receipt_cmd}");
     Ok(())
 }
 
@@ -3136,74 +3133,18 @@ fn typescript_preview_fixture_ledger_carries_producer_currentness_and_outcome() 
 
 #[test]
 fn check_output_perl_preview_card_becomes_markdown_advisory_gap_record() -> Result<(), String> {
-    let payload = r#"{
-            "findings": [{
-                "id": "probe:lib_My_App_pm:8:perl_return",
-                "source_currentness": "candidate_current",
-                "canonical_gap_id": "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value",
-                "canonical_gap": {
-                    "file": "lib/My/App.pm",
-                    "owner": "perl:lib/My/App.pm::My::App::discount",
-                    "behavior_kind": "return_value"
-                },
-                "probe": {
-                    "file": "lib/My/App.pm",
-                    "line": 8,
-                    "family": "return_value"
-                },
-                "related_tests": [{
-                    "name": "discount_smoke",
-                    "file": "t/app.t",
-                    "line": 7
-                }],
-                "perl_preview_card": {
-                    "card_version": "perl_preview_card.v1",
-                    "source": "check_perl_preview",
-                    "language": "perl",
-                    "language_status": "preview",
-                    "authority_boundary": "preview_advisory_only",
-                    "surface_scope": "check_json_human_sarif_github_gap_ledger_markdown",
-                    "public_projection_ready": true,
-                    "public_repair_packet": false,
-                    "repair_packet_ready": false,
-                    "agent_packet_ready": false,
-                    "gate_candidate": false,
-                    "badge_candidate": false,
-                    "ripr_zero_candidate": false,
-                    "packet_id": "perl-preview:gap-return",
-                    "canonical_gap_id": "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value",
-                    "gap_state": "actionable",
-                    "changed_owner": "perl:lib/My/App.pm::My::App::discount",
-                    "evidence_class": "weakly_exposed",
-                    "repair_route": "add_exact_return_assertion",
-                    "current_test_evidence": "discount_smoke has a weak smoke oracle",
-                    "missing_discriminator": "return_value",
-                    "target_test_shape": "Test::More exact_return_assertion",
-                    "suggested_test_location": "t/app.t::discount_smoke",
-                    "suggested_assertion": "assert the exact returned `return_value` value",
-                    "verify": {
-                        "command": "prove t/app.t",
-                        "status": "preview_fact_only_not_delegated"
-                    },
-                    "receipt": {
-                        "command": null,
-                        "status": "preview_available_not_delegated"
-                    },
-                    "confidence": "medium",
-                    "raw_evidence_refs": [{
-                        "leg": "perl_change",
-                        "file": "lib/My/App.pm",
-                        "line": 8,
-                        "kind": "perl_change",
-                        "source_id": "change:lib/My/App.pm:8:return",
-                        "owner": "perl:lib/My/App.pm::My::App::discount"
-                    }],
-                    "stop_if": ["Stop if perl-lsp packet status changes."],
-                    "must_not_change": ["Do not edit Perl production code."],
-                    "limits": ["Perl preview evidence is advisory."]
-                }
-            }]
-        }"#;
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    assert!(card.get("gap_record").is_some());
+    let payload = serde_json::json!({
+        "findings": [{
+            "id": finding.id,
+            "source_currentness": "candidate_current",
+            "perl_preview_card": card,
+        }]
+    })
+    .to_string();
     let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
         root: ".".to_string(),
         generated_at: "test".to_string(),
@@ -3264,6 +3205,175 @@ fn check_output_perl_preview_card_becomes_markdown_advisory_gap_record() -> Resu
     assert!(!markdown.contains("Receipt:"));
     assert!(!markdown.contains("agent_packet"));
     assert!(!markdown.contains("pr_comment"));
+    Ok(())
+}
+
+#[test]
+fn embedded_perl_preview_gap_record_fails_closed_on_authority_promotion() -> Result<(), String> {
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let payload_for = |card: &Value| {
+        serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": card,
+            }]
+        })
+        .to_string()
+    };
+    let assert_rejected = |card: &Value, label: &str| -> Result<(), String> {
+        let records = gap_records_from_check_output_json(&payload_for(card))
+            .map_err(|error| format!("{label}: unexpected parse error: {error}"))?;
+        assert!(records.is_empty(), "{label}: promoted record was accepted");
+        Ok(())
+    };
+
+    let mut missing_record = card.clone();
+    missing_record
+        .as_object_mut()
+        .ok_or("card object missing")?
+        .remove("gap_record");
+    assert_rejected(&missing_record, "missing embedded record")?;
+
+    let mut delegated_receipt = card.clone();
+    delegated_receipt["receipt"]["command"] = Value::from("ripr receipt write");
+    assert_rejected(&delegated_receipt, "outer delegated receipt")?;
+
+    let mut nested_receipt = card.clone();
+    nested_receipt["gap_record"]["receipt_command"] = Value::from("ripr receipt write");
+    assert_rejected(&nested_receipt, "nested receipt command")?;
+
+    let mut agent_eligible = card.clone();
+    agent_eligible["gap_record"]["projection_eligibility"]["agent_packet"]["eligible"] =
+        Value::from(true);
+    assert_rejected(&agent_eligible, "agent packet eligibility")?;
+
+    let mut executed_verify = card.clone();
+    executed_verify["verify"]["status"] = Value::from("executed");
+    assert_rejected(&executed_verify, "executed verify status")?;
+
+    let mut mismatched_verify = card.clone();
+    mismatched_verify["verify"]["command"] = Value::from("prove t/other.t");
+    assert_rejected(&mismatched_verify, "outer/embedded verify mismatch")?;
+
+    let mut baseline_candidate = card.clone();
+    baseline_candidate["baseline_candidate"] = Value::from(true);
+    assert_rejected(&baseline_candidate, "baseline candidate")?;
+    Ok(())
+}
+
+/// #17236 review counterexample: the embedded record must hold the producer's
+/// complete redaction, not only the direct receipt/gate fields. Each mutation
+/// is applied to the typed record and re-serialized, so a rejection comes from
+/// the redaction check and not from a malformed shape failing to deserialize.
+#[test]
+fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() -> Result<(), String>
+{
+    fn route(record: &mut GapRecord) -> Result<&mut GapRepairRoute, String> {
+        record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "embedded record has no repair route".to_string())
+    }
+    type Mutation = fn(&mut GapRecord);
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let embedded: GapRecord = serde_json::from_value(
+        card.get("gap_record")
+            .cloned()
+            .ok_or("card carries no gap_record")?,
+    )
+    .map_err(|error| format!("embedded record does not deserialize: {error}"))?;
+    let records_for = |record: &GapRecord| -> Result<Vec<GapRecord>, String> {
+        let mut mutated = card.clone();
+        mutated["gap_record"] = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": mutated,
+            }]
+        })
+        .to_string();
+        gap_records_from_check_output_json(&payload).map_err(|error| error.to_string())
+    };
+
+    // Positive control: the unmodified typed round-trip is still accepted, so
+    // every rejection below is caused by its single mutation.
+    assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
+
+    let record_mutations: [(&str, Mutation); 11] = [
+        ("seam_id", |record| {
+            record.seam_id = Some("seam:smuggled".to_string());
+        }),
+        ("regeneration_commands", |record| {
+            record.regeneration_commands = vec!["echo smuggled regeneration".to_string()];
+        }),
+        ("source_currentness", |record| {
+            record.source_currentness = Some("candidate_current".to_string());
+        }),
+        ("command_specs", |record| {
+            record.command_specs = Some(GapRecordCommandSpecs::default());
+        }),
+        ("receipt", |record| {
+            record.receipt = Some(GapReceipt::default());
+        }),
+        ("safe_gate_predicate", |record| {
+            record.safe_gate_predicate = Some(SafeGatePredicate::default());
+        }),
+        ("typescript_package_root", |record| {
+            record.typescript_package_root = Some("web".to_string());
+        }),
+        ("verify_cwd", |record| {
+            record.verify_cwd = Some("nested".to_string());
+        }),
+        ("scope", |record| {
+            record.scope = "repo".to_string();
+        }),
+        ("extra eligible projection", |record| {
+            record.projection_eligibility.insert(
+                "github_check".to_string(),
+                ProjectionEligibility {
+                    eligible: true,
+                    reason: "smuggled".to_string(),
+                },
+            );
+        }),
+        ("missing ineligible projection", |record| {
+            record.projection_eligibility.remove("ripr_plus_count");
+        }),
+    ];
+    for (label, mutate) in record_mutations {
+        let mut mutated = embedded.clone();
+        mutate(&mut mutated);
+        assert_ne!(mutated, embedded, "{label}: mutation changed nothing");
+        assert!(
+            records_for(&mutated)?.is_empty(),
+            "{label}: smuggled record was accepted"
+        );
+    }
+
+    let mut inspect = embedded.clone();
+    route(&mut inspect)?.inspection_command = Some("echo smuggled inspect".to_string());
+    assert!(
+        records_for(&inspect)?.is_empty(),
+        "inspection_command: smuggled record was accepted"
+    );
+
+    let mut proposed = embedded.clone();
+    route(&mut proposed)?.proposed_target = Some(GapProposedRepairTarget {
+        proposal_kind: "new_test".to_string(),
+        file: "t/smuggled.t".to_string(),
+        owner: "My::App::discount".to_string(),
+        provenance: None,
+    });
+    assert!(
+        records_for(&proposed)?.is_empty(),
+        "proposed_target: smuggled record was accepted"
+    );
     Ok(())
 }
 
@@ -3969,6 +4079,7 @@ fn summarize_records_counts_all_categories() {
     assert_eq!(summary.static_limitation_total, 1);
     assert_eq!(summary.no_action_total, 6); // r3, r4, r6, r7, r8, r9 (repairability=no_action or kind NoAction*)
     assert_eq!(summary.missing_artifact_total, 1);
+    assert_eq!(summary.unknown_total, 0);
     assert_eq!(summary.projection_gate_candidate, 1);
     assert_eq!(summary.ripr_zero_target_count, 1);
     assert_eq!(summary.ripr_plus_target_count, 1);
@@ -3979,6 +4090,81 @@ fn summarize_records_counts_all_categories() {
     assert_eq!(summary.receipt_unchanged_after_attempt_total, 1);
     // r7: preview language_status, not eligible for gate/ripr counts → preview_ineligible
     assert_eq!(summary.preview_ineligible_total, 1);
+}
+
+#[test]
+fn summarize_records_buckets_partition_records_total() {
+    let record = |kind: &str, repairability: &str, scope: &str| GapRecord {
+        gap_id: format!("gap:{kind}:{repairability}:{scope}"),
+        kind: kind.to_string(),
+        repairability: repairability.to_string(),
+        scope: scope.to_string(),
+        ..GapRecord::default()
+    };
+    let cases = [
+        // (record, repairable, static_limitation, no_action, missing_artifact, unknown)
+        (
+            record("MissingValueAssertion", "repairable", "pr_local"),
+            [1, 0, 0, 0, 0],
+        ),
+        (
+            record("StaticLimitation", "analyzer_limitation", "pr_local"),
+            [0, 1, 0, 0, 0],
+        ),
+        (
+            record("StaticLimitation", "no_action", "pr_local"),
+            [0, 1, 0, 0, 0],
+        ),
+        (
+            record("NoActionInternal", "repairable", "repo_scoped"),
+            [0, 0, 1, 0, 0],
+        ),
+        (
+            record("MissingValueAssertion", "no_action", "repo_scoped"),
+            [0, 0, 1, 0, 0],
+        ),
+        (
+            record("Unknown", "unknown", "artifact_missing"),
+            [0, 0, 0, 1, 0],
+        ),
+        (
+            record("MissingArtifact", "repairable", "artifact_missing"),
+            [0, 0, 0, 1, 0],
+        ),
+        (
+            record(
+                "MissingSideEffectObserver",
+                "needs_human_design",
+                "pr_local",
+            ),
+            [0, 0, 0, 0, 1],
+        ),
+        (record("Unknown", "unknown", "pr_local"), [0, 0, 0, 0, 1]),
+        (record("", "", ""), [0, 0, 0, 0, 1]),
+    ];
+    let mut all = Vec::new();
+    for (record, expected) in cases {
+        let summary = summarize_records(std::slice::from_ref(&record));
+        let counts = [
+            summary.repairable_total,
+            summary.static_limitation_total,
+            summary.no_action_total,
+            summary.missing_artifact_total,
+            summary.unknown_total,
+        ];
+        assert_eq!(counts, expected, "{}", record.gap_id);
+        assert_eq!(counts.iter().sum::<usize>(), summary.records_total);
+        all.push(record);
+    }
+    let summary = summarize_records(&all);
+    assert_eq!(
+        summary.repairable_total
+            + summary.static_limitation_total
+            + summary.no_action_total
+            + summary.missing_artifact_total
+            + summary.unknown_total,
+        summary.records_total
+    );
 }
 
 #[test]

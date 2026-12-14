@@ -140,7 +140,7 @@ fn a_base_side_finding_is_never_offered_as_a_repair_route_on_any_surface() -> Re
 
     let hover = hover_text(&finding);
     assert!(
-        hover.contains("no bounded repair instruction available"),
+        hover.contains("so ripr offers no repair step"),
         "hover must not offer a repair instruction for a base-side item:\n{hover}"
     );
     assert!(
@@ -210,4 +210,23 @@ fn a_ledger_limitation_reads_the_same_in_hover_and_the_code_action_note() {
         note.contains("Boundary: static evidence only; advisory action."),
         "the code-action note keeps its advisory boundary:\n{note}"
     );
+}
+
+/// #18014: removed code in the hover list renders through the shared
+/// `output::markdown::code_span` owner, so a span is delimited by a backtick
+/// run longer than any run in the text, padded when the text starts or ends
+/// with a backtick; text without backticks keeps the single-backtick span.
+#[test]
+fn removed_code_span_cannot_be_ended_early_by_inner_backticks() {
+    assert_eq!(code_span("log.push(total);"), "`log.push(total);`");
+    assert_eq!(
+        code_span("log.push(`total ${x}`);"),
+        "``log.push(`total ${x}`);``"
+    );
+    assert_eq!(code_span("`a`"), "`` `a` ``");
+    assert_eq!(code_span("a``b`c"), "```a``b`c```");
+    assert_eq!(code_span("a\nb"), "`a b`");
+    assert_eq!(code_span(" a "), "`  a  `");
+    assert_eq!(code_span(""), "` `");
+    assert_eq!(code_span("   "), "`   `");
 }

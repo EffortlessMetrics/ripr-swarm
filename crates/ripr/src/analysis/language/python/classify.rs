@@ -1,3 +1,5 @@
+mod conditional_default;
+
 #[cfg(test)]
 mod property_tests;
 
@@ -19,6 +21,7 @@ use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
 };
 use super::dunder_truthiness;
+use super::effect_alignment;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::imported_call_operator::imported_call_credits;
@@ -44,15 +47,15 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, CreditedAssertion, SinkAlignment, classify_sink_alignment_prepared,
-    enclosing_literal_pair, sink_alignment_and_rows,
+    AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
+    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
-    contains_lambda_keyword, cross_module_reach_limit, heuristic_only_relation_limit,
-    implicit_dunder_dispatch_limit, integer_literal_swap, module_object_rebind_limit,
-    static_limit_for_focused_change, unpinned_equality_dunder_limit,
-    unresolved_pytest_fixture_names,
+    contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
+    heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
+    module_object_rebind_limit, removed_decorator_limit, static_limit_for_focused_change,
+    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -73,6 +76,13 @@ use crate::domain::{
     indefinite_article,
 };
 use std::path::Path;
+
+/// Opening of the `no_static_path` Missing line when no related Python test
+/// was found. It says what ripr could not find, not that no test exists:
+/// real mutation runs kill most changes ripr reads this way (#2379), so the
+/// line asks the user to check existing tests before adding one.
+pub(super) const NO_PYTHON_TEST_REFERENCE_PREFIX: &str =
+    "ripr found no Python test that references ";
 
 #[cfg(test)]
 mod tests;
@@ -167,6 +177,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The complete unpaired literal case that contains this probe, on its own side.
+    pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
     /// and all admitted module spellings, before legacy path refusal flags.
     pub(super) module_import_unshadowed: bool,
@@ -187,6 +199,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
+    /// The changed line is a deleted decorator of the function owner it is
+    /// classified for (`deleted_lines::decorated_owner`, #18097).
+    pub(super) removed_decorator: bool,
 }
 
 /// An old declaration line (`def`, `async def`, `class` or a decorator) in
@@ -390,6 +405,17 @@ fn classify_change_full<'a>(
         return None;
     }
     let owner = owner_for_changed_line(file, line, owners)?;
+    // A comprehension with a literal false filter or empty iterable
+    // never evaluates its element, regardless of which callable it binds.
+    if no_behavior.sole_line_replacement
+        && !no_behavior.new_line_in_multiline_string
+        && !no_behavior.brackets.new_in
+        && !no_behavior.brackets.old_in
+        && let Some(old) = old_line_text
+        && super::closure_argument::skipped_comprehension_argument(old, line_text)
+    {
+        return None;
+    }
     // Equivalent-literal guard (#17255): `x = 0` before `return x * 2`
     // changed to `return x * 3` returns `0` both ways on every call, so the
     // edit has no behavior delta and no test could notice it.
@@ -465,9 +491,10 @@ pub(super) struct OldGuardView<'a> {
 /// Classify a change at a resolved owner.
 ///
 /// A non-substituting related test is credited independently of mock-patched
-/// siblings (#13633): the finding is first read with the siblings set aside,
-/// and kept only when that reading is `exposed`. Any weaker reading falls back
-/// to the full read, where the siblings still keep their `mocked_module` limit.
+/// siblings (#13633) and of property-based siblings (#17646): the finding is
+/// first read with the siblings set aside, and kept only when that reading is
+/// `exposed`. Any weaker reading falls back to the full read, where the
+/// siblings still keep their `mocked_module` or `property_based_test` limit.
 #[allow(
     clippy::too_many_arguments,
     reason = "resolved owner inputs plus explicit run-local origin context"
@@ -657,7 +684,8 @@ fn classify_change_for_owner_inner<'a>(
     // (#5572). Every consumer below — the public rows, sink alignment, the
     // error-path / boundary / changed-default gates and the `test_oracle`
     // evidence — reads that one selection.
-    let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text);
+    let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text)
+        .with_owner_source(owner_source, line);
     let mut related_candidates = match related.as_deref_mut() {
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
@@ -692,6 +720,43 @@ fn classify_change_for_owner_inner<'a>(
             None => cross_module_callers_exceed_cap(owner, owners),
         };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
+    // #16975: an edit inside a module-level data table is reached through the
+    // same-file functions that read the table, as reach only.
+    if let Some(source) = owner_source.filter(|_| owner.is_module_owner()) {
+        let mut local_tables = super::table_readers::TableReaderMemo::default();
+        let tables = match related.as_deref_mut() {
+            Some(memo) => memo.table_readers(),
+            None => &mut local_tables,
+        };
+        let readers =
+            super::table_readers::table_readers(tables, owner, line, source, owners, all_tests);
+        if !readers.is_empty() {
+            let reached =
+                super::table_readers::table_reader_candidates(
+                    &readers,
+                    &mut |reader| match related.as_deref_mut() {
+                        Some(memo) => (
+                            memo.candidates(reader, all_tests),
+                            memo.helper_candidates(reader, owners, all_tests),
+                        ),
+                        None => (
+                            related_test_candidates(reader, all_tests),
+                            helper_owner_call_candidates(reader, owners, all_tests),
+                        ),
+                    },
+                );
+            for candidate in reached {
+                match related_candidates
+                    .iter_mut()
+                    .find(|existing| std::ptr::eq(existing.test, candidate.test))
+                {
+                    Some(existing) if existing.relation.uses_oracle() => {}
+                    Some(existing) => existing.relation = candidate.relation,
+                    None => related_candidates.push(candidate),
+                }
+            }
+        }
+    }
     for candidate in &mut related_candidates {
         if failed
             .iter()
@@ -716,12 +781,13 @@ fn classify_change_for_owner_inner<'a>(
         })
         .collect();
     if let Some(dropped) = set_aside_mock_siblings {
-        *dropped = super::callee_patch::drop_substituting_siblings(
+        *dropped = super::callee_patch::drop_limited_siblings(
             &mut related_candidates,
             owner,
             owner_source.unwrap_or(""),
             old_line_text,
             line_text,
+            &focus,
         );
     }
     // A module-level constant edit has no callable owner. A test whose
@@ -878,6 +944,10 @@ fn classify_change_for_owner_inner<'a>(
             .and_then(|credit| module_constant.string_pin(credit.assertion))
             .map(|pin| &pin.sink)
     });
+    let membership_sites = related
+        .as_deref_mut()
+        .map(|memo| memo.membership_sites(file))
+        .unwrap_or_default();
     let memo = related;
     let mut related = related_tests_for_candidates(&related_candidates, Some(&focus));
     // A class-only exception assertion is exact only for this raised-type
@@ -960,6 +1030,20 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_unread_effect = owner_source.is_some_and(|source| {
+        effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
+    });
+    let line_facts = ChangedLineFacts {
+        guard_entered,
+        result_unread_effect,
+    };
+    let result_selectors = super::method_result_local::changed_result_selectors(
+        owner_source,
+        owner,
+        line,
+        line_text,
+        old_line_text,
+    );
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -976,8 +1060,11 @@ fn classify_change_for_owner_inner<'a>(
         old_line_text,
         &related,
         alignment_prep,
-        guard_entered,
-        literal_pair.as_ref(),
+        line_facts,
+        AlignmentSite {
+            literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
+        },
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -1063,8 +1150,13 @@ fn classify_change_for_owner_inner<'a>(
     };
     // The bound result of a self-returning owner method, asserted exactly on
     // the changed field: the shape the unread-owner-result-field repair asks
-    // for, credited so that repair can close.
-    let owner_result_read = (module_value.is_empty() && !alignment.observes())
+    // for, credited so that repair can close. It also names a credit the
+    // bound-receiver branch already gave through a result local (#17650):
+    // this reader is the narrower owner of that shape.
+    let owner_result_read = (module_value.is_empty()
+        && (!alignment.observes()
+            || alignment.alignment_reason
+                == "strong_oracle_observes_owner_method_on_bound_receiver"))
         .then(|| {
             owner_source.and_then(|source| {
                 owner_result_field_read(owner, source, line, &family, &related, &related_candidates)
@@ -1146,6 +1238,7 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, &related_candidates))
+        .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
             unpinned_equality_dunder_limit(owner, &related_candidates, alignment.credited.is_some())
@@ -1169,8 +1262,10 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref()
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
-    let static_limit = static_limit_for_focused_change(
-        limit_text,
+    let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        .or_else(|| {
+            static_limit_for_focused_change(
+                limit_text,
         old_line_text,
         log_evidence.as_ref(),
         &focus,
@@ -1181,6 +1276,7 @@ fn classify_change_for_owner_inner<'a>(
         },
         &related_candidates,
     )
+        })
     .or_else(|| {
         super::range_activation::loop_context_limit(
             owner,
@@ -1235,7 +1331,7 @@ fn classify_change_for_owner_inner<'a>(
     // Whether any oracle-eligible row projects a different assertion than the
     // pre-#5572 strength-only pick. Delegation stays fail-closed for such a
     // finding: its rows are not the rows the delegation rules were established on.
-    let selection_moved = related_candidates
+    let mut selection_moved = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .any(|candidate| {
@@ -1289,15 +1385,32 @@ fn classify_change_for_owner_inner<'a>(
     // `verbose=True` default change — the changed default is never exercised, so a
     // strong observing oracle does not discriminate it (#1289 trap 45). Block
     // `exposed` in that case and name the parameter(s) to test by omission.
-    let changed_default_override = changed_default_overridden_params(
+    let changed_defaults = super::no_behavior::changed_default_parameters(
         old_line_text,
         line_text,
         no_behavior.multi_line_def_header_line,
         owner,
-        &related_candidates,
-        &focus,
     );
-    let changed_default_exercised_ok = changed_default_override.is_none();
+    let changed_default_override = changed_defaults.as_deref().and_then(|params| {
+        changed_default_overridden_params(params, owner, &related_candidates, &focus)
+    });
+    let changed_default_not_overridden = changed_default_override.is_none();
+    // A call can omit a fallback yet return an item instead (#5573).
+    let static_limit = static_limit.or_else(|| {
+        if !changed_default_not_overridden
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !alignment.observes()
+        {
+            return None;
+        }
+        conditional_default::fallback_limit(
+            changed_defaults.as_deref()?,
+            owner,
+            owner_source?,
+            &related_candidates,
+            &focus,
+        )
+    });
     // An added `name=<literal>` that restates the declared default of every
     // workspace definition the call can reach (#16011) binds the same value as
     // before, so an oracle on an ordinary call cannot tell the two apart. A
@@ -1398,6 +1511,7 @@ fn classify_change_for_owner_inner<'a>(
             || match (owner_source.zip(old_line_text), deleted_membership) {
                 (Some((source, old)), _) => {
                     super::membership_activation::python_membership_member_gap(
+                        &membership_sites,
                         owner,
                         source,
                         line,
@@ -1408,6 +1522,7 @@ fn classify_change_for_owner_inner<'a>(
                     )
                 }
                 (None, Some(view)) => super::membership_activation::python_membership_deleted_gap(
+                    &membership_sites,
                     owner,
                     view.old_source,
                     view.old_line,
@@ -1432,6 +1547,19 @@ fn classify_change_for_owner_inner<'a>(
             && !connective_swap_only
             && matches!(family, ProbeFamily::Predicate))
         .then(|| {
+            if no_behavior.sole_line_replacement
+                && let Some((old, source)) = old_line_text.zip(owner_source)
+                && let Some(read) = super::boundary::splat_length::evidence(
+                    line,
+                    line_text,
+                    old,
+                    owner,
+                    source,
+                    &related_candidates,
+                )
+            {
+                return Some(read);
+            }
             python_boundary_evidence(
                 line_text,
                 old_line_text,
@@ -1466,28 +1594,32 @@ fn classify_change_for_owner_inner<'a>(
                 && owner_source.is_some_and(|source| source.contains("case")))
     };
     let pattern_edit = pattern_line(line_text) || old_line_text.is_some_and(pattern_line);
-    let match_gap = if static_limit.is_none() && pattern_edit {
-        let side = owner_source
-            .map(|source| (owner, source, line))
-            .or_else(|| {
-                old_guard
-                    .as_ref()
-                    .map(|view| (&view.owner, view.source, view.line))
-            });
-        side.and_then(|(site_owner, source, site_line)| {
-            super::match_alternatives::missing(
-                site_owner,
-                source,
-                site_line,
-                old_line_text.unwrap_or(""),
-                no_behavior.sole_line_replacement || no_behavior.sole_unpaired_line,
-                &related_candidates,
-                &focus,
-            )
-        })
-    } else {
-        None
-    };
+    let match_gap =
+        if static_limit.is_none() && (pattern_edit || no_behavior.whole_match_arm.is_some()) {
+            let side = owner_source
+                .map(|source| (owner, source, line))
+                .or_else(|| {
+                    old_guard
+                        .as_ref()
+                        .map(|view| (&view.owner, view.source, view.line))
+                });
+            side.and_then(|(site_owner, source, site_line)| {
+                if let Some(edit) = no_behavior.whole_match_arm {
+                    return edit.missing(site_owner, source, &related_candidates, &focus);
+                }
+                super::match_alternatives::missing(
+                    site_owner,
+                    source,
+                    site_line,
+                    old_line_text.unwrap_or(""),
+                    no_behavior.sole_line_replacement || no_behavior.sole_unpaired_line,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        } else {
+            None
+        };
     let missing_alternative = match_gap.is_some();
     let boundary = match_gap.or(boundary);
     // Fail closed (#15287): a boundary no strong related call is established to
@@ -1522,6 +1654,22 @@ fn classify_change_for_owner_inner<'a>(
                     &related_candidates,
                     &focus,
                 )
+                // A changed literal argument of a short-circuiting local
+                // closure (#18096) is never read when every strong related
+                // call settles the closure's guard.
+                .or_else(|| {
+                    owner_source.and_then(|source| {
+                        super::closure_argument::python_inactive_closure_argument_evidence(
+                            line,
+                            old,
+                            line_text,
+                            owner,
+                            source,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                })
             })
         })
         .flatten();
@@ -1643,6 +1791,46 @@ fn classify_change_for_owner_inner<'a>(
             })
             .flatten()
     });
+    // #19169: a test of an enclosing function can miss the nested call or
+    // discard its result. Keep the ordinary guard and observation reporting.
+    let nested_gap = (static_limit.is_none()
+        && guarded_arm_gap.is_none()
+        && boundary_gap.is_none()
+        && inactive_term.is_none())
+    .then(|| {
+        super::nested_result::python_nested_result_gap(
+            owner,
+            owners,
+            owner_source,
+            line_text,
+            old_line_text,
+            &related_candidates,
+            &focus,
+        )
+    })
+    .flatten();
+    let (guarded_arm_gap, nested_result_gap) = match nested_gap {
+        Some(super::nested_result::NestedGap::Inactive(gap)) => (Some(gap), None),
+        Some(super::nested_result::NestedGap::Discarded(gap)) => (None, Some(gap)),
+        None => (guarded_arm_gap, None),
+    };
+    // #17847: Hypothesis `@example` rows are not every input a `@given`
+    // test passes. An activation gap read off them (no example enters the
+    // guard or sits on the boundary) abstains as `property_based_test` instead
+    // of a weak finding that prescribes an input the strategy may already
+    // generate. A chained-receiver gap is about what the assertion reads, not
+    // which inputs run, so it stays.
+    let example_rows_limit = (static_limit.is_none()
+        && (boundary_gap.is_some()
+            || guarded_arm_gap
+                .as_ref()
+                .is_some_and(|gap| !gap.chained_receiver)))
+    .then(|| example_rows_leave_generated_inputs_open(&related_candidates))
+    .flatten();
+    let (static_limit, boundary_gap, guarded_arm_gap) = match example_rows_limit {
+        Some(limit) => (Some(limit), None, None),
+        None => (static_limit, boundary_gap, guarded_arm_gap),
+    };
     let mut guarded_arm_downgraded = false;
     // Message-pin gate (#9185): a message-only change to a `raise` is
     // discriminated by a `match=` pattern only when the pattern accepts one
@@ -1665,6 +1853,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 &focus,
             )
+            .or_else(|| {
+                // #18850: the expected message is none the owner raises, and
+                // an argument call evaluated first can raise it instead.
+                matches!(family, ProbeFamily::Predicate)
+                    .then(|| {
+                        message_pin::argument_raise::python_argument_raise_gap(
+                            owner,
+                            owner_source,
+                            line,
+                            &related_candidates,
+                            &focus,
+                        )
+                    })
+                    .flatten()
+            })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
                 // The credited exception-variant read (below) already granted
@@ -1749,12 +1952,26 @@ fn classify_change_for_owner_inner<'a>(
         && !no_behavior.multi_line_def_header_line
         && exception_variants.is_empty()
     {
+        // Resolving an imported expectation requires both the framework
+        // and the owner's actual module identity. Plain pins need neither.
+        let alias_scope = if no_behavior.sole_line_replacement
+            && no_behavior.module_import_unshadowed
+            && no_behavior.pytest_import_unshadowed
+        {
+            owners
+                .iter()
+                .find(|candidate| candidate.is_module_owner() && candidate.file == owner.file)
+                .map(|module| (owner, module))
+        } else {
+            None
+        };
         super::exception_variant::stale_raised_type_pins(
             line_text,
             old_line_text,
             owner_source,
             &related_candidates,
             &focus,
+            alias_scope,
         )
     } else {
         Vec::new()
@@ -1785,22 +2002,9 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
             no_behavior.sole_line_replacement,
         )
-        .or_else(|| {
-            // A nested function whose result the enclosing body discards is
-            // reached by a call, not observed by a result (#12182).
-            matches!(family, ProbeFamily::ReturnValue)
-                .then(|| {
-                    super::nested_result::python_nested_result_gap(
-                        owner,
-                        line_text,
-                        old_line_text,
-                        &related_candidates,
-                    )
-                })
-                .flatten()
-        })
     })
-    .flatten();
+    .flatten()
+    .or_else(|| nested_result_gap.filter(|_| static_limit.is_none()));
     let mut table_downgraded = false;
     // An `approx` band that provably admits both the old and the new result
     // lets a strong assertion pass either way (#9546, RIPR-SPEC-0238 rule 21).
@@ -1855,7 +2059,16 @@ fn classify_change_for_owner_inner<'a>(
     let static_limit = if imported_literal_gap {
         None
     } else {
-        static_limit
+        static_limit.or_else(|| {
+            boundary
+                .as_ref()
+                .filter(|read| read.activation == BoundaryActivation::UnplacedSplat)
+                .map(|read| PythonStaticLimit {
+                    kind: StaticLimitKind::UnsupportedSyntax,
+                    evidence: format!("static_limit unsupported_syntax: {}", read.reason),
+                    missing: read.reason.clone(),
+                })
+        })
     };
     // An existing exact-list assertion cannot justify prescribing the same
     // assertion again when this bounded path cannot prove unequal values.
@@ -1908,7 +2121,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::No,
             StageState::No,
             vec![format!(
-                "No Python test references {}; add a pytest or unittest test that calls the changed owner.",
+                "{NO_PYTHON_TEST_REFERENCE_PREFIX}{}; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a pytest or unittest test that calls the changed owner.",
                 owner.missing_test_reference()
             )],
         )
@@ -1968,10 +2181,30 @@ fn classify_change_for_owner_inner<'a>(
                     owner.name
                 )
             }
-            _ => format!(
-                "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
-                owner.name
-            ),
+            // #18015: every related test reaches the owner only through a
+            // same-module helper call chain. The link stays heuristic for
+            // reach (the reach stage stays `Weak`), but the generic "name
+            // proximity" text misstates it, so say what is known: no test
+            // calls the owner and no assertion is graded through the chain.
+            // A mixed set keeps the heuristic text. Cross-module-only sets
+            // never get here (`cross_module_reach_limit`), and a cross-module
+            // row beside a same-module one stays on the heuristic text.
+            _ => match related_candidates.first() {
+                Some(entry)
+                    if related_candidates.iter().all(|candidate| {
+                        candidate.relation == PythonRelationKind::HelperOwnerCall
+                    }) =>
+                {
+                    format!(
+                        "No related Python test calls `{}` directly; the related tests reach it only through helper calls (for example `{}`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `{}` with an exact-value assertion.",
+                        owner.name, entry.test.name, owner.name
+                    )
+                }
+                _ => format!(
+                    "Only heuristic Python test links were found for `{}`; verify the suggested test location or add a direct pytest or unittest call with an exact-value assertion.",
+                    owner.name
+                ),
+            },
         };
         (
             ExposureClass::WeaklyExposed,
@@ -2024,7 +2257,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && changed_default_exercised_ok
+        && changed_default_not_overridden
         && default_keyword.is_none()
         && positional_only_gap.is_none()
         && connective_gap.is_none()
@@ -2167,7 +2400,15 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
-        && let Some(gap) = boundary_gap
+        && let Some(gap) = boundary_gap.filter(|gap| {
+            // An unread boundary input names no discriminator; a message-pin
+            // gap on the same edit (#18850: an argument call that raises
+            // first) says more about why the oracle cannot observe it, so it
+            // gives the reason instead (#18095).
+            !(gap.activation == BoundaryActivation::UnreadInput
+                && gap.discriminator.is_none()
+                && message_pin_gap.is_some())
+        })
     {
         // A strong oracle observes the owner's output, but no strong related
         // call is statically placed on the changed boundary. Unresolved calls
@@ -2371,6 +2612,19 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         SinkAlignment::unknown(alignment.changed_sink.clone())
     };
+    // Resolve an exact-value tie using this row's own credit (#6910).
+    // Only the text can change: kind, strength and shape already agree,
+    // and the classifier has finished deciding class and stages.
+    if matches!(family, ProbeFamily::Predicate | ProbeFamily::ReturnValue)
+        && surfaced_alignment.observes()
+    {
+        for (row, state) in related.iter_mut().zip(&row_alignments) {
+            if let Some(winner) = &state.exact_tie_winner {
+                row.oracle = Some(winner.clone());
+                selection_moved = true;
+            }
+        }
+    }
     // Repair delegation stays fail-closed under family selection (#5572,
     // RIPR-SPEC-0224): a weakly exposed finding with a row that has no
     // family-relevant assertion, or whose row now shows a different assertion
@@ -2386,8 +2640,11 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             &strength_only_related,
             alignment_prep,
-            guard_entered,
-            literal_pair.as_ref(),
+            line_facts,
+            AlignmentSite {
+                literal_pair: literal_pair.as_ref(),
+                result_selectors: result_selectors.as_deref(),
+            },
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"
@@ -2466,12 +2723,22 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_implicit_dunder_dispatch_limit);
+    let generated_machine_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_generated_state_machine_limit);
+    let unbound_dunder_reach = unbound_dunder_reach || generated_machine_reach;
     let reach_state = if unbound_dunder_reach {
         StageState::Unknown
     } else {
         reach_state
     };
-    let reach_summary = if unbound_dunder_reach {
+    let reach_summary = if generated_machine_reach {
+        format!(
+            "`{}` is called by a generated Hypothesis state-machine test whose rules the preview adapter does not analyze; test reach is not established.",
+            owner.name
+        )
+    } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
             owner.name
@@ -2541,7 +2808,10 @@ fn classify_change_for_owner_inner<'a>(
         } else if guarded_arm_downgraded {
             "Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.".to_string()
         } else if term_downgraded {
-            "Related tests reach the changed term, but every strong related test call gives it the value 0.".to_string()
+            inactive_term
+                .as_ref()
+                .map(|term| term.infection.clone())
+                .unwrap_or_default()
         } else if imported_literal_gap {
             "Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate.".to_string()
         } else if band_downgraded {
@@ -2861,6 +3131,21 @@ fn classify_change_for_owner_inner<'a>(
         has_oracle_eligible_relation,
         &missing_discriminators,
     );
+    // #17853: when a strong related call already places the changed boundary,
+    // another boundary case is not what is missing; the finding stays weak
+    // because static evidence cannot tie that test's assertion to the owner.
+    let recommended = match (&class, missing_discriminators.first(), &boundary) {
+        (ExposureClass::WeaklyExposed, Some(missing), Some(evidence))
+            if matches!(evidence.activation, BoundaryActivation::Observed)
+                && evidence.discriminator.as_deref() == Some(missing.value.as_str()) =>
+        {
+            Some(format!(
+                "Python preview: a related test already calls `{}` with `{}`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case.",
+                owner.name, missing.value
+            ))
+        }
+        _ => recommended,
+    };
     // The value presentation (#13587) applies only to the plain no-card case.
     // A repair card requires a missing discriminator and keys its wording on
     // the family, so a finding with one keeps the analysis family: a message
@@ -2896,14 +3181,15 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
-    if related.len() > 1 && matches!(class, ExposureClass::Exposed) {
+    if matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(
+                owner,
                 &related,
                 &row_alignments,
                 &related_candidates,
             ));
-        } else {
+        } else if related.len() > 1 {
             surfaced_alignment.append_headline_observers(&related, &row_alignments, &mut evidence);
         }
     }
@@ -2989,8 +3275,9 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             line_text,
             old_line_text,
-            guard_entered,
+            line_facts,
             literal_pair: literal_pair.as_ref(),
+            result_selectors: result_selectors.as_deref(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,
@@ -3102,11 +3389,24 @@ fn classify_change_for_owner_inner<'a>(
             ));
         }
         if candidate.relation.is_uncertain() {
-            evidence.push(format!(
+            // A heuristic namesake in another file must not veto this
+            // finding's exact observer. Preserve legacy evidence when the
+            // name alone is unique or a source path is not representable.
+            let mut item = format!(
                 "related_test_uncertain: {} ({})",
                 candidate.relation.as_str(),
                 test.name
-            ));
+            );
+            if related
+                .iter()
+                .filter(|row| row.name == test.name)
+                .nth(1)
+                .is_some()
+                && let Some(path) = test.file.to_str()
+            {
+                item.push_str(&format!(" at {}:{}", path.replace('\\', "/"), test.line));
+            }
+            evidence.push(item);
         }
         if let Some(control) = super::test_activation::never_runs(test) {
             evidence.push(format!(
@@ -3116,10 +3416,25 @@ fn classify_change_for_owner_inner<'a>(
         }
         if let Some(helper) = helper_callers
             .iter()
-            .find(|helper| std::ptr::eq(helper.candidate.test, test))
+            .find(|helper| std::ptr::eq(helper.candidate.test, test) && helper.import_time)
         {
             evidence.push(format!(
-                "{}: {} calls {} ({})",
+                "helper_owner_call: module-level code calls {} at import time; the test imports its module through {} ({})",
+                owner.name, helper.caller, test.name
+            ));
+        } else if let Some(helper) = helper_callers
+            .iter()
+            .find(|helper| std::ptr::eq(helper.candidate.test, test))
+        {
+            // Name the functions between the caller the test calls and the
+            // owner, so the reach reads as the real call chain (#17855).
+            let through = if helper.via.is_empty() {
+                String::new()
+            } else {
+                format!(" through {}", helper.via.join(" -> "))
+            };
+            evidence.push(format!(
+                "{}: {} calls {}{through} ({})",
                 if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
                     "route_helper_call"
                 } else if helper.cross_module {
@@ -3324,7 +3639,7 @@ fn classify_change_for_owner_inner<'a>(
 /// #11069: keep `no_static_path`, but when a test that imports the owner's
 /// package runs commands through a recognised `CliRunner.invoke(...)`, say so
 /// instead of asking for a new test the project may already have. Only
-/// replaces the generic "No Python test references" line; never changes class.
+/// replaces the generic [`NO_PYTHON_TEST_REFERENCE_PREFIX`] line; never changes class.
 fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[PythonTest]) {
     if !(finding.class == ExposureClass::NoStaticPath
         && finding.related_tests.is_empty()
@@ -3338,7 +3653,7 @@ fn note_runner_invocation(finding: &mut Finding, owner: &PythonOwner, tests: &[P
     let Some(line) = finding
         .missing
         .iter_mut()
-        .find(|line| line.starts_with("No Python test references"))
+        .find(|line| line.starts_with(NO_PYTHON_TEST_REFERENCE_PREFIX))
     else {
         return;
     };

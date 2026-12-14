@@ -100,7 +100,6 @@ fn asserted_expectation<'a>(
     candidates: &'a [PythonRelatedCandidate<'a>],
     focus: &PythonAssertionFocus,
 ) -> Option<(i128, &'a PythonTest)> {
-    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
     let selected = candidates.iter().find(|candidate| {
         candidate.test.file == row.file
             && select_relevant_assertion(&candidate.test.assertions, Some(focus))
@@ -114,10 +113,23 @@ fn asserted_expectation<'a>(
     if candidate.test.constant_rebinding.assigns_attribute("range") {
         return None;
     }
-    let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
-        std::path::Path::new("<range-assertion>"),
-        &row.text,
-    ) else {
+    direct_pin(&row.text, candidate.test, |value, expected| {
+        direct_integer_pin(owner, value, expected)
+    })
+    .map(|expected| (expected, candidate.test))
+}
+
+/// Read a direct equality assertion on the bounded call excerpt. The caller
+/// decides which value and expectation pairs it can establish.
+pub(super) fn direct_pin<T>(
+    text: &str,
+    test: &PythonTest,
+    pin: impl Fn(&rustpython_parser::ast::Expr, &rustpython_parser::ast::Expr) -> Option<T>,
+) -> Option<T> {
+    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner-assertion>"), text)
+    else {
         return None;
     };
     let pair = match module.body.as_slice() {
@@ -132,7 +144,7 @@ fn asserted_expectation<'a>(
             };
             (compare.left.as_ref(), right)
         }
-        [Stmt::Expr(statement)] if candidate.test.framework == super::PythonFramework::Unittest => {
+        [Stmt::Expr(statement)] if test.framework == super::PythonFramework::Unittest => {
             let Expr::Call(assertion) = statement.value.as_ref() else {
                 return None;
             };
@@ -153,9 +165,7 @@ fn asserted_expectation<'a>(
         }
         _ => return None,
     };
-    direct_integer_pin(owner, pair.0, pair.1)
-        .or_else(|| direct_integer_pin(owner, pair.1, pair.0))
-        .map(|expected| (expected, candidate.test))
+    pin(pair.0, pair.1).or_else(|| pin(pair.1, pair.0))
 }
 
 fn direct_integer_pin(
@@ -381,7 +391,7 @@ fn dedent(source: &str) -> String {
         .join("\n")
 }
 
-fn owner_source_slice(owner: &PythonOwner, source: &str) -> Option<String> {
+pub(super) fn owner_source_slice(owner: &PythonOwner, source: &str) -> Option<String> {
     if owner.start_line == 0 || owner.end_line < owner.start_line {
         return None;
     }

@@ -188,6 +188,24 @@ pub(crate) fn read_repository_artifact_with_limit(
     read_to_string_with_limit(path, limit)
 }
 
+/// Bounded byte read of a working-tree file (source or manifest) the
+/// analyzed checkout supplies. Like [`read_repository_artifact`] it refuses anything that is
+/// not a regular file (following symlinks, so a link to a regular file still
+/// reads) before opening it: a FIFO named like a source file would otherwise
+/// block `ripr check` forever on `open` (#17443).
+pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "is not a regular file; ripr reads repository files only from regular files",
+        ));
+    }
+    let file = open_within_limit(path, MAX_CLI_INPUT_BYTES)?;
+    read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
+}
+
 /// Decode bytes that open with a UTF-16 byte-order mark. The outer `None`
 /// means there is no such mark; the inner `None` means the mark is there but
 /// the rest is not complete UTF-16 (an odd byte count or an unpaired
@@ -344,8 +362,33 @@ pub(crate) fn read_reader_to_string_with_limit(
 }
 
 pub(crate) fn read_reader_with_limit(reader: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
+    read_reader_with_size_hint(reader, limit, 0)
+}
+
+fn read_reader_with_size_hint(
+    reader: impl Read,
+    limit: u64,
+    hint: u64,
+) -> std::io::Result<Vec<u8>> {
+    let mut reader = reader.take(read_cap(limit));
     let mut bytes = Vec::new();
-    reader.take(read_cap(limit)).read_to_end(&mut bytes)?;
+    // A geometrically grown Vec can double again just to probe EOF on a
+    // 256 MiB event (#19236). Use an in-budget file size only after a real
+    // prefix, leaving room for the probe. The outer take owns the hard cap
+    // even if the file has changed since metadata was read.
+    const PREFIX: u64 = 64 * 1024;
+    if hint > PREFIX && hint <= limit {
+        reader.by_ref().take(PREFIX).read_to_end(&mut bytes)?;
+        if (bytes.len() as u64) < PREFIX {
+            return Ok(bytes);
+        }
+        if let Ok(additional) = usize::try_from(hint - PREFIX + 1) {
+            bytes
+                .try_reserve_exact(additional)
+                .map_err(std::io::Error::other)?;
+        }
+    }
+    reader.read_to_end(&mut bytes)?;
     if exceeds_limit(bytes.len(), limit) {
         return Err(oversize_error(limit));
     }
@@ -362,12 +405,23 @@ pub(crate) fn read_failure_detail(err: &std::io::Error) -> String {
         "not found".to_string()
     } else {
         let text = err.to_string();
-        // Drop the host errno suffix (`(os error N)`); the leading words keep
-        // the reason in plain language.
-        match text.find(" (os error ") {
-            Some(index) => text[..index].to_string(),
-            None => text,
-        }
+        // Drop only the host errno token (`(os error N)`); the leading words
+        // keep the reason in plain language, and any text after the token
+        // (such as the held-file hint, #17912) is kept.
+        strip_os_error_token(&text)
+    }
+}
+
+/// `text` without its ` (os error N)` token, keeping what precedes and
+/// follows it.
+fn strip_os_error_token(text: &str) -> String {
+    let Some(start) = text.find(" (os error ") else {
+        return text.to_string();
+    };
+    let rest = &text[start + 1..];
+    match rest.find(')') {
+        Some(close) => format!("{}{}", &text[..start], &rest[close + 1..]),
+        None => text[..start].to_string(),
     }
 }
 
