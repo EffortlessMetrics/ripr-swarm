@@ -91,6 +91,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins(
         propagation_origin,
         value_origins,
         None,
+        None,
     )
     .0
 }
@@ -108,6 +109,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
     let read_trace = super::probe_read_trace::Scope::begin(probe);
@@ -335,6 +337,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched());
     context.propagation_origin = propagation_origin;
+    context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.const_readers = const_readers;
     context.const_flow = const_flow;

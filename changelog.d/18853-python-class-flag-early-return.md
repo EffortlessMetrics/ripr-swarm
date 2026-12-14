@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an assertion after an early return the test always takes (`enabled = False` in the class body, then `if not self.enabled: return`) no longer reads `exposed`. A top-level `if` whose condition evaluates from literals, a test-local literal or a class-body literal attribute, and whose taken arm returns, raises or skips, ends the assertions read from the test; a condition on the test's data keeps its credit (#18853).

@@ -50,6 +50,7 @@
 
 mod django_settings;
 mod import_scan;
+mod related_routes;
 mod uv_workspace;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
@@ -78,7 +79,7 @@ pub(crate) const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 /// the verify cwd there would drop the enclosing project from the import path.
 fn owns_python_project(dir: &Path) -> bool {
     let declares = |file: &str, sections: &[&str]| {
-        std::fs::read_to_string(dir.join(file)).is_ok_and(|text| {
+        crate::bounded_input::read_repository_artifact(dir.join(file)).is_ok_and(|text| {
             text.lines().any(|line| {
                 // A header may carry a trailing comment: `[project]  # meta`.
                 let line = line.split('#').next().unwrap_or_default().trim();
@@ -126,28 +127,36 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 ///
 /// The cwd and the interpreter always come from the same directory: a finding
 /// whose commands cannot be moved into its nested project keeps the root
-/// decision and the root-relative route. A `test_verify_command:` line for a
-/// test outside the nested project stays root-relative with PATH `python`,
-/// never this project's venv. When the nested project has no venv but the root
-/// has one, PATH `python` may not hold pytest, so the route drops to `medium`.
+/// decision and the root-relative route. A related pytest test with its own
+/// nested project venv can run from that project even without a suggested
+/// repair. Other foreign tests keep their root-relative PATH commands.
+/// When the nested project has no venv but the root has one, PATH `python`
+/// may not hold pytest, so the route drops to `medium` unless the project
+/// runs in the root venv as a uv workspace member.
 ///
 /// Windows keeps the root-relative route, because the rooted
 /// `(cd -- <dir> && ...)` form every surface prints is POSIX shell syntax.
 /// Run from the root, pytest may not import the nested project's own package,
 /// so that route is not `high` there (#14230): the same checkout reads the
 /// same nested project on every platform, and only the route differs.
-pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
-    apply_at_on(root, findings, cfg!(windows));
+pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest]) {
+    apply_at_on(root, findings, tests, cfg!(windows));
 }
 
-fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
+fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest], windows: bool) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
     let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
+    let mut related = (!windows && !tests.is_empty() && !findings.is_empty())
+        .then(|| related_routes::Resolver::new(tests));
     for finding in findings
         .iter_mut()
         .filter(|finding| finding.language == Some(LanguageId::Python))
     {
+        let plan = related
+            .as_mut()
+            .map(|resolver| resolver.plan(root, finding))
+            .unwrap_or_default();
         let nested = finding
             .evidence
             .iter()
@@ -174,6 +183,11 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
                 (dir, foreign)
             })
         };
+        related_routes::apply(
+            &mut finding.evidence,
+            plan,
+            nested.as_ref().map(|(dir, _)| dir.as_str()),
+        );
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             if kept_at_root {
@@ -325,13 +339,14 @@ fn src_import_need(
     let Some(test_file) = test_file else {
         return SrcImportNeed::Import;
     };
-    let Ok(test_text) = std::fs::read_to_string(project.join(test_file)) else {
+    let Ok(test_text) = crate::bounded_input::read_repository_artifact(project.join(test_file))
+    else {
         return SrcImportNeed::Unreadable;
     };
     let dirs = conftest_dirs(project, test_dir);
     let mut texts = vec![test_text];
     for conftest in dirs.iter().map(|dir| dir.join("conftest.py")) {
-        match std::fs::read_to_string(&conftest) {
+        match crate::bounded_input::read_repository_artifact(&conftest) {
             Ok(text) => texts.push(text),
             // An absent conftest loads nothing; one that exists but cannot be
             // read may import anything.
@@ -520,7 +535,7 @@ fn src_packages(src: &Path) -> Vec<String> {
 fn pytest_pythonpath_names_src(project: &Path) -> bool {
     ["pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini"]
         .iter()
-        .filter_map(|file| std::fs::read_to_string(project.join(file)).ok())
+        .filter_map(|file| crate::bounded_input::read_repository_artifact(project.join(file)).ok())
         .any(|text| {
             let mut in_setting = false;
             text.lines().any(|line| {
@@ -590,7 +605,7 @@ fn conftest_edits_sys_path(project: &Path, test_dir: Option<&Path>) -> bool {
     };
     let dirs = conftest_dirs(&project, test_dir);
     dirs.iter().any(|dir| {
-        std::fs::read_to_string(dir.join("conftest.py"))
+        crate::bounded_input::read_repository_artifact(dir.join("conftest.py"))
             .ok()
             .and_then(|text| {
                 import_scan::scan_with_local_imports(&text, |head| local_module(&dirs, head))
@@ -652,10 +667,12 @@ fn venv_installs_any(project: &Path, packages: &[String]) -> bool {
             packages.iter().any(|package| package == stem)
                 || name.starts_with("__editable__")
                 || (name.ends_with(".pth")
-                    && std::fs::read_to_string(entry.path()).is_ok_and(|text| {
-                        text.lines()
-                            .any(|line| line.trim_end_matches('/').ends_with("src"))
-                    }))
+                    && crate::bounded_input::read_repository_artifact(entry.path()).is_ok_and(
+                        |text| {
+                            text.lines()
+                                .any(|line| line.trim_end_matches('/').ends_with("src"))
+                        },
+                    ))
         })
 }
 

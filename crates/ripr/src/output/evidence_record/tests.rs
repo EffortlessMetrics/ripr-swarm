@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::is_test_surface_path;
 use crate::domain::DiscriminatorShape;
@@ -1123,7 +1124,7 @@ fn evidence_record_carries_identity_path_guidance_and_calibration_placeholder() 
     );
     assert_eq!(
         json["canonical_item"]["recommended_repair"],
-        "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `discount_threshold (equality boundary)` in `tests/pricing_tests.rs` as `discounted_total_boundary_discriminator`."
+        "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `discount_threshold (equality boundary)` in `tests/pricing_tests.rs` as `discounted_total_boundary_test`."
     );
     assert_eq!(
         json["canonical_item"]["related_test"]["name"],

@@ -324,6 +324,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             options.format,
             output::pilot::PilotSummaryContext {
                 root: &input.root,
+                config: Some(&config),
                 mode: &input.mode,
                 config_path: config.source_path(),
                 max_seams: options.max_seams,
@@ -517,7 +518,12 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // The cut keeps the current change first, then the pilot ranking (#12152),
     // so the ranked list is only built when a byte budget applies.
     let ranked_for_byte_bound = if repo_exposure_byte_budget.is_some() {
-        output::pilot::top_actionable_seams(&classified, usize::MAX, Some(&current_change))
+        output::pilot::top_actionable_seams(
+            &classified,
+            usize::MAX,
+            Some(&current_change),
+            Some(&config),
+        )
     } else {
         Vec::new()
     };
@@ -576,6 +582,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
+        config: Some(&config),
         mode: &input.mode,
         config_path: config.source_path(),
         max_seams: options.max_seams,

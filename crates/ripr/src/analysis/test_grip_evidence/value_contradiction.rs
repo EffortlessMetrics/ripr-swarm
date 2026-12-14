@@ -378,10 +378,15 @@ fn verdict_in(
     let Some((asserts_inequality, arguments)) = equality_assertion_shape(oracle_text) else {
         return ExactValueVerdict::NotEvaluable;
     };
-    let [actual, expected, ..] = arguments.as_slice() else {
+    let [left, right, ..] = arguments.as_slice() else {
         return ExactValueVerdict::NotEvaluable;
     };
-    let Some(call_arguments) = owner_call_arguments(actual, &owner.name) else {
+    // Both macros are symmetric, so the owner call may be either operand
+    // (`assert_eq!(7, f())`, #18248). The left operand keeps precedence.
+    let Some((call_arguments, expected)) = owner_call_arguments(left, &owner.name)
+        .map(|call| (call, right))
+        .or_else(|| owner_call_arguments(right, &owner.name).map(|call| (call, left)))
+    else {
         return ExactValueVerdict::NotEvaluable;
     };
     let mut values = Vec::with_capacity(call_arguments.len());
@@ -623,9 +628,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
     // the reading; at least one test must name the owner.
+    // #17956: the owner's name in a comment, an assertion message or a
+    // `println!` string is prose, not a call. Mentions are counted on the
+    // body with comment and string contents erased, so prose can neither
+    // make a test "name" the owner nor break the one-call-per-assertion
+    // count below.
     let naming_tests = tests
         .iter()
-        .filter(|test| count_name_tokens(test.body.as_str(), &owner.name) > 0);
+        .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0);
     naming_tests.clone().next()?;
     // A mixture of equality and relational assertions reads as relational:
     // "the same truth value on both versions" holds for every member, while
@@ -687,7 +697,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             })
             .map(|operand| count_name_tokens(&operand.text, &owner.name))
             .sum();
-        if count_name_tokens(test.body.as_str(), &owner.name)
+        if code_name_tokens(test.body.as_str(), &owner.name)
             != resolved_mentions + relational_mentions
         {
             return None;
@@ -1694,6 +1704,15 @@ fn let_pattern_binds_name(rest: &str, name: &str) -> bool {
     count_name_tokens(&rest[..end], name) > 0
 }
 
+/// How many whole-identifier occurrences of `name` the code of `text` holds:
+/// comment and string contents are erased first (#17956).
+fn code_name_tokens(text: &str, name: &str) -> usize {
+    count_name_tokens(
+        &crate::analysis::extract::mask_comments_and_strings(text),
+        name,
+    )
+}
+
 /// How many whole-identifier occurrences of `name` the `text` holds.
 fn count_name_tokens(text: &str, name: &str) -> usize {
     text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
@@ -2488,6 +2507,93 @@ struct TailRange {
     start: Option<String>,
     end: Option<String>,
     inclusive: bool,
+}
+
+/// One literal-only range count with both endpoints replaced by their primitive
+/// values. Preserve the rest of the function byte for byte: a changed cast,
+/// range operator, attribute or other expression can change the result.
+struct LiteralCount {
+    source: String,
+    width: (i128, i128),
+    wrapped: bool,
+}
+
+impl LiteralCount {
+    fn read(body: &str) -> Option<Self> {
+        let parse = parse_clean_source_file(body)?;
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        let block = function.body()?;
+        let RangeTail::Reduction {
+            range,
+            reduction: Reduction::Count,
+            ..
+        } = RangeTail::of_block(&block)?
+        else {
+            return None;
+        };
+        // An empty environment rejects named endpoints. A final cast constrains
+        // the count's return value, never the integers that form the range.
+        let width @ (low, high) = range.count_element_width(&BTreeMap::new())?;
+        let modulus = high - low + 1;
+        let expr = block.stmt_list()?.tail_expr()?;
+        let range = expr.syntax().descendants().find_map(ast::RangeExpr::cast)?;
+        let mut source = body.to_owned();
+        let mut wrapped = false;
+        // Replace from right to left so both source offsets remain valid.
+        for endpoint in [range.end()?, range.start()?] {
+            let ast::Expr::Literal(literal) = &endpoint else {
+                return None;
+            };
+            let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+                return None;
+            };
+            if number
+                .suffix()
+                .is_some_and(|suffix| !INTEGER_SUFFIXES.contains(&suffix))
+            {
+                return None;
+            }
+            let written = number.value().ok()?;
+            let residue = i128::try_from(written % u128::try_from(modulus).ok()?).ok()?;
+            let converted = if residue > high {
+                residue - modulus
+            } else {
+                residue
+            };
+            wrapped |= u128::try_from(converted).ok() != Some(written);
+            source.replace_range(
+                std::ops::Range::<usize>::from(endpoint.syntax().text_range()),
+                &converted.to_string(),
+            );
+        }
+        Some(Self {
+            source,
+            width,
+            wrapped,
+        })
+    }
+}
+
+/// #18534: two spellings of the same literal count are equal for every call.
+/// Unlike the general assertion fold this proves no exact runtime return value
+/// and needs no hypothetical separating input. The caller establishes the
+/// base-side owner and the availability of the ordinary integer prelude.
+pub(in crate::analysis) fn same_wrapped_literal_count(current: &str, baseline: &str) -> bool {
+    if ![current, baseline]
+        .iter()
+        .all(|s| s.contains("..") && s.contains("count"))
+    {
+        return false;
+    }
+    LiteralCount::read(current)
+        .zip(LiteralCount::read(baseline))
+        .is_some_and(|(new, old)| {
+            (new.wrapped || old.wrapped) && new.width == old.width && new.source == old.source
+        })
 }
 
 enum ArmPattern {
@@ -3867,6 +3973,33 @@ fn bool_value(value: Value) -> Option<bool> {
 
 /// Fold a standalone expression (an assertion operand) with no bound names.
 fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i128> {
+    fold_expression_with_width(text, environment, None)
+}
+
+/// Fold an independently typed integer vector payload. All intermediate
+/// results and literals must fit the declared element width.
+pub(in crate::analysis) fn fold_integer_payload(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    ty: &str,
+) -> Option<i128> {
+    let (low, high) = declared_integer_range(ty)?;
+    // Rust permits out-of-range input literals when their lint is allowed.
+    // Their source magnitude is then different from the actual typed input.
+    if environment
+        .values()
+        .any(|value| !(low..=high).contains(value))
+    {
+        return None;
+    }
+    fold_expression_with_width(text, environment, Some((low, high)))
+}
+
+fn fold_expression_with_width(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    width: Option<(i128, i128)>,
+) -> Option<i128> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let tokens = tokenize(&masked)?;
     let mut parser = Parser {
@@ -3874,8 +4007,8 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         position: 0,
         environment,
         bools: None,
-        range: None,
-        literal_range: None,
+        range: width,
+        literal_range: width,
         uniform: None,
         widths: None,
     };

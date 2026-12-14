@@ -194,6 +194,40 @@ class MainQualificationTests(unittest.TestCase):
             jobs["total_count"] -= 1
             self.unknown(facts)
 
+    def test_superseded_sweep_is_optional_housekeeping_not_proof(self):
+        sweep = "Cancel superseded merge-group runs"
+        for conclusion in ("success", "failure", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.assertEqual("green", self.observe(facts)["verdict"])
+        for status, conclusion in (("in_progress", None), ("completed", "cancelled")):
+            with self.subTest(status=status, conclusion=conclusion):
+                facts = fixture(failure_stops=True)
+                facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep, status=status,
+                                                conclusion=conclusion,
+                                                html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                                check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+                facts[JOBS]["total_count"] += 1
+                self.unknown(facts)
+        # The housekeeping job never makes a failed producer or an extra job acceptable.
+        facts = fixture(failure_stops=True)
+        job(facts, f"{PREFIX} / Rust tests shard 2 of 2")["conclusion"] = "failure"
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+        facts = fixture(legacy=True)
+        facts[JOBS]["jobs"].append(dict(job(facts, RESULT), id=990, name=sweep,
+                                        html_url=f"https://github.com/{REPO}/actions/runs/{RUN}/job/990",
+                                        check_run_url=f"https://api.github.com/repos/{REPO}/check-runs/990"))
+        facts[JOBS]["total_count"] += 1
+        self.unknown(facts)
+
     def test_admission_policy_row_is_skipped_housekeeping_never_proof(self):
         for docs in (False, True):
             with self.subTest(docs=docs):
