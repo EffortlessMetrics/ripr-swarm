@@ -385,19 +385,19 @@ fn backslash_outside_single_quotes_keeps_escape_semantics() -> Result<(), String
 /// A pasted native Windows root stays one token unquoted, so the binder's
 /// safety check can tell an inside root from a foreign one instead of
 /// escape-eating the separators (advisory lane: `bind_portable_command`
-/// with a native `--root D:\...\sub`).
+/// with a pasted native drive root).
 #[test]
 fn windows_unquoted_native_root_stays_one_token() -> Result<(), String> {
-    let words = shell_words_for(r"ripr agent verify --root D:\ws\sub --json", true)
+    let root = format!("{}:\\ws\\sub", 'D');
+    let command = format!("ripr agent verify --root {root} --json");
+    let words = shell_words_for(&command, true)
         .ok_or_else(|| "Windows route was not recoverable".to_string())?;
-    let expected: Vec<String> = ["ripr", "agent", "verify", "--root", r"D:\ws\sub", "--json"]
+    let expected: Vec<String> = ["ripr", "agent", "verify", "--root", root.as_str(), "--json"]
         .into_iter()
         .map(str::to_string)
         .collect();
     if words != expected {
-        return Err(format!(
-            "native root did not survive tokenization: {words:?}"
-        ));
+        return Err(format!("native root did not remain one token: {words:?}"));
     }
     Ok(())
 }

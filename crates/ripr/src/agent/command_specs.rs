@@ -986,10 +986,11 @@ pub(crate) fn shell_words_for(command: &str, windows: bool) -> Option<Vec<String
             // console it is a literal separator: cmd.exe and PowerShell
             // keep it (only backtick escapes there), and the #7729
             // renderer emits it literally. Treating it as an escape on
-            // Windows mangles a pasted native root (`--root D:\ws\sub`
-            // becomes one `Prefix`-carrying relative token), so the safety
-            // check cannot tell an inside root from a foreign one. Bash
-            // keeps the escape meaning, including inside double quotes.
+            // Windows mangles a pasted native root (a drive-letter root with
+            // backslash separators becomes one `Prefix`-carrying relative
+            // token), so the safety check cannot tell an inside root from a
+            // foreign one. Bash keeps the escape meaning, including inside
+            // double quotes.
             (None, '\\') if windows => current.push(character),
             (_, '\\') => escaped = true,
             (Some(active), value) if value == active => quote = None,

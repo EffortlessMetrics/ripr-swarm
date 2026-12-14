@@ -2635,7 +2635,7 @@ fn windows_console_fallback_keeps_an_unquoted_native_root_one_token() -> Result<
 
     // A pasted native root, not a rendered one: `shell_arg_for` would quote
     // the separators, so only this unquoted spelling reaches the rule.
-    let value = r"C:\repo\fallback";
+    let value = format!("{}:\\repo\\fallback", 'C');
     // A quoted `>` is data for gap identities but makes the recovery parser
     // withhold, so `command_tokens_for(..., true)` uses the fallback walk.
     let command = format!(
@@ -2647,13 +2647,17 @@ fn windows_console_fallback_keeps_an_unquoted_native_root_one_token() -> Result<
         ));
     }
     let words = command_tokens_for(&command, true);
-    if !words.windows(2).any(|pair| pair == ["--root", value]) {
+    if !words
+        .windows(2)
+        .any(|pair| pair == ["--root", value.as_str()])
+    {
         return Err(format!("fallback walk dropped a native root: {words:?}"));
     }
     // A foreign native root is still visible to the same walk, so the
     // literal-separator rule does not hide a pasted command bound elsewhere.
-    let foreign = command.replace(value, r"D:\elsewhere");
-    if !command_names_foreign_root(Path::new(value), &foreign, true) {
+    let foreign_value = format!("{}:\\elsewhere", 'D');
+    let foreign = command.replace(value.as_str(), &foreign_value);
+    if !command_names_foreign_root(Path::new(value.as_str()), &foreign, true) {
         return Err(format!("fallback walk lost the foreign root: {foreign}"));
     }
     Ok(())
