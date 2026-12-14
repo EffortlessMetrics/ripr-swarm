@@ -137,6 +137,22 @@ suite('Walkthrough Contribution Contract', () => {
     assert.ok(readme.includes('[languages]'), 'README onboarding must name the [languages] table');
   });
 
+  test('marketplace README links open the editor walkthrough and PR handoff guides', () => {
+    const readme = fs.readFileSync(path.join(extensionRoot, 'README.md'), 'utf8');
+    const links = Array.from(readme.matchAll(/\]\(([^)\s]+)\)/g), ([, href]) => href);
+    for (const guide of ['EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md', 'EDITOR_FIRST_PR_BRIDGE_WORKFLOW.md']) {
+      const targets = links.filter((href) => href.split(/[?#]/)[0].endsWith('/' + guide));
+      assert.ok(targets.length > 0, `README must link to ${guide}`);
+      for (const href of targets) {
+        // VSCE prefixes ../../docs with blob/HEAD/. Browsers then remove both GitHub path segments.
+        assert.ok(URL.canParse(href), `Use an absolute marketplace link for ${guide}: ${href}`);
+        const url = new URL(href);
+        assert.strictEqual(url.origin, 'https://github.com');
+        assert.match(url.pathname, /^\/EffortlessMetrics\/ripr(?:-swarm)?\/blob\/[^/]+\/docs\//, href);
+      }
+    }
+  });
+
   test('the check-setup step runs a contributed command and names the missing-server fixes (#13638)', () => {
     const parsed = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
     const contributed = new Set<string>(
