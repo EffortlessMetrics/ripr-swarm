@@ -347,7 +347,6 @@ impl Fixture {
             .ok_or("missing cold inventory")?
             .compact;
         let generation = files.first().and_then(|p| p.parent());
-        let prefix = format!("g{writer}-");
         let mut snapshot = Vec::new();
         for path in &files {
             let Some(dir) = path.parent().filter(|dir| {
@@ -355,7 +354,8 @@ impl Fixture {
                     && dir
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .is_some_and(|s| s.starts_with(&prefix))
+                        .and_then(generation_writer)
+                        == Some(writer)
             }) else {
                 return Err(format!("unrelated generation {}", path.display()));
             };
@@ -469,12 +469,65 @@ struct ColdSharded {
     compact: ShardedLayer,
 }
 
+/// Match store.rs publication_id exactly, including the widths of each
+/// unsigned value. Round-tripping excludes signs, padding and extra fields.
+fn generation_writer(name: &str) -> Option<u32> {
+    let mut parts = name.strip_prefix('g')?.split('-');
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let nanos = parts.next()?.parse::<u128>().ok()?;
+    let sequence = parts.next()?.parse::<u64>().ok()?;
+    (pid != 0 && name == format!("g{pid}-{nanos}-{sequence}")).then_some(pid)
+}
+
+// The private seam_cache::ShardedCacheManifest hashes its unsigned typed
+// body in declaration order. A serde_json::Value would reorder object keys.
+// Mirror the wire fields here and fail closed if the writer adds a field.
+#[derive(PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    #[serde(skip_serializing)]
+    payload_digest: String,
+    sharded_cache_schema_version: String,
+    schema_version: String,
+    analyzer_version: String,
+    workspace_root_hash: String,
+    files_content_hash: String,
+    cfg_features_hash: String,
+    config_hash: String,
+    test_intent_hash: String,
+    suppressions_hash: String,
+    workspace_manifests_hash: String,
+    lockfile_hash: String,
+    toolchain_hash: String,
+    total_seams: usize,
+    shard_count: usize,
+    shards: Vec<ShardRef>,
+    seam_limit_info: Option<ManifestLimit>,
+    lexical_fallback_files: Vec<PathBuf>,
+}
+
+#[derive(PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ShardRef {
+    index: usize,
+    file: String,
+    seams: usize,
+}
+
+#[derive(PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ManifestLimit {
+    analyzed: usize,
+    total: usize,
+    source: String,
+}
+
 /// Keep the actual manifest path (including the cache key) and each
 /// referenced shard's complete bytes, including its payload digest.
 #[derive(PartialEq)]
 struct ShardedLayer {
     manifest: PathBuf,
-    metadata: serde_json::Value,
+    metadata: Manifest,
     shards: CacheSnapshot,
 }
 
@@ -483,57 +536,44 @@ impl ShardedLayer {
         let mut manifests = entries.iter().filter(|p| p.ends_with("manifest.json"));
         let manifest = manifests.next()?;
         let dir = manifest.parent()?;
-        let mut metadata: serde_json::Value =
-            serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
-        // store.rs names a new generation g<pid>-<nanos>-<sequence> each
-        // time. Only that prefix and the manifest digest covering it vary.
-        let digest = metadata.as_object_mut()?.remove("payload_digest")?;
-        let hex = digest.as_str()?.strip_prefix("sha256:")?;
-        let count = metadata["shard_count"].as_u64()?;
-        let content = metadata["files_content_hash"].as_str()?.to_owned();
-        let workspace = metadata["workspace_root_hash"].as_str()?.to_owned();
-        let refs = metadata["shards"].as_array_mut()?;
-        if manifests.next().is_some()
-            || hex.len() != 64
-            || !hex.bytes().all(|b| b.is_ascii_hexdigit())
-            || refs.len() < 2
-            || usize::try_from(count).ok()? != refs.len()
+        let mut metadata: Manifest = serde_json::from_slice(&fs::read(manifest).ok()?).ok()?;
+        // Verify the actual generation paths before normalizing anything.
+        let digest = ripr_contract::cache_integrity::semantic_body_digest(
+            "ripr-cache:ShardedCacheManifest:v1",
+            &metadata,
+        )
+        .ok()?;
+        if digest != metadata.payload_digest
+            || manifests.next().is_some()
+            || metadata.shard_count < 2
+            || metadata.shards.len() != metadata.shard_count
         {
             return None;
         }
-        let generation = refs.first()?["file"]
-            .as_str()?
-            .split_once('/')?
-            .0
-            .to_owned();
-        let mut parts = generation.strip_prefix('g')?.split('-');
-        parts.next()?.parse::<u32>().ok()?;
-        parts.next()?.parse::<u128>().ok()?;
-        parts.next()?.parse::<u64>().ok()?;
-        if parts.next().is_some() {
-            return None;
-        }
+        let generation = metadata.shards.first()?.file.split_once('/')?.0.to_owned();
+        generation_writer(&generation)?;
+        // Only the new generation prefix and its verified digest vary.
+        metadata.payload_digest.clear();
         // Old unreferenced generations cannot stand in for a referenced file.
         let mut shards = Vec::new();
-        for (index, reference) in refs.iter_mut().enumerate() {
+        for (index, reference) in metadata.shards.iter_mut().enumerate() {
             let name = format!("shard-{index:05}.json");
             let file = format!("{generation}/{name}");
             let path = dir.join(&file);
-            if reference["index"] != index || reference["file"] != file || !entries.contains(&path)
-            {
+            if reference.index != index || reference.file != file || !entries.contains(&path) {
                 return None;
             }
             let bytes = fs::read(path).ok()?;
             let shard: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
             if shard["shard_index"] != index
-                || shard["shard_count"] != count
-                || shard["files_content_hash"] != content
-                || shard["workspace_root_hash"] != workspace
+                || shard["shard_count"] != metadata.shard_count
+                || shard["files_content_hash"] != metadata.files_content_hash
+                || shard["workspace_root_hash"] != metadata.workspace_root_hash
             {
                 return None;
             }
             shards.push((PathBuf::from(&name), bytes));
-            reference["file"] = name.into();
+            reference.file = name;
         }
         Some(Self {
             manifest: manifest.clone(),
@@ -2765,6 +2805,21 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
     Ok(())
 }
 
+/// Alter only one hex digit, preserving field order and formatting.
+#[cfg(debug_assertions)]
+fn changed_digest(original: &[u8]) -> Result<Vec<u8>, String> {
+    let value: serde_json::Value = serde_json::from_slice(original).map_err(|e| e.to_string())?;
+    let digest = value["payload_digest"]
+        .as_str()
+        .ok_or("no payload digest")?;
+    let text = std::str::from_utf8(original).map_err(|e| e.to_string())?;
+    let start = text.find(digest).ok_or("digest absent from file")? + "sha256:".len();
+    let mut changed = original.to_vec();
+    let digit = changed.get_mut(start).ok_or("short digest")?;
+    *digit = if *digit == b'0' { b'1' } else { b'0' };
+    Ok(changed)
+}
+
 #[test]
 #[cfg(debug_assertions)]
 fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result<(), String> {
@@ -2845,6 +2900,22 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
     assert!(
         matches!(fixture.interrupted_compact(mode, writer.wrapping_add(1)), Err(message) if message.starts_with("unrelated generation"))
     );
+    // Move the genuine shards together. The PID alone is insufficient.
+    let generation = shard.parent().ok_or("missing generation")?;
+    for suffix in [
+        "not-a-generated-id",
+        "0012-0",
+        "1-2-extra",
+        "0-18446744073709551616",
+    ] {
+        let malformed = generation.with_file_name(format!("g{writer}-{suffix}"));
+        fs::rename(generation, &malformed).map_err(|e| e.to_string())?;
+        assert!(
+            matches!(fixture.interrupted_compact(mode, writer), Err(message) if message.starts_with("unrelated generation"))
+        );
+        fs::rename(&malformed, generation).map_err(|e| e.to_string())?;
+    }
+    fixture.assert_seam_layers_written_with(mode, Some(&before));
     let stale = manifest.with_file_name("g-stale").join("shard-00000.json");
     fs::create_dir_all(stale.parent().ok_or("no stale directory")?).map_err(|e| e.to_string())?;
     fs::copy(shard, &stale).map_err(|e| e.to_string())?;
@@ -2875,6 +2946,28 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
         &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
     )?;
     fixture.assert_seam_layers_written(mode);
+    // A matching cold result cannot vouch for an unread compact manifest.
+    let pristine = fs::read(&manifest).map_err(|e| e.to_string())?;
+    let files = fixture.cache_snapshot()?;
+    let changed = changed_digest(&pristine)?;
+    fs::write(&manifest, &changed).map_err(|e| e.to_string())?;
+    let after = fixture.cache_snapshot()?;
+    assert_eq!(files.len(), after.len());
+    assert!(
+        files
+            .iter()
+            .all(|file| file.0 == manifest || after.contains(file))
+    );
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
+    same_result(
+        "summary with damaged compact digest",
+        &cold_summary,
+        &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+    )?;
+    assert_eq!(fs::read(&manifest).map_err(|e| e.to_string())?, changed);
+    assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
+    fs::write(&manifest, pristine).map_err(|e| e.to_string())?;
+    fixture.assert_seam_layers_written(mode);
     let key = manifest.parent().ok_or("no rebuilt key")?;
     let foreign = key.with_file_name("foreign-cache-key");
     fs::rename(key, &foreign).map_err(|e| e.to_string())?;
@@ -2896,14 +2989,7 @@ fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result
     .map_err(|e| e.to_string())?;
     assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
 
-    // Change just one hex digit in the original digest, preserving formatting.
-    let digest = value["payload_digest"].as_str().ok_or("no shard digest")?;
-    let text = std::str::from_utf8(&original).map_err(|e| e.to_string())?;
-    let start = text.find(digest).ok_or("digest absent from shard")? + "sha256:".len();
-    let mut changed = original.clone();
-    let digit = changed.get_mut(start).ok_or("short digest")?;
-    *digit = if *digit == b'0' { b'1' } else { b'0' };
-    fs::write(&rebuilt, changed).map_err(|e| e.to_string())?;
+    fs::write(&rebuilt, changed_digest(&original)?).map_err(|e| e.to_string())?;
     assert!(!fixture.valid_sharded_layer(COMPACT_SHARDED, None));
     fs::write(rebuilt, original).map_err(|e| e.to_string())?;
     fixture.assert_seam_layers_written(mode);
