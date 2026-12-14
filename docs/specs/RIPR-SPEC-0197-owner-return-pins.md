@@ -2065,7 +2065,8 @@ change.
    struct's own constructor (`T(99)`), and both versions return another
    integer for those operands, the pin does not credit. The constructor form
    compares with the struct's `==`, so it is read only when that is the
-   derived `PartialEq` (one declaration, no hand-written impl). A bare
+   derived `PartialEq` (one declaration, no hand-written impl) and the
+   call is not read through `.0`. A bare
    integer compared with the whole struct, not its `.0`, runs through a
    `PartialEq<integer>` impl and keeps its current result, as does a
    computed, bound or suffixed pinned value. A float literal such as `15.0`

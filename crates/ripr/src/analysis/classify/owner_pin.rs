@@ -6853,6 +6853,11 @@ impl OwnerReturnPin {
         if whole_value.is_some() && derived_equality(type_name, index).is_none() {
             return false;
         }
+        // An integer `.0` compared with `T(n)` runs through a
+        // `PartialEq<T>` impl on the integer type, not `T`'s own `==`.
+        if whole_value.is_some() && projected {
+            return false;
+        }
         // A bare integer pin reads as the owner's field only behind the `.0`
         // projection; compared with the whole struct it runs through a
         // `PartialEq<integer>` impl this rule does not read.

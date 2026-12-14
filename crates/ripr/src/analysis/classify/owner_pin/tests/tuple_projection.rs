@@ -298,7 +298,8 @@ fn a_bare_integer_pin_without_the_projection_keeps_the_pin() -> Result<(), Strin
 
 /// #19592 review: the neither-version check reads a let-bound projection and
 /// either operand order; a float literal ending in `.0` is not a projection,
-/// so a hand-written `PartialEq<f64>` keeps its reading.
+/// so a hand-written `PartialEq<f64>` keeps its reading, and a projection
+/// compared with `Money(n)` runs through the integer's `PartialEq<Money>`.
 #[test]
 fn a_bound_or_reversed_projection_and_a_float_literal() -> Result<(), String> {
     let std_add = "use std::ops::Add;\n";
@@ -326,6 +327,13 @@ fn a_bound_or_reversed_projection_and_a_float_literal() -> Result<(), String> {
             ADD_LIB.to_string()
                 + "\nimpl PartialEq<f64> for Money {\n    fn eq(&self, other: &f64) -> bool {\n        (self.0 % 10) as f64 == *other % 10.0\n    }\n}\n",
             "    assert_eq!(Money(2).add(Money(3)), 15.0);",
+            1,
+        ),
+        (
+            "projection against the constructor",
+            ADD_LIB.to_string()
+                + "\nimpl PartialEq<Money> for i64 {\n    fn eq(&self, other: &Money) -> bool {\n        self % 10 == other.0 % 10\n    }\n}\n",
+            "    assert_eq!(Money(2).add(Money(3)).0, Money(15));",
             1,
         ),
     ] {
