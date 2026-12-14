@@ -12,7 +12,7 @@ fn classify(body: &str) -> Result<Finding, String> {
     let file = Path::new("shop.py");
     let owners = extract_owners(file, SHOP);
     let tests = format!(
-        "import unittest\nfrom shop import Cache\n\n\nclass CacheTest(unittest.TestCase):\n    def test_expire(self):\n        cache = Cache(1)\n{body}"
+        "import unittest\nfrom shop import Cache\n\n\ndef log(value):\n    return value\n\n\nclass CacheTest(unittest.TestCase):\n    def test_expire(self):\n        cache = Cache(1)\n{body}"
     );
     let tests = extract_tests(Path::new("tests/test_shop.py"), &tests);
     classify_change_with_source(
@@ -59,6 +59,8 @@ fn a_boundary_call_a_strong_assertion_reads_keeps_the_credit() -> Result<(), Str
         "        with self.subTest():\n            cache.expire(3, 3)\n        self.assertEqual([], cache.expire(1, 3))\n",
         // Beside a discarded off-boundary call.
         "        cache.expire(1, 3)\n        self.assertEqual([], cache.expire(3, 3))\n",
+        // Passed to another call as an argument.
+        "        log(cache.expire(3, 3))\n        self.assertEqual([], cache.expire(1, 3))\n",
         // Bound, then passed on to the name a strong assertion reads.
         "        x = cache.expire(3, 3)\n        y = x\n        self.assertEqual([], y)\n        self.assertEqual([], cache.expire(1, 3))\n",
     ] {

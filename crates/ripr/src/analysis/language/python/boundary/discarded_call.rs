@@ -21,7 +21,7 @@ use super::super::related_tests::PythonRelatedCandidate;
 use super::super::source_facts::parse_module_result;
 use super::super::{PythonAssertion, PythonTest};
 use super::{CallRow, PARAMETRIZE_ROW_MARKER};
-use crate::domain::OracleStrength;
+use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{Expr, Mod, Stmt};
 use std::path::Path;
 
@@ -91,7 +91,10 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
             && (assertion.text.trim() == statement
                 || assertion.callable_call.as_deref().map(str::trim) == Some(statement))
     }) {
-        return !is_strong(assertion);
+        // A helper whose kind the facts could not classify (`assert_is_empty`
+        // records `OracleKind::Unknown`) may still observe the call, so only
+        // an assertion of a known weaker kind discards it.
+        return !is_strong(assertion) && assertion.oracle_kind != OracleKind::Unknown;
     }
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<call-row>"), statement) else {
         return false;
@@ -112,8 +115,21 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
             .any(|(offset, text)| test.line + offset != line && mentions_word(text, name))
     };
     match stmt {
-        // A bare call statement throws its result away.
-        Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(_)),
+        // A bare call statement throws its result away. When the owner call
+        // is an argument of another call, only a `self.assert*` method the
+        // facts did not record as strong (`assertIsNotNone(...)`) discards
+        // it: any other callee (`log(...)`, a project helper) may observe it.
+        Stmt::Expr(expr) => match expr.value.as_ref() {
+            Expr::Call(call) => {
+                let passes_a_call = call
+                    .args
+                    .iter()
+                    .chain(call.keywords.iter().map(|keyword| &keyword.value))
+                    .any(|arg| matches!(arg, Expr::Call(_)));
+                !passes_a_call || is_unittest_assertion(&call.func)
+            }
+            _ => false,
+        },
         // A result bound to plain names no other line of the test mentions.
         Stmt::Assign(assign) => {
             matches!(assign.value.as_ref(), Expr::Call(_))
@@ -121,6 +137,18 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
                     Expr::Name(name) => unread(name.id.as_str()),
                     _ => false,
                 })
+        }
+        _ => false,
+    }
+}
+
+/// Whether `func` is a unittest assertion method on `self`
+/// (`self.assertIsNotNone`).
+fn is_unittest_assertion(func: &Expr) -> bool {
+    match func {
+        Expr::Attribute(attribute) => {
+            attribute.attr.as_str().starts_with("assert")
+                && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self")
         }
         _ => false,
     }

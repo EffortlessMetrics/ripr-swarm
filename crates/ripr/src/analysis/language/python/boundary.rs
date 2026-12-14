@@ -719,6 +719,11 @@ pub(super) fn python_boundary_evidence(
     };
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
+            // A discarded call is not strong evidence, so its unresolved
+            // inputs do not choose the reason (#18243).
+            if discarded_call::result_is_discarded(row, related_candidates) {
+                return false;
+            }
             let mut operands: Vec<&str> = vec![&left, &right];
             if let Some((old_left, old_right)) = &old_equality_operands {
                 operands.push(old_left);
