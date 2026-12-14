@@ -6,7 +6,8 @@
   `exposed` unless a related test on a returned expression passes a literal
   input that makes the two versions differ; the finding names the condition
   and the input it needs. Value-position `&&` / `||` operands and conditions
-  with a call, increment, `new`, `await`, `yield` or `delete` are not read
+  with a call, increment, `new`, `await`, `yield` or `delete` are not read,
+  and neither is a getter owner, which the query getter reader handles
   (#13726).
 - TypeScript: a default-object member credit is withheld when the test file
   binds the module through a path alias no tsconfig entry resolves, a

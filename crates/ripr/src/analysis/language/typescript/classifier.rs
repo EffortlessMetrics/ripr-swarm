@@ -13122,7 +13122,11 @@ fn ts_apply_post_ladder_rules(
     // old-versus-new evaluation as #16969 is the only witness. Every family
     // is read, not only value seams: the edit changes which code runs, so an
     // input on the other side is needed however the result is observed.
-    if let Some(old) = context.old_line_text
+    // A getter is left to the getter-query reader (#18612): its inputs are
+    // receiver state, and a getter call takes no literal argument, so the
+    // witness below could never credit one.
+    if context.owner.method_kind != TypeScriptMethodKind::Getter
+        && let Some(old) = context.old_line_text
         && let Some(collapsed) = ts_collapsed_condition(old, context.line_text)
         && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
             literal_eval::return_expressions_agree(

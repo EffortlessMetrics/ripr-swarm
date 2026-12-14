@@ -2319,6 +2319,9 @@ condition that may have a side effect: an increment or decrement, `new`,
 `await`, `yield`, `delete`, a call or a tagged template (`++count ? ...` or
 `if (it.next().done)` becoming `true` also drops the effect, so every input
 can tell the versions apart); `typeof (x)` and `void (x)` are not calls.
+A getter owner is not read: its inputs are receiver state, and a getter call
+takes no literal argument, so the witness could never credit one. The
+string-only query getter reader (RIPR-SPEC-0246, #18612) owns that shape.
 
 **An added input-conditional alternative needs a tested input that activates
 it (#17417).** When the new changed line is the old one with one inserted span,
