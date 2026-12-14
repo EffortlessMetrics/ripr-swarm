@@ -87,17 +87,18 @@ related test row pins the exact label per arm.
   `bool` and primitive-integer parameters that the owner never rebinds
   are read. When the only rows on the boundary value are withdrawn, the
   boundary reads unresolved; a guard the arguments do not decide (a
-  method call, a receiver field, `?`) keeps the row. A re-entrant owner
-  (#19487), one whose body names itself or calls a same-file function
-  that calls it back, is held to a stricter rule: the row is withdrawn
-  only when the same reading also shows the call skipping every place in
-  the body that could re-enter (a mention of the owner, a call or name of
-  a same-file function that may reach it, and any call the file cannot
-  resolve, such as another module, a macro or a method no same-file
-  `impl` declares). A self-call the call provably skips, such as the
+  method call, a receiver field, `?`) keeps the row. An owner whose
+  body names itself (#19487) is held to a stricter rule: the row is
+  withdrawn only when the same reading also shows the call skipping every
+  place in the body that could re-enter (a mention of the owner, a path
+  call or name of a same-file function that may reach it, and any call the
+  file cannot resolve: a method call, another module, a macro, a closure or
+  an imported name). If the file implements an operator, `Index`, `Deref`,
+  `Drop` or another trait a plain expression calls, no row of such an
+  owner is withdrawn. A self-call the call provably skips, such as the
   comparison's own `else`, does not keep the row; one in the guard, the
   exit, a statement before it, or code after a branch that falls through
-  does.
+  does. An owner that never names itself reads as before.
   Corpus cases `eq-divert-*` pin it; evaluating simple
   earlier conditions on the row to recover those credits is future work.
 
