@@ -4422,9 +4422,9 @@ Options:
   --status STATUS       Outcome of the verify command. Required.
                         Valid values: passed, failed, not_run, unknown.
   --current-head SHA    Optional 40-character hex SHA asserted as the repository
-                        HEAD at write time. When --root is also provided, the
-                        receipt writer validates this sha against the actual git
-                        HEAD at that root and rejects mismatches.
+                        HEAD at write time. The receipt writer validates this
+                        sha against the actual git HEAD at the resolved root
+                        and rejects mismatches.
   --root PATH           Repository root. Defaults to the current directory,
                         then walks up to the enclosing workspace or package, or
                         the git top level; `--root .` pins this directory. The
