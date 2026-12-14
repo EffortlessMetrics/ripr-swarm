@@ -708,6 +708,8 @@ impl Summary {
 
     /// Lead with a carried repair start and its after phase (#3906).
     fn repair_start(&mut self, label: &str, command: &str) {
+        // #17620: the public `ripr repair` spelling `ripr check` prints.
+        let command = crate::output::evidence_record::displayed_repair_start(command);
         self.line(&format!("- {label}: `{command}`"));
         self.line(&format!(
             "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}"
@@ -724,9 +726,12 @@ impl Summary {
         let report = fs::read(self.root.join(COMMENTS_JSON))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let check = fs::read(self.root.join(CHECK_JSON))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let lines = report
             .as_ref()
-            .map(headline::headline_lines)
+            .map(|report| headline::headline_lines(report, check.as_ref()))
             .unwrap_or_default();
         self.headline_names_repair = lines.iter().any(|line| line.starts_with("- Next step: "));
         if compact && !lines.is_empty() {
@@ -1112,7 +1117,11 @@ impl Summary {
             &receipt_state,
             &format!("- Receipt state: `{receipt_state}`"),
         );
-        self.status_row(&next, &format!("- Safe next action command: `{next}`"));
+        let next_display = crate::output::evidence_record::displayed_repair_start(&next);
+        self.status_row(
+            &next,
+            &format!("- Safe next action command: `{next_display}`"),
+        );
         self.status_row(&warnings, &format!("- Warnings: `{warnings}`"));
         self.line("- Artifacts: `ripr/reports/start-here.json`, `ripr/reports/start-here.md` in the `ripr-reports` artifact");
         self.line("- Boundary: start-here is advisory first-run guidance only; gate decision remains separate pass/fail authority when configured.");
@@ -2302,12 +2311,14 @@ impl Summary {
 
     /// The uploaded diff SARIF is what puts ripr comments on the pull
     /// request when `RIPR_COMMENT_MODE` is `off`: GitHub code scanning turns
-    /// each result on a changed line into a review comment, notes included
-    /// (#17422). Say so on both pages, where a reader looks for why they are
-    /// there and how to stop them.
+    /// each uploaded result on a changed line into a review comment (#17422;
+    /// `ci-packet` leaves unjudged and, since #18963, `exposed` findings out
+    /// of the uploaded file). Say so
+    /// on both pages, where a reader looks for why they are there and how to
+    /// stop them.
     fn code_scanning_note(&mut self, upload_sarif: bool) {
         if upload_sarif && self.is_file("target/ripr/reports/ripr-findings.sarif") {
-            self.line("- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.");
+            self.line("- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge, and findings that tests appear to notice, are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.");
         }
     }
 

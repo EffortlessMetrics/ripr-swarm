@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Same-named Rust owners (for example `cfg`-gated twins) are now told apart by a source-order `#1`, `#2` suffix instead of their start line (`#L2`), so adding lines above the twins no longer changes their owner, probe id or `canonical_gap_id`. Baselines and agents keep tracking the same gap. Suppression and baseline readers still treat a suffixed owner as ambiguous and accept the old `#L<line>` spelling. (#18075)

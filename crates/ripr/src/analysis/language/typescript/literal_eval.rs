@@ -113,6 +113,54 @@ pub(crate) fn return_expressions_agree(
     .flatten()
 }
 
+/// #17759: `Some(true)` when, for the literal `arguments` bound to `params`,
+/// the `condition` selects the `removed` arm of a collapsed conditional
+/// (`selects_when_truthy` names the condition value that does) AND the removed
+/// and the `kept` arm evaluate to different values. `Some(false)` when the
+/// call never enters the removed arm or both arms agree there; `None` when
+/// any part is outside the supported subset. Only an argument that selects
+/// the removed arm can be a witness, so a condition read as a truthy string
+/// or number (`proto ? ..`) is judged on the argument's literal truthiness.
+pub(crate) fn collapsed_arm_differs(
+    file: &Path,
+    arms: (&str, &str, &str),
+    selects_when_truthy: bool,
+    params: &[String],
+    arguments: &[String],
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let (condition, removed, kept) = (arms.0.to_string(), arms.1.to_string(), arms.2.to_string());
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let condition = parse_expression(file, allocator, &condition)?;
+        let removed = parse_expression(file, allocator, &removed)?;
+        let kept = parse_expression(file, allocator, &kept)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+        }
+        let env: Env = params.iter().cloned().zip(values.iter().cloned()).collect();
+        let truthy = match evaluate(&condition.expression, &env, 0)? {
+            Val::Bool(flag) => flag,
+            Val::Num(number) => number != 0.0 && !number.is_nan(),
+            Val::Str(text) => !text.is_empty(),
+        };
+        if truthy != selects_when_truthy {
+            return Some(false);
+        }
+        Some(!same_value(
+            &evaluate(&removed.expression, &env, 0)?,
+            &evaluate(&kept.expression, &env, 0)?,
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
 /// The numbers the old and the new `return` expression evaluate to for the
 /// literal `arguments` bound to `params`, or `None` when either side or any
 /// argument is outside the supported subset or does not evaluate to a number.
@@ -413,6 +461,29 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
         }
         _ => None,
     }
+}
+
+/// The direct option reader calls this only on a literal or a binary
+/// expression over literals. JavaScript string concatenation here also
+/// handles `true + "suffix"` without widening the general evaluator.
+pub(super) fn option_fallback_value(
+    expr: &Expression<'_>,
+) -> Option<spread_override_guard::LiteralValue> {
+    use spread_override_guard::LiteralValue;
+    let env = Env::new();
+    if let Expression::BinaryExpression(binary) = expr
+        && binary.operator == BinaryOperator::Addition
+        && (binary.left.is_string_literal() || binary.right.is_string_literal())
+    {
+        let left = to_text(&evaluate(&binary.left, &env, 0)?)?;
+        let right = to_text(&evaluate(&binary.right, &env, 0)?)?;
+        return Some(LiteralValue::Text(left + &right));
+    }
+    Some(match evaluate(expr, &env, 0)? {
+        Val::Bool(value) => LiteralValue::Word(if value { "true" } else { "false" }),
+        Val::Num(value) => LiteralValue::Number(value.to_bits()),
+        Val::Str(value) => LiteralValue::Text(value),
+    })
 }
 
 fn finite(value: f64) -> Option<Val> {

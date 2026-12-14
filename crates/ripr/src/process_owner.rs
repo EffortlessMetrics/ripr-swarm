@@ -284,6 +284,11 @@ pub struct OwnedProcess {
     /// successful group signal and never renewed by polls or cleanup retries.
     #[cfg(target_os = "linux")]
     group_settlement_deadline: Option<Instant>,
+    /// Linux, ungrouped owners only: before the direct kill in
+    /// [`Self::terminate_tree`], stop and kill the primary's descendants
+    /// (#19412). Set by [`Self::sweep_descendants_on_terminate`].
+    #[cfg(target_os = "linux")]
+    sweep_descendants: bool,
     /// Model a persistently nonterminal snapshot without creating an
     /// unkillable kernel process. The public owner paths still enforce time.
     #[cfg(all(test, target_os = "linux"))]
@@ -404,6 +409,8 @@ impl OwnedProcess {
             group_quiescent: false,
             #[cfg(target_os = "linux")]
             group_settlement_deadline: None,
+            #[cfg(target_os = "linux")]
+            sweep_descendants: false,
             #[cfg(all(test, target_os = "linux"))]
             injected_group_nonterminal: false,
             #[cfg(test)]
@@ -430,6 +437,33 @@ impl OwnedProcess {
             child,
             #[cfg(test)]
             injected_kill_failure: None,
+        }
+    }
+
+    /// Also terminate the primary's descendants when an ungrouped owner is
+    /// terminated (#19412).
+    ///
+    /// An owner that stays in ripr's own process group, so that a terminal
+    /// Ctrl-C reaches it directly, can only kill its direct child on a
+    /// timeout or cooperative cancellation. A wrapper program's children then
+    /// keep running. On Linux this opts the owner into a best-effort sweep:
+    /// stop the primary, stop every process whose parent chain reaches it,
+    /// kill them, then kill and reap the primary as before. Stopped parents
+    /// cannot reap, so a found PID stays valid until it is terminated. A process
+    /// already re-parented away from the tree (a double-forked daemon) is not
+    /// found. Group-owned and Windows owners already contain the whole tree,
+    /// and other platforms keep the direct kill.
+    #[must_use]
+    pub fn sweep_descendants_on_terminate(self) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let mut owner = self;
+            owner.sweep_descendants = true;
+            owner
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self
         }
     }
 
@@ -742,6 +776,10 @@ impl OwnedProcess {
             }
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        if self.sweep_descendants && !self.group_owned {
+            linux_stop_and_kill_descendants(self.child.id());
+        }
         let termination = self.request_kill().map_err(|err| err.to_string());
         if let Err(termination_err) = termination {
             return Err(self.failed_termination_fallback(termination_err));
@@ -859,6 +897,80 @@ fn linux_stat_group_is_quiescent(stat: impl AsRef<[u8]>, group: u32) -> std::io:
     }
     let threads = field(17)?.parse::<u32>().map_err(std::io::Error::other)?;
     Ok(matches!(field(0)?, "Z" | "X") && threads <= 1)
+}
+
+/// Rounds of the descendant discovery below. Each round stops what it finds,
+/// so a round finds only processes forked before their parent was stopped;
+/// the bound keeps a hostile fork chain from holding termination open.
+#[cfg(target_os = "linux")]
+const DESCENDANT_SWEEP_ROUNDS: usize = 16;
+
+/// Best-effort Linux descendant termination for an ungrouped owner (#19412):
+/// stop `root`, repeatedly stop every process whose parent chain reaches it
+/// until no new one appears, then kill the stopped descendants. `root` itself
+/// is left stopped for the caller's own kill and reap. Unreadable `/proc`
+/// entries and refused signals are skipped; the caller's direct kill still
+/// runs.
+#[cfg(target_os = "linux")]
+fn linux_stop_and_kill_descendants(root: u32) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = |pid: u32, signal: Signal| {
+        if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, signal);
+        }
+    };
+    signal(root, Signal::STOP);
+    let mut stopped = std::collections::BTreeSet::new();
+    for _ in 0..DESCENDANT_SWEEP_ROUNDS {
+        let parents = linux_parent_links();
+        let mut tree = std::collections::BTreeSet::from([root]);
+        loop {
+            let before = tree.len();
+            for (pid, parent) in &parents {
+                if tree.contains(parent) {
+                    tree.insert(*pid);
+                }
+            }
+            if tree.len() == before {
+                break;
+            }
+        }
+        let mut found_new = false;
+        for pid in tree {
+            if pid != root && stopped.insert(pid) {
+                signal(pid, Signal::STOP);
+                found_new = true;
+            }
+        }
+        if !found_new {
+            break;
+        }
+    }
+    for pid in stopped {
+        signal(pid, Signal::KILL);
+    }
+}
+
+/// `(pid, parent pid)` for every readable `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn linux_parent_links() -> Vec<(u32, u32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|pid| {
+            let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+            let parent = linux_stat_tail(&stat)
+                .ok()?
+                .split_whitespace()
+                .nth(1)?
+                .parse::<u32>()
+                .ok()?;
+            Some((pid, parent))
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -1078,6 +1190,8 @@ impl Drop for OwnedProcess {
         }
     }
 }
+
+pub(crate) mod program_path;
 
 #[cfg(test)]
 mod tests;

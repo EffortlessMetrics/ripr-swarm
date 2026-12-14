@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::call_identity"))]
 use super::*;
 use crate::analysis::rust_index::summarize_file;
 
@@ -3596,4 +3597,142 @@ fn use_item_first_segment_marks_a_leading_separator() {
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", true)));
     let at = body.find("tax").unwrap_or_default();
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", false)));
+}
+
+/// #18913: the raw scan in front of the `include!` parse. A miss means the
+/// file holds no token sequence `include !`, so it is answered without a
+/// parse; every invocation spelling still reaches the parser.
+#[test]
+fn only_a_spelled_include_invocation_is_parsed_for_include() {
+    use crate::analysis::syntax::nesting_parse_calls;
+    for prose in [
+        "// this file includes helpers\nfn f() {}\n",
+        "const A: &str = include_str!(\"a.txt\");\nconst B: &[u8] = include_bytes!(\"b\");\n",
+        "fn includes(include_dirs: usize) -> usize { include_dirs }\n",
+        "fn preinclude() {}\nfn include_all() {}\nstruct S { include: bool }\n",
+        // Does not parse cleanly, and spells no invocation.
+        "// include the rest\nfn broken( {\n",
+    ] {
+        let before = nesting_parse_calls();
+        assert!(!source_includes_a_file(prose), "{prose}");
+        assert_eq!(nesting_parse_calls(), before, "{prose}");
+    }
+    for invocation in [
+        "include!(\"generated.rs\");\n",
+        "include !(\"generated.rs\");\n",
+        "include\n\t!(\"generated.rs\");\n",
+        "include\u{b}!(\"generated.rs\");\n",
+        "r#include!(\"generated.rs\");\n",
+        "include/* why */!(\"generated.rs\");\n",
+        "mod m { include! { \"generated.rs\" } }\n",
+    ] {
+        assert!(spells_include_invocation(invocation), "{invocation}");
+        assert!(source_includes_a_file(invocation), "{invocation}");
+    }
+    // A spelled invocation in a source that does not parse cleanly counts.
+    assert!(source_includes_a_file(
+        "include!(\"generated.rs\");\nfn broken( {\n"
+    ));
+    // A non-ASCII neighbour is left to the parser, which reads another name.
+    assert!(spells_include_invocation("fn f() { \u{e9}include!(); }\n"));
+    assert!(spells_include_invocation("fn f() { include\u{e9}(); }\n"));
+    // The scan only decides whether to parse: an invocation spelled in a
+    // string reaches the parser, which finds no macro call.
+    let quoted = "const HELP: &str = \"use include!(path)\";\n";
+    let before = nesting_parse_calls();
+    assert!(spells_include_invocation(quoted));
+    assert!(!source_includes_a_file(quoted));
+    assert_eq!(nesting_parse_calls(), before + 1);
+}
+
+/// #18222: the per-file reading behind [`scan_call_identity_shapes`] fans
+/// out off the rayon pool and runs in line on a pool worker; the fold keeps
+/// index order, so both produce the same shapes.
+#[test]
+fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-call-identity-fanout-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let files: &[(&str, &str)] = &[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/inc\", \"crates/mount\"]\n",
+        ),
+        (
+            "crates/inc/Cargo.toml",
+            "[package]\nname = \"inc\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/inc/src/lib.rs",
+            "include!(\"gen.rs\");\npub mod a;\n",
+        ),
+        ("crates/inc/src/main.rs", "fn main() {}\n"),
+        ("crates/inc/src/a.rs", "pub fn f() -> i32 { 1 }\n"),
+        (
+            "crates/mount/Cargo.toml",
+            "[package]\nname = \"mount\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        (
+            "crates/mount/src/lib.rs",
+            "#[path = \"../../inc/src/a.rs\"]\npub mod moved;\n",
+        ),
+        (
+            "crates/mount/tests/t.rs",
+            "#[path = \"t/helper.rs\"]\nmod helper;\n#[test]\nfn t() { assert_eq!(1, 1); }\n",
+        ),
+        ("crates/mount/tests/t/helper.rs", "pub fn h() {}\n"),
+    ];
+    for (path, text) in files {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, text)?;
+    }
+    let sources: Vec<PathBuf> = files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".rs"))
+        .map(|(path, _)| PathBuf::from(path))
+        .collect();
+    let index = crate::analysis::facts::build_index(&root, &sources);
+    let _ = std::fs::remove_dir_all(&root);
+    let index = index?;
+    let project = |shapes: BTreeMap<Option<String>, Arc<PackageCallIdentityShape>>| {
+        shapes
+            .into_iter()
+            .map(|(package, shape)| {
+                (
+                    package,
+                    (
+                        shape.remaps_module_paths,
+                        shape.remaps_test_modules,
+                        shape.includes_source,
+                        shape.mounts_outside_directory,
+                        format!("{:?}", shape.layout),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    assert!(crate::analysis::classify::owner_pin::nested_parallelism_allowed());
+    let fanned_out = project(scan_call_identity_shapes(&index));
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+    let in_line = pool.install(|| {
+        assert!(!crate::analysis::classify::owner_pin::nested_parallelism_allowed());
+        project(scan_call_identity_shapes(&index))
+    });
+    assert_eq!(fanned_out, in_line);
+    // Fixture controls: one package includes a file, the other mounts one
+    // outside its directory and remaps a test module.
+    let flags: Vec<_> = fanned_out
+        .values()
+        .map(|shape| (shape.0, shape.1, shape.2, shape.3))
+        .collect();
+    assert!(flags.iter().any(|flags| flags.2), "{fanned_out:?}");
+    assert!(flags.iter().any(|flags| flags.3), "{fanned_out:?}");
+    assert!(flags.iter().any(|flags| flags.1), "{fanned_out:?}");
+    Ok(())
 }

@@ -17,6 +17,8 @@
 //! `--input <path>`, a JSON file the caller produces (for example
 //! `gh run list --workflow "Routed Rust Small" --json ... > runs.json`).
 
+mod lifecycle;
+
 use crate::run::{run_output_optional, run_output_owned};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -132,6 +134,9 @@ fn non_empty_arg<'a>(args: &'a [String], index: usize, flag: &str) -> Result<&'a
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct RawJob {
+    database_id: Option<u64>,
+    native_job: Value,
+    annotations: Value,
     name: String,
     conclusion: String,
     status: String,
@@ -141,6 +146,8 @@ struct RawJob {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct RawRun {
+    head_sha: String,
+    observed_attempt: Option<u64>,
     database_id: u64,
     display_title: String,
     conclusion: String,
@@ -168,7 +175,7 @@ fn collect_runs_live(workflow: &str, limit: usize) -> Result<Vec<RawRun>, String
         "--limit".to_string(),
         limit_text,
         "--json".to_string(),
-        "databaseId,displayTitle,conclusion,status,event,headBranch,createdAt,startedAt,updatedAt,attempt,number".to_string(),
+        "databaseId,displayTitle,conclusion,status,event,headBranch,headSha,createdAt,startedAt,updatedAt,attempt,number".to_string(),
     ];
     let list_json = run_output_owned("gh", &list_args)?;
     let mut runs = parse_runs_value(
@@ -177,14 +184,26 @@ fn collect_runs_live(workflow: &str, limit: usize) -> Result<Vec<RawRun>, String
     )?;
     for run in &mut runs {
         let id = run.database_id.to_string();
-        let jobs_json =
-            run_output_optional("gh", &["run", "view", &id, "--json", "jobs"]).unwrap_or_default();
+        let attempt = run.attempt.to_string();
+        let jobs_json = run_output_optional(
+            "gh",
+            &["run", "view", &id, "--attempt", &attempt, "--json", "jobs"],
+        )
+        .unwrap_or_default();
         if !jobs_json.trim().is_empty() {
             run.jobs = parse_jobs(&jobs_json);
+            if lifecycle::terminal_problem(&run.status, &run.conclusion) {
+                for job in &mut run.jobs {
+                    lifecycle::collect(job);
+                }
+            }
         }
         if run.conclusion.eq_ignore_ascii_case("failure") {
-            run.failed_log = run_output_optional("gh", &["run", "view", &id, "--log-failed"])
-                .unwrap_or_default();
+            run.failed_log = run_output_optional(
+                "gh",
+                &["run", "view", &id, "--attempt", &attempt, "--log-failed"],
+            )
+            .unwrap_or_default();
         }
     }
     Ok(runs)
@@ -227,6 +246,8 @@ fn raw_run_from_value(item: &Value) -> Result<RawRun, String> {
         .unwrap_or_default();
     Ok(RawRun {
         database_id,
+        head_sha: json_str(item, "headSha"),
+        observed_attempt: item["attempt"].as_u64().filter(|n| *n > 0),
         display_title: json_str(item, "displayTitle"),
         conclusion: json_str(item, "conclusion"),
         status: json_str(item, "status"),
@@ -254,6 +275,9 @@ fn parse_jobs(text: &str) -> Vec<RawJob> {
 
 fn raw_job_from_value(value: &Value) -> RawJob {
     RawJob {
+        database_id: value["databaseId"].as_u64().filter(|n| *n > 0),
+        native_job: value["native_job"].clone(),
+        annotations: value["annotations"].clone(),
         name: json_str(value, "name"),
         conclusion: json_str(value, "conclusion"),
         status: json_str(value, "status"),
@@ -341,17 +365,15 @@ fn classify_failure(log: &str) -> &'static str {
         || lower.contains("exit code 75")
     {
         "infra_disk_guard"
-    } else if runtime.trim().is_empty() {
-        "unknown"
-    } else if lower.contains("lost communication")
-        || lower.contains("received a shutdown signal")
-        || lower.contains("the runner has received")
-        || lower.contains("runner_capacity_unavailable")
-        || lower.contains("no_idle_runner")
+    } else if lower.contains("test result: failed")
+        || lower.contains("error: could not compile")
+        || lower.contains("error[e")
     {
+        "product"
+    } else if lower.contains("runner_capacity_unavailable") || lower.contains("no_idle_runner") {
         "infra_other"
     } else {
-        "product"
+        "unknown"
     }
 }
 
@@ -527,6 +549,8 @@ struct CiBudgetReport {
     failure_total: usize,
     infra_disk_guard: usize,
     product_failures: usize,
+    runner_interruptions: usize,
+    lifecycle: Vec<lifecycle::Observation>,
     infra_other: usize,
     unknown_failures: usize,
     total_attempts: u64,
@@ -544,6 +568,8 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
     let mut failure_classes: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut lane_durations: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let mut disk_guard_events = Vec::new();
+    let mut lifecycle = Vec::new();
+    let duplicate_jobs = lifecycle::duplicate_jobs(runs);
     let mut queue_waits = Vec::new();
 
     let mut total_attempts = 0u64;
@@ -583,8 +609,26 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
             }
         }
 
+        let observations = lifecycle::observations(run, &duplicate_jobs);
         if conclusion == "failure" {
-            let class = classify_failure(&run.failed_log);
+            let log_class = classify_failure(&run.failed_log);
+            // A runtime disk-guard signal is a specific infrastructure cause and
+            // keeps precedence; lifecycle evidence refines only the other classes.
+            let class = if log_class == "infra_disk_guard" {
+                log_class
+            } else if log_class == "product"
+                || observations.iter().any(|r| r.category == "product_failed")
+            {
+                "product"
+            } else if !observations.is_empty()
+                && observations
+                    .iter()
+                    .all(|r| r.category == "runner_interruption_reported")
+            {
+                "runner_interruption_reported"
+            } else {
+                log_class
+            };
             *failure_classes.entry(class).or_insert(0) += 1;
             if class == "infra_disk_guard" {
                 disk_guard_events.push(DiskGuardEvent {
@@ -595,6 +639,8 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
                 });
             }
         }
+
+        lifecycle.extend(observations);
 
         for job in &run.jobs {
             let job_lane = lane_of(&job.name);
@@ -640,6 +686,11 @@ fn build_report(workflow: &str, limit: usize, runs: &[RawRun]) -> CiBudgetReport
         failure_total,
         infra_disk_guard: failure_classes
             .get("infra_disk_guard")
+            .copied()
+            .unwrap_or(0),
+        lifecycle,
+        runner_interruptions: failure_classes
+            .get("runner_interruption_reported")
             .copied()
             .unwrap_or(0),
         product_failures: failure_classes.get("product").copied().unwrap_or(0),
@@ -718,7 +769,9 @@ fn report_json(report: &CiBudgetReport) -> Value {
         "total_runs": report.total_runs,
         "by_conclusion": by_conclusion,
         "by_lane": by_lane,
+        "lifecycle": &report.lifecycle,
         "failure_classification": {
+            "runner_interruption_reported": report.runner_interruptions,
             "failure_total": report.failure_total,
             "infra_disk_guard": report.infra_disk_guard,
             "product": report.product_failures,
@@ -797,6 +850,7 @@ fn report_markdown(report: &CiBudgetReport) -> String {
         body.push('\n');
     }
 
+    lifecycle::markdown(&report.lifecycle, &mut body);
     body.push_str("## Failure classification\n\n");
     body.push_str(&format!("Total failed runs: {}\n\n", report.failure_total));
     body.push_str("| Class | Runs |\n| --- | --- |\n");
@@ -806,6 +860,10 @@ fn report_markdown(report: &CiBudgetReport) -> String {
     ));
     body.push_str(&format!("| `product` | {} |\n", report.product_failures));
     body.push_str(&format!("| `infra_other` | {} |\n", report.infra_other));
+    body.push_str(&format!(
+        "| `runner_interruption_reported` | {} |\n",
+        report.runner_interruptions
+    ));
     body.push_str(&format!("| `unknown` | {} |\n\n", report.unknown_failures));
     if report.infra_disk_guard > 0 {
         body.push_str(&format!(
@@ -946,9 +1004,11 @@ mod tests {
         }
         if classify_failure(&format!(
             "{preview}The runner has received a shutdown signal"
-        )) != "infra_other"
+        )) != "unknown"
         {
-            return Err("actual runner shutdown was lost after a command preview".to_string());
+            return Err(
+                "unbound shutdown text was promoted to an infrastructure cause".to_string(),
+            );
         }
         Ok(())
     }
@@ -987,6 +1047,7 @@ mod tests {
             status: "completed".to_string(),
             started_at: "2026-06-07T10:01:00Z".to_string(),
             completed_at: "2026-06-07T10:11:00Z".to_string(),
+            ..RawJob::default()
         }
     }
 
@@ -1009,6 +1070,7 @@ mod tests {
                         status: "completed".to_string(),
                         started_at: "2026-06-07T11:01:00Z".to_string(),
                         completed_at: "2026-06-07T11:19:00Z".to_string(),
+                        ..RawJob::default()
                     }];
                     run.failed_log =
                         "error[E0308]: test assertion failed\nthread 'tests::foo' panicked\ntest result: FAILED. 1 failed".to_string();

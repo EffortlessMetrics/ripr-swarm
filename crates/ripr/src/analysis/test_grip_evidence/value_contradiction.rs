@@ -58,7 +58,7 @@ pub(super) enum ExactValueVerdict {
     /// to `evaluated` at the asserted literal arguments while the assertion
     /// pins `expected` (equality) or excludes `expected` (inequality). The
     /// test fails at baseline and is not evidence for the seam's behavior.
-    Contradicted { expected: String, evaluated: i128 },
+    Contradicted { expected: String, evaluated: String },
     /// The fold completed and agrees with the asserted relation.
     Consistent,
     /// Static evaluation is not possible for this pair. No claim either way;
@@ -103,6 +103,12 @@ pub(super) fn exact_value_assertion_verdict_for_test(
     }
     let shadowed =
         owner.is_some_and(|owner| bare_owner_call_is_shadowed(test, owner, oracle_text, index));
+    if !shadowed
+        && let Some(verdict) =
+            owner.and_then(|owner| unit_variant_verdict(owner, oracle_text, index))
+    {
+        return verdict;
+    }
     let Some(rows) = case_row_bindings(test) else {
         return exact_value_assertion_verdict(owner, oracle_text, shadowed);
     };
@@ -118,6 +124,45 @@ pub(super) fn exact_value_assertion_verdict_for_test(
         }
     }
     verdict
+}
+
+/// #15274: an `assert_eq!(owner(..), Enum::X)` against an owner whose whole
+/// body is `Enum::Y`, where `X` and `Y` are two different unit variants of
+/// the one enum the owner's file declares with derived equality
+/// ([`crate::analysis::classify::distinct_local_unit_variants`]): the
+/// assertion fails on the current owner, so it is contradicted, as an
+/// integer literal the owner does not fold to is. `None` (today's reading)
+/// for any other shape, a matching variant or an `assert_ne!`.
+fn unit_variant_verdict(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    index: &RustIndex,
+) -> Option<ExactValueVerdict> {
+    let (asserts_inequality, arguments) = equality_assertion_shape(oracle_text)?;
+    if asserts_inequality {
+        return None;
+    }
+    let [actual, expected, ..] = arguments.as_slice() else {
+        return None;
+    };
+    owner_call_arguments(actual, &owner.name)?;
+    let (tail_enum, tail_variant) =
+        crate::analysis::classify::whole_body_unit_variant_tail(&owner.body)?;
+    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
+    if expected_enum != tail_enum {
+        return None;
+    }
+    let source = &index.files().get(&owner.file)?.source;
+    crate::analysis::classify::distinct_local_unit_variants(
+        source,
+        &tail_enum,
+        &tail_variant,
+        expected_variant,
+    )
+    .then(|| ExactValueVerdict::Contradicted {
+        expected: expected.trim().to_string(),
+        evaluated: format!("{tail_enum}::{tail_variant}"),
+    })
 }
 
 /// Consistency for #8610's already owner-admitted `assert!(owner(literal))`
@@ -153,7 +198,7 @@ pub(super) fn boolean_assertion_verdict_for_test(
     } else {
         ExactValueVerdict::Contradicted {
             expected: expected.to_string(),
-            evaluated: i128::from(actual),
+            evaluated: i128::from(actual).to_string(),
         }
     }
 }
@@ -366,7 +411,7 @@ fn verdict_in(
             } else {
                 expected_value.to_string()
             },
-            evaluated: actual_value,
+            evaluated: actual_value.to_string(),
         }
     } else {
         ExactValueVerdict::Consistent
@@ -402,18 +447,43 @@ impl PointerReturnChange {
         })
     }
 
+    /// The baseline body, when the fold reads both versions and a small
+    /// input grid finds a call at which they differ.
+    fn folded_baseline(&self) -> Option<&String> {
+        self.baseline
+            .get_or_init(|| {
+                let baseline = self.current.replacen(&self.after, &self.before, 1);
+                OwnerFold::read(&self.current)
+                    .zip(OwnerFold::read(&baseline))
+                    .is_some_and(|(current, baseline)| {
+                        versions_differ_on_small_inputs(&current, &baseline)
+                    })
+                    .then_some(baseline)
+            })
+            .as_ref()
+    }
+
+    /// #17872: whether the fold evaluates both versions of the owner, so a
+    /// call at which they agree is caught by [`Self::is_invisible_at_call`]
+    /// and the both-versions reading, not left to the changed text's shape.
+    ///
+    /// A shared constructor or one-argument call peeled off both versions
+    /// (#15414, #17347) counts when the fold reads both payloads: that
+    /// reading already compares the two payloads at the asserted call.
+    pub(in crate::analysis) fn folds_both_versions(&self) -> bool {
+        if self.folded_baseline().is_some() {
+            return true;
+        }
+        let baseline = self.current.replacen(&self.after, &self.before, 1);
+        shared_constructor_payloads(&self.current, &baseline).is_some_and(|(current, baseline)| {
+            OwnerFold::read(&current).is_some() && OwnerFold::read(&baseline).is_some()
+        })
+    }
+
     /// Refuse only a completed comparison that proves this call misses the
     /// change. Unknown folds and equivalent rewrites keep today's reading.
     pub(in crate::analysis) fn is_invisible_at_call(&self, call: &str) -> bool {
-        let Some(baseline) = self.baseline.get_or_init(|| {
-            let baseline = self.current.replacen(&self.after, &self.before, 1);
-            OwnerFold::read(&self.current)
-                .zip(OwnerFold::read(&baseline))
-                .is_some_and(|(current, baseline)| {
-                    versions_differ_on_small_inputs(&current, &baseline)
-                })
-                .then_some(baseline)
-        }) else {
+        let Some(baseline) = self.folded_baseline() else {
             return false;
         };
         let Some(open) = call.find('(') else {
@@ -471,11 +541,38 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     after: &str,
     tests: &[&TestSummary],
 ) -> Option<InvisibilityReason> {
+    change_is_invisible_at_receiver_discriminants(owner, before, after, tests, None)
+}
+
+/// [`change_is_invisible_to_every_assertion`], also reading a method that
+/// uses its receiver only as `*self as <int>` when `discriminants` carries
+/// its self enum's declared discriminants (#17347): each `Type::Variant.name()`
+/// call is folded at that variant's discriminant. See [`enum_cast_receiver`].
+pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    discriminants: Option<&ReceiverDiscriminants>,
+) -> Option<InvisibilityReason> {
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
         return None;
     }
     let baseline = current.replacen(after, before, 1);
+    // #17347: a receiver used only as its discriminant is one integer
+    // parameter; both versions must read that way or neither does.
+    let discriminant_forms = discriminants.and_then(|discriminants| {
+        let current = enum_cast_receiver::discriminant_function(current, discriminants)?;
+        let baseline = enum_cast_receiver::discriminant_function(&baseline, discriminants)?;
+        Some((discriminants, current, baseline))
+    });
+    let (discriminants, current, baseline) = match &discriminant_forms {
+        Some((discriminants, current, baseline)) => {
+            (Some(*discriminants), current.as_str(), baseline.clone())
+        }
+        None => (None, current, baseline),
+    };
     // An owner whose whole body is one shared constructor around the changed
     // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
     // the payloads are equal, so the equality reading folds the payloads
@@ -508,16 +605,32 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         current_fold.with_operand_range(bool_operand_range),
         baseline_fold.with_operand_range(bool_operand_range),
     );
-    if !versions_differ_on_small_inputs(&current_fold, &baseline_fold) {
+    let versions_differ = match discriminants {
+        // #17347: a receiver's inputs are its variants, so the change must
+        // differ at a declared discriminant, not merely at some integer.
+        Some(discriminants) => discriminants.values().any(|value| {
+            matches!(
+                (current_fold.at(None, &[value]), baseline_fold.at(None, &[value])),
+                (Some(changed), Some(unchanged)) if changed != unchanged
+            )
+        }),
+        None => versions_differ_on_small_inputs(&current_fold, &baseline_fold),
+    };
+    if !versions_differ {
         return None;
     }
     // A related test that never names the owner exercises it through no call
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
     // the reading; at least one test must name the owner.
+    // #17956: the owner's name in a comment, an assertion message or a
+    // `println!` string is prose, not a call. Mentions are counted on the
+    // body with comment and string contents erased, so prose can neither
+    // make a test "name" the owner nor break the one-call-per-assertion
+    // count below.
     let naming_tests = tests
         .iter()
-        .filter(|test| count_name_tokens(test.body.as_str(), &owner.name) > 0);
+        .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0);
     naming_tests.clone().next()?;
     // A mixture of equality and relational assertions reads as relational:
     // "the same truth value on both versions" holds for every member, while
@@ -551,6 +664,8 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         let mut equality_assertions = Vec::new();
         for oracle in &test.assertions {
             match relational_assertion(&oracle.text, &owner.name) {
+                // #17347: a relational assertion is not read at a variant.
+                Some(_) if discriminants.is_some() => return None,
                 Some(relational) => {
                     if !relational.truth_unchanged(current, &baseline) {
                         return None;
@@ -577,7 +692,7 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
             })
             .map(|operand| count_name_tokens(&operand.text, &owner.name))
             .sum();
-        if count_name_tokens(test.body.as_str(), &owner.name)
+        if code_name_tokens(test.body.as_str(), &owner.name)
             != resolved_mentions + relational_mentions
         {
             return None;
@@ -598,6 +713,11 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
             // (`block_on(owner(..))`), so reading through it can only
             // withhold credit, never grant it.
             let read = match self_type.filter(|_| current_fold.has_receiver()) {
+                _ if discriminants.is_some() => discriminants
+                    .and_then(|discriminants| {
+                        discriminants.variant_call_argument(actual, &owner.name)
+                    })
+                    .map(|value| (None, vec![value.to_string()])),
                 Some(self_type) => literal_receiver_call(actual, self_type, &owner.name)
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
@@ -1579,6 +1699,15 @@ fn let_pattern_binds_name(rest: &str, name: &str) -> bool {
     count_name_tokens(&rest[..end], name) > 0
 }
 
+/// How many whole-identifier occurrences of `name` the code of `text` holds:
+/// comment and string contents are erased first (#17956).
+fn code_name_tokens(text: &str, name: &str) -> usize {
+    count_name_tokens(
+        &crate::analysis::extract::mask_comments_and_strings(text),
+        name,
+    )
+}
+
 /// How many whole-identifier occurrences of `name` the `text` holds.
 fn count_name_tokens(text: &str, name: &str) -> usize {
     text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
@@ -1662,7 +1791,7 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
 }
 
 /// The one-line disclosure a receipt carries when the oracle is downgraded.
-pub(super) fn contradiction_summary(expected: &str, evaluated: i128) -> String {
+pub(super) fn contradiction_summary(expected: &str, evaluated: &str) -> String {
     format!("{CONTRADICTION_DISCLOSURE} (asserts {expected}, owner folds to {evaluated})")
 }
 
@@ -2171,7 +2300,7 @@ fn fold_function_value_within(
 /// The argument-independent reading of one function text for the fold.
 struct FoldPlan {
     names: Vec<String>,
-    widths: Vec<Option<(i128, i128)>>,
+    widths: BTreeMap<String, (i128, i128)>,
     fold_range: Option<(i128, i128)>,
     block: FoldPlanBlock,
     /// Whether the token block holds a decimal integer literal with a type
@@ -2211,7 +2340,7 @@ impl FoldPlan {
             return None;
         }
         let mut names = Vec::new();
-        let mut widths = Vec::new();
+        let mut widths = BTreeMap::new();
         for param in param_list.params() {
             let ast::Pat::IdentPat(ident) = param.pat()? else {
                 return None;
@@ -2220,13 +2349,16 @@ impl FoldPlan {
             if ident.pat().is_some() {
                 return None;
             }
-            names.push(ident.name()?.text().to_string());
+            let name = ident.name()?.text().to_string();
             // A declared-width parameter bounds the inputs the real function
             // accepts; an argument outside it names a call that cannot compile.
             let width = param
                 .ty()
                 .and_then(|ty| declared_integer_range(&ty.syntax().text().to_string()));
-            widths.push(width);
+            if let Some(width) = width {
+                widths.insert(name.clone(), width);
+            }
+            names.push(name);
         }
         // The fold uses the return type's declared width when it is a
         // recognized integer type: release builds wrap at that width, so a
@@ -2270,8 +2402,8 @@ impl FoldPlan {
         if self.names.len() != arguments.len() {
             return None;
         }
-        for (width, value) in self.widths.iter().zip(arguments.iter().copied()) {
-            if let Some((low, high)) = width
+        for (name, value) in self.names.iter().zip(arguments.iter().copied()) {
+            if let Some((low, high)) = self.widths.get(name)
                 && !(*low..=*high).contains(&value)
             {
                 return None;
@@ -2306,18 +2438,14 @@ impl FoldPlan {
         match &self.block {
             FoldPlanBlock::Tail(tail) if guarded && !tail.is_membership() => None,
             FoldPlanBlock::Tokens(_) if guarded && self.suffixed_literal => None,
-            FoldPlanBlock::Tail(tail) => tail.fold(&environment, self.fold_range),
+            FoldPlanBlock::Tail(tail) => tail.fold(&environment, self.fold_range, &self.widths),
             FoldPlanBlock::Tokens(tokens) => {
-                let uniform = self
-                    .fold_range
-                    .filter(|range| self.widths.iter().all(|width| *width == Some(*range)));
-                let widths: BTreeMap<String, (i128, i128)> = self
-                    .names
-                    .iter()
-                    .zip(&self.widths)
-                    .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
-                    .collect();
-                fold_block(tokens, &environment, range, uniform, &widths)
+                let uniform = self.fold_range.filter(|range| {
+                    self.names
+                        .iter()
+                        .all(|name| self.widths.get(name) == Some(range))
+                });
+                fold_block(tokens, &environment, range, uniform, &self.widths)
             }
         }
     }
@@ -2326,6 +2454,8 @@ impl FoldPlan {
 mod branch_index;
 mod branch_line;
 mod call_wrapper_peel;
+mod enum_cast_receiver;
+pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
@@ -2461,16 +2591,47 @@ impl TailRange {
         })
     }
 
+    /// A count returns `usize` independently of the range's element type.
+    /// A named endpoint or an integer suffix fixes that type. With only
+    /// unsuffixed literal endpoints Rust defaults the elements to `i32`.
+    fn count_element_width(&self, widths: &BTreeMap<String, (i128, i128)>) -> Option<(i128, i128)> {
+        let mut inferred = None;
+        for endpoint in self.start.iter().chain(&self.end) {
+            let text = endpoint.trim();
+            let width = if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                *widths.get(text)?
+            } else if let Some(suffix) = INTEGER_SUFFIXES
+                .iter()
+                .find(|suffix| text.ends_with(**suffix))
+            {
+                declared_integer_range(suffix)?
+            } else {
+                continue;
+            };
+            if inferred
+                .replace(width)
+                .is_some_and(|previous| previous != width)
+            {
+                return None;
+            }
+        }
+        inferred.or_else(|| declared_integer_range("i32"))
+    }
+
     /// The half-open integer interval `[start, stop)` the range covers, with
     /// open sides as `None`.
-    fn bounds(&self, environment: &BTreeMap<String, i128>) -> Option<(Option<i128>, Option<i128>)> {
+    fn bounds(
+        &self,
+        environment: &BTreeMap<String, i128>,
+        width: (i128, i128),
+    ) -> Option<(Option<i128>, Option<i128>)> {
         let start = match &self.start {
-            Some(text) => Some(fold_expression(text, environment)?),
+            Some(text) => Some(range_operand(text, environment, width)?),
             None => None,
         };
         let stop = match &self.end {
             Some(text) => {
-                let end = fold_expression(text, environment)?;
+                let end = range_operand(text, environment, width)?;
                 Some(if self.inclusive {
                     end.checked_add(1)?
                 } else {
@@ -2483,10 +2644,27 @@ impl TailRange {
         Some((start, stop))
     }
 
-    fn contains(&self, value: i128, environment: &BTreeMap<String, i128>) -> Option<bool> {
-        let (start, stop) = self.bounds(environment)?;
+    fn contains(
+        &self,
+        value: i128,
+        environment: &BTreeMap<String, i128>,
+        width: (i128, i128),
+    ) -> Option<bool> {
+        let (start, stop) = self.bounds(environment, width)?;
         Some(start.is_none_or(|start| start <= value) && stop.is_none_or(|stop| value < stop))
     }
+}
+
+/// Range operands are restricted to a literal (optionally negated) or one
+/// parameter. Check the written value before converting an inclusive upper
+/// bound to a half-open stop, which may legitimately be one past the maximum.
+fn range_operand(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    width: (i128, i128),
+) -> Option<i128> {
+    let value = fold_expression(text, environment)?;
+    (width.0..=width.1).contains(&value).then_some(value)
 }
 
 impl RangeTail {
@@ -2582,6 +2760,7 @@ impl RangeTail {
         &self,
         environment: &BTreeMap<String, i128>,
         fold_range: Option<(i128, i128)>,
+        widths: &BTreeMap<String, (i128, i128)>,
     ) -> Option<Value> {
         let within = |value: i128, range: Option<(i128, i128)>| match range {
             Some((low, high)) if !(low..=high).contains(&value) => None,
@@ -2593,46 +2772,53 @@ impl RangeTail {
                 reduction,
                 cast,
             } => {
-                let (Some(start), Some(stop)) = range.bounds(environment)? else {
-                    return None;
-                };
                 // A sum or product accumulates in the owner's return type,
                 // so its width must be known: an unresolved alias (`Byte`)
                 // or a cast (whose source width is the inferred element
                 // type) could wrap where the fold sees an unequal value.
                 // `count()` accumulates in `usize`.
-                if !matches!(reduction, Reduction::Count)
-                    && (cast.is_some() || fold_range.is_none())
-                {
+                let element_width = match reduction {
+                    Reduction::Count => range.count_element_width(widths)?,
+                    Reduction::Sum | Reduction::Product if cast.is_none() => fold_range?,
+                    _ => return None,
+                };
+                let (Some(start), Some(stop)) = range.bounds(environment, element_width)? else {
                     return None;
-                }
+                };
                 let value = reduce(*reduction, start, stop)?;
                 let value = within(value, *cast)?;
                 within(value, fold_range).map(Value::Int)
             }
             Self::Contains { range, subject } => {
                 let value = *environment.get(subject)?;
-                range.contains(value, environment).map(Value::Bool)
+                range
+                    .contains(value, environment, *widths.get(subject)?)
+                    .map(Value::Bool)
             }
             Self::Match { subject, arms } => {
                 let value = *environment.get(subject)?;
+                let subject_width = *widths.get(subject)?;
+                let result_width = fold_range?;
+                let mut selected = None;
                 for (patterns, result) in arms {
                     let mut hit = false;
                     for pattern in patterns {
                         hit |= match pattern {
                             ArmPattern::Wildcard => true,
                             ArmPattern::Literal(text) => {
-                                fold_expression(text, environment)? == value
+                                range_operand(text, environment, subject_width)? == value
                             }
-                            ArmPattern::Range(range) => range.contains(value, environment)?,
+                            ArmPattern::Range(range) => {
+                                range.contains(value, environment, subject_width)?
+                            }
                         };
                     }
+                    let result = range_operand(result, environment, result_width)?;
                     if hit {
-                        let value = fold_expression(result, environment)?;
-                        return within(value, fold_range).map(Value::Int);
+                        selected.get_or_insert(result);
                     }
                 }
-                None
+                selected.map(Value::Int)
             }
         }
     }
@@ -3355,10 +3541,12 @@ impl<'a> Parser<'a> {
     /// type (`-a as i64`, `a as u16 as u8`). `as` binds tighter than `*` and
     /// looser than unary `-`. A cast is evaluated only where its operand's
     /// own type is known exactly: a parameter of declared width, that
-    /// parameter negated, or an earlier cast in the same chain. Any other
-    /// operand (a literal, whose type is inferred; a parenthesized
-    /// expression, whose intermediates may overflow a narrower type than the
-    /// fold checks) leaves the fold unevaluated. The chain's last target must
+    /// parameter negated, an earlier cast in the same chain, or a
+    /// parenthesized group of same-width parameters and literals
+    /// ([`Self::cast_operand_group`], #17347), whose intermediates are held
+    /// to that width. Any other operand (a literal, whose type is inferred;
+    /// any other parenthesized expression, whose intermediates may overflow a
+    /// narrower type than the fold checks) leaves the fold unevaluated. The chain's last target must
     /// be the return width every later result is checked against, so
     /// arithmetic on the cast value is held to its own type (see
     /// [`admits_width_sensitive_reads`]). The cast wraps
@@ -3382,11 +3570,82 @@ impl<'a> Parser<'a> {
                 return self.apply_casts(value, low, high);
             }
         }
+        if let Some((close, low, high)) = self.cast_operand_group() {
+            return self.parse_cast_operand_group(close, low, high);
+        }
         let value = self.parse_unary()?;
         if self.peek_ident() == Some("as") {
             return None;
         }
         Some(value)
+    }
+
+    /// #17347: the closing parenthesis and the operand width of a
+    /// parenthesized cast operand at the cursor (`(b - 48) as u64`), when its
+    /// type is known exactly. Inside the group stand only parameters, integer
+    /// literals, parentheses and `+ - * / %`, at least one parameter, and
+    /// every parameter has the same declared width. Rust's integer arithmetic
+    /// takes two operands of one type and converts none, so every value in
+    /// such a group, each literal included, has that width. `None` for any
+    /// other group, and when no `as` follows it.
+    fn cast_operand_group(&self) -> Option<(usize, i128, i128)> {
+        let widths = self.widths?;
+        if self.peek_symbol() != Some("(") {
+            return None;
+        }
+        let mut depth = 0usize;
+        let mut shared: Option<(i128, i128)> = None;
+        let mut close = None;
+        for (offset, token) in self.tokens.get(self.position..)?.iter().enumerate() {
+            match token {
+                Token::Symbol("(") => depth += 1,
+                Token::Symbol(")") => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        close = Some(self.position + offset);
+                        break;
+                    }
+                }
+                Token::Symbol("+" | "-" | "*" | "/" | "%") | Token::Int(_) => {}
+                Token::Ident(name) => {
+                    let width = *widths.get(name)?;
+                    if shared.is_some_and(|seen| seen != width) {
+                        return None;
+                    }
+                    shared = Some(width);
+                }
+                Token::Symbol(_) => return None,
+            }
+        }
+        let close = close?;
+        let (low, high) = shared?;
+        match self.tokens.get(close + 1) {
+            Some(Token::Ident(next)) if next == "as" => Some((close, low, high)),
+            _ => None,
+        }
+    }
+
+    /// Evaluate the group [`Self::cast_operand_group`] found, with every
+    /// result and literal inside it held to the operand width `low..=high`
+    /// (a value outside it is one the real owner overflows on), then apply
+    /// the cast chain that follows.
+    fn parse_cast_operand_group(&mut self, close: usize, low: i128, high: i128) -> Option<Value> {
+        let outer = (self.range, self.literal_range, self.uniform, self.widths);
+        self.range = Some((low, high));
+        self.literal_range = Some((low, high));
+        self.uniform = None;
+        self.widths = None;
+        self.position += 1;
+        let inner = self.parse_expression();
+        (self.range, self.literal_range, self.uniform, self.widths) = outer;
+        let Value::Int(value) = inner? else {
+            return None;
+        };
+        if self.position != close {
+            return None;
+        }
+        self.position += 1;
+        self.apply_casts(value, low, high)
     }
 
     /// Apply the `as` chain at the cursor to `value`, whose type has the
