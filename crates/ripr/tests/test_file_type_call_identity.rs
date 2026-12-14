@@ -133,7 +133,6 @@ fn a_type_the_test_file_brings_into_scope_is_not_the_crate_type() -> Result<(), 
         ),
         ("glob of an inline module (plain pub)", format!("use other::*;\n\n{OTHER}\n{TEST}")),
         ("self path", format!("use self::other::C;\n\n{OTHER}\n{TEST}")),
-        ("crate path", format!("use crate::other::C;\n\n{OTHER}\n{TEST}")),
         (
             "super path from a test module",
             format!("{OTHER}\nmod tests {{\n    use super::other::C;\n\n    #[test]\n    fn t() {{\n        assert_eq!(C::check(10), false);\n    }}\n}}\n"),
@@ -582,7 +581,7 @@ fn a_rival_the_compiler_may_not_see_keeps_the_credit() -> Result<(), String> {
 }
 
 #[test]
-fn crate_paths_in_a_module_file_under_tests_name_another_root() -> Result<(), String> {
+fn crate_paths_keep_the_credit() -> Result<(), String> {
     // `tests/common/mod.rs` is a module of `tests/t.rs`, so its `crate::other`
     // is `t.rs`'s re-export of the crate type, not the module file's own
     // `other`.
@@ -620,10 +619,27 @@ fn crate_paths_in_a_module_file_under_tests_name_another_root() -> Result<(), St
             "a root mounted by another test lost its credit ({class:?})"
         ));
     }
-    // The same module file as its own test crate root does read `crate::`.
+    // `crate::` is not read even in an unmounted root: `#[path]` from `src/`
+    // or `include!` can compile the same text under another root.
     let class = predicate_class_files(LIB, &[("tests/t.rs", common)])?;
-    if class == ExposureClass::Exposed {
-        return Err("a test-file type reached by `crate::` was credited".to_string());
+    if class != ExposureClass::Exposed {
+        return Err(format!("a `crate::` binding was read ({class:?})"));
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
+    // Edition 2015 reads `use other::C;` from the crate root, so the reader
+    // stands down rather than resolve it lexically.
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[workspace]\n";
+    let test = format!("use other::C;\n\n{OTHER}\n{TEST}");
+    let class = predicate_class_files(LIB, &[("Cargo.toml", manifest), ("tests/t.rs", &test)])?;
+    if class != ExposureClass::Exposed {
+        return Err(format!(
+            "an edition 2015 package lost its credit ({class:?})"
+        ));
     }
     Ok(())
 }

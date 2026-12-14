@@ -45,11 +45,12 @@
 //!   the method) and no non-inert one at the root, and holds no `macro_use`
 //!   and no `extern crate`, so the assertion macros and attributes are the
 //!   standard ones;
-//! - `crate::` is read only in a test crate root (`tests/x.rs`,
-//!   `tests/x/main.rs` or a declared `[[test]]` entry) that no other file of
-//!   the test directory may mount (`mod x;`, any `#[path]`); in a module file
-//!   such as `tests/common/mod.rs`, or a root mounted again, it names another
-//!   file's root and stands down;
+//! - no binding on the way is read through `crate::`: the same file text can
+//!   be compiled under another root (`mod x;` in another test, `#[path]`
+//!   from `src/`, `include!`), where `crate::` names that root;
+//! - the package reads paths as edition 2018 or later (own or inherited
+//!   edition, no target overriding it): edition 2015 reads `use a::C` from
+//!   the crate root;
 //! - the rival method is plainly `pub`: method resolution skips a method the
 //!   test cannot see and picks a trait method of the name instead.
 //!
@@ -68,7 +69,7 @@
 //! (`reachable_unrevealed` to `weakly_exposed`), which is why every wrapper
 //! stands down. This is checked on generated shapes, not proved.
 
-use super::{has_path_attribute, integration_test_root, source_may_splice_items};
+use super::{has_path_attribute, source_may_splice_items};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
@@ -117,8 +118,6 @@ enum Reading {
 
 struct Context<'a> {
     root: SyntaxNode,
-    /// `crate::` names this file's root (an integration-test crate root).
-    crate_is_file_root: bool,
     facts: &'a FileFacts,
 }
 
@@ -871,9 +870,16 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     {
         return false;
     }
+    // Edition 2015 reads `use a::C` from the crate root, not the module.
+    if !index
+        .member_crates
+        .foreign_dependency_names(&test.file)
+        .extern_prelude_paths
+    {
+        return false;
+    }
     let context = Context {
         root: tree.syntax().clone(),
-        crate_is_file_root: masked.contains("crate") && test_crate_root(index, &test.file),
         facts: &facts,
     };
     // The body holds no `let`, `use` or item, so the name is read at the
@@ -883,55 +889,6 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
         Reading::TestFile(rival) => facts.rival_is_closed(&context, &rival, &owner.name),
         Reading::Elsewhere => false,
     }
-}
-
-/// Whether `file` is itself an integration-test crate root, so `crate::`
-/// names its own root: `tests/x.rs`, `tests/x/main.rs`, or a declared
-/// `[[test]]` entry. A module file under `tests/` (`tests/common/mod.rs`,
-/// `tests/x/helper.rs`) is not a root, though [`integration_test_root`]'s
-/// path shape admits it: there `crate::` names another file's root.
-fn test_crate_root(index: &RustIndex, file: &std::path::Path) -> bool {
-    if !integration_test_root(index, file) {
-        return false;
-    }
-    if index
-        .member_crates
-        .is_declared_test_target_entry(file, true)
-    {
-        return true;
-    }
-    let normalized = super::super::related_tests::normalize_path(file);
-    let mut parts = normalized.rsplit('/');
-    let (Some(name), Some(parent)) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    let shaped_root = (parent == "tests" && name.ends_with(".rs"))
-        || (name == "main.rs" && parts.next() == Some("tests"));
-    shaped_root && !may_be_mounted_elsewhere(index, &normalized, name, parent)
-}
-
-/// Whether another file of the test directory may mount `file` as a module
-/// (`mod x;` in `tests/y.rs`, or any `#[path]`): there the same text is
-/// compiled again with `crate::` naming the other root.
-fn may_be_mounted_elsewhere(index: &RustIndex, normalized: &str, name: &str, parent: &str) -> bool {
-    let stem = if name == "main.rs" {
-        parent
-    } else {
-        name.trim_end_matches(".rs")
-    };
-    let Some(tests_dir) = normalized
-        .rfind("tests/")
-        .and_then(|at| normalized.get(..at + "tests/".len()))
-    else {
-        return true;
-    };
-    index.files().iter().any(|(path, other)| {
-        let other_path = super::super::related_tests::normalize_path(path);
-        other_path != normalized
-            && other_path.starts_with(tests_dir)
-            && (has_path_attribute(&other.source)
-                || count_declaration_words(&other.source, stem) > 0)
-    })
 }
 
 /// The scopes around a position, innermost first, ending at the enclosing
@@ -1173,7 +1130,7 @@ fn resolve_in_scope(
                 found
                     .globs
                     .iter()
-                    .map(|glob| glob_declared_type(context, from, glob, name))
+                    .map(|glob| glob_declared_type(from, glob, name))
                     .find(|reading| matches!(reading, Reading::TestFile(_)))
                     .unwrap_or(Reading::Elsewhere),
             );
@@ -1246,7 +1203,7 @@ fn resolve_path(context: &Context, chain: &[SyntaxNode], path: &[String], depth:
         }
         return resolve_name(context, chain, last, depth);
     }
-    let Some(scope) = resolve_module(context, chain, module) else {
+    let Some(scope) = resolve_module(chain, module) else {
         return Reading::Elsewhere;
     };
     declared_in(&scope, last)
@@ -1263,17 +1220,14 @@ fn declared_in(scope: &SyntaxNode, name: &str) -> Reading {
 
 /// The module scope a module path names from the scopes in `chain`: an
 /// inline module, never a file-backed one.
-fn resolve_module(context: &Context, chain: &[SyntaxNode], path: &[String]) -> Option<SyntaxNode> {
+fn resolve_module(chain: &[SyntaxNode], path: &[String]) -> Option<SyntaxNode> {
     let mut scope;
     let mut rest = path;
     match rest.first()?.as_str() {
-        "crate" => {
-            if !context.crate_is_file_root {
-                return None;
-            }
-            scope = context.root.clone();
-            rest = rest.get(1..)?;
-        }
+        // `crate::` is not read: the same file text can be compiled under
+        // another root (`mod x;`, `#[path]` from `src/`, `include!`), where
+        // `crate::` names that root.
+        "crate" => return None,
         "self" | "super" => {
             scope = chain.last()?.clone();
             while let Some(first) = rest.first() {
@@ -1340,13 +1294,8 @@ fn module_item_scope(found: &Binders) -> Option<SyntaxNode> {
 /// from an inline module of the file: the module is read from the file, and
 /// the declaration is visible to the glob (an ancestor module sees every
 /// item; any other module only its `pub` ones).
-fn glob_declared_type(
-    context: &Context,
-    chain: &[SyntaxNode],
-    path: &[String],
-    name: &str,
-) -> Reading {
-    let Some(module) = resolve_module(context, chain, path) else {
+fn glob_declared_type(chain: &[SyntaxNode], path: &[String], name: &str) -> Reading {
+    let Some(module) = resolve_module(chain, path) else {
         return Reading::Elsewhere;
     };
     let found = binders_in(&module, name);

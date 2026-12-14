@@ -823,11 +823,10 @@ wrong credits.
      or `use` path segment like an assertion macro, imports no name `test`
      or like an inert attribute (`derive`, `allow`, `doc`, ..), holds no
      inner attribute below the file root and no non-inert one at the root,
-     and holds no `macro_use` or `extern crate`. `crate::` is read only in a
-     test crate root (`tests/x.rs`, `tests/x/main.rs` or a declared
-     `[[test]]` entry) that no other file of the test directory may mount
-     (`mod x;`, any `#[path]`), not in a module file such as
-     `tests/common/mod.rs`. The rival method is plainly `pub`, because method
+     and holds no `macro_use` or `extern crate`. A path through `crate::` is not
+     read, because the same file text can be compiled under another root
+     (`mod x;`, `#[path]` from `src/`, `include!`), and the package must read
+     paths as edition 2018 or later. The rival method is plainly `pub`, because method
      resolution skips a method the test cannot see for a trait method.
      Any other shape keeps its earlier reading: a body with an operator on a
      crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
