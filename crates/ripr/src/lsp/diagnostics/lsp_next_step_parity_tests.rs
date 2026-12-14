@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::lsp_message;
 use crate::domain::{
     ActivationEvidence, Confidence, DeltaKind, DiscriminatorShape, ExposureClass, Finding,

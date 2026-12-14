@@ -1274,11 +1274,116 @@ pub(super) fn parameter_rebound_before(
         if line_rebinds_parameter(trimmed, name) {
             return true;
         }
-        if for_target_rebinds(trimmed, name) {
+        if for_target_rebinds(trimmed, name)
+            || header_target_rebinds(trimmed, name)
+            || import_binds(trimmed, name)
+            || inline_suite(trimmed).is_some_and(|suite| import_binds(suite, name))
+        {
             return true;
         }
     }
     false
+}
+
+/// True when a statement header on `trimmed` may bind `name` in a way the
+/// assignment reading misses (#19502): an `as name` target that is not the
+/// last thing before the colon (`with a() as name, b():`, a parenthesized
+/// `with` item on its own line, `case [_, _] as name if ..:`), a capture in
+/// a `case` pattern (`case (name,):`, `case {"k": name}:`, `case [*name]:`),
+/// and an `async for` target. Only for a reader whose every use of a
+/// rebinding is a refusal: any bare mention of the name on a line that
+/// starts with `case` counts (a value the pattern's guard reads, a call
+/// statement `case(name)`, `case = name`), as does ` as name` in a string.
+fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("async ")
+        && for_target_rebinds(rest.trim_start(), name)
+    {
+        return true;
+    }
+    // `case` as a whole word: `case [x]:`, `case[x]:`, `case{"k": x}:`.
+    let case_line = trimmed.strip_prefix("case").is_some_and(|rest| {
+        rest.bytes()
+            .next()
+            .is_some_and(|byte| !is_identifier_byte(byte))
+    });
+    let bytes = trimmed.as_bytes();
+    let mut search = 0;
+    while let Some(offset) = trimmed[search..].find(name) {
+        let start = search + offset;
+        let end = start + name.len();
+        search = end;
+        if start > 0 && (is_identifier_byte(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        if bytes.get(end).is_some_and(|byte| is_identifier_byte(*byte)) {
+            continue;
+        }
+        if case_line {
+            return true;
+        }
+        // `as name`, and a name inside a bracketed target list
+        // (`as (name, other)`, `as[name]`, `as ((a, b), name)`).
+        let before = trimmed[..start].trim_end();
+        let direct = before.len() != trimmed[..start].len() && ends_with_word_as(before);
+        if direct || inside_as_target_list(&trimmed[..start]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the end of `before` lies inside a bracket opened right after a
+/// keyword `as` (optional whitespace between) and not closed since: the
+/// next name is then one of that `as` clause's targets. Brackets are
+/// balanced, so a nested target list (`as ((a, b), name)`) still counts and
+/// a later item (`as (a, b), other(name)`) does not.
+fn inside_as_target_list(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = before[at..].find("as") {
+        let keyword = at + offset;
+        at = keyword + 2;
+        if keyword > 0 && is_identifier_byte(bytes[keyword - 1]) {
+            continue;
+        }
+        let opener = before[at..]
+            .find(|ch: char| !ch.is_whitespace())
+            .map(|skip| at + skip);
+        let Some(opener) = opener.filter(|&opener| matches!(bytes[opener], b'(' | b'[')) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut open = true;
+        for &byte in &bytes[opener..] {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        open = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if open {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` ends in the keyword `as` (not `has`, `alias`).
+fn ends_with_word_as(text: &str) -> bool {
+    text.strip_suffix("as").is_some_and(|head| {
+        head.as_bytes()
+            .last()
+            .is_none_or(|byte| !is_identifier_byte(*byte))
+    })
 }
 
 /// True when a `for` header's targets bind `name`: `for name in ..`,
@@ -1377,17 +1482,26 @@ pub(super) fn owner_binding_lines<'a>(
     // Rescanning the whole owner per line made such diffs quadratic (#16443),
     // so the last owner's answers are kept by name as byte ranges of its own
     // source text, and rebuilt as slices of the caller's identical text.
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is its whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
     LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
         let entry = match last {
             Some(entry)
                 if entry.start_line == owner.start_line
                     && entry.end_line == owner.end_line
-                    && entry.source == owner_source =>
+                    && entry.source == prefix =>
             {
                 entry
             }
             _ => last.insert(OwnerBindings {
-                source: owner_source.to_owned(),
+                source: prefix.to_owned(),
                 start_line: owner.start_line,
                 end_line: owner.end_line,
                 by_name: HashMap::new(),
@@ -1396,7 +1510,7 @@ pub(super) fn owner_binding_lines<'a>(
         let ranges = entry
             .by_name
             .entry(name.to_owned())
-            .or_insert_with(|| scan_owner_binding_lines(owner_source, owner, name));
+            .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
         ranges
             .iter()
             .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
@@ -1415,6 +1529,13 @@ thread_local! {
     static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
 }
 
 fn scan_owner_binding_lines(

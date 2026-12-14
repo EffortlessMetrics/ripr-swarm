@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! #15495: `config validate` fails when an exact-path key names no file.
 
 use super::validate_config;

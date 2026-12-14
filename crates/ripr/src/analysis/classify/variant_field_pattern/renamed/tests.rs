@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::variant_field_pattern"))]
 use super::rename_sites;
 
 #[test]
