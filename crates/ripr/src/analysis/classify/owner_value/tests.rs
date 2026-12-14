@@ -606,3 +606,34 @@ fn an_overflowing_version_is_unpinned_except_at_its_wrapped_value() {
     let Some(pointer) = pointer else { return };
     assert!(!pointer.provably_unpinned("s", "s(4000000000, 4000000000)", "77"));
 }
+
+/// #19611 review: the wrap is read only at the parameters' type. A widening
+/// return (`-> u32` over `u8` parameters) or a literal-only operation is typed
+/// by its context, so its out-of-range value is unread, never a wrap; and
+/// `u128`, whose range here stops at `i128::MAX`, is unread too.
+#[test]
+fn an_overflow_outside_the_parameter_type_is_unread() {
+    let widening = ClosedChange::read(
+        "fn f(a: u8) -> u32 {\n    100 * 100\n}\n",
+        "f",
+        1,
+        "    100 * 101",
+    );
+    // The after version returns 10000 as a `u32`: the pin tells the
+    // versions apart and keeps its credit.
+    assert!(widening.is_none_or(|change| !change.provably_unpinned("f", "f(1)", "10000")));
+    let literal_only = ClosedChange::read(
+        "fn f(a: u8, b: u8) -> u8 {\n    if 200 * 2 > 300 {\n        return a;\n    }\n    a + b\n}\n",
+        "f",
+        4,
+        "    a * b",
+    );
+    assert!(literal_only.is_none_or(|change| !change.provably_unpinned("f", "f(1, 2)", "77")));
+    let wide = ClosedChange::read(
+        "fn s(a: u128, b: u128) -> u128 {\n    a + b\n}\n",
+        "s",
+        1,
+        "    a - b",
+    );
+    assert!(wide.is_none_or(|change| !change.provably_unpinned("s", "s(1, 2)", "77")));
+}

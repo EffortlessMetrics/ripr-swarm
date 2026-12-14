@@ -2100,9 +2100,12 @@ change.
    release-build (wrapped) result, an in-range result counting as its own: a
    pin neither version returns fails on both in every profile. The wrapped
    value stays credited, since it tells the versions apart under
-   `--release`. A pointer-sized owner (`isize` / `usize`, read here with a
-   32-bit range) and a call either version cannot be read for keep their
-   current result. This only withholds credit.
+   `--release`. The wrap is read only at the parameters' type, so an owner
+   whose signature returns another type (`fn f(a: u8) -> u32`, or a
+   `Result` / `Option` payload), an operation with no parameter under it,
+   a `u128` or 128-bit owner, a pointer-sized owner (`isize` / `usize`, read
+   here with a 32-bit range) and a call either version cannot be read for
+   keep their current result. This only withholds credit.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.

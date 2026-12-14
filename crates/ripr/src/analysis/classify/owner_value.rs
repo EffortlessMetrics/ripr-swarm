@@ -134,6 +134,18 @@ enum Expr {
     Binary(Box<Expr>, char, Box<Expr>),
 }
 
+impl Expr {
+    /// Whether a parameter appears anywhere under this expression.
+    fn names_a_parameter(&self) -> bool {
+        match self {
+            Expr::Literal(_) => false,
+            Expr::Param(_) => true,
+            Expr::Negate(inner) => inner.names_a_parameter(),
+            Expr::Binary(left, _, right) => left.names_a_parameter() || right.names_a_parameter(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Cond {
     Compare(Expr, &'static str, Expr),
@@ -571,9 +583,17 @@ impl ClosedOwner {
     fn wrapped(&self, expr: &Expr, arguments: &[i128], overflowed: &mut bool) -> Option<i128> {
         let (low, high) = self.range;
         let width = high.checked_sub(low)?.checked_add(1)?;
+        // An operation with no parameter under it is typed by its context,
+        // not by the parameters (`fn f(a: u8) -> u32 { 100 * 100 }`, or an
+        // `i32` literal-only guard), and a constant overflow does not
+        // compile: either way, a literal-only overflow is unread.
+        let typed_by_parameters = expr.names_a_parameter();
         let fit = |value: i128, overflowed: &mut bool| {
             if (low..=high).contains(&value) {
                 return Some(value);
+            }
+            if !typed_by_parameters {
+                return None;
             }
             *overflowed = true;
             value
@@ -651,7 +671,14 @@ impl ClosedOwner {
     /// build panics instead). A pointer-sized owner's range here is the
     /// 32-bit one, which is not where that type wraps, so it is unread.
     fn run_wrapped(&self, arguments: &[i128]) -> Option<(Outcome, bool)> {
-        if self.pointer_sized
+        // The arithmetic wraps at the parameters' type, which is the
+        // returned value's type only when the signature returns that same
+        // plain type: `fn f(a: u8) -> u32` widens, and a `Result`/`Option`
+        // payload type is not read. `u128` stops at `i128::MAX` here, which
+        // is not where it wraps, so it is unread too.
+        if self.returns.as_deref().and_then(range_of) != Some(self.range)
+            || self.range == (0, i128::MAX)
+            || self.pointer_sized
             || arguments.len() != self.parameters.len()
             || arguments
                 .iter()

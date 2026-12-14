@@ -18,6 +18,10 @@ release build.
 77 is neither version's in-range nor wrapped result, so the test fails on both
 versions and cannot notice the change: the finding is not `exposed` (#19611).
 
+```expected-classes
+probe:src_lib.rs:return_value:96589bb2 -> weakly_exposed
+```
+
 ## Must Not
 
 Credit a pinned value neither version returns because the reader gave an
