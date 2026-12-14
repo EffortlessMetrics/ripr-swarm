@@ -32,4 +32,6 @@ probe:src_lib.rs:predicate:fe722fc7 -> infection_unknown
 - Read `exposed` from a call whose own arguments return before the changed
   comparison runs because the owner names itself on a branch the call does
   not take.
-- Withdraw a row when the exit branch the call takes can re-enter the owner.
+- Withdraw a row when the call can still reach any place that re-enters the
+  owner (the guard, the exit, a statement before it, or code after a branch
+  that falls through).

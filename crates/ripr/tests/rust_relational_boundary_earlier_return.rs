@@ -175,6 +175,14 @@ const FEE_MUTUAL_METHOD: &str = "pub struct Pricing;\nimpl Pricing {\n    pub fn
 const FEE_HELPER_APART: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn helper(a: u32) -> u32 {\n    a + 1\n}\n";
 const FEE_RECURSIVE_GUARD: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 || fee(a, 1) == 9 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
 const FEE_RECURSIVE_ARM: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    match depth {\n        0 => fee(a, 1),\n        _ => {\n            if a > 18 {\n                2\n            } else {\n                1\n            }\n        }\n    }\n}\n";
+const FEE_REENTER_BEFORE_EXIT: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let warm = if depth == 0 { fee(a, 1) } else { 0 };\n    if depth == 0 {\n        return warm;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_OUTER_LEVEL: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let warm = if depth == 0 { fee(a, 1) } else { 0 };\n    {\n        if depth == 0 {\n            return warm;\n        }\n        if a > 18 {\n            2\n        } else {\n            1\n        }\n    }\n}\n";
+const FEE_REENTER_AFTER_FALLTHROUGH: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let base = if depth == 0 {\n        0\n    } else if a > 18 {\n        2\n    } else {\n        1\n    };\n    if depth == 0 {\n        return base + fee(a, 1);\n    }\n    base\n}\n";
+const FEE_REENTER_AFTER_ARM: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let base = match depth {\n        0 => 0,\n        _ => {\n            if a > 18 {\n                2\n            } else {\n                1\n            }\n        }\n    };\n    if depth == 0 {\n        return base + fee(a, 1);\n    }\n    base\n}\n";
+const FEE_REENTER_WHILE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    while depth == 0 {\n        return fee(a, 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_MACRO: &str = "macro_rules! again {\n    ($a:expr) => {\n        fee($a, 1)\n    };\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return again!(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth + 1)\n    }\n}\n";
+const FEE_REENTER_OTHER_MODULE: &str = "mod other {\n    pub fn helper(a: u32) -> u32 {\n        crate::fee(a, 1)\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return other::helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth + 1)\n    }\n}\n";
+const FEE_HELPER_LOCAL_NAME: &str = "pub fn fee(a: u32, waived: bool) -> u32 {\n    if waived {\n        return base(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\nfn base(v: u32) -> u32 {\n    let fee = v + 7;\n    fee\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -259,6 +267,49 @@ fn an_exit_that_re_enters_the_owner_through_a_same_file_function_keeps_the_row()
     assert_exposed(FEE_RECURSIVE_ARM, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
     // The helper never reaches the owner: the exit stays an exit.
     assert_withdrawn(FEE_HELPER_APART, AGE, &["assert_eq!(fee(18, 0), 1);"])
+}
+
+#[test]
+fn any_place_the_call_can_reach_that_re_enters_keeps_the_row() -> Result<(), String> {
+    // #19487 review: a statement before the exit re-enters, at the exit's
+    // own level and at an outer one.
+    assert_exposed(
+        FEE_REENTER_BEFORE_EXIT,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    assert_exposed(
+        FEE_REENTER_OUTER_LEVEL,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    // The taken branch or arm falls through, and later code re-enters.
+    assert_exposed(
+        FEE_REENTER_AFTER_FALLTHROUGH,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    assert_exposed(FEE_REENTER_AFTER_ARM, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A loop entered at once whose body re-enters.
+    assert_exposed(FEE_REENTER_WHILE, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A macro or another module this file does not resolve.
+    assert_exposed(FEE_REENTER_MACRO, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    assert_exposed(
+        FEE_REENTER_OTHER_MODULE,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )
+}
+
+#[test]
+fn a_helper_local_that_shares_the_owner_name_is_no_re_entry() -> Result<(), String> {
+    // #19487 review: `let fee` in a helper is not a call back, so the owner
+    // is not re-entrant and `fee(18, true)` still leaves first.
+    assert_withdrawn(
+        FEE_HELPER_LOCAL_NAME,
+        AGE,
+        &["assert_eq!(fee(18, true), 25);"],
+    )
 }
 
 #[test]
