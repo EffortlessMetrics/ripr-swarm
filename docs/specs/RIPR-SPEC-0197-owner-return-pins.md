@@ -2050,6 +2050,21 @@ change.
    neither version computes for the call's literal arguments, the pin does not
    credit; the other fields of the literal are not read. This applies to
    `assert_eq!` and the claims `assert_ok_eq!` / `assert_some_eq!` alike.
+   Both-version arithmetic panics (#19571). A zero divisor, and the signed
+   minimum of a fixed-width parameter type divided by `-1` (`/` or `%`),
+   panic in Rust under every overflow-check setting. A call no version
+   returns from is not evaluable as a value: `i32::MIN % -1` is not `0`.
+   When both versions stop on the same one of those four panics for the
+   call's arguments, with `&&` and `||` skipping their right side as Rust
+   does, the test has one outcome on either version and the pin does not
+   credit, whatever literal it names. An admitted pin sits in a test
+   without `should_panic`, where any panic fails it, so a version that stops
+   on one of those panics also counts as not returning the pin: a pin that
+   neither version returns does not credit when one version panics, or both
+   panic differently (#19591 review). The pin of the value the returning
+   version computes still credits. An overflow that panics only with
+   overflow checks on, and the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keep their current result.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.
@@ -3142,6 +3157,89 @@ For example, moving a shipping threshold from 20 to 25 and the charge
 from 15 to 18 gives a pin at weight 30 credit for the charge. A call at
 weight 22 switches exits and cannot isolate the charge. The predicate
 keeps its independent boundary verdict.
+
+#### `&str` emptiness guards (#19534)
+
+The closed subset also reads an owner whose every parameter is `&str`, so an
+early `return <literal>;` behind `is_empty()` guards is credited without a
+computed sibling exit refusing the pin. This is the same #14387 per-call rule
+(both versions run on the call's literal arguments, reach the same exit, return
+different values, and the pinned value is one of the two), over a second
+reading of the same owner; it is a pin credit, not a new evaluator.
+
+```rust
+pub fn normalized(a: &str, b: &str) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 0.0; // was 1.0
+    }
+    1.0 - (dist(a, b) as f64) / (a.len().max(b.len()) as f64)
+}
+// assert_eq!(normalized("", ""), 1.0);   exposed: the literals take the guard
+// assert_eq!(normalized("a", "a"), 1.0); weakly_exposed: the tail answers
+```
+
+The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
+- every parameter is spelled `ident: &str`, and `T` is `f64`, `bool`, an integer
+  type or `&str`; generics, `where` clauses, `impl` returns, `String`, `&String`,
+  `&[T]`, `Option<&str>`, `&mut str` and any other parameter type refuse;
+- a guard is `if COND { return LIT; }` where `COND` joins `<parameter>.is_empty()`
+  with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
+  `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
+  A float needs the `f64` return type, and two float spellings are one value
+  when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`);
+- the sequence of guards ends at the first statement that is not such a guard
+  (a `let`, a macro, a loop, a call, an `else`, `.len() == 0`, `a == b`, a call
+  inside the condition, a computed return); everything after is the tail, which
+  is never evaluated, so a call that reaches it, or any guard after the first
+  non-guard statement, is "no evidence". A guard that carries an `else` is
+  still read when the call takes its `if` branch (the `else` cannot run); it
+  ends the sequence for every guard after it. A shadowing `let a = a.trim();`
+  before the guard therefore refuses.
+
+An argument is read only as a plain string literal (`""`, `"abc"`) with no
+escape, no raw, byte or C prefix; its length is compared with zero and nothing
+else is read of it. A variable, a const, `String::new()`, `&..`, `concat!` or
+an escaped literal refuses. The pinned value is read with the same literal
+rules. Both versions are the one `&str` reading, the diff must change only that
+one `return` line (the #14387 rule above), and the propagation witness
+`closed_guard_return_owner_exit` completes for the float, bool and string
+payloads as it does for integers, only for an owner the pin's declaration
+checks below also establish. A `debug_assert_eq!` pin is never read through
+this reading (debug assertions do not run in release test profiles), so such a
+row keeps the reading it had.
+
+The rule, like the integer rule it reuses, assumes the pinning test passes on
+one of the two versions: a test that panics before its pin on both versions
+(for example `if true { panic!(); }` ahead of the assertion) is not detected.
+This is a recorded limit shared with the integer rule, not a new one.
+
+The pin is a bare call of a plain module-level free `fn`: no `async`, `const`,
+`unsafe`, ABI or `default` qualifier, no generic, receiver or `where` clause, no
+attribute other than `#[inline]`, `#[inline(always)]` and `#[must_use]` (an
+attribute may rewrite the body), no enclosing module `cfg` other than
+`cfg(test)`. `p.is_empty()` must be `str::is_empty`, so the file may not declare
+or alias a type named `str` (`use std::str::Chars;` is fine), and a trait
+method named `is_empty` that the index sees in the workspace refuses. That
+refusal is conservative, not load-bearing: an inherent `str::is_empty` wins
+method resolution, so a trait the index does not see (declared in a macro body
+or a generated file) cannot change which method runs. The refuse-only
+neither-version gate (#12716) and the current-owner audit never read this
+reading, so no unproven shape gains a refusal or a credit through it.
+
+Controls that keep their earlier reading are listed in
+`crates/ripr/tests/early_return_literal_guard.rs` (non-empty arguments, one
+empty argument under `&&`, a negated guard that the input does not take, a
+guard changed in the same diff, a second early return the input takes first,
+`let` and macro statements before the guard, other parameter types, variable
+and const arguments, a user trait `is_empty`, a pinned literal neither version
+returns, equal float spellings, a non-exact assertion, an assertion inside a
+branch or loop, `#[should_panic]`, `#[ignore]`, a test-local same-named
+function, two changed lines, a non-literal early return, a nested or `else`
+return, and the real strsim `sorensen_dice` shape). Fixtures
+`rust_str_guard_early_return_exposed` and
+`rust_str_guard_early_return_skips_guard` are the corpus cases.
+Real strsim's own `assert_delta!` tests stay unread (#7089): only a plain exact
+pin is credited.
 
 ### Manifest-rebound standard assertion roots (#10150)
 

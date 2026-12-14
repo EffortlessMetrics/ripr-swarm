@@ -438,6 +438,7 @@ impl ClassifiedProbeEvidence {
                 crate::analysis::classify::early_return_literal_witness(
                     context.probe,
                     owner,
+                    context.index,
                     &flow_sinks,
                 )
             })
