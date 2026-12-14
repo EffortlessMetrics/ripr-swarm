@@ -1,0 +1,13 @@
+# A closure passed inline to a callee whose own bound types its parameter and
+# whose body calls it (#17528 callee-bound closure form).
+[[extend]]
+id = "RIPR-SPEC-0407"
+tests = [
+  "crates/ripr/tests/cross_crate_reach.rs::a_closure_passed_to_a_callee_that_declares_and_calls_it_reaches_the_owner",
+  "crates/ripr/tests/cross_crate_reach.rs::a_closure_passed_to_a_callee_stays_name_only_without_a_bound_and_a_call_of_it",
+  "crates/ripr/tests/cross_crate_reach.rs::a_callee_bound_names_the_owner_type_only_by_its_own_crate_path",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/callback_closure.rs",
+  "crates/ripr/src/analysis/classify/related_tests/invoked_closure.rs",
+]

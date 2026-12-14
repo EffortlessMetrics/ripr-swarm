@@ -164,6 +164,35 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         )],
     },
     Binding {
+        schema_path: "schemas/ripr/agent-receipt.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receipt_json_schema.rs validates real receipts from ripr agent receipt for every seam of a fixture with improved, regressed, unchanged (with a guidance note), new and resolved seams and the complete, incomplete, missing and invalid producer outcomes, and from seam and gap-bound ripr agent repair attempts, and published_receipt_schema_rejects_documents_it_forbids is the negative experiment; receipts name the host's root and carry a wall-clock generated_at, so the committed captures are portable edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/agent-receipt.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-gap-bound.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-incomplete.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-invalid.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-missing-outcome.valid.json",
+            "tests/fixtures/verification/ripr/agent-receipt-new-gap.valid.json",
+        ],
+        excluded: &[
+            (
+                "fixtures/boundary_gap/expected/assistant-loop-health/regressed/agent-receipt.json",
+                "hand-written assistant-loop-health stimulus: it has no `verification.status` or `seam.guidance_note`, a `receipt_movement_regressed` state no producer emits, and placeholder digests and timestamps; not ripr output",
+            ),
+            (
+                "fixtures/boundary_gap/expected/editor-agent-loop/agent-receipt.json",
+                "normalized golden: digests, the timestamp and the outcome error are replaced by `<sha256>`, `<generated_at>` and `<analysis_outcome_error>` placeholders, which the published patterns refuse",
+            ),
+            (
+                "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/agent-receipt.json",
+                "normalized golden: the timestamp is replaced by a `<generated_at>` placeholder, which the published pattern refuses",
+            ),
+        ],
+    },
+    Binding {
         schema_path: "schemas/ripr/help.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
@@ -179,6 +208,35 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             "narrower authority: rerun_json_conforms_for_every_selector_and_option in crates/ripr/tests/rerun_json_schema.rs validates the real CLI bytes for eighteen runs (one over the TypeScript preview fixture) across both selectors, --before movement and --check-parity, and published_rerun_schema_rejects_documents_it_forbids is the negative experiment; the report carries host paths and input hashes, so the committed fixture is a portable capture kept as an edge fixture",
         ),
         edge_fixtures: &["tests/fixtures/verification/ripr/rerun.valid.json"],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_exposure_summary_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_summary_json_schema.rs validates the real CLI bytes of a summary with truncated top files and an owner opt-out, and of the refusal form, and published_repo_exposure_summary_schema_rejects_documents_it_forbids is the negative experiment; the committed report path target/ripr/reports/repo-exposure-summary.json is gitignored and its xtask wrapper can write a different warning shape, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-exposure-summary-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-summary-small.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-summary.valid.json",
+        ],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/badge.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: badge_json_formats_conform_to_the_published_schema in crates/ripr/tests/badge_json_schema.rs validates the real CLI bytes of badge-json, badge-plus-json, repo-badge-json and repo-badge-plus-json, including the no-analysis-subject, limited, missing test-efficiency, gap-ledger and refusal forms, and published_badge_schema_rejects_documents_it_forbids is the negative experiment; no producer corpus is committed because the repo badges carry a wall-clock generated_at, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/badge-diff.valid.json",
+            "tests/fixtures/verification/ripr/badge-diff-incomplete.valid.json",
+            "tests/fixtures/verification/ripr/badge-gap-ledger.valid.json",
+            "tests/fixtures/verification/ripr/badge-plus-missing-report.valid.json",
+            "tests/fixtures/verification/ripr/badge-refusal.valid.json",
+            "tests/fixtures/verification/ripr/badge-repo.valid.json",
+        ],
         excluded: &[],
     },
     Binding {
@@ -392,6 +450,25 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         ],
     },
     Binding {
+        schema_path: "schemas/ripr/pr-evidence-ledger.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_evidence_ledger_json_schema.rs validates the --out and --out-jsonl records of seven real ripr pr-ledger record runs and checks they reach each status, count source, coverage state and route source, and published_ledger_schema_rejects_documents_it_forbids is the negative experiment; records depend on the supplied inputs, so the committed captures are edge fixtures beside the renderer golden",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/pr-evidence-ledger.valid.json",
+            "tests/fixtures/verification/ripr/pr-evidence-ledger-gap-ledger.valid.json",
+            "tests/fixtures/verification/ripr/pr-evidence-ledger-incomplete.valid.json",
+            // The renderer golden `pr_evidence_ledger_matches_fixture_contract`
+            // compares byte for byte.
+            "fixtures/boundary_gap/expected/pr-evidence-ledger/mixed/pr-evidence-ledger.json",
+        ],
+        excluded: &[(
+            "fixtures/boundary_gap/expected/test-oracle-assistant-loop/canonical/pr-evidence-ledger.json",
+            "hand-written test-oracle assistant-loop stimulus: `generated_at: fixture`, a null PR number, a gate pass/fail authority the producer never writes, a history row with null fields and repair receipts without `canonical_gap_id`; not ripr output",
+        )],
+    },
+    Binding {
         schema_path: "schemas/ripr/pr-evidence.schema.json",
         pointer: None,
         corpus: Corpus::RuntimeOnly(
@@ -532,6 +609,19 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         pointer: None,
         corpus: Corpus::Paths(&["fixtures/intervention-study/valid.json"]),
         edge_fixtures: &[],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/repo-seams.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_seams_json_conforms_to_the_published_schema in crates/ripr/tests/repo_seams_json_schema.rs validates the real CLI bytes of an inventory that reaches every seam kind, a span-less `match` keyword seam, an owner opt-out, a tree outside Git and the refusal forms, and published_repo_seams_schema_rejects_documents_it_forbids is the negative experiment; the report path target/ripr/reports/repo-seams.json is gitignored and names the host root, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-seams-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-seams-unavailable-git.valid.json",
+            "tests/fixtures/verification/ripr/repo-seams.valid.json",
+        ],
         excluded: &[],
     },
 ];

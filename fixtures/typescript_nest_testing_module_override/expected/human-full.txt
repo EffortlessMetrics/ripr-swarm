@@ -1,0 +1,101 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_nest_testing_module_override/input
+config: <cwd>/fixtures/typescript_nest_testing_module_override/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 1 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/app.service.ts:6
+  id: probe:src_app.service.ts:typescript_preview:db4af2cf
+
+Changed
+  after:      return `Hello, ${name || 'Earth'}!`;
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/app.service.ts::getHello
+
+Language
+  language: typescript
+  status: preview
+  owner kind: method
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: static_limitation
+  category: decorator_indirection
+  repair packet ready: false
+  why not actionable: static limit `decorator_indirection` prevents bounded TypeScript repair guidance
+  repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet
+  evidence needed: resolve the named static limit and re-run TypeScript preview evidence extraction
+  raw evidence: src/app.service.ts:6 (typescript_preview_probe) source=probe:src_app.service.ts:typescript_preview:db4af2cf owner=getHello
+
+Static exposure
+  no_static_path (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach no: 0 related test(s) found for owner `getHello`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
+  - discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - local flow reaches returned value: return `Hello, ${name || 'Earth'}!`; (line 6)
+
+Weakness
+  - No trusted TypeScript method receiver relation for `getHello`. Direct `new ClassName(...)` receiver calls are supported, but factories, dependency injection, mocked modules, prototype aliases, and dynamic property access stay ambiguous in preview
+  - Analysis limit (a decorator or framework wrapper in between): owner `getHello` uses TypeScript decorators; syntax-first preview evidence does not resolve decorator-modified call behavior. Repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet
+
+Static limitation
+  decorator_indirection — A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
+  Next: Check by hand that a test asserts on the decorated result, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from a decorator on the changed owner.
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: getHello
+  owner kind: method
+  changed behavior: return_value changed at src/app.service.ts:6: `return `Hello, ${name || 'Earth'}!`;`
+  oracle: unknown (none)
+  suggested assertion shape: Resolve the named static limitation before selecting an assertion shape.
+  static limits: decorator_indirection
+  repair packet ready: false
+  why not actionable: static limit `decorator_indirection` prevents bounded TypeScript repair guidance
+  repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: static limit `decorator_indirection` prevents bounded TypeScript repair guidance
+  next capability needed: resolve the named static limit and re-run TypeScript preview evidence extraction
+
+Next step
+  TypeScript preview advisory: static limit `decorator_indirection`; Repair route: add decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a repair packet.; no actionable repair packet is emitted
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_nest_testing_module_override/input --diff <cwd>/fixtures/typescript_nest_testing_module_override/diff.patch --mode fast probe:src_app.service.ts:typescript_preview:db4af2cf
+  ripr context --root <cwd>/fixtures/typescript_nest_testing_module_override/input --diff <cwd>/fixtures/typescript_nest_testing_module_override/diff.patch --mode fast --at probe:src_app.service.ts:typescript_preview:db4af2cf
+
+Note: ripr found no static test path for any of the 1 changed expression(s) in this diff. Scope
+  analyzed: 1 changed expression(s) and 0 statically linked related test(s). This is not a coverage
+  assessment. A test may already exercise these changes through macros, helper-call chains, or
+  integration tests that ripr's static model does not yet trace; if none does, add co-located tests
+  that observe the changed behavior.
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

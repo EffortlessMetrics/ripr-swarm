@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Focused extraction tests for active Jest/Vitest declaration forms.
 
 use super::*;
@@ -634,7 +635,7 @@ test.only("discount boundary", () => {
         params: Vec::new(),
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2082,6 +2083,81 @@ fn tap_named_test_binding_registers_callback_equal_assertions() {
 }
 
 #[test]
+fn tap_esm_test_members_require_an_intact_runner_and_callback() {
+    let body = "ctx.equal(value(), 1); ctx.end();";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        let check = |source: String| extract_tests(Path::new("test.mjs"), &source);
+        let register = format!("runner.test('works', ctx => {{ {body} }});");
+        let actual = check(format!("{header} {register}"));
+        assert_eq!(actual.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions[0].oracle_kind, OracleKind::ExactValue);
+        for change in [
+            format!("const other = runner; {register}"),
+            format!("runner.test = () => {{}}; {register}"),
+            format!("describe('suite', () => {{ const runner = {{test() {{}}}}; {register} }});"),
+            register.replace("runner.test(", "runner.test.only("),
+            register.replace("runner.test(", "runner("),
+            register.replace("'works',", "'works', {skip: true},"),
+        ] {
+            assert!(
+                check(format!("{header} {change}")).is_empty(),
+                "{header} {change}"
+            );
+        }
+        let unfinished = check(format!("{header} {}", register.replace("ctx.end();", "")));
+        assert_eq!(unfinished.len(), 1);
+        assert!(unfinished[0].assertions.is_empty());
+    }
+    for header in [
+        "import runner from 'other';",
+        "import { same as runner } from 'tap';",
+    ] {
+        let source = format!("{header} runner.test('x', ctx => {{ {body} }});");
+        assert!(
+            extract_tests(Path::new("test.mjs"), &source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn tap_member_registrations_withhold_a_runner_reachable_through_another_test() {
+    let last = "runner.test('later', ctx => { ctx.equal(value(), 1); ctx.end(); });";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        for earlier in [
+            "runner.test('first', t => { t.parent.test = () => {}; t.end(); });",
+            "runner.test('first', t => { changeRunner(t); t.end(); });",
+            "runner.test('first', function(t) { this.parent.test = () => {}; t.end(); });",
+            "runner.test('first', function(t) { arguments[0].parent.test = () => {}; t.end(); });",
+            "import other from 'tap/lib/tap.js'; other.test = () => {};",
+            "import {test as other} from 'tap'; other('first', t => { t.parent.test = () => {}; t.end(); });",
+        ] {
+            let source = format!("{header} {earlier} {last}");
+            assert!(
+                extract_tests(Path::new("test.mjs"), &source)
+                    .iter()
+                    .all(|test| test.name != "later"),
+                "{source}"
+            );
+        }
+        let source = format!(
+            "{header} runner.test('first', t => {{ t.same(value(), 1); t.end(); }}); {last}"
+        );
+        let tests = extract_tests(Path::new("test.mjs"), &source);
+        assert_eq!(tests.len(), 2, "{source}");
+        assert!(tests[0].assertions.is_empty());
+        assert_eq!(tests[1].assertions.len(), 1);
+    }
+}
+
+#[test]
 fn tap_registration_keeps_namespace_and_binding_refusals() {
     for prelude in [
         "const test = require('tap');",
@@ -2254,6 +2330,46 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
     // nothing.
     for load in ["require(name)", "jest.requireMock('../src/a')"] {
         assert!(specifiers_of(load).is_empty(), "{load}");
+    }
+}
+
+/// #13750 / #18624 review: an inline Node `createRequire` load is recorded
+/// only when the callee is the imported factory and the base is the current
+/// module. A parameter, block, loop-header or `case` binding of the same name
+/// shadows the import.
+#[test]
+fn inline_node_loader_records_only_the_imported_factory_binding() {
+    let file = Path::new("tests/utils.test.ts");
+    let specifiers_of = |invoke: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ createRequire as load }} from 'node:module';\nimport {{ it, expect }} from 'vitest';\n{invoke}\nit('loads', () => {{\n  expect(1).toBe(1);\n}});\n"
+        );
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{invoke}: {tests:?}");
+        tests
+            .iter()
+            .flat_map(|test| test.dynamic_load_specifiers_in_file.iter().cloned())
+            .collect()
+    };
+    for invoke in [
+        "load(import.meta.url)('../src/a');",
+        "describe('setup', () => { load(import.meta.url)('../src/a'); });",
+        "beforeEach(() => load(import.meta.url)('../src/a'));",
+        "for (const other of [1]) { load(import.meta.url)('../src/a'); }",
+    ] {
+        assert_eq!(specifiers_of(invoke), ["../src/a".to_string()], "{invoke}");
+    }
+    for invoke in [
+        "((load) => load(import.meta.url)('../src/a'))(localFactory);",
+        "{ const load = localFactory; load(import.meta.url)('../src/a'); }",
+        "for (const load of [localFactory]) { load(import.meta.url)('../src/a'); }",
+        "for (const load in { localFactory }) { load(import.meta.url)('../src/a'); }",
+        "for (let load = localFactory; load; load = null) { load(import.meta.url)('../src/a'); }",
+        "switch (mode) { case 1: const load = localFactory; case 2: load(import.meta.url)('../src/a'); }",
+        "const path = '../src/a'; load(import.meta.url)(path);",
+        "load('/some/other/file.js')('../src/a');",
+    ] {
+        assert!(specifiers_of(invoke).is_empty(), "{invoke}");
     }
 }
 

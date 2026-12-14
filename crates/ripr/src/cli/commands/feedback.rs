@@ -287,8 +287,10 @@ pub(in crate::cli) fn parse_export_options(
 pub(in crate::cli) const FEEDBACK_HELP: &str = r#"Record local usefulness feedback against an immutable analysis result.
 
 Usage:
-  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json]
-  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+  ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH]
+                       [--json]
+  ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                       [--json]
 
 `ripr feedback record` writes one versioned receipt under
 `target/ripr/feedback/`. Recording is explicit: analyze, hover, and packet
@@ -323,7 +325,8 @@ Run `ripr feedback record --help` or `ripr feedback export --help` for flags.
 pub(in crate::cli) const FEEDBACK_RECORD_HELP: &str = r#"Record one local usefulness-feedback receipt bound to an immutable result.
 
 Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
-                            [--route-digest DIGEST] [--attempt ID] [--receipt ID]
+                            [--route-digest DIGEST] [--attempt ID]
+                            [--receipt ID]
                             [--actor human|agent|unknown]
                             [--review unreviewed|reviewed_accepted|reviewed_rejected]
                             [--review-actor human|agent|unknown]
@@ -332,14 +335,18 @@ Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
                             [--root PATH] [--json]
 
 Options:
-  --snapshot ID         Immutable analysis snapshot or result identity. Required.
+  --snapshot ID         Immutable analysis snapshot or result identity.
+                        Required.
   --item ID             Optional canonical item / gap id. Omit for useful
                         limitations and intentional no-action without a gap.
   --route-digest DIGEST Optional repair-route digest or kind used by join.
-  --attempt ID          Optional RepairAttempt id. Historical after a later attempt.
+  --attempt ID          Optional RepairAttempt id. Historical after a later
+                        attempt.
   --receipt ID          Optional verify/receipt identity.
-  --actor KIND          Who recorded this: human, agent, or unknown. Default unknown.
-  --review STATUS       unreviewed (default), reviewed_accepted, or reviewed_rejected.
+  --actor KIND          Who recorded this: human, agent, or unknown. Default
+                        unknown.
+  --review STATUS       unreviewed (default), reviewed_accepted, or
+                        reviewed_rejected.
   --review-actor KIND   Required when --review is not unreviewed.
   --reason CODE         Closed taxonomy of 25 codes:
                         useful_actionable, useful_limitation,
@@ -361,11 +368,12 @@ Options:
                         secret patterns. Best-effort, not a secret detector.
   --idempotency-key KEY Repeat of the same key and payload reuses one record.
                         A different payload with the same key is a conflict.
-  --root PATH           Repository root. Defaults to the current
-                        directory, then walks up to the enclosing workspace or
-                        package, or the git top level; `--root .` pins this
-                        directory. Writes <root>/target/ripr/feedback/<key>.json.
-  --json                Print the receipt JSON, including policy_effects unchanged.
+  --root PATH           Repository root. Defaults to the current directory,
+                        then walks up to the enclosing workspace or package,
+                        or the git top level; `--root .` pins this directory.
+                        Writes <root>/target/ripr/feedback/<key>.json.
+  --json                Print the receipt JSON, including policy_effects
+                        unchanged.
   --file PATH           Rejected. Identity is --snapshot plus optional --item,
                         not a current file/line.
   --line N              Rejected. Identity is --snapshot plus optional --item,
@@ -378,7 +386,8 @@ accepted as identity.
 
 pub(in crate::cli) const FEEDBACK_EXPORT_HELP: &str = r#"Join local usefulness-feedback receipts onto existing route-quality rows.
 
-Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
+Usage: ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH]
+                            [--json]
 
 Options:
   --root PATH             Repository root. Defaults to the current
@@ -386,9 +395,9 @@ Options:
                           package, or the git top level; `--root .` pins this
                           directory. Reads <root>/target/ripr/feedback/*.json.
   --route-quality PATH    Existing route-quality.json. Default
-                          <root>/target/ripr/reports/route-quality.json. Missing input
-                          still reports unmatched receipts; it does not invent
-                          objective movement.
+                          <root>/target/ripr/reports/route-quality.json.
+                          Missing input still reports unmatched receipts; it
+                          does not invent objective movement.
   --out PATH              Write the join JSON; a relative path resolves against
                           the resolved root. Export is explicit and
                           previewable: omitting --out prints the document.

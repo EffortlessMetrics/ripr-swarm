@@ -716,8 +716,9 @@ fn rerun_gap(
     let (ledger_bytes, contents) = crate::bounded_input::read_artifact_bytes_and_text(&gap_ledger)
         .map_err(|err| {
             crate::core_error::CoreError::gap_ledger_unusable(format!(
-                "read gap ledger {} failed: {err}",
-                gap_ledger.display()
+                "read gap ledger {} failed: {}; check the path passed to `--gap-ledger`",
+                gap_ledger.display(),
+                crate::bounded_input::read_failure_detail(&err)
             ))
         })?;
     let source = parse_gap_record_source_json(&contents).map_err(|err| {
@@ -1361,7 +1362,7 @@ fn route_from_gap_records(records: &[(usize, GapRecord)]) -> TargetedRerunRoute 
 }
 
 /// FIX (round-1 review): producers reuse command ids across argument sets
-/// (every receipt spec id is `ripr:agent:receipt`), so distinct typed
+/// (the agent receipt specs all use `ripr:agent:receipt`), so distinct typed
 /// invocations must not collapse. Dedupe by the full semantic identity —
 /// the sha256 digest over the serialized spec with its display emptied
 /// (#3999), so specs differing only in display merge — keeping the first

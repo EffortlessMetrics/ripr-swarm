@@ -408,7 +408,15 @@ override any extended value, so they are read even when `extends` is
 present. Both must be the root file's own: without an own `rootDir`, `tsc`
 infers the common directory of its inputs or inherits one, which this reader
 does not model, so no mapping is made. A built tree (a real emitted file at
-the import) also disables the mapping for that import. An absent,
+the import) also disables the mapping for that import, unless every entry at
+the join is a regular file the repository both ignores and does not track
+(#17559): that is build output nobody committed, so it reads as absent. The
+ignore state is read once per run from one `git status --ignored=matching`
+and one `ls-files` call; a force-added file inside an ignored directory is
+tracked and still wins, and when the repository cannot answer (no
+repository, the tool unavailable) the emitted file still wins. The package
+build-entry relation applies the same rule to an emitted `main` under a
+build directory the workspace walk indexes (`lib/`, `out/`). An absent,
 unreadable or unparseable config, an absent `outDir` or `rootDir`, an
 absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
@@ -538,10 +546,27 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 - `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::nested_config_template_climbing_to_a_sibling_directory_resolves`
 - `crates/ripr/tests/typescript_tsconfig_alias_default.rs::nested_config_template_with_parent_segment_relates_the_test`
 
+Amendment (#18080): a `#` subpath import resolves through the `imports`
+field of the importer's NEAREST `package.json`, as Node and `tsc`
+(`node16`/`nodenext`/`bundler`) do. An exact `#` key wins, else the
+single-`*` pattern key Node's `patternKeyCompare` ranks first (longest
+prefix, then longest key; the capture must be non-empty), the same order
+workspace `exports` keys now use; every string target under any condition
+is a candidate, a `null` under any condition leaves the key unresolved, a `.js`/`.mjs`/`.cjs` target also names its
+`.ts`/`.tsx`/`.mts`/`.cts` source, and the candidates must name exactly one
+indexed workspace source (build output mirrors to `src/` as for `exports`).
+A target that is not `./`-relative (another package), a `null` target, an
+ambiguous candidate set, and a nearer manifest without `imports` (Node
+never consults an outer one) leave the specifier unresolved. A `paths` key
+of the importer's governing config that claims the specifier keeps
+precedence. Tests: `crates/ripr/tests/typescript_subpath_imports.rs`.
+The capture fills every `*` of a target, as Node does (#19042).
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tsconfig.rs` â€” `TsAliasMap`, `load_alias_map`, `parse_alias_map`, `GlobEntry`, `TsAliasMap::resolve`, `TsAliasMap::unique_file_for`
 - `crates/ripr/src/analysis/language/typescript/related_tests.rs` â€” `normalized_relative_import_module` (non-relative arm), all downstream callers threaded with `alias_map`
+- `crates/ripr/src/analysis/language/typescript/workspace_packages.rs` (`WorkspacePackages::resolve_subpath_import`, `package.json` `imports`) and the `#` subpath branch of `normalized_relative_import_module`
 - `crates/ripr/src/analysis/language/typescript/static_limit.rs` â€” `alias_gap_for_unresolved_import`
 - `crates/ripr/src/analysis/language/typescript/classifier.rs` â€” `classify_change` alias limitation collection; `#[allow(clippy::too_many_arguments)]`
 - `crates/ripr/src/analysis/language/typescript/mod.rs` â€” alias map construction in `analyze_diff`
