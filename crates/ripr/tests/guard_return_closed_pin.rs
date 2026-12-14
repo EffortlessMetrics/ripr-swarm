@@ -246,72 +246,6 @@ fn a_diff_that_also_changes_the_guard_keeps_the_pin_unproven() -> Result<(), Str
     Ok(())
 }
 
-/// #19592: a tuple-struct owner returns 1 before (`3 - 2`) and 5 after
-/// (`2 + 3`) for the pinned call, so a pin of any other integer fails on both
-/// versions and credits nothing; a pin of either value keeps its credit.
-#[test]
-fn a_tuple_owner_pin_of_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
-    let after = "use std::ops::Add;
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Money(pub i64);
-
-impl Add for Money {
-    type Output = Money;
-    fn add(self, other: Money) -> Money {
-        Self(other.0 + self.0)
-    }
-}";
-    let before = after.replace("other.0 + self.0", "other.0 - self.0");
-    let class = |assertions: &str| -> Result<ExposureClass, String> {
-        let findings =
-            TempRepo::create(&lib(after, assertions), &fn_diff(&before, after))?.findings()?;
-        Ok(finding_on_line(&findings, 9, "other.0 + self.0")?
-            .class
-            .clone())
-    };
-    for assertions in [
-        "assert_eq!(Money(2).add(Money(3)).0, 99);",
-        "assert_eq!(Money(2).add(Money(3)), Money(99));",
-    ] {
-        assert_ne!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
-    }
-    for assertions in [
-        "assert_eq!(Money(2).add(Money(3)).0, 5);",
-        "assert_eq!(Money(2).add(Money(3)), Money(1));",
-    ] {
-        assert_eq!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
-    }
-    // A hand-written `==` (equal modulo 10) matches 15 on the new version
-    // only, so the whole-value pin tells the versions apart and keeps credit.
-    let modular = after
-        .replace(
-            "#[derive(Debug, Clone, Copy, PartialEq)]",
-            "#[derive(Debug, Clone, Copy)]",
-        )
-        .replace(
-            "impl Add for Money {",
-            "impl PartialEq for Money {
-    fn eq(&self, other: &Money) -> bool {
-        self.0 % 10 == other.0 % 10
-    }
-}
-
-impl Add for Money {",
-        );
-    let modular_before = modular.replace("other.0 + self.0", "other.0 - self.0");
-    let findings = TempRepo::create(
-        &lib(&modular, "assert_eq!(Money(2).add(Money(3)), Money(15));"),
-        &fn_diff(&modular_before, &modular),
-    )?
-    .findings()?;
-    assert_eq!(
-        finding_on_line(&findings, 15, "other.0 + self.0")?.class,
-        ExposureClass::Exposed
-    );
-    Ok(())
-}
-
 fn one_line_shipping_findings(before: &str, assertions: &str) -> Result<Vec<Finding>, String> {
     let after = "pub fn shipping(weight: u32) -> u32 {
     if weight > 25 { 18 } else { 5 }
@@ -547,6 +481,72 @@ fn a_file_that_may_rebind_an_integer_type_keeps_the_pin_unproven() -> Result<(),
             "rival {rival:?}: {changed:?}"
         );
     }
+    Ok(())
+}
+
+/// #19592: a tuple-struct owner returns 1 before (`3 - 2`) and 5 after
+/// (`2 + 3`) for the pinned call, so a pin of any other integer fails on both
+/// versions and credits nothing; a pin of either value keeps its credit.
+#[test]
+fn a_tuple_owner_pin_of_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    let after = "use std::ops::Add;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Money(pub i64);
+
+impl Add for Money {
+    type Output = Money;
+    fn add(self, other: Money) -> Money {
+        Self(other.0 + self.0)
+    }
+}";
+    let before = after.replace("other.0 + self.0", "other.0 - self.0");
+    let class = |assertions: &str| -> Result<ExposureClass, String> {
+        let findings =
+            TempRepo::create(&lib(after, assertions), &fn_diff(&before, after))?.findings()?;
+        Ok(finding_on_line(&findings, 9, "other.0 + self.0")?
+            .class
+            .clone())
+    };
+    for assertions in [
+        "assert_eq!(Money(2).add(Money(3)).0, 99);",
+        "assert_eq!(Money(2).add(Money(3)), Money(99));",
+    ] {
+        assert_ne!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
+    }
+    for assertions in [
+        "assert_eq!(Money(2).add(Money(3)).0, 5);",
+        "assert_eq!(Money(2).add(Money(3)), Money(1));",
+    ] {
+        assert_eq!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
+    }
+    // A hand-written `==` (equal modulo 10) matches 15 on the new version
+    // only, so the whole-value pin tells the versions apart and keeps credit.
+    let modular = after
+        .replace(
+            "#[derive(Debug, Clone, Copy, PartialEq)]",
+            "#[derive(Debug, Clone, Copy)]",
+        )
+        .replace(
+            "impl Add for Money {",
+            "impl PartialEq for Money {
+    fn eq(&self, other: &Money) -> bool {
+        self.0 % 10 == other.0 % 10
+    }
+}
+
+impl Add for Money {",
+        );
+    let modular_before = modular.replace("other.0 + self.0", "other.0 - self.0");
+    let findings = TempRepo::create(
+        &lib(&modular, "assert_eq!(Money(2).add(Money(3)), Money(15));"),
+        &fn_diff(&modular_before, &modular),
+    )?
+    .findings()?;
+    assert_eq!(
+        finding_on_line(&findings, 15, "other.0 + self.0")?.class,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 
