@@ -27,6 +27,18 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const WITHHELD: &str = "no repair start offered: this root is not the exact Git top-level";
 
+/// The top-level path the withheld-start advisory names in parentheses.
+/// Reading it out of the message lets the test assert the documented
+/// `root_path_display` shape instead of re-implementing its verbatim fold,
+/// which would drift with the product and confirm itself.
+fn named_top_level(text: &str) -> Option<&str> {
+    let marker = format!("{WITHHELD} (");
+    let start = text.find(&marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find(')')?;
+    Some(&rest[..end])
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -143,10 +155,40 @@ fn check_at_a_nested_cargo_root_withholds_the_start_and_names_the_top_level() ->
             ));
         }
         let top = std::fs::canonicalize(&top).map_err(|error| format!("canonicalize: {error}"))?;
-        let named = format!("{WITHHELD} ({})", top.display());
-        if !text.contains(&named) {
+        let shown = named_top_level(&text)
+            .ok_or_else(|| format!("{label}: withheld start names no top-level:\n{text}"))?;
+        let top_name = top
+            .file_name()
+            .ok_or_else(|| format!("{label}: top-level has no file name: {}", top.display()))?
+            .to_string_lossy()
+            .into_owned();
+        // `root_path_display` documents the shape: Unix keeps the selected
+        // path's characters exactly; Windows folds a reducible verbatim prefix
+        // and spells `\` as `/`. Assert that shape on each host rather than
+        // accepting any spelling that happens to match.
+        if cfg!(windows) {
+            if shown.contains('\\') || shown.starts_with(r"\\?\") {
+                return Err(format!(
+                    "{label}: named top-level keeps a native or verbatim spelling `{shown}`:\n{text}"
+                ));
+            }
+            if !shown.ends_with(&format!("/{top_name}")) {
+                return Err(format!(
+                    "{label}: named top-level `{shown}` does not end with `/{top_name}`:\n{text}"
+                ));
+            }
+        } else if shown != top.display().to_string() {
             return Err(format!(
-                "{label}: nested check must name the top-level `{named}`:\n{text}"
+                "{label}: named top-level `{shown}` is not the Git top-level `{}`:\n{text}",
+                top.display()
+            ));
+        }
+        // Negative control: the advisory must name the Git top-level, never
+        // the nested Cargo root the check ran from, so this cannot pass on a
+        // message that merely contains some path.
+        if shown.ends_with("/crate") || shown == inner.display().to_string() {
+            return Err(format!(
+                "{label}: withheld start names the nested root `{shown}`, not the top-level:\n{text}"
             ));
         }
     }

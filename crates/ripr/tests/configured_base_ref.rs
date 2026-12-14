@@ -221,14 +221,26 @@ fn unresolvable_configured_ref_refuses_naming_the_key() -> Result<(), String> {
     // writes only FETCH_HEAD in a single-branch clone. The harness passes an
     // absolute `--root`, so each command is bound to it with `git -C`.
     let root = repo.0.display().to_string();
+    // `base_advice::git_in_root_prefix` renders the root through
+    // `root_path_display`: Windows spells `\` as `/`, Unix keeps the selected
+    // path's characters exactly. Assert the one spelling this host documents,
+    // so a regression back to a native `display()` on Windows fails here
+    // instead of matching the other spelling. `shell_arg` leaves a path with
+    // no spaces unquoted; the fixture's temp root has none.
+    let shown = if cfg!(windows) {
+        root.replace('\\', "/")
+    } else {
+        root.clone()
+    };
     assert!(
         stderr.contains(&format!(
-            "git -C {root} fetch origin refs/heads/release:refs/heads/release"
-        )) || stderr.contains(&format!(
-            "git -C '{root}' fetch origin refs/heads/release:refs/heads/release"
+            "git -C {shown} fetch origin refs/heads/release:refs/heads/release"
         )),
         "{stderr}"
     );
+    if shown != root {
+        assert!(!stderr.contains(&format!("git -C {root} ")), "{stderr}");
+    }
     assert!(
         stderr.contains("fetch origin refs/heads/release:refs/remotes/origin/release"),
         "{stderr}"
