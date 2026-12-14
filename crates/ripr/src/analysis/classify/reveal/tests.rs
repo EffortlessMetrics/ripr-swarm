@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 use super::*;
 
 mod self_computed_cap;
@@ -444,6 +445,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         assertion_has_known_implicit_observer: &|_, _| None,
         owner_return_pin_required: false,
         returned_closure_pin_required: false,
+        owner_is_free_function: false,
         owner_return_pin: &|_, _| false,
         fixture_receiver_pin: &|_, _| false,
         wrapper_return_pin: &|_, _| false,
@@ -2206,6 +2208,7 @@ fn discriminate_with_owner_pin(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &pin,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -2314,6 +2317,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assertion_has_known_implicit_observer: &|_, _| None,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &pin,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2504,6 +2508,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2626,6 +2631,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &pin,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -3066,6 +3072,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -3170,6 +3177,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -4595,6 +4603,7 @@ fn reveal_with_assigned_field_read(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5098,6 +5107,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5181,6 +5191,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5233,6 +5244,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5306,6 +5318,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5381,6 +5394,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5636,6 +5650,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5693,6 +5708,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6181,6 +6197,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     assertion_has_known_implicit_observer: &|_, _| Some(false),
                     owner_return_pin_required: false,
                     returned_closure_pin_required: false,
+                    owner_is_free_function: false,
                     owner_return_pin: &|_, _| false,
                     fixture_receiver_pin: &|_, _| false,
                     wrapper_return_pin: &|_, _| false,
@@ -6271,6 +6288,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 returned_closure_pin_required: false,
                 out_parameter_read: &|_, _| None,
                 owner_return_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6368,6 +6386,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6711,6 +6730,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6829,6 +6849,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6890,6 +6911,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -7600,6 +7622,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -8160,6 +8183,7 @@ fn tax_reveal_with_operand(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -8862,6 +8886,72 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
     ));
 }
 
+#[test]
+fn whole_field_compares_helpers_in_both_operand_orders() {
+    for (setup, other, expected) in [
+        ("", "make_bag(20).items", false),
+        ("", "unresolved(20)", false),
+        ("", "make_bag::<u32>(20).items", false),
+        ("let d = make_bag(20).items;", "d", false),
+        ("let\n d = make_bag(20).items;", "d", false),
+        ("", "vec![20]", true),
+        ("", "&[20][..]", true),
+        ("let d = vec![20];", "d", true),
+        (
+            "let d = make_bag(20).items; { let d = vec![20]; let _ = d; }",
+            "d",
+            false,
+        ),
+        ("let n = 20;", "&[n][..]", true),
+        ("let n = 20; let d = [n];", "&d[..]", true),
+        ("", "&[make_bag(20).items[0]][..]", false),
+        ("", "expected().items", true),
+        ("", r#"expected_msg("add")"#, true),
+    ] {
+        for (left, right) in [("c.items", other), (other, "c.items")] {
+            let assertion = format!("assert_eq!({left}, {right});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5 + setup.matches('\n').count(),
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "expected_msg" {
+                    return vec!["vec![20]".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                field_collection_observer_confirms(
+                    "items",
+                    false,
+                    true,
+                    None,
+                    OwnerCall::from_symbol("src/lib.rs::impl Bag::add"),
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                expected,
+                "{setup} {assertion}"
+            );
+        }
+    }
+}
+
 /// #18003: judge whether `binding` is independent of the owner `add` at the
 /// last line of a test body, with `lib` standing for the crate's functions.
 fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {
@@ -8935,6 +9025,31 @@ fn a_twin_built_without_the_owner_is_independent() {
     assert!(ok("    let mut d = Bag::new();\n    touch(&mut d);"));
     // A reassignment to an independent value.
     assert!(ok("    let mut d = make_bag(1);\n    d = Bag::new();"));
+}
+
+#[test]
+fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(!ok(
+        "let d = make_bag(20); { let mut d = expected(); d = expected(); let _ = d; }"
+    ));
+    // #18414's twin history fails closed on definitions at mixed block
+    // depths, so a closed-block shadow or a shadowed alias source leaves the
+    // live value unresolved: an over-narrowing that never credits.
+    assert!(!ok(
+        "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
+    ));
+    assert!(!ok(
+        "let mut d = expected(); { let d = { d = make_bag(20); expected() }; let _ = d; }"
+    ));
+    assert!(!ok(
+        "let d = expected(); { let mut d = Bag::new(); d.add(20); }"
+    ));
+    assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
+    assert!(!ok("let mut d = make_bag(20); { d = expected(); }"));
+    assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
+    assert!(!ok("let e = make_bag(20); let d = e; let e = expected();"));
+    assert!(!ok("let e = expected(); let d = e; let e = make_bag(20);"));
 }
 
 #[test]

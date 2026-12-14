@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! One producer run per existing fixture, inspected through the retained
 //! surface owners. Availability is part of the contract: an annotation is
 //! not a repair packet, and MCP finding readiness is not seam admission.
@@ -508,7 +509,12 @@ fn existing_fixture_surface_conformance() -> Result<(), String> {
                 } else {
                     "notice"
                 };
-                let title = format!("title=ripr {}::", finding.class.as_str());
+                let title = format!(
+                    "title={}::",
+                    crate::output::workflow_escape::escape_property(
+                        &crate::output::github::finding_annotation_title(&finding.class)
+                    )
+                );
                 let annotations: Vec<_> = github
                     .lines()
                     .filter(|line| line.contains(&title))

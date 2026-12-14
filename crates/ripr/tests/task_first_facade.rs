@@ -811,16 +811,113 @@ fn agent_repair_refusal_names_a_multi_comparison_predicate() -> Result<(), Strin
             "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before",
         ],
     )?;
-    assert_exit(&refused, 2, "agent repair on a multi-comparison gap");
+    assert_exit(&refused, 3, "agent repair on a multi-comparison gap");
+    assert!(
+        stdout_text(&refused).is_empty(),
+        "without --json the refusal writes nothing on stdout:\n{}",
+        stdout_text(&refused)
+    );
     let stderr = stderr_text(&refused);
     assert!(
-        stderr.contains("not_repairable")
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("ripr has no bounded repair route and verify command for this gap")
             && stderr.contains(
                 "the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins"
             )
             && stderr.contains("By hand: add one test row per boundary (`rate == 0`, `rate == 1`)")
             && stderr.contains("no repair attempt was started"),
         "the refusal must name the reason and the by-hand shape:\n{stderr}"
+    );
+    Ok(())
+}
+
+/// #19533: the gap-bound start refused because the gap's packet is not ready
+/// is a typed not-started refusal like `ripr repair`: exit 3, and under
+/// `--json` one `cli_refusal` document on stdout with the code and
+/// disposition. The stderr prose says why in plain words and keeps the manual
+/// route. Controls: a malformed gap id is still a usage error (exit 2, no
+/// typed document), and a stale gap id keeps its own exit-2 refusal.
+#[test]
+#[cfg(feature = "lang-python")]
+fn agent_repair_gap_not_ready_is_a_typed_refusal_under_json() -> Result<(), String> {
+    let fixture = python_two_boundary_fixture("facade-python-gap-not-ready-json")?;
+    let root = &fixture.root;
+    let multi =
+        "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:rate<0_or_rate>=1";
+
+    let refused = run_ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before", "--json",
+        ],
+    )?;
+    assert_exit(&refused, 3, "agent repair --json on a not-ready gap");
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(document["error"]["code"], "seam_not_repair_eligible");
+    assert_eq!(document["error"]["disposition"], "not_started");
+    assert_eq!(document["status"], "refused");
+    assert!(
+        document["error"]["next"].is_null(),
+        "a not-ready gap has no next command to offer: {document}"
+    );
+    let stderr = stderr_text(&refused);
+    assert!(
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("the repair packet is not ready: ripr has no bounded repair route")
+            && stderr.contains("remain the manual route")
+            && stderr.contains("refusal code=seam_not_repair_eligible disposition=not_started"),
+        "the refusal must say why in plain words and keep the manual route:\n{stderr}"
+    );
+
+    // Negative control: a malformed gap id is an invocation error, not a
+    // typed refusal.
+    let malformed = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "not-a-gap-id",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&malformed, 2, "agent repair --json on a malformed gap id");
+    assert!(
+        !stderr_text(&malformed).contains("refusal code=seam_not_repair_eligible"),
+        "a malformed gap id must not be the typed not-ready refusal:\n{}",
+        stderr_text(&malformed)
+    );
+
+    // Negative control at the same boundary: a well-formed gap id the
+    // analysis does not hold reaches the gap-bound start and keeps its own
+    // exit-2 refusal, with no typed code.
+    let stale = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:amount>=999",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&stale, 2, "agent repair --json on a stale gap id");
+    let stale_stderr = stderr_text(&stale);
+    assert!(
+        stale_stderr.contains("names no current Python gap")
+            && !stale_stderr.contains("refusal code=seam_not_repair_eligible"),
+        "a stale gap id must keep its own unknown-gap refusal, not the typed not-ready one:\n{stale_stderr}"
     );
     Ok(())
 }
@@ -1246,6 +1343,59 @@ fn repair_card_compares_against_the_requested_base_on_start_and_retry() -> Resul
         stdout.contains(WITNESS_LIMITS_LINE),
         "control: against main the card must carry the witness:\n{stdout}"
     );
+    Ok(())
+}
+
+/// #17681 review: the card's detail routes replay the comparison its witness
+/// came from. On a repository with no default base (`trunk`, no
+/// `origin/HEAD`), `ripr repair --base trunk` binds a witness, and the
+/// verbose card's `ripr explain` and `ripr check` routes carry `--base trunk`
+/// on the first start and on the retry; without it they could not run.
+#[test]
+fn repair_card_detail_routes_keep_the_requested_base() -> Result<(), String> {
+    let fixture = Fixture::dir("facade-card-routes-base")?;
+    populate_docs_tip_topic_fixture(&fixture.root)?;
+    let root = &fixture.root;
+    run_git(root, &["branch", "-m", "main", "trunk"])?;
+    let root_arg = root.to_string_lossy().into_owned();
+    let args = [
+        "repair",
+        "--root",
+        root_arg.as_str(),
+        "--base",
+        "trunk",
+        "--verbose",
+    ];
+    for label in ["first start", "retry"] {
+        let repair = run_ripr(root, &args)?;
+        assert_exit(&repair, 0, label);
+        let stdout = stdout_text(&repair);
+        assert!(
+            stdout.contains("(finding probe:"),
+            "{label}: against trunk the card must bind a finding:\n{stdout}"
+        );
+        let routes: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.contains("detail [") && line.contains("ripr "))
+            .collect();
+        for needle in [
+            "ripr explain --base trunk ",
+            "ripr check --base trunk --json",
+        ] {
+            assert!(
+                routes.iter().any(|line| line.contains(needle)),
+                "{label}: no detail route has `{needle}`:\n{stdout}"
+            );
+        }
+        assert!(
+            !routes
+                .iter()
+                .any(|line| line.contains("ripr explain probe:")
+                    || line.ends_with("ripr check --json")),
+            "{label}: a detail route dropped the requested base:\n{stdout}"
+        );
+    }
+    assert_eq!(attempt_ids(root).len(), 1, "the retry resumes the attempt");
     Ok(())
 }
 

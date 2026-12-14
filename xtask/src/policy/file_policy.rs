@@ -2964,6 +2964,41 @@ mod tests {
     }
 
     #[test]
+    fn committed_xtask_test_selectors_name_one_target() -> Result<(), String> {
+        // A bare `cargo test -p xtask <filter>` makes file policy prepare and
+        // launch every xtask harness to list one filter (#16894, #17136).
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../policy/non-rust-allowlist.toml");
+        let commands = crate::read_file_policy_test_commands(&path.to_string_lossy())?;
+        let xtask = commands
+            .iter()
+            .filter(|row| row.command.starts_with("cargo test -p xtask "))
+            .collect::<Vec<_>>();
+        assert!(
+            xtask.iter().any(|row| row.command.contains(
+                "output_properties::committed_sarif_goldens_validate_against_oasis_schema"
+            )) && xtask
+                .iter()
+                .any(|row| row.command.contains("python_judged_panel_replay")),
+            "the SARIF schema and Python replay selectors must remain declared"
+        );
+        let package_wide = xtask
+            .iter()
+            .filter(|row| {
+                !row.command
+                    .split_whitespace()
+                    .any(|arg| matches!(arg, "--bin" | "--test" | "--example" | "--lib"))
+            })
+            .map(|row| row.command.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            package_wide.is_empty(),
+            "xtask selectors without a target open every harness: {package_wide:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn test_covered_by_contabo_ledger_splits_linux_shell_and_all_host_rows() -> Result<(), String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../policy/non-rust-allowlist.toml");

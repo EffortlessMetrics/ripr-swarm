@@ -757,10 +757,10 @@ const CLIENT_REQUEST_METHODS: &[&str] = &[
 impl ClientPatchSubject {
     fn of(def: &PythonFixtureDef) -> Self {
         let mut app_names: Vec<String> = Vec::new();
-        if let Some(super::route_client::ClientApplication::Name(name)) =
-            super::route_client::fixture_client_app_name(&def.body_text)
-        {
-            app_names.push(name);
+        // A factory-built client (`TestClient(build_app())`) is patched by
+        // rebinding the factory (#19407).
+        if let Some(app) = super::route_client::fixture_client_app_name(&def.body_text) {
+            app_names.push(app.spelled_name().to_string());
         }
         for link in &def.client_fixture_chain {
             app_names.push(link.name.clone());

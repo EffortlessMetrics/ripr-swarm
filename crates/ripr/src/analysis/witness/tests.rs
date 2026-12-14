@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::witness"))]
 use std::path::PathBuf;
 
 use crate::analysis::seam_classification::ClassifiedSeam;

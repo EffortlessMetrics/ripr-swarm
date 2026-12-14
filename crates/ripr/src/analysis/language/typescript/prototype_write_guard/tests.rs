@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::{prototype_writes, prototype_written_dynamically as written};
 
 #[test]
@@ -77,5 +78,45 @@ fn unrelated_prototype_mentions_are_not_writes() {
             super::PrototypeWrites::default(),
             "{src}"
         );
+    }
+}
+
+/// #19460: the source-side scan counts member writes only.
+#[test]
+fn source_member_writes_skip_reparenting_and_name_alias_members() {
+    use super::source_prototype_member_writes as source;
+    for src in [
+        "Object.assign(N.prototype, { first });",
+        "var k = 'first'; Object.getPrototypeOf(new N([]))[k] = f;",
+        "var k = 'first'; N.prototype[k] = f;",
+        "var { prototype } = N; prototype.first = f;",
+    ] {
+        assert!(source(src).dynamic, "{src}");
+    }
+    for src in [
+        "var p = N.prototype; p.first = f;",
+        "var p = N.prototype; p.first ||= f;",
+        "N.prototype['first'] = f;",
+        "Object.defineProperty(N.prototype, 'first', { value: f });",
+    ] {
+        let writes = source(src);
+        assert!(!writes.dynamic, "{src}");
+        assert_eq!(writes.named, ["first"], "{src}");
+    }
+    for src in [
+        // Re-parenting replaces no member.
+        "Object.setPrototypeOf(this, new.target.prototype);",
+        "Object.setPrototypeOf(this, N.prototype);",
+        "this.__proto__ = N.prototype;",
+        // A class's `prototype` property is not writable.
+        "N.prototype = {};",
+        // Reads.
+        "var p = N.prototype; var f = p.first; if (p.first === f) {}",
+        "var slice = Array.prototype.slice;",
+        "var o = Object.create(N.prototype, {});",
+        "class N { first() {} }",
+    ] {
+        let writes = source(src);
+        assert!(!writes.dynamic && writes.named.is_empty(), "{src}");
     }
 }
