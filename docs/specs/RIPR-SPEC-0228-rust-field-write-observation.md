@@ -192,13 +192,17 @@ the compared field (#19220): `b.items.clear()`, `b.items = rhs`, `b = rhs` or
 or closure does not count and a rewrite that reads the binding or another compared
 binding does not either. A `clear()` or `b.items = rhs` erases only back to the
 declaration, and only when every statement it erases touched nothing but that
-field: a `b.items…` statement, or a bare owner call whose every workspace body
-names no `self` state but `self.items` (returning `self` for chaining is
-allowed). An owner that also sets a counter or scale, another method, or an
-owner whose body cannot be read keeps the full history. A `clear()` also needs
-the declaration to be a no-argument `new()` / `default()` whose workspace body
-initializes the field empty (`Vec::new()`, `vec![]`, `Default::default()`); a
-seeded or derived constructor is not proof. `b = rhs` replaces the whole owner
+field: a `b.items…` statement, or a bare owner call that is the whole
+statement (no chained call after it) and whose every workspace body names no
+`self` state but `self.items` (returning `self` for chaining is allowed). An
+owner that also sets a counter or scale, another method, or an owner whose body
+cannot be read keeps the full history. A `clear()` also needs the declaration
+to be a no-argument `Type::new()` / `Type::default()` whose every workspace body
+is a single struct literal setting the field to an empty std sequence
+(`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`); a seeded,
+delegating or derived constructor, or one that pushes after building the
+value, is not proof. Interior mutability and statics stay outside this reading,
+as for the rest of the twin rule. `b = rhs` replaces the whole owner
 and with it the declaration. A twin that clears and runs
 the owner again then matches one that only ran it, and the credit is withheld;
 histories that still differ after the rewrite keep it. This only adds refusal.

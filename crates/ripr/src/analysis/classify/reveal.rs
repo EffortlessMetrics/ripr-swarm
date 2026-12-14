@@ -1224,7 +1224,27 @@ impl ErasableSetup<'_> {
         }
         let trimmed = statement.trim();
         let call = format!("{binding}.{}(", self.owner);
-        if uses.len() != 1 || !trimmed.starts_with(&call) || !trimmed.ends_with(')') {
+        if uses.len() != 1 || !trimmed.starts_with(&call) {
+            return false;
+        }
+        // The owner call must be the whole statement: a chained call after
+        // it (`d.add(20).set_scale(2)`) runs another method on the owner.
+        let mut depth = 0usize;
+        let mut close = None;
+        for (at, ch) in trimmed.char_indices().skip(call.len() - 1) {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close.is_none_or(|close| !trimmed[close + 1..].trim().is_empty()) {
             return false;
         }
         let bodies = (self.callee_bodies)(self.owner);
@@ -1232,38 +1252,65 @@ impl ErasableSetup<'_> {
     }
 
     /// Whether the constructor `rhs` (`Bag::new()`) provably leaves `path`
-    /// empty: every workspace body of that name that mentions the field
-    /// initializes it as `path: Vec::new()`, `vec![]`, `Default::default()` or
-    /// an argument-free `::new()` / `::default()`. A body that cannot be found
-    /// (a derived `Default`) is not proof.
+    /// empty: every workspace body of that associated function is a single
+    /// struct literal of the type (`Self { items: Vec::new(), .. }`, no
+    /// statements before it) that sets the field to an empty std sequence
+    /// (`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`). A body
+    /// that cannot be found (a derived `Default`), delegates, seeds the field
+    /// or pushes after building it is not proof.
+    ///
+    /// `builder_override::constructor_starts_empty` is the AST owner of the
+    /// same question for map and set fields; its collection list feeds the
+    /// keyed-read credit, so it is not widened to sequences here.
     fn constructor_starts_empty(&self, rhs: &str, path: &str) -> bool {
         // `Bag::new` selects that type's associated function.
         let Some(name) = rhs.trim().strip_suffix("()") else {
             return false;
         };
+        let Some((type_path, _)) = name.rsplit_once("::") else {
+            return false;
+        };
+        let type_name = type_path.rsplit("::").next().unwrap_or(type_path);
         let bodies = (self.callee_bodies)(name);
-        let mentioning: Vec<&String> = bodies
-            .iter()
-            .filter(|body| !word_uses(body, path).is_empty())
-            .collect();
-        !mentioning.is_empty()
-            && mentioning.iter().all(|body| {
+        !bodies.is_empty()
+            && bodies.iter().all(|body| {
                 let masked = mask_comments_and_strings(body);
-                let uses = word_uses(&masked, path);
-                uses.len() == 1
+                // Drop a carried signature and the closing brace.
+                let inner = match masked.find('{') {
+                    Some(brace) if masked[..brace].contains("fn ") => masked
+                        .get(brace + 1..)
+                        .and_then(|rest| rest.trim_end().strip_suffix('}'))
+                        .unwrap_or_default(),
+                    _ => masked.as_str(),
+                };
+                let inner = inner.trim();
+                let literal = ["Self", type_name].iter().any(|head| {
+                    inner
+                        .strip_prefix(head)
+                        .is_some_and(|rest| rest.trim_start().starts_with('{'))
+                });
+                let uses = word_uses(inner, path);
+                literal
+                    && !inner.contains(';')
+                    && uses.len() == 1
                     && uses.iter().all(|&at| {
-                        let rest = masked[at + path.len()..].trim_start();
+                        let rest = inner[at + path.len()..].trim_start();
                         rest.strip_prefix(':').is_some_and(|value| {
-                            let value = value.trim_start();
-                            let value = value
-                                .split([',', '}', '\n'])
+                            let value: String = value
+                                .split([',', '}'])
                                 .next()
                                 .unwrap_or_default()
-                                .trim();
-                            value == "vec![]"
-                                || value == "Vec::new()"
-                                || value == "Default::default()"
-                                || empty_constructor(value)
+                                .chars()
+                                .filter(|ch| !ch.is_whitespace())
+                                .collect();
+                            matches!(
+                                value.as_str(),
+                                "vec![]"
+                                    | "Vec::new()"
+                                    | "Vec::default()"
+                                    | "VecDeque::new()"
+                                    | "VecDeque::default()"
+                            )
                         })
                     })
             })

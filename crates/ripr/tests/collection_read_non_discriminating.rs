@@ -419,6 +419,23 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             true,
         ),
     ];
+    // A constructor that pushes after building the value is not shown to
+    // start the field empty, so a clear does not restart the history.
+    let seeded = "#[derive(Clone)]\npub struct Bag { pub items: Vec<u32> }\nimpl Bag {\n    pub fn new() -> Self { let mut s = Bag { items: Vec::new() }; s.items.push(9); s }\n    pub fn history(&self) -> &[u32] { &self.items }\n    pub fn add(&mut self, x: u32) -> &mut Self {\n        self.items.push(x);\n        self\n    }\n}\n";
+    let seeded_cases = [
+        (
+            "seeded_constructor_does_not_restart",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+        // A chained call after the owner runs another method on the owner:
+        // the statement is not read as erasable.
+        (
+            "chained_owner_call_does_not_restart",
+            "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20).add(1);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+            true,
+        ),
+    ];
     let mut wrong = Vec::new();
     let all_cases = cases
         .into_iter()
@@ -427,6 +444,11 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             counting_cases
                 .into_iter()
                 .map(|(name, body, credited)| (counting, counting_diff, name, body, credited)),
+        )
+        .chain(
+            seeded_cases
+                .into_iter()
+                .map(|(name, body, credited)| (seeded, diff, name, body, credited)),
         );
     for (production, diff, name, body, credited) in all_cases {
         let source = format!(
