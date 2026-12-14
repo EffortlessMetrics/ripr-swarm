@@ -7325,10 +7325,13 @@ fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
 /// that shares the owner's file, module or a token and is never seen calling
 /// anything that reaches it), by the rule `ripr check` applies to the same
 /// shape (#18943): a constant-like token (`MIB`) shared by the changed
-/// expression and the assertion operands does not show the assertion observes
-/// the owner's result. Another shared token, other than the owner's own
-/// parameters and digit literals (confirming only in an assertion bound to
-/// the owner, which a proximity-only test is not), keeps the credit.
+/// expression and the assertion does not show the assertion observes the
+/// owner's result. A constant counts wherever the statement names it
+/// (operands, message or format arguments); a non-constant name counts only
+/// in the compared operands, never the message (#19539). Another shared
+/// operand token, other than the owner's own parameters and digit literals
+/// (confirming only in an assertion bound to the owner, which a
+/// proximity-only test is not), keeps the credit.
 /// Known limit: unlike `ripr check`, a shared owner-local name or type name
 /// also keeps the credit here, which leaves the earlier repo reading.
 pub(in crate::analysis) fn assertion_shares_only_constant_names(

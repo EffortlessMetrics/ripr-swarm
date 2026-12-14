@@ -521,6 +521,7 @@ fn a_path_or_bracket_written_assertion_macro_does_not_grip_the_repo_seam() -> Re
         "assert_eq![units.len() as u64 * MIB, 2_097_152, \"Size conversion\"];",
         "assert_eq!{units.len() as u64 * MIB, 2_097_152, \"Size conversion\"}",
         "std::assert_eq![units.len() as u64 * MIB, 2_097_152, \"Size conversion\"];",
+        "std::debug_assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
     ];
     for assertion in spellings {
         let grip = repo_seam_grip_in("Size::mib", &mib_with_proximity_assertion(assertion))?;
@@ -548,9 +549,6 @@ fn a_constant_named_only_in_the_message_does_not_grip_the_repo_seam() -> Result<
         "std::assert!(units.len() > 0, \"MIB units\");",
         "core::assert_ne!(units.len(), 0, \"MIB\");",
         "std::assert_eq!(units.len(), 2, \"Size MIB\");",
-        // Not a discriminating spelling: `debug_assert_eq!` is read like the
-        // others but is kept out of the red cases.
-        "std::debug_assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
     ];
     for assertion in spellings {
         let grip = repo_seam_grip_in("Size::mib", &mib_with_proximity_assertion(assertion))?;
@@ -658,15 +656,16 @@ fn an_inherent_method_called_directly_with_an_assertion_keeps_the_repo_grip() ->
     Ok(())
 }
 
-/// #19539: an owner reached through a same-named trait method keeps the
-/// stand-down. `Meters + Meters` runs `impl Add for Meters`, whose `add` calls
-/// `Size::add`, so the operator test does run the owner.
+/// #19539: a same-named trait method that calls an unrelated `u64::add`
+/// does not stand the constant-name rule down for an inherent `Size::add`;
+/// the bare-name graph cannot tell that caller from one that reaches the
+/// owner, so neither is read as reaching it (RIPR-SPEC-0094 known limit).
 #[test]
-fn an_owner_reached_through_a_same_named_trait_method_keeps_the_repo_grip() -> Result<(), String> {
-    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\npub struct Meters(pub u64);\n\nimpl Size {\n    pub fn add(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\nimpl std::ops::Add for Meters {\n    type Output = Meters;\n    fn add(self, other: Meters) -> Meters {\n        Meters(Size::add(self.0 + other.0).0)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn smoke() {\n        let _ = Size::add(1);\n    }\n\n    #[test]\n    fn sum() {\n        let s = Meters(1) + Meters(1);\n        assert_eq!(s.0, 2 * MIB);\n    }\n}\n";
+fn an_unrelated_same_named_trait_method_does_not_keep_the_repo_grip() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\npub struct Meters(pub u64);\n\nimpl Size {\n    pub fn add(&self, n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\nimpl std::ops::Add for Meters {\n    type Output = Meters;\n    fn add(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn smoke() {\n        let _ = Size(1).add(2);\n    }\n\n    #[test]\n    fn mib_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }\n}\n";
     match repo_seam_grip_in("Size::add", lib)?.as_str() {
-        "strongly_gripped" => Ok(()),
-        other => Err(format!("expected strongly_gripped, found {other}")),
+        "strongly_gripped" => Err("an unrelated u64::add caller kept the grip".to_string()),
+        _ => Ok(()),
     }
 }
 

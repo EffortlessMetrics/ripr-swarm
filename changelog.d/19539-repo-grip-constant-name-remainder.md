@@ -7,5 +7,5 @@
   are read for non-constant names and the whole statement for constants.
   A free function or inherent method is never treated as dispatched by a trait
   call, including an inherent `Size::from` beside `impl From<u32> for Size`,
-  while a trait method on the name path keeps the stand-down even when it
-  shares the owner's name (#19539).
+  while a trait method on the name path keeps the stand-down; a trait method
+  that only shares the owner's name does not (#19539).

@@ -1797,10 +1797,11 @@ impl OwnerReach<'_, '_> {
     /// only, so `Size::from` beside `impl From<u64> for Other` is not blind. An
     /// inherent method or free function is never dispatchable by its own name:
     /// trait dispatch never selects it (`.into()` runs `impl From<u64> for
-    /// Size`, not `Size::from`). A function on the name path to the owner that
-    /// is itself a trait method keeps the per-name reading, even when it shares
-    /// the owner's name (`impl Add for Meters { fn add(..) { Size::add(..) } }`),
-    /// since the walk is by name there.
+    /// Size`, not `Size::from`). A differently named trait method on the name
+    /// path to the owner keeps the per-name reading. A same-named one
+    /// (`impl Add for Meters { fn add(..) { Size::add(..) } }`) does not: the
+    /// bare-name graph cannot tell it from an unrelated `u64::add` call, so
+    /// that shape reads below a grip (a known limit, the fail-closed side).
     pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
         self.path_untraced || self.owner_dispatches_implicitly(owner)
     }
@@ -1826,18 +1827,10 @@ impl OwnerReach<'_, '_> {
                 .reaching
                 .iter()
                 .copied()
-                // The walk never lists the owner's own name as reaching it, so
-                // a same-named caller (`fn add` calling `Size::add`) is added
-                // from the reverse edges.
-                .chain(
-                    self.graph
-                        .callers
-                        .get(self.owner_name.as_str())
-                        .into_iter()
-                        .flatten()
-                        .copied()
-                        .filter(|caller| *caller == self.owner_name.as_str()),
-                )
+                // The walk never lists the owner's own name as reaching it. A
+                // same-named trait caller (`fn add` calling `Size::add`) is not
+                // added: the bare-name graph cannot tell it from an unrelated
+                // `u64::add` call, and crediting that would be a false grip.
                 .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
                 .any(|name| {
                     self.graph.by_name.get(name).is_none_or(|functions| {

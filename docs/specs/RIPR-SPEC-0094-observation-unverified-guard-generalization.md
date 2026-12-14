@@ -1638,9 +1638,12 @@ Size`, is no longer treated as an owner the name walk cannot follow and reads
 `reachable_unrevealed` when its only test reaches it through the trait call; a
 test that calls `Size::from(2)` directly and asserts on it keeps its grip. A
 trait-impl owner (`impl From<u64> for Size`) stands the rule down, and so does a
-function on the name path to the owner that is itself a trait method, including
-one that shares the owner's name (`impl Add for Meters { fn add(..) {
-Size::add(..) } }` calling an inherent `Size::add`). The honesty corpus pins the
+function on the name path to the owner that is itself a trait method. A trait
+method that shares the owner's name (`impl Add for Meters { fn add(..) {
+Size::add(..) } }` calling an inherent `Size::add`) is not read as reaching the
+owner, because the bare-name graph cannot tell that call from an unrelated
+`u64::add(..)`; such an owner reads `reachable_unrevealed`, a known limit on the
+fail-closed side. The honesty corpus pins the
 readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
 `rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld`,
 `rust_repo_proximity_constant_token_unrelated_trait_method_name_withheld`, and
