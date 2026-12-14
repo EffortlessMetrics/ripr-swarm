@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::call_identity"))]
 use super::*;
 use crate::analysis::rust_index::summarize_file;
 
@@ -3598,6 +3599,52 @@ fn use_item_first_segment_marks_a_leading_separator() {
     assert_eq!(use_item_first_segment(body, at), Some(("pricing", false)));
 }
 
+/// #18913: the raw scan in front of the `include!` parse. A miss means the
+/// file holds no token sequence `include !`, so it is answered without a
+/// parse; every invocation spelling still reaches the parser.
+#[test]
+fn only_a_spelled_include_invocation_is_parsed_for_include() {
+    use crate::analysis::syntax::nesting_parse_calls;
+    for prose in [
+        "// this file includes helpers\nfn f() {}\n",
+        "const A: &str = include_str!(\"a.txt\");\nconst B: &[u8] = include_bytes!(\"b\");\n",
+        "fn includes(include_dirs: usize) -> usize { include_dirs }\n",
+        "fn preinclude() {}\nfn include_all() {}\nstruct S { include: bool }\n",
+        // Does not parse cleanly, and spells no invocation.
+        "// include the rest\nfn broken( {\n",
+    ] {
+        let before = nesting_parse_calls();
+        assert!(!source_includes_a_file(prose), "{prose}");
+        assert_eq!(nesting_parse_calls(), before, "{prose}");
+    }
+    for invocation in [
+        "include!(\"generated.rs\");\n",
+        "include !(\"generated.rs\");\n",
+        "include\n\t!(\"generated.rs\");\n",
+        "include\u{b}!(\"generated.rs\");\n",
+        "r#include!(\"generated.rs\");\n",
+        "include/* why */!(\"generated.rs\");\n",
+        "mod m { include! { \"generated.rs\" } }\n",
+    ] {
+        assert!(spells_include_invocation(invocation), "{invocation}");
+        assert!(source_includes_a_file(invocation), "{invocation}");
+    }
+    // A spelled invocation in a source that does not parse cleanly counts.
+    assert!(source_includes_a_file(
+        "include!(\"generated.rs\");\nfn broken( {\n"
+    ));
+    // A non-ASCII neighbour is left to the parser, which reads another name.
+    assert!(spells_include_invocation("fn f() { \u{e9}include!(); }\n"));
+    assert!(spells_include_invocation("fn f() { include\u{e9}(); }\n"));
+    // The scan only decides whether to parse: an invocation spelled in a
+    // string reaches the parser, which finds no macro call.
+    let quoted = "const HELP: &str = \"use include!(path)\";\n";
+    let before = nesting_parse_calls();
+    assert!(spells_include_invocation(quoted));
+    assert!(!source_includes_a_file(quoted));
+    assert_eq!(nesting_parse_calls(), before + 1);
+}
+
 /// #18222: the per-file reading behind [`scan_call_identity_shapes`] fans
 /// out off the rayon pool and runs in line on a pool worker; the fold keeps
 /// index order, so both produce the same shapes.
@@ -3678,6 +3725,18 @@ fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std
         project(scan_call_identity_shapes(&index))
     });
     assert_eq!(fanned_out, in_line);
+    // Priming on a pool worker may fan out, only inside its own scope, and
+    // stores exactly what the lazy first read computes.
+    assert!(index.call_identity_memos.shapes.get().is_none());
+    pool.install(|| {
+        crate::analysis::classify::owner_pin::with_primed_scan_fan_out(|| {
+            assert!(crate::analysis::classify::owner_pin::scan_fans_out());
+        });
+        assert!(!crate::analysis::classify::owner_pin::scan_fans_out());
+        prime_call_identity_shapes(&index);
+    });
+    let primed = index.call_identity_memos.shapes.get().cloned().map(project);
+    assert_eq!(primed.as_ref(), Some(&fanned_out));
     // Fixture controls: one package includes a file, the other mounts one
     // outside its directory and remaps a test module.
     let flags: Vec<_> = fanned_out
@@ -3687,5 +3746,85 @@ fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std
     assert!(flags.iter().any(|flags| flags.2), "{fanned_out:?}");
     assert!(flags.iter().any(|flags| flags.3), "{fanned_out:?}");
     assert!(flags.iter().any(|flags| flags.1), "{fanned_out:?}");
+    Ok(())
+}
+
+/// #19525: a fanned-out reading runs on pool workers, and the committed-source
+/// overlay is per thread. Each worker must install the caller's overlay, or a
+/// committed-history check reads the working-tree manifest for a file's
+/// package: here the committed manifest moves the library root and the
+/// working tree does not.
+#[test]
+fn fanned_out_call_identity_readings_see_the_callers_overlay()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    const WORKTREE: &str = "[package]\nname = \"orders\"\nversion = \"0.1.0\"\n";
+    const COMMITTED: &str =
+        "[package]\nname = \"orders\"\nversion = \"0.1.0\"\n[lib]\npath = \"custom/lib.rs\"\n";
+    let files: &[(&str, &str)] = &[
+        ("Cargo.toml", "[workspace]\nmembers = [\"orders\"]\n"),
+        ("orders/Cargo.toml", WORKTREE),
+        ("orders/custom/lib.rs", "pub mod price;\n"),
+        ("orders/custom/price.rs", "pub fn price() -> u32 { 1 }\n"),
+    ];
+    let keys = |overlaid: bool,
+                fan_out: bool|
+     -> Result<Vec<Option<String>>, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-call-identity-overlay-{}-{overlaid}-{fan_out}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        // Removes the fixture on every exit, including a failed `?` or assert.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RemoveOnDrop(root.clone());
+        for (path, text) in files {
+            let path = root.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, text)?;
+        }
+        let sources: Vec<PathBuf> = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".rs"))
+            .map(|(path, _)| PathBuf::from(path))
+            .collect();
+        let overlay = overlaid.then(|| {
+            std::sync::Arc::new(CommittedSourceOverlay::from_entries(
+                &root,
+                [("orders/Cargo.toml", Some(COMMITTED.as_bytes()))],
+            ))
+        });
+        // A fresh index per reading: the member-crate authority caches roots.
+        let scan = || -> Result<Vec<Option<String>>, String> {
+            let index = crate::analysis::facts::build_index(&root, &sources)?;
+            Ok(scan_call_identity_shapes(&index).into_keys().collect())
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let read = if fan_out {
+            // Off the pool: every reading runs on a global-pool worker.
+            assert!(crate::analysis::classify::owner_pin::scan_fans_out());
+            with_overlay(overlay, scan)
+        } else {
+            pool.install(|| {
+                assert!(!crate::analysis::classify::owner_pin::scan_fans_out());
+                with_overlay(overlay, scan)
+            })
+        };
+        Ok(read?)
+    };
+    let committed_in_line = keys(true, false)?;
+    let worktree_in_line = keys(false, false)?;
+    // Fixture control: the two manifests place the files differently.
+    assert_ne!(committed_in_line, worktree_in_line);
+    assert_eq!(keys(true, true)?, committed_in_line);
+    assert_eq!(keys(false, true)?, worktree_in_line);
     Ok(())
 }

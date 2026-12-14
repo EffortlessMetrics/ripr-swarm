@@ -10,7 +10,19 @@ const OWNER: &str = "function merge(base: any, extra: any): any {\n  const out =
 const CHANGED_LINE: (usize, &str) = (4, "    out[key] = (out[key] ?? 0) + extra[key];");
 
 fn class_of(label: &str, owner_source: &str, test_source: &str) -> Result<ExposureClass, String> {
+    class_with_sibling(label, owner_source, test_source, None)
+}
+
+fn class_with_sibling(
+    label: &str,
+    owner_source: &str,
+    test_source: &str,
+    sibling: Option<&str>,
+) -> Result<ExposureClass, String> {
     let root = ts_unique_tempdir(label)?;
+    if let Some(source) = sibling {
+        ts_write_file(&root.join("src/utils.js"), source)?;
+    }
     ts_write_file(&root.join("src/utils.ts"), owner_source)?;
     ts_write_file(&root.join("tests/utils.test.ts"), test_source)?;
     let result = TypeScriptAdapter.analyze_diff(
@@ -751,6 +763,21 @@ fn a_second_binding_of_the_module_withholds_when_a_sibling_is_unsafe() -> Result
             "{label}"
         );
     }
+    // An ambiguous extensionless import could still load the unsafe
+    // sibling, even when the observed member is imported by its exact path.
+    let exact = header.replace("src/utils'", "src/utils.ts'");
+    let ambiguous = format!(
+        "{exact}import {{ extend }} from '../src/utils';\nit('merges', () => {{\n  extend();\n{CALL}\n}});\n"
+    );
+    assert_ne!(
+        class_with_sibling(
+            "ambiguous-second",
+            &unsafe_owner,
+            &ambiguous,
+            Some("export function extend() {}"),
+        )?,
+        ExposureClass::Exposed
+    );
     // Control: with a `this`-free sibling the second binding is harmless.
     let safe_owner = OWNER.replace(
         "export default { merge };",
@@ -995,6 +1022,97 @@ fn class_with_barrel(
         })
         .map(|finding| finding.class)
         .ok_or_else(|| format!("{label}: expected a finding for `merge`"))
+}
+
+#[test]
+fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), String> {
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend() { require('./utils').default.merge = () => ({}); }\nexport default { merge, extend };",
+    );
+    let node = "import { createRequire as load } from 'node:module';";
+    // A bare load: current main already withholds every relation in a file
+    // that calls `.default.extend()` on the loaded module, so that spelling
+    // could not tell this rule's withhold from the existing one.
+    let owner_load = "load(import.meta.url)('../src/utils');";
+    for (name, factory, invoke, withheld) in [
+        ("node-alias", node, owner_load, true),
+        (
+            "module-alias",
+            "import { createRequire as load } from 'module';",
+            owner_load,
+            true,
+        ),
+        (
+            // A hook or sibling test that loads the owner module is already
+            // withheld for every owner, so the nested load sits in a suite body.
+            "suite-body",
+            node,
+            "describe('setup', () => { load(import.meta.url)('../src/utils'); });",
+            true,
+        ),
+        (
+            "different-path",
+            node,
+            "load(import.meta.url)('../src/other');",
+            false,
+        ),
+        (
+            "different-base",
+            node,
+            "load('/some/other/file.js')('../src/utils');",
+            false,
+        ),
+        (
+            "different-package",
+            "import { createRequire as load } from './loader';",
+            owner_load,
+            false,
+        ),
+        (
+            "type-only",
+            "import type { createRequire as load } from 'node:module';",
+            owner_load,
+            false,
+        ),
+        // #18624 review: a loop header binds `load` for its body. Other
+        // shadowing shapes are asserted at extraction in
+        // `inline_node_loader_records_only_the_imported_factory_binding`:
+        // their source text is already withheld for every owner here.
+        (
+            "for-of-shadow",
+            node,
+            "for (const load of [localFactory]) { load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "for-in-shadow",
+            node,
+            "for (const load in { localFactory }) { load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "loop-without-shadow",
+            node,
+            "for (const other of [1]) { load(import.meta.url)('../src/utils'); }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "{factory}\nimport utils from '../src/utils';\n{invoke}\nit('merges', () => {{\n{CALL}\n}});\n"
+        );
+        assert_eq!(
+            class_of(name, &unsafe_owner, &source)? == ExposureClass::Exposed,
+            !withheld,
+            "{name}"
+        );
+        assert_eq!(
+            class_of(name, OWNER, &source)?,
+            ExposureClass::Exposed,
+            "{name}: safe owner"
+        );
+    }
+    Ok(())
 }
 
 #[test]

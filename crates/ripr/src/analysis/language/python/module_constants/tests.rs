@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Named module-constant resolution for Python predicate boundaries (#4227):
 //! which names resolve, which stay unresolved because something can rebind
 //! them, and what the boundary classification does with each.
@@ -364,6 +365,35 @@ fn importing_a_writer_name_is_not_a_dynamic_write() {
         "import os; setattr(os, 'x', 1)\n",
         "from importlib import reload as r\n",
         "from unittest.mock import (\n    patch  # c\n    as p,\n)\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+/// #17645: a `**` unpacking of an object's attributes copies them into a new
+/// mapping; it writes no name, so the module stays enumerable.
+#[test]
+fn unpacking_an_attribute_mapping_is_not_a_dynamic_write() {
+    for source in [
+        "def explode(f):\n    return lambda ops: f(**ops.__dict__)\n",
+        "def explode(f):\n    return lambda ops: f(**vars(ops))\n",
+        "def explode(f, ops):\n    return f(a=1, **ops.inner.__dict__, b=2)\n",
+        "def merged(ops):\n    return {**vars(ops), \"x\": 1}\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+    // Anything else naming the mapping still counts: a write through it, a
+    // call on it, a bare `vars()` or `globals()`, or a `**` of a longer
+    // expression.
+    for source in [
+        "def poke(ops):\n    ops.__dict__[\"x\"] = 1\n",
+        "def poke(ops):\n    vars(ops).update(x=1)\n",
+        "def explode(f, ops):\n    return f(**vars(ops).copy())\n",
+        "def explode(f, ops):\n    return f(**ops.__dict__.copy())\n",
+        "def explode(f):\n    return f(**vars())\n",
+        "def explode(f):\n    return f(**__dict__)\n",
+        "def explode(f):\n    return f(**globals())\n",
+        "x = {**sys.modules[__name__].__dict__}\n",
     ] {
         assert!(super::writes_namespace_dynamically(source), "{source}");
     }
