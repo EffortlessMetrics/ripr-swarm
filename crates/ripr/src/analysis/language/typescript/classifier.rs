@@ -1743,11 +1743,11 @@ fn ts_identifier_occurrences(text: &str, name: &str) -> usize {
 /// declared once, never reassigned, and initialized by a method-spy factory
 /// call with a plain receiver path and a literal method name and nothing
 /// else (a third argument makes an accessor spy).
-fn ts_spied_method_of_local(test_body: &str, local: &str) -> Option<(String, String)> {
+fn ts_spied_method_of_local(test: &TypeScriptTest, local: &str) -> Option<(String, String)> {
     if local.is_empty() {
         return None;
     }
-    let declaration = single_local_initializer(test_body, local)?;
+    let declaration = single_local_initializer(test, local)?;
     if declaration.is_mutable {
         return None;
     }
@@ -1853,7 +1853,7 @@ fn ts_effect_observed_may_reach_changed_statement(
     // The assertion must read that one record, and the test must name the
     // spied receiver nowhere else (a second spy could rewire a sibling).
     if effect_target::is_plain_state_read(observed)
-        && let Some((receiver, method)) = ts_spied_method_of_local(&test.body_text, &root)
+        && let Some((receiver, method)) = ts_spied_method_of_local(test, &root)
         && ts_identifier_occurrences(&test.body_text, receiver.split('.').next().unwrap_or("")) == 1
     {
         let source =
