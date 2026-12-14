@@ -962,7 +962,7 @@ impl SpelledPathIdentities {
             let functions = index.functions();
             let same_named: Vec<&FunctionSummary> = functions
                 .iter()
-                .filter(|function| function.name == name)
+                .filter(|function| unraw_identifier(&function.name) == unraw_identifier(name))
                 .collect();
             same_named
                 .iter()
@@ -3766,7 +3766,7 @@ pub(in crate::analysis) fn text_calls_owner(
                 match (&owner.impl_context, segments.last()) {
                     (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
                         let rival = index.functions().iter().any(|other| {
-                            other.name == owner.name
+                            unraw_identifier(&other.name) == unraw_identifier(&owner.name)
                                 && other.id != owner.id
                                 && matches!(&other.impl_context,
                                     FunctionImplContext::Impl { self_type: own } if own == self_type)
@@ -5784,7 +5784,7 @@ fn local_rival_module_reading(
 ) -> bool {
     let defines_rival = index.functions().iter().any(|function| {
         function.file == test.file
-            && function.name == owner.name
+            && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
             && function.item.container == FunctionContainer::Free
             && function.item.has_body
     });
@@ -5965,6 +5965,15 @@ impl LocalModules {
                         |((first, _), (second, _))| masked.get(first + 1..*second) == Some("#"),
                     ))
         };
+        // A raw-spelled rival (`fn r#owner`) lexes as `r` then `owner` (#19605).
+        let names_owner = |index: usize| {
+            word_at(index) == Some(owner)
+                || (word_at(index) == Some("r")
+                    && word_at(index + 1) == Some(owner)
+                    && tokens.get(index).zip(tokens.get(index + 1)).is_some_and(
+                        |((first, _), (second, _))| masked.get(first + 1..*second) == Some("#"),
+                    ))
+        };
         let mut found = Self {
             owner: owner.to_string(),
             rivals: BTreeSet::new(),
@@ -6012,7 +6021,7 @@ impl LocalModules {
                     }
                     depth = depth.saturating_sub(1);
                 }
-                LexToken::Word(word) if word == "fn" && word_at(index + 1) == Some(owner) => {
+                LexToken::Word(word) if word == "fn" && names_owner(index + 1) => {
                     let body = tokens
                         .iter()
                         .skip(index + 2)
