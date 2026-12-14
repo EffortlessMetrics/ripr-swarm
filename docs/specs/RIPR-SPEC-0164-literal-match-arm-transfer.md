@@ -91,7 +91,9 @@ related test row pins the exact label per arm.
   (#19487) is held to the same rule on the exit path only: the row is
   kept when the exit the call takes (the guard's condition, the branch or
   arm it selects, or a statement that runs before the exit) names the
-  owner, because the call can re-enter with other arguments and reach the
+  owner or a same-file function that reaches it (directly or through other
+  same-file functions, methods and associated functions, matched by name),
+  because the call can re-enter with other arguments and reach the
   comparison. A self-call elsewhere in the owner, such as the comparison's
   own `else`, does not keep the row.
   Corpus cases `eq-divert-*` pin it; evaluating simple

@@ -169,6 +169,12 @@ const FEE_RECURSIVE_RETURN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n   
 const FEE_RECURSIVE_ELSE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
 const FEE_RECURSIVE_EXIT: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return fee(a, 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
 const FEE_RECURSIVE_BEFORE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let first = if depth == 0 { 0 } else { fee(a, 0) };\n    if depth == 0 {\n        return first;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_MUTUAL: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn helper(a: u32) -> u32 {\n    fee(a, 1)\n}\n";
+const FEE_MUTUAL_HOPS: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return outer(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn outer(a: u32) -> u32 {\n    inner(a)\n}\nfn inner(a: u32) -> u32 {\n    fee(a, 1)\n}\n";
+const FEE_MUTUAL_METHOD: &str = "pub struct Pricing;\nimpl Pricing {\n    pub fn helper(a: u32) -> u32 {\n        fee(a, 1)\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return Pricing::helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
+const FEE_HELPER_APART: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn helper(a: u32) -> u32 {\n    a + 1\n}\n";
+const FEE_RECURSIVE_GUARD: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 || fee(a, 1) == 9 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_RECURSIVE_ARM: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    match depth {\n        0 => fee(a, 1),\n        _ => {\n            if a > 18 {\n                2\n            } else {\n                1\n            }\n        }\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -236,6 +242,23 @@ fn a_recursive_owner_withdraws_the_row_unless_its_exit_path_re_enters() -> Resul
     assert_exposed(FEE_RECURSIVE_EXIT, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
     // A statement before the exit names the owner: it can re-enter first.
     assert_exposed(FEE_RECURSIVE_BEFORE, AGE, &["assert_eq!(fee(18, 1), 1);"])
+}
+
+#[test]
+fn an_exit_that_re_enters_the_owner_through_a_same_file_function_keeps_the_row()
+-> Result<(), String> {
+    // #19487: the exit `return helper(a)` reaches `fee(a, 1)`, which compares.
+    assert_exposed(FEE_MUTUAL, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // Through two same-file functions.
+    assert_exposed(FEE_MUTUAL_HOPS, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // Through an associated function.
+    assert_exposed(FEE_MUTUAL_METHOD, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // A guard condition that names the owner.
+    assert_exposed(FEE_RECURSIVE_GUARD, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // A match arm the call takes that names the owner.
+    assert_exposed(FEE_RECURSIVE_ARM, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // The helper never reaches the owner: the exit stays an exit.
+    assert_withdrawn(FEE_HELPER_APART, AGE, &["assert_eq!(fee(18, 0), 1);"])
 }
 
 #[test]

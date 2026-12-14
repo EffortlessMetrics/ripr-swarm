@@ -22,15 +22,19 @@
 //! are declared `bool` or a primitive integer, bound once, never `mut`, and
 //! fed a plain decimal or bool literal that fits the declared type. A `?`, a
 //! method call, a receiver field, a computed argument or any other shape is
-//! not read, and the row keeps today's reading. An owner whose body names
-//! itself (recursion, directly or through a macro) is not read either: the
-//! branch a call leaves by can call the owner again with other arguments.
+//! not read, and the row keeps today's reading. An exit path that re-enters
+//! the owner is not read either: the branch a call leaves by can call the
+//! owner again with other arguments. An exit path re-enters when it names the
+//! owner, or names a function declared in the same file whose body reaches the
+//! owner (directly or through other same-file functions, matched by name:
+//! functions, methods and associated functions alike).
 
 use super::ParameterValue;
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The inclusive range of each primitive integer type. `usize` and `isize`
 /// take their 32-bit ranges and `u128` stops at `i128::MAX`, so a literal
@@ -78,8 +82,9 @@ fn decimal(text: &str) -> Option<i128> {
 pub(super) struct EarlierExit {
     file: SourceFile,
     body: ast::BlockExpr,
-    /// The owner's own name, to see whether an exit path can re-enter it.
-    name: String,
+    /// The owner's own name plus every same-file function name whose body
+    /// reaches the owner, to see whether an exit path can re-enter it.
+    reaching: BTreeSet<String>,
     /// `(parameter, declared type)` for each parameter a row may decide a
     /// condition with.
     typed: Vec<(String, String)>,
@@ -91,7 +96,11 @@ impl EarlierExit {
     /// `None` when the owner does not parse as one function, the changed
     /// line holds no comparison, or nothing around it could show a row
     /// leaving first.
-    pub(super) fn read(owner: &FunctionSummary, line: usize) -> Option<Self> {
+    pub(super) fn read(
+        owner: &FunctionSummary,
+        file_source: Option<&str>,
+        line: usize,
+    ) -> Option<Self> {
         let offset = line.checked_sub(owner.start_line)?;
         let text = owner.body.as_str();
         let mut start = 0usize;
@@ -122,6 +131,7 @@ impl EarlierExit {
         }
         let body = function.body()?;
         let name = function.name()?.text().to_string();
+        let reaching = names_reaching(&name, file_source.unwrap_or(text));
         let comparisons: Vec<SyntaxNode> = body
             .syntax()
             .descendants()
@@ -140,7 +150,7 @@ impl EarlierExit {
         Some(Self {
             file,
             body,
-            name,
+            reaching,
             typed,
             comparisons,
         })
@@ -370,17 +380,19 @@ impl EarlierExit {
         false
     }
 
-    /// Whether `node` names the owner itself, as a call, a method call, a
-    /// path or a token inside a macro. A recursive owner can re-enter with
-    /// other arguments, so an exit path that names it does not keep the call
-    /// away from the comparison: `wide_r(input, 1)` takes the `else` of
-    /// `if depth == 0`, and that branch calls `wide_r(input, 0)`, which
-    /// compares. An exit path that never names the owner stays an exit even
-    /// when the comparison's own branch recurses.
+    /// Whether `node` names the owner itself, or a same-file function that
+    /// reaches it, as a call, a method call, a path or a token inside a
+    /// macro. A recursive owner can re-enter with other arguments, so an exit
+    /// path that names it does not keep the call away from the comparison:
+    /// `wide_r(input, 1)` takes the `else` of `if depth == 0`, and that
+    /// branch calls `wide_r(input, 0)`, which compares. The same holds when
+    /// the exit calls a helper that calls the owner. An exit path that never
+    /// names the owner or such a function stays an exit even when the
+    /// comparison's own branch recurses.
     fn reenters(&self, node: &SyntaxNode) -> bool {
         node.descendants_with_tokens()
             .filter_map(|element| element.into_token())
-            .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == self.name)
+            .any(|token| token.kind() == SyntaxKind::IDENT && self.reaching.contains(token.text()))
     }
 
     /// The literal a bare parameter path holds in this row.
@@ -572,17 +584,68 @@ fn readable_parameters(function: &ast::Fn, body: &ast::BlockExpr) -> Option<Vec<
     Some(typed)
 }
 
+/// The most rounds of same-file call-graph growth `names_reaching` takes.
+const REACH_DEPTH_CAP: usize = 16;
+
+/// `owner` plus the name of every function declared in `source` whose body
+/// names `owner` or, transitively, another such function. Matching is by
+/// name over every function, method and associated function, so a collision
+/// only over-includes, and an over-included exit falls back to the row being
+/// kept. Growth is a bounded fixed point over a visited set.
+fn names_reaching(owner: &str, source: &str) -> BTreeSet<String> {
+    let mut reaching = BTreeSet::from([owner.to_string()]);
+    let Some(parsed) = parse_clean_source_file_memoized(source) else {
+        return reaching;
+    };
+    let mut bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for function in parsed
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+    {
+        let (Some(name), Some(body)) = (function.name(), function.body()) else {
+            continue;
+        };
+        let idents = body
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| token.kind() == SyntaxKind::IDENT)
+            .map(|token| token.text().to_string());
+        bodies
+            .entry(name.text().to_string())
+            .or_default()
+            .extend(idents);
+    }
+    for _ in 0..REACH_DEPTH_CAP {
+        let grown: Vec<String> = bodies
+            .iter()
+            .filter(|(name, idents)| {
+                !reaching.contains(*name) && idents.iter().any(|ident| reaching.contains(ident))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        if grown.is_empty() {
+            break;
+        }
+        reaching.extend(grown);
+    }
+    reaching
+}
+
 /// `rows` without the calls shown to leave `owner` before the comparison on
 /// `line`. Every row stays when nothing can be read.
 pub(super) fn reaching_rows(
     owner: &FunctionSummary,
+    file_source: Option<&str>,
     line: usize,
     rows: Vec<Vec<ParameterValue>>,
 ) -> Vec<Vec<ParameterValue>> {
     if rows.is_empty() {
         return rows;
     }
-    match EarlierExit::read(owner, line) {
+    match EarlierExit::read(owner, file_source, line) {
         Some(exits) => rows.into_iter().filter(|row| !exits.takes(row)).collect(),
         None => rows,
     }
@@ -600,7 +663,11 @@ pub(super) fn boundary_rows_leave_first(
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
 ) -> Option<String> {
-    let exits = EarlierExit::read(owner, probe.location.line)?;
+    let file_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    let exits = EarlierExit::read(owner, file_source, probe.location.line)?;
     let parameters = super::function_parameters(owner);
     let rows = super::call_values_for_owner(
         owner,
