@@ -36,7 +36,8 @@ use super::call_variant::{PythonCallVariantEvidence, spellings};
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, helper_owner_call_candidates,
+    PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
+    helper_caller_walk_incomplete, helper_owner_call_candidates,
     import_source_module_matches_owner, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
@@ -67,7 +68,20 @@ pub(super) fn python_constant_arithmetic_evidence(
         // spells.
         return None;
     }
-    let (old_expr, new_expr, old_text, new_text) = changed_expression(old_line, new_line)?;
+    let Some((old_expr, new_expr, old_text, new_text)) = changed_expression(old_line, new_line)
+    else {
+        // The string twin: a changed string literal in a method chain over
+        // one parameter (#17798).
+        return super::string_transform::python_string_transform_evidence(
+            old_line,
+            new_line,
+            line,
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+        );
+    };
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -137,7 +151,7 @@ pub(super) fn python_constant_arithmetic_evidence(
 
 /// Whether `line` starts a statement of the owner's own body that every
 /// call reaches; see [`straight_prefix`].
-fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
     straight_prefix(source, owner, line).is_some()
 }
 
@@ -319,8 +333,13 @@ pub(super) type RunOwnersAndTests<'a> = (&'a [PythonOwner], &'a [PythonTest]);
 /// - The code of those files outside their test functions (module scope,
 ///   class bodies, `setUp`, helpers) names neither the owner nor any other
 ///   function of the run (`outside_test_names`).
-/// - No test anywhere in the run calls a source caller of the owner, same
-///   module or one cross-module hop (`helper_owner_call_candidates`).
+/// - No test that can run anywhere in the run calls a source caller of the
+///   owner, same module or one cross-module hop
+///   (`helper_owner_call_candidates`; a test that `never_runs` shows cannot
+///   run passes no input and is not counted), and
+///   that walk followed every caller: one a bound left unfollowed may have a
+///   test of its own (`helper_caller_walk_incomplete`,
+///   `cross_module_callers_exceed_cap`, #18927).
 ///
 /// Not seen: a test in another file that reaches the owner only through a
 /// helper defined in a test-support module beyond those hops.
@@ -433,7 +452,14 @@ pub(super) fn owner_paths_enumerated(
                     .any(|candidate| candidate.test.file == test.file)
             })
             .all(plain)
-        && helper_owner_call_candidates(owner, owners, all_tests).is_empty()
+        // A test that provably never runs passes no input at all, so it is
+        // not another path (Devin review of #19080); a conditionally active
+        // one may run and keeps the verdict.
+        && helper_owner_call_candidates(owner, owners, all_tests)
+            .iter()
+            .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
+        && !helper_caller_walk_incomplete(owner, owners)
+        && !cross_module_callers_exceed_cap(owner, owners)
 }
 
 /// Every name a test file spells outside its test functions and import
@@ -723,7 +749,7 @@ fn changed_expression(old_line: &str, new_line: &str) -> Option<(Expr, Expr, Str
 
 /// The assigned name (or None for a `return`), the expression and its
 /// spelling of a one-statement line.
-fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
+pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
     let text = line.trim();
     let Mod::Module(module) = parse(text, Mode::Module, "<changed line>").ok()? else {
         return None;

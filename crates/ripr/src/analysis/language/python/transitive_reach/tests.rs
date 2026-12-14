@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::analysis::language::python::classify::classify_change;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
@@ -225,13 +226,16 @@ class Factory:
         "tests/test_factory.py",
         "        if True:",
     )?;
-    assert_named_limitation(&finding);
+    // The `cls.` edge relates the test that calls `Factory.create` through
+    // the same-class caller relation (#18332), so the limitation does not
+    // attach.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
         finding
             .evidence
             .iter()
-            .any(|line| line.contains("entry `create`")),
-        "classmethod call should be the entry, not mere construction: {:?}",
+            .any(|line| line.starts_with("helper_owner_call: Factory.create calls")),
+        "classmethod call should be the caller, not mere construction: {:?}",
         finding.evidence
     );
     Ok(())
@@ -353,7 +357,7 @@ class Table:
 }
 
 #[test]
-fn depth_five_names_limitation_and_depth_six_stays_silent() -> Result<(), String> {
+fn depth_five_relates_and_depth_six_stays_silent() -> Result<(), String> {
     let chain = |hops: usize| {
         let mut body = String::from(
             "class Box:\n    @classmethod\n    def m0(cls):\n        return cls.m1()\n",
@@ -379,7 +383,20 @@ fn depth_five_names_limitation_and_depth_six_stays_silent() -> Result<(), String
         "tests/test_box.py",
         "        if True:",
     )?;
-    assert_named_limitation(&depth_five);
+    // Five `cls.` hops relate the test through `Box.m0` (#18332).
+    assert_eq!(
+        depth_five.class,
+        ExposureClass::WeaklyExposed,
+        "{depth_five:?}"
+    );
+    assert!(
+        depth_five
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call: Box.m0 calls")),
+        "{:?}",
+        depth_five.evidence
+    );
 
     let depth_six = classify_owner(
         &chain(6),
@@ -654,6 +671,50 @@ class Version:
 }
 
 #[test]
+fn classmethod_type_of_cls_names_the_metaclass_not_the_class() {
+    // #17472 review: in a `@classmethod`, `type(cls)` and `cls.__class__` are
+    // the metaclass. When the class and its metaclass both define `helper`,
+    // `meta.helper()` calls the metaclass's, so the class's `helper` is not a
+    // same-class callee. The plain `cls.helper()` call still is.
+    let owners = extract_owners(
+        Path::new("src/version.py"),
+        r#"
+class Meta(type):
+    def helper(cls):
+        return "meta"
+
+class Version(metaclass=Meta):
+    @staticmethod
+    def helper():
+        return "class"
+
+    @classmethod
+    def through_type(cls):
+        meta = type(cls)
+        return meta.helper()
+
+    @classmethod
+    def through_dunder(cls):
+        meta = cls.__class__
+        return meta.helper()
+
+    @classmethod
+    def direct(cls):
+        return cls.helper()
+"#,
+    );
+    let callees = |name: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.name == name)
+            .map(|owner| owner.same_class_callees.clone())
+    };
+    assert_eq!(callees("through_type"), Some(Vec::new()));
+    assert_eq!(callees("through_dunder"), Some(Vec::new()));
+    assert_eq!(callees("direct"), Some(vec!["helper".to_string()]));
+}
+
+#[test]
 fn staticmethod_reached_through_a_type_self_alias_names_limitation() -> Result<(), String> {
     // #17472: the changed staticmethod is reached from `bump` through
     // `cls = type(self)`, and the test constructs the class.
@@ -679,6 +740,19 @@ class Version:
         "tests/test_version.py",
         "            return token + \".2\"",
     )?;
-    assert_named_limitation(&finding);
+    // The name predates RIPR-SPEC-0201 slice 2, which now relates the test
+    // through the same-class caller `bump` as a reach-only
+    // `helper_owner_call` row, so the limitation no longer attaches; the row
+    // carries no oracle credit (fixture
+    // `python_staticmethod_type_self_alias_names_limitation`).
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call: Version.bump calls _increment")),
+        "the caller should be the same-class method `bump`: {:?}",
+        finding.evidence
+    );
     Ok(())
 }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::canonical_gap"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, SeamGripClass};
 use crate::analysis::test_grip_evidence::TestGripEvidence;

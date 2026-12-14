@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use rustpython_parser::ast::Mod;
 use rustpython_parser::{Mode, parse};
