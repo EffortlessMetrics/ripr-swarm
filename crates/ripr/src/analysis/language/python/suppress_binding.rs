@@ -35,7 +35,10 @@ impl SuppressBindings {
     pub(super) fn scan(text: &str) -> Self {
         let mut bindings = Self::default();
         for line in logical_lines(text) {
-            bindings.read_line(line.trim());
+            // `x = 1; suppress = 2` is two statements.
+            for statement in line.split(';') {
+                bindings.read_line(statement.trim());
+            }
         }
         bindings
     }
@@ -63,6 +66,16 @@ impl SuppressBindings {
         } else {
             SuppressSpelling::NotSuppress
         }
+    }
+
+    fn value_may_alias(&self, value: &str) -> bool {
+        let value = value.trim();
+        value.is_empty()
+            || value.ends_with(['(', '[', '{', '\\'])
+            || value.contains("suppress")
+            || value
+                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .any(|word| self.names.contains(word) || self.modules.contains(word))
     }
 
     fn read_line(&mut self, line: &str) {
@@ -113,14 +126,39 @@ impl SuppressBindings {
                 self.other.extend(identifiers(targets));
             }
         }
-        if let Some((targets, value)) = assignment_split(line) {
+        // A one-line compound statement (`if x: suppress = 1`) binds in its
+        // body.
+        if let Some(body) = compound_body(line) {
+            self.read_line(body);
+        }
+        // `a = b = value` binds every target.
+        let mut rest = line;
+        while let Some((targets, value)) = assignment_split(rest) {
             let names = identifiers(targets);
-            // `quiet = suppress` or `ignore = contextlib.suppress` binds a
-            // swallowing manager under a name no import shows: unresolved.
-            if value.contains("suppress") {
+            // `quiet = suppress`, `ignore = contextlib.suppress`, `q = s` for an
+            // imported alias `s`, or a value that continues on later lines
+            // may bind a swallowing manager under a name no import shows.
+            if self.value_may_alias(value) {
                 self.names.extend(names.iter().cloned());
             }
             self.other.extend(names);
+            rest = value.trim();
+        }
+        // Comprehension and lambda variables, and `as (a, suppress)`.
+        for (index, _) in line.match_indices(" for ") {
+            let targets = line.get(index + 5..).unwrap_or_default();
+            let targets = targets.split(" in ").next().unwrap_or_default();
+            self.other.extend(identifiers(targets));
+        }
+        for (index, _) in line.match_indices("lambda ") {
+            let params = line.get(index + 7..).unwrap_or_default();
+            let params = params.split(':').next().unwrap_or_default();
+            self.other.extend(identifiers(params));
+        }
+        for (index, _) in line.match_indices(" as (") {
+            let targets = line.get(index + 4..).unwrap_or_default();
+            let targets = targets.split(')').next().unwrap_or_default();
+            self.other.extend(identifiers(targets));
         }
         // `with ... as NAME`, `except ... as NAME`, and `NAME := ...`.
         for (index, _) in line.match_indices(" as ") {
@@ -183,11 +221,37 @@ fn assignment_split(line: &str) -> Option<(&str, &str)> {
             '=' if depth == 0 => {
                 let next = line.get(index + 1..).unwrap_or_default();
                 let previous = line.get(..index).unwrap_or_default();
-                if next.starts_with('=') || previous.ends_with(['=', '!', '<', '>']) {
+                let shift = previous.ends_with(">>") || previous.ends_with("<<");
+                if next.starts_with('=') || (!shift && previous.ends_with(['=', '!', '<', '>'])) {
                     return None;
                 }
-                let targets = previous.trim_end_matches(|ch: char| "+-*/%&|^@".contains(ch));
+                let targets = previous.trim_end_matches(|ch: char| "+-*/%&|^@<>".contains(ch));
                 return Some((targets, next));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The body of a one-line compound statement: `if x: suppress = 1` ->
+/// `suppress = 1`. `None` for any other line or an empty body.
+fn compound_body(line: &str) -> Option<&str> {
+    let head = leading_identifier(line)?;
+    if !matches!(
+        head,
+        "if" | "elif" | "else" | "while" | "for" | "try" | "except" | "finally" | "with"
+    ) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (index, ch) in line.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 => {
+                let body = line.get(index + 1..).unwrap_or_default().trim();
+                return (!body.is_empty() && !body.starts_with('=')).then_some(body);
             }
             _ => {}
         }

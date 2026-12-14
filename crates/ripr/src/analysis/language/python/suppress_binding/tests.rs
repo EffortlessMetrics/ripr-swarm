@@ -144,5 +144,62 @@ fn non_ascii_text_before_a_walrus_does_not_panic() {
     ] {
         let _ = resolve(source, "suppress");
     }
-    assert_eq!(resolve("(é := 1)\n", "é"), SuppressSpelling::NotSuppress);
+    // The walrus target is recorded as a binding of its own name.
+    assert_eq!(
+        resolve(
+            "from contextlib import suppress\n(suppress := 1)\n",
+            "suppress"
+        ),
+        SuppressSpelling::Unresolved
+    );
+}
+
+#[test]
+fn second_review_aliases_and_rebinds_resolve_unresolved() {
+    use SuppressSpelling::Unresolved;
+    for (source, spelling) in [
+        // Aliases a literal `suppress` search misses.
+        ("from contextlib import suppress as s\nq = s\n", "q"),
+        ("from contextlib import suppress\na = b = suppress\n", "b"),
+        (
+            "import contextlib\nignore = (\n    contextlib.suppress\n)\n",
+            "ignore",
+        ),
+        // Rebinds of a real import.
+        (
+            "from contextlib import suppress\nif x: suppress = 1\n",
+            "suppress",
+        ),
+        (
+            "from contextlib import suppress\nx = 1; suppress = 2\n",
+            "suppress",
+        ),
+        (
+            "from contextlib import suppress\nwith a as (x, suppress):\n    pass\n",
+            "suppress",
+        ),
+        (
+            "from contextlib import suppress\nys = [1 for suppress in y]\n",
+            "suppress",
+        ),
+        (
+            "from contextlib import suppress\nsuppress >>= 1\n",
+            "suppress",
+        ),
+        (
+            "from contextlib import suppress\nf = lambda suppress: 1\n",
+            "suppress",
+        ),
+    ] {
+        assert_eq!(
+            resolve(source, spelling),
+            Unresolved,
+            "{spelling} in {source:?}"
+        );
+    }
+    // A `#` inside a string is not a comment.
+    assert_eq!(
+        resolve("x = \"#\"; from contextlib import suppress\n", "suppress"),
+        SuppressSpelling::Suppress
+    );
 }
