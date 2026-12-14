@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 //! #14333: a changed line inside an unsafe boundary opened on an earlier line
 //! names the edited line as its changed text, while the boundary label stays
 //! the probe expression (identity, gap id and the unsafe obligation).

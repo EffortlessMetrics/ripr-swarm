@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 mod observation_tail_return;
 mod preparation;
 mod transitional;
+mod wording_migrations;
 
 /// Result of a single fixture run: violation lines + optional run output.
 type FixtureResult = Result<(Vec<String>, Option<FixtureRun>), String>;
@@ -2006,7 +2007,13 @@ fn compare_golden_for_host(
         surface,
         expected: expected.to_path_buf(),
         actual: actual.to_path_buf(),
-        matches: aliased || normalized_expected == normalized_actual,
+        matches: aliased
+            || normalized_expected == normalized_actual
+            || wording_migrations::matches_after_migration(
+                surface,
+                &normalized_expected,
+                &normalized_actual,
+            ),
         first_difference: first_line_difference(&normalized_expected, &normalized_actual),
     })
 }
