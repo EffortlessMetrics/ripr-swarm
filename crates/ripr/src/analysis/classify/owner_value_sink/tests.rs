@@ -355,6 +355,9 @@ fn value_reaching_shapes_read_reaches() {
         // and a comparing method reads its argument past a masked receiver.
         "assert_eq!(over::<u8, u16>(10), true);",
         "assert!(Some(over(9)).is_some().eq(&over(10)));",
+        // Multiplication by a nonzero literal still depends on the call.
+        "assert_eq!(over(10) as u32 * 3, 3);",
+        "assert_eq!(cart.over(10) as u32 * 3, 3);",
     ] {
         assert_eq!(one(assertion), OwnerValueFlow::Reaches, "{assertion}");
     }
@@ -381,6 +384,13 @@ fn discarded_or_masked_owner_values_read_masked() {
         "assert_eq!(Some(over(10)).iter().count(), 1);",
         "assert_eq!([over(10)].first().is_some(), true);",
         "assert_eq!(Some(over(10)).map(|_| 1), Some(1));",
+        // #17872: a zero-scaled operand carries no owner value, whichever
+        // side the zero is written on and for a method call on a receiver.
+        "assert_eq!(over(10) * 0, false);",
+        "assert_eq!(0 * over(10), false);",
+        "assert_eq!(over(10) * 0u32, false);",
+        "assert_eq!((over(10)) * (0), false);",
+        "assert_eq!(cart.over(10) * 0, false);",
     ] {
         assert_eq!(one(assertion), OwnerValueFlow::Masked, "{assertion}");
     }

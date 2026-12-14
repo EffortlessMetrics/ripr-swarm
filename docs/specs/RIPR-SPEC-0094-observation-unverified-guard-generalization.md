@@ -881,18 +881,23 @@ assertion's compared operands (never its message arguments) and answers:
   value" and keeps the `(observation_unverified)` token.
 
 Shapes that carry the value: the call itself and any method or field of its
-result; parentheses, `!`, `-`, `*`, `&`, `as`, `?`, `.await`; a tuple, array,
-`vec!`, struct literal, or uppercase-named constructor payload (`Some(..)`),
-compared whole (also with `eq`, `contains` and the other comparing methods)
-or taken out again with `unwrap` / `expect` / `unwrap_or` /
-`unwrap_or_default` / `into_inner`, or read through `clone`, `iter`,
-`collect`, `first`, `last`, `get`, `pop`, `next` and the like; a selected tuple element (`(over(10), 1).0`); any
-operand of a comparison, arithmetic or `&&` operator; the condition of an
-`if` and the scrutinee of a `match` or `matches!`; a block's tail; a
-`format!` argument; the single argument of a one-argument function call,
-`from`, `black_box`, `identity`, and `Box` / `Rc` / `Arc` / `Cell` /
-`RefCell` `::new`; the argument of `eq`, `ne`, `cmp`, `partial_cmp`,
-`contains`, `starts_with`, `ends_with`.
+result; parentheses, `!`, `-`, unary `*`, `&`, `as`, `?`, `.await`; a tuple,
+array, `vec!`, struct literal, or uppercase-named constructor payload
+(`Some(..)`), compared whole (also with `eq`, `contains` and the other
+comparing methods) or taken out again with `unwrap` / `expect` /
+`unwrap_or` / `unwrap_or_default` / `into_inner`, or read through `clone`,
+`iter`, `collect`, `first`, `last`, `get`, `pop`, `next` and the like; a
+selected tuple element (`(over(10), 1).0`); any operand of a comparison or
+`&&` operator; the condition of an `if` and the scrutinee of a `match` or
+`matches!`; a block's tail; a `format!` argument; the single argument of a
+one-argument function call, `from`, `black_box`, `identity`, and `Box` /
+`Rc` / `Arc` / `Cell` / `RefCell` `::new`; the argument of `eq`, `ne`,
+`cmp`, `partial_cmp`, `contains`, `starts_with`, `ends_with`; and an
+arithmetic operator whose result depends on the call. Multiplication by a
+zero integer literal (`over(10) * 0`, `0 * over(10)`, including parentheses
+or a type suffix) is `Masked`, not value-carrying (#17872): the product is
+zero whatever the call returns. A nonzero literal or a non-literal
+multiplier keeps the arithmetic reading.
 
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more
@@ -911,8 +916,9 @@ Static evidence only: `Reaches` says the syntax carries the value, not that
 the test would fail on a wrong one.
 
 Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
-and `crates/ripr/tests/predicate_owner_value_masked.rs` through
-`check_workspace` (every row of the issue's two tables).
+`crates/ripr/tests/predicate_owner_value_masked.rs` through `check_workspace`
+(every row of the issue's two tables plus the zero-scaled method call), and
+`fixtures/rust_predicate_owner_value_masked_zero_scaled_method`.
 
 ## A shared name beside a discarded owner value (#17327)
 

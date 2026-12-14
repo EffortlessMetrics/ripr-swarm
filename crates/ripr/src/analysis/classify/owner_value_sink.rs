@@ -165,6 +165,25 @@ fn boolean_literal(mut expr: ast::Expr) -> Option<bool> {
     }
 }
 
+/// Whether `expr` is a parenthesized integer literal whose value is zero.
+/// Multiplication by such a literal collapses the other operand's value, so
+/// it observes nothing about that operand (#17872).
+fn zero_integer_literal(mut expr: ast::Expr) -> bool {
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        let Some(inner) = paren.expr() else {
+            return false;
+        };
+        expr = inner;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::IntNumber(number) => number.value().is_ok_and(|value| value == 0),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 impl Sink {
     fn reaches(self) -> bool {
         matches!(self, Self::Value | Self::Record | Self::Payload)
@@ -1062,6 +1081,23 @@ impl Reader<'_> {
         }
         match op {
             Some(BinaryOp::Assignment { .. }) | None => self.unfollowed(expr.syntax()),
+            Some(BinaryOp::ArithOp(ast::ArithOp::Mul)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                let collapsed = (lhs
+                    .as_ref()
+                    .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                    && rhs_sink.reaches())
+                    || (rhs
+                        .as_ref()
+                        .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                        && lhs_sink.reaches());
+                if collapsed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
             Some(_) => self.any_value([self.inner(lhs, depth), self.inner(rhs, depth)]),
         }
     }

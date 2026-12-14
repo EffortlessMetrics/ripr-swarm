@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a predicate finding no longer reads `exposed` from an exact assertion that multiplies the changed method's result by zero (`assert_eq!(m.discount(100) * 0, 0)`), which cannot distinguish the versions. The assertion keeps its weak reading with `observation_unverified`, matching the existing zero-scaled free-call handling; nonzero multipliers and direct assertions stay `exposed` (#17872).
