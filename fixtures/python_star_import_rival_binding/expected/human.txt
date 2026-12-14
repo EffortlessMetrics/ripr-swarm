@@ -29,7 +29,9 @@ Start here:
   Suggested test: test_limit
   Test node: tests/test_core.py::test_limit
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_star_import_rival_binding/input && python -m pytest tests/test_core.py::test_limit) (high)
-  Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`
+  Next step — Python preview: a related test already calls `limit` with `n == 10`, but static
+    evidence cannot confirm its assertion reads that call's result; check that the assertion
+    observes the changed behavior rather than adding another boundary case
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `limit`
