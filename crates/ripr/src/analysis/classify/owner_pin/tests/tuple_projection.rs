@@ -206,6 +206,51 @@ fn operands_the_versions_tell_apart_stay_a_pin() -> Result<(), String> {
     Ok(())
 }
 
+/// #19592: 3 - 2 = 1 before and 2 + 3 = 5 after, so a pinned integer that is
+/// neither fails on both versions and is not a pin.
+#[test]
+fn a_pinned_integer_neither_version_returns_is_not_a_pin() -> Result<(), String> {
+    let std_add = "use std::ops::Add;\n";
+    for (label, body, expected) in [
+        (
+            "projection",
+            "    assert_eq!(Money(2).add(Money(3)).0, 99);",
+            0,
+        ),
+        (
+            "whole value",
+            "    assert_eq!(Money(2).add(Money(3)), Money(99));",
+            0,
+        ),
+        (
+            "negative",
+            "    assert_eq!(Money(2).add(Money(3)), Money(-5));",
+            0,
+        ),
+        (
+            "the old value",
+            "    assert_eq!(Money(2).add(Money(3)), Money(1));",
+            1,
+        ),
+        (
+            "the new value",
+            "    assert_eq!(Money(2).add(Money(3)).0, 5);",
+            1,
+        ),
+        // A pinned operand the subset does not read keeps the pin.
+        (
+            "computed pin",
+            "    assert_eq!(Money(2).add(Money(3)).0, 90 + 9);",
+            1,
+        ),
+    ] {
+        let tests = test_file(std_add, body);
+        let admitted = admitted_with_before(ADD_LIB, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
     let std_add = "use std::ops::Add;\n";

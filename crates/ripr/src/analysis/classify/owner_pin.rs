@@ -6787,13 +6787,21 @@ impl OwnerReturnPin {
         Some(stripped)
     }
 
-    /// #12808: whether both versions of a tuple-struct owner provably return
-    /// the same value for the literal operands `call` passes, so no assertion
-    /// on that call can tell the change apart, while some other operands do
-    /// (a rewrite equal on every input keeps its reading). The owner and its operands are
-    /// lowered to the closed integer subset; anything outside it answers
-    /// `false` and keeps the reading.
-    fn tuple_versions_agree(&self, call: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+    /// #12808: whether a pin on `call` of a tuple-struct owner cannot tell
+    /// the change apart. Either both versions provably return the same value
+    /// for the literal operands `call` passes while some other operands
+    /// differ (a rewrite equal on every input keeps its reading), or, #19592,
+    /// the pinned `expected` (`Money(99)`, or `99` behind a `.0` projection)
+    /// is an integer neither version returns for them. The owner and its
+    /// operands are lowered to the closed integer subset; anything outside it
+    /// answers `false` and keeps the reading.
+    fn tuple_pin_cannot_notice(
+        &self,
+        call: &str,
+        expected: &str,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
         let (Some(type_name), Some(change)) =
             (self.tuple_projection.as_deref(), &self.tuple_change)
         else {
@@ -6827,7 +6835,21 @@ impl OwnerReturnPin {
         ) else {
             return false;
         };
-        closed.versions_agree(&self.name, &lowered) && closed.versions_differ_somewhere()
+        if closed.versions_agree(&self.name, &lowered) && closed.versions_differ_somewhere() {
+            return true;
+        }
+        // The pinned literal, with the struct's own constructor dropped as
+        // the lowered owner drops it. Only a plain decimal integer is read.
+        let expected = expected.trim();
+        let pinned = expected
+            .strip_prefix(type_name)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'))
+            .map_or(expected, str::trim);
+        let digits = pinned.strip_prefix('-').unwrap_or(pinned);
+        !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && closed.provably_unpinned(&self.name, &lowered, pinned)
     }
 
     fn awaited_call_shape<'a>(
@@ -7846,11 +7868,12 @@ impl OwnerReturnPin {
             return false;
         }
         // #12808: a tuple-struct owner whose two versions return the same
-        // value for the call's literal operands is invisible to the call.
+        // value for the call's literal operands is invisible to the call,
+        // and (#19592) so is a pinned integer neither version returns.
         if helper.is_none()
             && self.tuple_change.is_some()
             && let Some(call) = call_text
-            && self.tuple_versions_agree(call, index, syntax)
+            && self.tuple_pin_cannot_notice(call, expected, index, syntax)
         {
             return false;
         }

@@ -246,6 +246,45 @@ fn a_diff_that_also_changes_the_guard_keeps_the_pin_unproven() -> Result<(), Str
     Ok(())
 }
 
+/// #19592: a tuple-struct owner returns 1 before (`3 - 2`) and 5 after
+/// (`2 + 3`) for the pinned call, so a pin of any other integer fails on both
+/// versions and credits nothing; a pin of either value keeps its credit.
+#[test]
+fn a_tuple_owner_pin_of_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    let after = "use std::ops::Add;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Money(pub i64);
+
+impl Add for Money {
+    type Output = Money;
+    fn add(self, other: Money) -> Money {
+        Self(other.0 + self.0)
+    }
+}";
+    let before = after.replace("other.0 + self.0", "other.0 - self.0");
+    let class = |assertions: &str| -> Result<ExposureClass, String> {
+        let findings =
+            TempRepo::create(&lib(after, assertions), &fn_diff(&before, after))?.findings()?;
+        Ok(finding_on_line(&findings, 9, "other.0 + self.0")?
+            .class
+            .clone())
+    };
+    for assertions in [
+        "assert_eq!(Money(2).add(Money(3)).0, 99);",
+        "assert_eq!(Money(2).add(Money(3)), Money(99));",
+    ] {
+        assert_ne!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
+    }
+    for assertions in [
+        "assert_eq!(Money(2).add(Money(3)).0, 5);",
+        "assert_eq!(Money(2).add(Money(3)), Money(1));",
+    ] {
+        assert_eq!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
+    }
+    Ok(())
+}
+
 fn one_line_shipping_findings(before: &str, assertions: &str) -> Result<Vec<Finding>, String> {
     let after = "pub fn shipping(weight: u32) -> u32 {
     if weight > 25 { 18 } else { 5 }
