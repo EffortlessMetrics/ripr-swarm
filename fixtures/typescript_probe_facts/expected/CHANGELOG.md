@@ -1061,14 +1061,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — typescript_probe_facts (55)
-
-Reason:
-RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
-
-Command:
-`cargo xtask goldens bless typescript_probe_facts --reason "..."`
-
-Updated:
-- `expected/human.txt`
