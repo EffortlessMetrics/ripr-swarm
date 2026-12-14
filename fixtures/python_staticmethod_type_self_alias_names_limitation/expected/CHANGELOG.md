@@ -47,3 +47,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (5)
+
+Reason:
+RIPR-SPEC-0026: refresh the no-repair-start wording for the current merged base (#18804)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/human.txt`
