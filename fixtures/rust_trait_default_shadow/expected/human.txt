@@ -32,7 +32,7 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/rust_trait_default_shadow/input --diff <cwd>/fixtures/rust_trait_default_shadow/diff.patch --mode fast --at probe:src_lib.rs:return_value:f04fc840
   no repair start offered: ripr found 2 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
 No test stub here: the owner is a trait default method or nested function, sits in an impl local to a block or whose self type is not a plain path, sits behind a cfg a plain `cargo test` build may not enable, or takes a typed `self` receiver
-Write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
+Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand: call the function with an input that reaches the changed line and assert the exact value it returns; then rerun `ripr check`.
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

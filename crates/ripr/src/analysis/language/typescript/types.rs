@@ -155,6 +155,13 @@ pub(crate) enum TypeScriptMethodKind {
     /// `Class.NAME = ...` of the same file replaces (#16314, RIPR-SPEC-0243
     /// rule 29): calls reach the assigned value, so it relates to no test.
     ReplacedByAssignment,
+    /// An instance method, getter or setter of a class whose file writes to a
+    /// prototype in a form that names no single statement ripr reads
+    /// (`Object.assign(Class.prototype, {...})`, a computed key,
+    /// `Object.getPrototypeOf(...)[k] = ...`, a write through an alias of a
+    /// prototype; #19460, RIPR-SPEC-0243 rule 29): a call may reach the
+    /// written value, so it relates to no test.
+    PrototypeWritten,
 }
 
 impl TypeScriptOwner {
@@ -207,7 +214,7 @@ pub(crate) struct TypeScriptTest {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) body_text: String,
-    /// Reach-only source with unreferenced local function values masked.
+    /// Execution view with unused functions masked and direct callees normalized.
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
@@ -375,6 +382,12 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// Use the same call spelling for relation discovery and for confirming
+    /// an imported alias or reading call arguments after that discovery.
+    pub(crate) fn execution_body(&self) -> &str {
+        self.reach_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Relation decisions use the admitted execution surface without changing
     /// the source/oracle object retained in a related-test candidate.
     pub(crate) fn reach_view(&self) -> Option<Self> {
@@ -397,10 +410,9 @@ pub(crate) struct TypeScriptScopeBinding {
     /// tests), is only declared, or anything else in the file could rebind
     /// the name or the class.
     pub(crate) constructed_by: Option<String>,
-    /// The namespace import locals whose same-named member `name` holds on
-    /// each iteration, when `name` is a loop header's shorthand destructure
-    /// from a file-level table of namespace imports (#13592, unjs/ohash):
-    /// `for (const [, { digest }] of Object.entries({ js: cryptoJS }))`.
+    /// The namespace imports supplying this same-named destructured binding:
+    /// a direct ES namespace pick, an enumerated string tag selecting between
+    /// two imports (#18985), or a namespace implementation table (#13592).
     /// Empty for every other binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) namespace_member_of: Vec<String>,
@@ -1102,6 +1114,12 @@ pub(crate) struct TypeScriptRelatedCandidate<'a> {
 }
 
 impl<'a> TypeScriptRelatedCandidate<'a> {
+    /// The same relation read against `test`, a per-change copy of this
+    /// candidate's test (`ts_loose_literal_demotions`).
+    pub(crate) fn with_test(self, test: &'a TypeScriptTest) -> Self {
+        Self { test, ..self }
+    }
+
     pub(super) fn with_owner_path(
         test: &'a TypeScriptTest,
         relation: TypeScriptRelationKind,
@@ -1191,6 +1209,13 @@ pub(crate) struct TypeScriptAssertion {
     /// credits it against an owner declared to return `number`
     /// (`ts_typed_loose_number_facts`).
     pub(crate) loose_number_expected: bool,
+    /// RIPR-SPEC-0247 rule 2: this `exact_value` / strong reading comes from
+    /// loose `==` equality (`equal`, legacy `deepEqual`) against a literal
+    /// that only its own type's values equal, apart from a value of another
+    /// type that coerces to it (`"8080" == 8080`, `["ann"] == "ann"`). The
+    /// classifier keeps the reading only for a change that keeps the value's
+    /// type (`ts_loose_literal_demotions`, #17991).
+    pub(crate) loose_literal_pin: bool,
     /// Whether this matcher compares objects by reference identity
     /// (`===` / `Object.is`), so RIPR-SPEC-0246 rule 1 can pin a
     /// copy-for-identity change. Built-in `toBe`, `strictEqual`, and AVA

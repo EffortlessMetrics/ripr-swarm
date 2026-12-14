@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::field_reach"))]
 use super::*;
 use crate::analysis::rust_index::summarize_file;
 use std::path::PathBuf;
