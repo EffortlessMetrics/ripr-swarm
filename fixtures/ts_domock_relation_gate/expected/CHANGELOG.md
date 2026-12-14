@@ -465,16 +465,6 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 
-## Pending — ts_domock_relation_gate (39)
-
-Reason:
-RIPR-SPEC-0026: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
-
-Command:
-`cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
-
-Updated:
-- `expected/human.txt`
 
 ## Pending — ts_domock_relation_gate (40)
 
@@ -503,6 +493,17 @@ Updated:
 
 Reason:
 RIPR-SPEC-0122: TypeScript static-limit next step routed through the shared next_step_for_language guidance after #17693; a test-side limit's Safe next action says follow the Next step by hand, then rerun (#17401)
+
+Command:
+`cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — ts_domock_relation_gate (39)
+
+Reason:
+RIPR-SPEC-0026: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
 
 Command:
 `cargo xtask goldens bless ts_domock_relation_gate --reason "..."`
