@@ -1127,7 +1127,8 @@ This order is the existing behavior and is normative:
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
-  (RIPR-SPEC-0201).
+  (RIPR-SPEC-0201), or as `static_unknown` for a top-level function whose
+  caller walk a bound stopped (RIPR-SPEC-0028, #18927).
 
 8. **Detection is token-shaped.** Every line check above reads tokens
    outside string literals and comments, never raw substrings:
@@ -1303,7 +1304,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     held by an unchanged sibling is not the changed element. A
     whole-collection comparison counts only when a dict or list display is
     the other compared operand of the assertion, not when `== {` or `== [`
-    appears anywhere in its text.
+    appears anywhere in its text. Equality is symmetric: the display may be
+    written first (`assert {...} == whole_config()`), and then it must be
+    the whole left operand (#18369). The other operand must hold on every
+    path (an `or` or conditional tail, even after an `and`, refuses), and an
+    order-erasing wrapper such as `set(...)`, `sorted(...)` or `Counter(...)`
+    around it refuses.
     A changed element on its own line of a multi-line literal bound by
     `return` or an assignment is judged as the joined enclosing literal, so
     the same rules apply as for a one-line literal.

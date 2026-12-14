@@ -2345,7 +2345,11 @@ only when PowerShell needs a different line and an honest translation exists;
 These commands are composed from typed seam and attempt ids, never lifted
 from prose. `repair_needs_item` (its canonical next-action block) and
 `attempt_baseline_blocked` (the attempt status) still print that context on
-stderr only. For
+stderr only. One advanced spelling writes this document too (#19533):
+`ripr agent repair --gap-id <gap> --base <base> --phase before --json` on a
+gap whose repair packet is not ready exits `3` and writes
+`code: "seam_not_repair_eligible"` with `disposition: "not_started"` (the
+gap id fills the seam slot, as in the gap-bound manifest). For
 example, `ripr continue --json` with no attempt
 writes `code: "no_current_attempt"` and `disposition: "not_started"`.
 Refusals inside the after-phase check keep their own documents
@@ -4882,7 +4886,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 
 - `wrapper_error_binding_unresolved` -- (additive, #3700) A wrapper error conversion (`callee(..).map_err(..)`) takes its error-variant identity from the converted callee, and ripr cannot establish that the boxed conversion preserves that variant. The wrapper-specific producer attaches this discriminator and structured detail to `weakly_exposed` findings. A `reachable_unrevealed` finding with a `no_assertion` consumer may retain secondary wrapper-binding missing text while omitting both optional fields. The seam stays below `exposed`; this is a named limitation, not a coverage or repair claim.
 
-- `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim.
+- `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -5927,6 +5931,12 @@ For a TypeScript or Python finding whose repair packet is complete,
 before` as the start line (RIPR-SPEC-0311, #9103; Python #10373). The command
 re-runs the diff-scoped check against `--base`, requires the same shared packet validator to accept the finding, and
 otherwise refuses with "the repair packet is not ready" and writes nothing.
+That not-ready refusal is typed (#19533): it exits `3` with the stderr line
+`refusal code=seam_not_repair_eligible disposition=not_started`, and under
+`--json` writes the `cli_refusal` document with that code and disposition;
+without `--json` stdout stays empty. The other refusals of this command
+(a gap id the analysis does not hold, an incomplete analysis, uncommitted
+source changes, an unresolvable base) keep exit `2`.
 A refused start restores the shared workflow artifacts to the bytes they had
 before the invocation (removing only files it created). On
 acceptance it writes `before.check-findings.json` (a `check-findings-json`
@@ -21713,6 +21723,14 @@ force; a distinct checkout with identical content is still a wrong root.
 from explicit `GapRecord` input. The input may be a `records` array,
 `gap_records` array, raw record array, or the `fixtures/gap-decision-ledger`
 corpus shape where each case contains `expected_gap_record`.
+
+Saved `receipt.movement: "unchanged_after_attempt"` renders as `"unchanged"`.
+Both spellings contribute once to `summary.receipt_unchanged_after_attempt_total`.
+An explicit `unknown` movement stays unknown. An unrecognized token is preserved
+and produces a ledger warning. Neither contributes to the unchanged count.
+In `pr-summary`, `receipt_status.receipts_present` sums this counter and
+`receipt_improved_total` when both are unsigned integers. Missing or malformed
+counter evidence yields `"not_available"`.
 
 `ripr reports gap-ledger --repo-exposure <path>` derives conservative
 repo-scoped Rust `GapRecord` entries from existing

@@ -2755,3 +2755,68 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
     // A finding without an old line keeps the `path:line` row.
     assert!(hidden.contains("    - src/lib.rs:42 ("), "{rendered}");
 }
+
+fn untied_weak_finding(id: &str, file: &str) -> Finding {
+    let mut finding = finding_at(id, file, ExposureClass::WeaklyExposed);
+    finding.evidence.push(format!(
+        "{}boundary_unwitnessed",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    ));
+    finding
+}
+
+/// #19531: a strong-but-untied weak finding is listed first (and sorts first
+/// by path) yet an unmarked weak gap leads `Start here` over it; it still
+/// leads `no_static_path`, a static unknown and `exposed`.
+#[test]
+fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
+    let selected = |findings: Vec<Finding>| {
+        let output = test_output(findings);
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        (
+            triage.selected.map(|finding| finding.id.clone()),
+            triage.state,
+        )
+    };
+    let untied = || untied_weak_finding("finding:untied", "src/a.rs");
+    assert!(
+        crate::domain::is_untied_strong_oracle(&untied()),
+        "fixture subject"
+    );
+
+    let (id, _) = selected(vec![
+        untied(),
+        finding_at("finding:weak", "src/b.rs", ExposureClass::WeaklyExposed),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:weak"));
+
+    let (id, _) = selected(vec![
+        finding_at("finding:unknown", "src/0.rs", ExposureClass::StaticUnknown),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+
+    let (id, _) = selected(vec![
+        finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+
+    let (id, state) = selected(vec![
+        finding_at("finding:exposed", "src/0.rs", ExposureClass::Exposed),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+    assert_eq!(state, HumanTriageState::TopGap);
+
+    // Negative control: without the marker the same pair keeps path order.
+    let mut plain = untied();
+    plain
+        .evidence
+        .retain(|line| !line.starts_with(crate::domain::UNTIED_STRONG_ORACLE_PREFIX));
+    let (id, _) = selected(vec![
+        plain,
+        finding_at("finding:weak", "src/b.rs", ExposureClass::WeaklyExposed),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+}

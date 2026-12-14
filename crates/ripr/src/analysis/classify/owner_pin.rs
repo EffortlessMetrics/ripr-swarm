@@ -5235,8 +5235,16 @@ impl Drop for PrimedScanFanOut {
 }
 
 /// Whether a production macro-site scan on this thread maps over the pool.
-fn scan_fans_out() -> bool {
+pub(in crate::analysis) fn scan_fans_out() -> bool {
     nested_parallelism_allowed() || PRIMED_SCAN_FAN_OUT.with(std::cell::Cell::get)
+}
+
+/// Runs `prime` as a priming scan: a whole-index scan paid on a classify-pool
+/// thread before any probe is queued may fan out over that pool, for the
+/// reason [`PrimedScanFanOut`] gives.
+pub(in crate::analysis) fn with_primed_scan_fan_out<R>(prime: impl FnOnce() -> R) -> R {
+    let _fan_out = PrimedScanFanOut::enter();
+    prime()
 }
 
 /// Test witness (#9211): the `(source hash, fanned out)` of every file a
@@ -19903,6 +19911,59 @@ pub(in crate::analysis) fn test_receiver_named_type(
         // (or a type and an alias) of one name, in any module or file, make
         // the name ambiguous (`alt::Pool` imported over the real `Pool`), so
         // identity is not established.
+        ReceiverType::Named(name) if workspace_type_name_count(&name, index) == 1 => Some(name),
+        ReceiverType::Named(_) | ReceiverType::ByteSlice => None,
+    }
+}
+
+/// #19010: [`test_receiver_named_type`] for a same-file assertion helper's
+/// body (`helper` is the helper read as a test-shaped fact). The helper's own
+/// `let` bindings and by-value parameter type the receiver as for a test; a
+/// parameter declared exactly `&T` or `&mut T` is typed as `T` through the
+/// same import, alias and shadow checks (`fn assert_match(req: &Req, ..)`).
+/// A rebound name, a generic or `impl`/`dyn` type, a foreign or aliased
+/// import and an ambiguous type name answer `None`.
+pub(in crate::analysis) fn helper_receiver_named_type(
+    helper: &TestSummary,
+    receiver: &str,
+    owner: OwnerScope<'_>,
+    index: &RustIndex,
+) -> Option<String> {
+    // A parameter types the receiver only when its declared type is one
+    // plain identifier after one optional borrow. The shared reader below
+    // reads a path by its last segment, so `p: &std::path::Path` would name a
+    // workspace `Path` the helper never receives; a qualified, generic or
+    // otherwise compound parameter type is refused before either reader.
+    let plain_receiver = receiver.trim();
+    let parameter = is_plain_identifier(plain_receiver)
+        .then(|| parameter_annotation(helper, plain_receiver))
+        .flatten();
+    let bare = parameter.as_deref().map(|annotation| {
+        let annotation = annotation.trim();
+        annotation.strip_prefix('&').map_or(annotation, |rest| {
+            let rest = rest.trim_start();
+            rest.strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start)
+        })
+    });
+    if bare.is_some_and(|bare| !is_plain_identifier(bare)) {
+        return None;
+    }
+    if let Some(named) = test_receiver_named_type(helper, receiver, owner, index) {
+        return Some(named);
+    }
+    let bare = bare?;
+    let files = index.files();
+    let source: Option<&str> = files
+        .get(&helper.file)
+        .map(|facts| facts.data().source.as_ref());
+    let imports_foreign = |_: &Path, name: &str| {
+        source.is_none_or(|source| {
+            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+        })
+    };
+    match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {
         ReceiverType::Named(name) if workspace_type_name_count(&name, index) == 1 => Some(name),
         ReceiverType::Named(_) | ReceiverType::ByteSlice => None,
     }
