@@ -1813,31 +1813,8 @@ fn value_helper_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         view.fixture_defs.clear();
         view.value_helpers.clear();
         !bare_name_bound_to_other_module(&view, owner)
-            && !method_name_called_only_on_literals(&view.body_text, owner)
             && (body_calls_owner(&view.body_text, owner) || import_alias_calls_owner(&view, owner))
     })
-}
-
-/// Whether a method owner's name is called in a helper body only on a dict,
-/// set or string literal (`{"key": 1}.get("key")`, `", ".join(parts)`), which
-/// is never the owner's class (#19530). The helper view has no receiver
-/// provenance, so a name, a call result or a subscript as the receiver keeps
-/// the attribute-name reading.
-fn method_name_called_only_on_literals(body_text: &str, owner: &PythonOwner) -> bool {
-    if !matches!(
-        owner.owner_kind,
-        Some(OwnerKind::Method | OwnerKind::ClassMethod)
-    ) {
-        return false;
-    }
-    let needle = format!(".{}(", owner.name);
-    let mut receivers = body_text
-        .match_indices(&needle)
-        .filter(|(idx, _)| !line_prefix_looks_like_comment_or_string(body_text, *idx))
-        .map(|(idx, _)| body_text[..idx].trim_end().chars().next_back())
-        .peekable();
-    receivers.peek().is_some()
-        && receivers.all(|receiver| matches!(receiver, Some('}' | '"' | '\'')))
 }
 
 /// Whether a bare call of the free-function owner's name in this test is

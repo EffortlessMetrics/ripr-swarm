@@ -478,6 +478,14 @@ fn given_a_deferred_helper_call_or_an_unconsumed_generator_then_the_test_stays_u
         "from pkg.core import total\n\n\ndef run(values):\n    return iter(total(n) for n in values)\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
         // The callback is one argument among others.
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total(queue):\n    queue.submit(1, lambda: run(1))\n    assert queue is not None\n".to_string(),
+        // A lambda body on a continuation line.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    callback = (lambda:\n        run(1))\n    assert callback is not None\n".to_string(),
+        // `map` is lazy: nothing here consumes it.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    pending = map(lambda n: run(n), [1])\n    assert pending is not None\n".to_string(),
+        // An invoking call earlier on the line is not the lambda's callee.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    sorted([1]); callback = lambda: run(1)\n    assert callback is not None\n".to_string(),
+        // A doubly grouped generator is still returned unconsumed.
+        "from pkg.core import total\n\n\ndef run(values):\n    return ((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
         // The class helper, called only inside a callback.
         class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        callback = lambda: self.run_total(1)\n        self.assertIsNotNone(callback)\n"),
         // The class helper returns an unconsumed generator.
@@ -506,6 +514,15 @@ fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_stil
         // A builtin that applies the lambda it is handed.
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert sorted([1], key=lambda n: run(n)) == [1]\n".to_string(),
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert list(map(lambda n: run(n), [1])) == [11]\n".to_string(),
+        // A lambda called on the spot, and a call in a lambda's default.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert (lambda: run(1))() == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    callback = lambda value=run(1): value\n    assert callback() == 11\n".to_string(),
+        // `lambda` spelled in a string on the call's line.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    label = \"lambda: \"; assert run(1) == 11\n".to_string(),
+        // A lazy wrapper inside an eager consumer.
+        "from pkg.core import total\n\n\ndef run(values):\n    return list(iter(total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
+        // An unconsumed generator beside an eager owner call.
+        "from pkg.core import total\n\n\ndef run(n):\n    rows = (x for x in [1])\n    return total(n)\n\n\ndef test_total():\n    assert run(1) == 11\n".to_string(),
         // A generator group that is itself a call's argument.
         "from pkg.core import total\n\n\ndef run(values):\n    return list((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // `for` spelled inside a string of the helper.
@@ -592,6 +609,8 @@ fn given_a_helper_calling_the_method_name_on_a_literal_then_a_method_owner_is_no
         // A dict literal's `get`, in a class helper and in a module helper.
         "import unittest\n\n\nclass TestRead(unittest.TestCase):\n    def read_value(self):\n        return {\"key\": 1}.get(\"key\")\n\n    def test_it(self):\n        self.assertEqual(self.read_value(), 1)\n",
         "def read_value():\n    return {\"key\": 1}.get(\"key\")\n\n\ndef test_it():\n    assert read_value() == 1\n",
+        // A grouped literal is still a literal.
+        "def read_value():\n    return ({\"key\": 1}).get(\"key\")\n\n\ndef test_it():\n    assert read_value() == 1\n",
         // A string literal as the receiver.
         "def read_value():\n    return \"key\".get(\"key\")\n\n\ndef test_it():\n    assert read_value() == 1\n",
     ] {
