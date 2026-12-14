@@ -595,10 +595,12 @@ Updated:
 ## Pending — error_path_diagnostic_raw (45)
 
 Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0158: a raw string with hashes is no longer split into bogus cooked literals (#12771)
 
 Command:
 `cargo xtask goldens bless error_path_diagnostic_raw --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

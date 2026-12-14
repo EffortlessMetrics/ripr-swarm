@@ -731,10 +731,24 @@ Updated:
 ## Pending — all_no_path_disclosure (44)
 
 Reason:
-RIPR-SPEC-0090: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
 
 Command:
 `cargo xtask goldens bless all_no_path_disclosure --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — all_no_path_disclosure (45)
+
+Reason:
+RIPR-SPEC-0017: annotation titles name the class (#17913)
+
+Command:
+`cargo xtask goldens bless all_no_path_disclosure --reason "..."`
+
+Updated:
+- `expected/github.txt`

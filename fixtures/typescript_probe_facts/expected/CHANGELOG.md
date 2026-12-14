@@ -1042,10 +1042,11 @@ Updated:
 ## Pending — typescript_probe_facts (53)
 
 Reason:
-RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0243: the fixture's only link was expect(() => owner(...)).toBeTruthy(), which inspects the arrow and never calls the owner (#19280), so the findings lose that test link
 
 Command:
 `cargo xtask goldens bless typescript_probe_facts --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

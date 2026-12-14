@@ -84,7 +84,7 @@ Updated:
 ## Pending — rust_deref_receiver_reexported_std (8)
 
 Reason:
-RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless rust_deref_receiver_reexported_std --reason "..."`

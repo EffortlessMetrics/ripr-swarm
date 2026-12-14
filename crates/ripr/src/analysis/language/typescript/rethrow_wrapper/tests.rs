@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;

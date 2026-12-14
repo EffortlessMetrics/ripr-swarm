@@ -134,6 +134,15 @@ pub(crate) struct TypeScriptAdmissionContext {
     /// export. A CommonJS `{ default: check } = require(...)` reads a
     /// property that may be absent (#16431 review).
     esm_default_locals: BTreeSet<String>,
+    /// Locals of verified `const alias = test` runner aliases (#18016): the
+    /// default `test` function of the runner their import names.
+    runner_alias_locals: BTreeSet<String>,
+    /// Runner aliases whose initializer may pick `.skip` at run time
+    /// (`cond ? test.skip : test` with an unresolved `cond`), keyed by the
+    /// alias local, with the initializer text as the registration guard
+    /// (#18016 review): their tests reach the owner but earn no oracle credit.
+    conditional_runner_aliases: BTreeMap<String, String>,
+    tap_test_receivers: BTreeSet<String>,
 }
 
 impl TypeScriptAdmissionContext {
@@ -211,6 +220,7 @@ impl TypeScriptAdmissionContext {
                 })
                 .collect(),
             reexport_names: reexport_spellings(statements),
+            tap_test_receivers: super::tap::esm_test_receivers(program, &esm_imports, imports),
             esm_default_locals: esm_imports
                 .iter()
                 .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
@@ -240,6 +250,21 @@ impl TypeScriptAdmissionContext {
             .extend(verified_extended_registrations(program, &esm_imports));
         let namespace_picks = verified_namespace_member_registrations(program, &context);
         context.registration_imports.extend(namespace_picks);
+        let aliases = verified_registration_aliases(program, &context);
+        context
+            .esm_default_locals
+            .extend(aliases.iter().map(|(alias, _)| alias.local.clone()));
+        context.runner_alias_locals = aliases
+            .iter()
+            .map(|(alias, _)| alias.local.clone())
+            .collect();
+        context.conditional_runner_aliases = aliases
+            .iter()
+            .filter_map(|(alias, guard)| Some((alias.local.clone(), guard.clone()?)))
+            .collect();
+        context
+            .registration_imports
+            .extend(aliases.into_iter().map(|(alias, _)| alias));
         let mut helpers = BTreeSet::new();
         let mut enclosing = BTreeSet::new();
         let file_import_locals = context
@@ -265,6 +290,32 @@ impl TypeScriptAdmissionContext {
         scan.setup_program(statements);
         context.setup_assertion_like = scan.assertion_like;
         context
+    }
+
+    /// The guard of a registration made through a conditional runner alias
+    /// (`const t = cond ? test.skip : test; t('x', ...)`, #18016 review): the
+    /// alias initializer, since `cond` may select the skipped branch.
+    pub(crate) fn conditional_alias_guard(
+        &self,
+        call: &oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<&str> {
+        let mut callee = call.callee.get_inner_expression();
+        loop {
+            callee = match callee {
+                Expression::Identifier(id) => {
+                    return self
+                        .conditional_runner_aliases
+                        .get(id.name.as_str())
+                        .map(String::as_str);
+                }
+                Expression::StaticMemberExpression(member) => member.object.get_inner_expression(),
+                Expression::ComputedMemberExpression(member) => {
+                    member.object.get_inner_expression()
+                }
+                Expression::CallExpression(inner) => inner.callee.get_inner_expression(),
+                _ => return None,
+            };
+        }
     }
 
     /// The admission state of the test registered by `call`, whose
@@ -338,16 +389,17 @@ impl TypeScriptAdmissionContext {
         local: &str,
         family: impl Fn(&str) -> bool,
     ) -> bool {
-        self.imports.iter().any(|import| {
-            import.local == local
-                && ((!import.namespace && import.imported.as_deref().is_some_and(&family))
+        (family("test") && self.runner_alias_locals.contains(local))
+            || self.imports.iter().any(|import| {
+                import.local == local
+                    && ((!import.namespace && import.imported.as_deref().is_some_and(&family))
                     // A runner whose default export is its `test` function
                     // registers under any local name (`const check =
                     // require('tape')`, `import check from 'ava'`, #16431).
                     // Only the whole module (`require()`, import-equals) or
                     // an ES default import is that function.
                     || (family("test") && self.import_is_default_test_runner(import)))
-        })
+            })
     }
 
     /// Whether `local` is bound to the default export of a runner whose
@@ -355,9 +407,11 @@ impl TypeScriptAdmissionContext {
     /// import-equals) or an ES default import of `tape`, `ava`, `node:test`
     /// or `test` (#16431, #16436).
     pub(crate) fn binds_default_test_runner(&self, local: &str) -> bool {
-        self.imports
-            .iter()
-            .any(|import| import.local == local && self.import_is_default_test_runner(import))
+        self.runner_alias_locals.contains(local)
+            || self
+                .imports
+                .iter()
+                .any(|import| import.local == local && self.import_is_default_test_runner(import))
     }
 
     fn import_is_default_test_runner(&self, import: &TypeScriptImport) -> bool {
@@ -375,7 +429,9 @@ impl TypeScriptAdmissionContext {
             .iter()
             // ESM namespace objects are not callable runner registrations.
             // A literal CommonJS require has imported = Some("default").
-            .filter(|import| import.imported.is_some())
+            .filter(|import| {
+                import.imported.is_some() || self.tap_test_receivers.contains(&import.local)
+            })
             .cloned()
             .collect();
         Self {
@@ -393,6 +449,9 @@ impl TypeScriptAdmissionContext {
             imports,
             test_dir: self.test_dir.clone(),
             esm_default_locals: self.esm_default_locals.clone(),
+            runner_alias_locals: self.runner_alias_locals.clone(),
+            conditional_runner_aliases: self.conditional_runner_aliases.clone(),
+            tap_test_receivers: self.tap_test_receivers.clone(),
             ..Self::default()
         }
     }
@@ -407,11 +466,15 @@ impl TypeScriptAdmissionContext {
         names: &RegistrationNames,
     ) -> bool {
         let mut scan = Scan::new(self, false);
-        if let Some((Expression::Identifier(root), _, _)) = registration_shape(call)
-            && names.binds(root.name.as_str(), &self.imports)
-        {
+        let root = self.tap_test_member(call).or_else(|| {
+            let (Expression::Identifier(id), _, _) = registration_shape(call)? else {
+                return None;
+            };
+            Some(id.name.as_str())
+        });
+        if let Some(root) = root.filter(|name| names.binds(name, &self.imports)) {
             scan.scopes
-                .push(BTreeMap::from([(root.name.to_string(), Bound::Local)]));
+                .push(BTreeMap::from([(root.to_string(), Bound::Local)]));
         } else {
             scan.scopes.push(BTreeMap::new());
         }
@@ -474,6 +537,14 @@ impl TypeScriptAdmissionContext {
             return ImportClass::Runner;
         }
         classify_source(&import.source, &self.test_dir)
+    }
+
+    pub(super) fn tap_test_member<'a>(
+        &self,
+        call: &'a oxc_ast::ast::CallExpression<'_>,
+    ) -> Option<&'a str> {
+        super::tap::test_member_receiver(call)
+            .filter(|name| self.tap_test_receivers.contains(*name))
     }
 
     pub(super) fn binds_tap_test(&self, local: Option<&str>) -> bool {
@@ -695,6 +766,138 @@ fn verified_extended_registrations(
                 || code[at + import.local.len()..].trim_start().starts_with('(')
         }) {
             result.extend(candidates);
+        }
+    }
+    result
+}
+
+/// Top-level aliases of a default-exported runner registration (#18016):
+/// `const testX = cond ? test.skip : test;` binds `testX` to the same `test`
+/// function the ES default import of `ava`, `tape` or `node:test` provides,
+/// so `testX('title', ...)` registers a test. Each initializer is the runner's
+/// local, or a conditional of the local and its `.skip`. A literal condition
+/// selects its branch (`true ? test.skip : test` is the skip and records
+/// nothing). An unresolved condition with a `.skip` branch may skip at run
+/// time, so the alias carries its initializer as a registration guard: its
+/// tests reach the owner but earn no oracle credit, like an `if` guard
+/// (#18016 review). The alias is a single `const`
+/// declarator that nothing else writes, and the alias is recorded as one more
+/// import of the same runner, so the usual runner-source and shadowing gates
+/// still decide the registration. Anything else (a call, `.extend`, a member
+/// outside the skip modifier, a `let`) records nothing and stays unrecognized.
+fn verified_registration_aliases(
+    program: &oxc_ast::ast::Program<'_>,
+    context: &TypeScriptAdmissionContext,
+) -> Vec<(TypeScriptImport, Option<String>)> {
+    let runners: Vec<&TypeScriptImport> = context
+        .registration_imports
+        .iter()
+        .filter(|import| {
+            !import.namespace
+                && import.imported.as_deref() == Some("default")
+                && context.esm_default_locals.contains(&import.local)
+                && DEFAULT_TEST_RUNNERS.contains(&import.source.as_str())
+        })
+        .collect();
+    if runners.is_empty() {
+        return Vec::new();
+    }
+    let Some(code) = super::tests_extract::byte_preserving_code_mask_for_source_type(
+        program.source_text,
+        program.source_type,
+    ) else {
+        return Vec::new();
+    };
+    if super::tests_extract::file_is_opaque(&code) {
+        return Vec::new();
+    }
+    // `Some(true)` for the plain runner local, `Some(false)` for its `.skip`.
+    fn branch(expression: &Expression<'_>, runner: &str) -> Option<bool> {
+        match expression.get_inner_expression() {
+            Expression::Identifier(id) => (id.name == runner).then_some(true),
+            Expression::StaticMemberExpression(member) => {
+                let Expression::Identifier(id) = member.object.get_inner_expression() else {
+                    return None;
+                };
+                (id.name == runner && member.property.name == "skip" && !member.optional)
+                    .then_some(false)
+            }
+            _ => None,
+        }
+    }
+    let mut result = Vec::new();
+    for statement in &program.body {
+        let Statement::VariableDeclaration(declaration) = statement else {
+            continue;
+        };
+        if declaration.declare
+            || declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const
+            || declaration.declarations.len() != 1
+        {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            let BindingPattern::BindingIdentifier(local) = &declarator.id else {
+                continue;
+            };
+            let Some(init) = declarator.init.as_ref() else {
+                continue;
+            };
+            // `Some(None)`: always the plain runner; `Some(Some(guard))`: the
+            // plain runner or its skip, chosen at run time.
+            let admitted = |runner: &TypeScriptImport| -> Option<Option<String>> {
+                match init.get_inner_expression() {
+                    Expression::ConditionalExpression(conditional) => {
+                        let consequent = branch(&conditional.consequent, &runner.local)?;
+                        let alternate = branch(&conditional.alternate, &runner.local)?;
+                        match super::oracle::constant_condition_value(
+                            conditional.test.get_inner_expression(),
+                        ) {
+                            Some(true) => consequent.then_some(None),
+                            Some(false) => alternate.then_some(None),
+                            None if consequent && alternate => Some(None),
+                            None if consequent || alternate => Some(Some(
+                                program
+                                    .source_text
+                                    .get(init.span().start as usize..init.span().end as usize)
+                                    .unwrap_or("conditional runner alias")
+                                    .to_string(),
+                            )),
+                            None => None,
+                        }
+                    }
+                    other => (branch(other, &runner.local) == Some(true)).then_some(None),
+                }
+            };
+            let Some((runner, guard)) = runners
+                .iter()
+                .find_map(|runner| admitted(runner).map(|guard| (runner, guard)))
+            else {
+                continue;
+            };
+            // Only the declaration itself may write the alias (a textual scan
+            // of the rest of the file). A callback parameter, inner `const` or
+            // inner function that rebinds the name is not scanned for here:
+            // the recorded import goes through the same shadowing gate as any
+            // runner import, which refuses a registration the name no longer
+            // reaches (pinned by `a_shadowing_binding_of_the_alias_name_...`).
+            let outside = format!(
+                "{}{}",
+                &code[..declarator.span.start as usize],
+                &code[declarator.span.end as usize..]
+            );
+            if super::tests_extract::identifier_written_in(&outside, local.name.as_str()) {
+                continue;
+            }
+            result.push((
+                TypeScriptImport {
+                    source: runner.source.clone(),
+                    imported: Some("default".to_string()),
+                    local: local.name.to_string(),
+                    namespace: false,
+                },
+                guard,
+            ));
         }
     }
     result
@@ -1058,19 +1261,25 @@ pub(super) fn program_require_is_known(
             let Some(Expression::CallExpression(call)) = &declarator.init else {
                 return false;
             };
-            let Expression::Identifier(factory) = &call.callee else {
-                return false;
-            };
-            imports.iter().any(|import| {
-                import.local == factory.name.as_str()
-                    && matches!(import.source.as_str(), "node:module" | "module")
-                    && import.imported.as_deref() == Some("createRequire")
-            }) && matches!(call.arguments.as_slice(), [Argument::StaticMemberExpression(member)]
-                if member.property.name == "url"
-                    && matches!(&member.object, Expression::MetaProperty(meta)
-                        if meta.meta.name == "import" && meta.property.name == "meta"))
+            matches!(&call.callee, Expression::Identifier(factory) if imports.iter().any(|import|
+                node_create_require_import(import) && import.local == factory.name.as_str()))
+                && current_module_loader_base(call)
         })
     })
+}
+
+/// Named runtime import of Node's createRequire factory.
+pub(super) fn node_create_require_import(import: &TypeScriptImport) -> bool {
+    matches!(import.source.as_str(), "node:module" | "module")
+        && import.imported.as_deref() == Some("createRequire")
+}
+
+/// The loader resolves relative paths from the importing file.
+pub(super) fn current_module_loader_base(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(call.arguments.as_slice(), [Argument::StaticMemberExpression(member)]
+        if member.property.name == "url"
+            && matches!(&member.object, Expression::MetaProperty(meta)
+                if meta.meta.name == "import" && meta.property.name == "meta"))
 }
 
 /// What a module specifier is, for admission purposes.
@@ -1601,6 +1810,13 @@ impl<'c> Scan<'c> {
         &self,
         call: &'b oxc_ast::ast::CallExpression<'a>,
     ) -> Option<Registration<'a, 'b>> {
+        if let Some(root) = self.context.tap_test_member(call) {
+            return matches!(self.resolve(root), Name::Import(_)).then_some(Registration {
+                kind: RegistrationKind::Test,
+                factory_args: &[],
+                table: false,
+            });
+        }
         let (root, factory, playwright_describe) = registration_shape(call)?;
         let Expression::Identifier(root) = root else {
             return None;

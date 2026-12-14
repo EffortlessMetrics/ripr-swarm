@@ -319,10 +319,10 @@ Updated:
 ## Pending — atomic_ordering_swap_strong_object_oracle (25)
 
 Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0017: annotation titles name the class (#17913)
 
 Command:
 `cargo xtask goldens bless atomic_ordering_swap_strong_object_oracle --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/github.txt`

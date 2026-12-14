@@ -575,8 +575,26 @@ fn map_replace_failure(
     label: &str,
     error_path_policy: ErrorPathPolicy,
 ) -> String {
+    // A refused special destination already explains itself; its error kind
+    // is ripr's own, not the filesystem's.
+    let next = match failure.stage {
+        Stage::NoFileName | Stage::SpecialDestination => None,
+        _ => write_destination_next_step(&failure.error),
+    }
+    .map(|step| format!("; {step}"))
+    .unwrap_or_default();
+    let message = replace_failure_text(failure, label, error_path_policy);
+    format!("{message}{next}")
+}
+
+fn replace_failure_text(
+    failure: ReplaceFailure,
+    label: &str,
+    error_path_policy: ErrorPathPolicy,
+) -> String {
     let subject = error_path_policy.suffix(&failure.subject);
-    let err = failure.error;
+    // #15255: the OS reason in plain words, without the `(os error N)` suffix.
+    let err = crate::bounded_input::read_failure_detail(&failure.error);
     match failure.stage {
         Stage::CreateDirectory => format!("failed to create {label} directory{subject}: {err}"),
         Stage::NoFileName => format!("atomic write path{subject} has no file name"),
@@ -588,6 +606,28 @@ fn map_replace_failure(
         }
         Stage::Sync => format!("failed to fsync {label} temp file{subject}: {err}"),
         Stage::Finalize => format!("failed to finalize {label}{subject}: {err}"),
+    }
+}
+
+/// The next step for a write refused because of where it goes, or `None`
+/// when the OS reason names no destination problem. A full disk or an
+/// unwritable location is fixed by freeing space or writing elsewhere, not
+/// by rerunning unchanged (#17623).
+pub(crate) fn write_destination_next_step(err: &std::io::Error) -> Option<&'static str> {
+    // A Windows rename refused by another program's open handle reports
+    // `PermissionDenied` but already carries the held-file hint, which is
+    // the right step; "fix its permissions" would contradict it (#17912).
+    if err.to_string().contains(replace_retry::HOLDER_HINT) {
+        return None;
+    }
+    match err.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            Some("the disk is full: free space there or write to another location, then rerun")
+        }
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => Some(
+            "that location is not writable: fix its permissions or write to another location, then rerun",
+        ),
+        _ => None,
     }
 }
 
@@ -772,6 +812,7 @@ fn publish_staged(
                 .map_err(|err| fail(Stage::Sync, tmp_path, err))?;
         }
         drop(file);
+        pause_in_publish_window_for_test();
         match publish {
             Publish::Replace => {
                 // A synced publish is a file the user asked for, so it rides
@@ -798,6 +839,35 @@ fn publish_staged(
     }
     result
 }
+
+/// Environment variable naming a marker file for the interrupted-run chaos
+/// tests (#17994). Honored only in builds with debug assertions.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_AFTER_TEMP_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP";
+
+/// How long a paused publish waits before carrying on, so a leaked paused
+/// process cannot hang forever.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Test-only window opener: after the temporary file is complete and before it
+/// is published, create the marker file named by
+/// `RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP` and wait so a test can terminate the
+/// process inside the publish window. Compiled out of release builds; with the
+/// variable unset it does nothing.
+#[cfg(debug_assertions)]
+fn pause_in_publish_window_for_test() {
+    let Some(marker) = std::env::var_os(TEST_PAUSE_AFTER_TEMP_ENV) else {
+        return;
+    };
+    if std::fs::write(&marker, b"paused").is_err() {
+        return;
+    }
+    std::thread::sleep(TEST_PAUSE_LIMIT);
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_in_publish_window_for_test() {}
 
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on

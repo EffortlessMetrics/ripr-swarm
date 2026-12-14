@@ -53,6 +53,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod glob;
 pub(super) use glob::GlobDoctests;
+pub(crate) use glob::PythonDoctestInputs;
 
 /// The unknown custom helper an undecided example's comparison is written as.
 pub(super) const OPAQUE_DOCTEST_HELPER: &str = "assert_doctest_output_matches(";

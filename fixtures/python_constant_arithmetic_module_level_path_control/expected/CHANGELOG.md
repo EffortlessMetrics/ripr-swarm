@@ -27,10 +27,11 @@ Updated:
 ## Pending — python_constant_arithmetic_module_level_path_control (3)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0224: among tied exact assertions the cited row is the one observing the changed owner call (#6910 item 5); class, stages and counts unchanged
 
 Command:
 `cargo xtask goldens bless python_constant_arithmetic_module_level_path_control --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`
+- `expected/human-full.txt`

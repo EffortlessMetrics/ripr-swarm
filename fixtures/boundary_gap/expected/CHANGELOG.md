@@ -9,6 +9,11 @@ portable unchanged-attempt snapshots now carry generation 1.253. Their
 content commitments, verify bindings and receipt hashes were recomputed. The
 test evidence and unchanged movement are identical to the prior fixture.
 
+## Pending - malformed packet-index receipt (#18535)
+
+The new packet contains a JSON array in place of an agent receipt. The index
+keeps the artifact unavailable, reports its regeneration command and warns.
+
 ## Pending — corpus cache generation 1.248 for tuple-element return evaluation (#17430)
 
 A changed `let` binding returned as one element of the owner's tuple tail is

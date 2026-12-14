@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,7 +1,7 @@
+ pub struct Req(pub usize);
+ 
+ fn count(text: &str, depth: usize) -> Result<usize, String> {
+-    const MAX_ITEMS: usize = 3;
++    const MAX_ITEMS: usize = 4;
+     if depth + 1 == MAX_ITEMS {
+         return Err("too many items".to_string());
+     }

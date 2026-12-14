@@ -8,17 +8,14 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 10 changed line(s), 5 candidate line(s), 5 changed behavior(s) checked, 5 finding(s)
 
 Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  State: ripr found no Rust tests in the analyzed workspace
+  Safe next action: write a first Rust test for `note`
   File: ./src/lib.rs:9
   Static exposure: no path (severity: warning, confidence 0.48)
   Why no path: no related test was found that reaches this change
   Gap ID (for scripts): gap:rust:src/lib.rs:note:call_deletion:call_deletion:subject_invalid_message.clone
   Changed behavior: Subject::Invalid(message.clone())
-  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
-    test may already exercise it through macros, helper-call chains, or integration tests that
-    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
-    observes the changed behavior so an assertion can notice if it is wrong
+  Next step: Add a Rust test with an input that reaches the changed line and assert the result or effect you expect
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
     - reach no: No static test path found for the changed owner (unreferenced in workspace)
     - infection unknown: No reachable tests were found, so infection cannot be established
@@ -30,7 +27,7 @@ Next: drill into the top finding:
   ripr context --root <cwd>/fixtures/enum_variant_declaration_not_call/input --diff <cwd>/fixtures/enum_variant_declaration_not_call/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:5804086e
   no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: producer-owned test symbol; direct owner relationship; a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
 No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
-Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
+Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

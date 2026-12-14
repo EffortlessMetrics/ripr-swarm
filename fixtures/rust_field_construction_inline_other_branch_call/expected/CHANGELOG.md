@@ -37,10 +37,11 @@ Updated:
 ## Pending — rust_field_construction_inline_other_branch_call (4)
 
 Reason:
-RIPR-SPEC-0443: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0443: #18328 skip-reading summaries now say every related test that can run the owner, since tests linked only by file or name are dropped
 
 Command:
 `cargo xtask goldens bless rust_field_construction_inline_other_branch_call --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`
+- `expected/human-full.txt`

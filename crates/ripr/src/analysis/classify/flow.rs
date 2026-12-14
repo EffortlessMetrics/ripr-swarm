@@ -8,6 +8,8 @@ use super::text::{
 };
 use crate::domain::*;
 
+mod deferred_body;
+
 pub(in crate::analysis) fn propagation_evidence(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
@@ -147,6 +149,19 @@ pub(in crate::analysis) fn local_flow_sinks(
             probe.location.line,
             owner.clone(),
         )],
+        // #18694: an error built inside a closure or `async` block is that
+        // body's value; the owner may never run it, so the owner's exit pins
+        // cannot witness it.
+        ProbeFamily::ErrorPath
+            if deferred_body::error_built_in_closure_or_async_block(probe, owner_fn) =>
+        {
+            vec![flow_sink(
+                FlowSinkKind::Unknown,
+                "error value is built in a closure or async block, not returned by the owner; propagation unknown",
+                probe.location.line,
+                owner.clone(),
+            )]
+        }
         ProbeFamily::ErrorPath => vec![flow_sink(
             FlowSinkKind::ErrorVariant,
             error_path_sink_text(probe, owner_fn),
@@ -2528,23 +2543,70 @@ enum FlowEffectKind {
 }
 
 impl FlowEffectKind {
-    /// Classify the normalized expression once. The order is intentional:
-    /// logging wins over configuration, persistence, event, and state-write
-    /// signals, matching the former `FlowSinkKind` selection precedence.
+    /// First matching group wins when an expression names several effects.
+    const RULES: &[(Self, &[&str])] = &[
+        (
+            Self::Log,
+            &[
+                "log::",
+                "tracing::",
+                "println!(",
+                "eprintln!(",
+                "trace!(",
+                "debug!(",
+                "info!(",
+                "warn!(",
+                "error!(",
+            ],
+        ),
+        (
+            Self::Config,
+            &[
+                "config.",
+                "settings.",
+                ".set_config(",
+                ".configure(",
+                ".set_option(",
+                ".set_default(",
+                ".set_var(",
+            ],
+        ),
+        (
+            Self::Persistence,
+            &[".save(", ".persist(", ".store(", ".commit(", ".upsert("],
+        ),
+        (
+            Self::Event,
+            &[
+                ".publish(",
+                ".emit(",
+                ".send(",
+                ".dispatch(",
+                ".notify(",
+                ".enqueue(",
+            ],
+        ),
+        (
+            Self::StateWrite,
+            &[
+                ".write(",
+                ".insert(",
+                ".push(",
+                ".remove(",
+                ".delete(",
+                ".increment(",
+                ".replace(",
+                ".clear(",
+                ".extend(",
+            ],
+        ),
+    ];
+
     fn from_text(text: &str) -> Option<Self> {
-        if looks_like_log_effect(text) {
-            Some(Self::Log)
-        } else if looks_like_config_effect(text) {
-            Some(Self::Config)
-        } else if looks_like_persistence_effect(text) {
-            Some(Self::Persistence)
-        } else if looks_like_event_call_effect(text) {
-            Some(Self::Event)
-        } else if looks_like_state_write_effect(text) {
-            Some(Self::StateWrite)
-        } else {
-            None
-        }
+        Self::RULES
+            .iter()
+            .find(|(_, needles)| needles.iter().any(|needle| text.contains(needle)))
+            .map(|(kind, _)| *kind)
     }
 
     fn sink_kind(self) -> FlowSinkKind {
@@ -2563,71 +2625,6 @@ fn effect_sink_kind(text: &str) -> FlowSinkKind {
     FlowEffectKind::from_text(&normalized)
         .map(FlowEffectKind::sink_kind)
         .unwrap_or(FlowSinkKind::CallEffect)
-}
-
-fn looks_like_event_call_effect(text: &str) -> bool {
-    [
-        ".publish(",
-        ".emit(",
-        ".send(",
-        ".dispatch(",
-        ".notify(",
-        ".enqueue(",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-}
-
-fn looks_like_state_write_effect(text: &str) -> bool {
-    [
-        ".write(",
-        ".insert(",
-        ".push(",
-        ".remove(",
-        ".delete(",
-        ".increment(",
-        ".replace(",
-        ".clear(",
-        ".extend(",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-}
-
-fn looks_like_persistence_effect(text: &str) -> bool {
-    [".save(", ".persist(", ".store(", ".commit(", ".upsert("]
-        .iter()
-        .any(|needle| text.contains(needle))
-}
-
-fn looks_like_log_effect(text: &str) -> bool {
-    text.contains("log::")
-        || text.contains("tracing::")
-        || [
-            "println!(",
-            "eprintln!(",
-            "trace!(",
-            "debug!(",
-            "info!(",
-            "warn!(",
-            "error!(",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
-}
-
-fn looks_like_config_effect(text: &str) -> bool {
-    text.contains("config.")
-        || text.contains("settings.")
-        || [
-            ".set_config(",
-            ".configure(",
-            ".set_option(",
-            ".set_default(",
-            ".set_var(",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
 }
 
 /// The error-variant sink of an ErrorPath probe. A statement-level

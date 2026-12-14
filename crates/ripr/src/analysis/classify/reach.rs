@@ -133,6 +133,44 @@ pub(in crate::analysis) fn owner_runs_through_language_dispatch(
     is_trait_impl_method(owner) && !implements_workspace_trait(owner, index)
 }
 
+/// The first caller on `chain` that is a method of a trait the workspace
+/// does not declare ([`owner_runs_through_language_dispatch`]), by name.
+/// A test may run such a method through formatting, operators or generic
+/// code without spelling it, so the changed owner below it is not ruled out
+/// as unreached.
+///
+/// `None` when that caller's name (any name, not only the implicit-dispatch
+/// list) is shared by two or more production trait impl methods, which
+/// covers the RIPR-SPEC-0114 trait-dispatch ambiguity (#11719). That limit
+/// names the calling impls but never moves the class off `no_static_path`,
+/// since a test formatting another type runs another impl.
+pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
+    chain: &'c super::helper_transfer::HelperChain,
+    index: &RustIndex,
+) -> Option<&'c str> {
+    let caller = &chain
+        .hops
+        .iter()
+        .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
+        .caller;
+    let same_name_trait_impls = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == caller.name
+                && !function.source_role.is_evidence_role()
+                && matches!(
+                    function.item.container,
+                    crate::analysis::facts::FunctionContainer::TraitImpl { .. }
+                )
+                && !function.impl_attrs.iter().any(|attr| {
+                    crate::analysis::facts::cfg_predicates::attribute_requires_test(attr)
+                })
+        })
+        .count();
+    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+}
+
 /// Whether a test could run `owner` without any indexed test body calling it
 /// by name.
 ///
@@ -372,28 +410,62 @@ impl UnseenReachNames {
         }
         let workspace_traits = workspace_trait_names(index);
         let workspace_crates = index.workspace_member_crates().clone();
-        let foreign_imports = index
+        let import_files: Vec<(&PathBuf, &str)> = index
             .files()
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> = foreign_imported_names(&file.source)
-                    .into_iter()
-                    .filter(|name| workspace_traits.contains(name))
-                    .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
-            })
+            .map(|(path, file)| (path, file.data().source.as_ref()))
             .collect();
-        let workspace_imports = index
-            .files()
+        // The same masked-use scan answers both import questions. Like the
+        // name tallies above, it is pure in the source text and the workspace
+        // crate set, so the run memo serves overlapping reach indexes instead
+        // of masking every file again.
+        // The memo key must name every input besides the source. Crate names
+        // are already ordered (`BTreeSet`); trait names are not, so sort them
+        // before folding them into the same length-prefixed key.
+        let mut scan_key = String::new();
+        for krate in &workspace_crates {
+            scan_key.push_str(&krate.len().to_string());
+            scan_key.push(':');
+            scan_key.push_str(krate);
+            scan_key.push(';');
+        }
+        scan_key.push('|');
+        let mut trait_key: Vec<&str> = workspace_traits.iter().map(String::as_str).collect();
+        trait_key.sort_unstable();
+        for trait_name in trait_key {
+            scan_key.push_str(&trait_name.len().to_string());
+            scan_key.push(':');
+            scan_key.push_str(trait_name);
+            scan_key.push(';');
+        }
+        let import_queries: Vec<crate::analysis::syntax::run_memo::MemoQuery<'_>> = import_files
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> =
-                    workspace_imported_names(&file.source, &workspace_crates)
-                        .into_iter()
-                        .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
+            .map(|(_, source)| crate::analysis::syntax::run_memo::MemoQuery {
+                discriminator: 0,
+                extra: &scan_key,
+                source,
             })
             .collect();
+        let import_batches = crate::analysis::syntax::run_memo::memoize_many_with(
+            crate::analysis::syntax::run_memo::Product::ReachImportNames,
+            &import_queries,
+            |query| reach_imported_names(query.source, &workspace_crates, &workspace_traits),
+        );
+        let mut foreign_imports = HashMap::new();
+        let mut workspace_imports = HashMap::new();
+        for ((path, _), (foreign, workspace)) in import_files.iter().zip(import_batches) {
+            let foreign: HashSet<String> = foreign
+                .into_iter()
+                .filter(|name| workspace_traits.contains(name))
+                .collect();
+            if !foreign.is_empty() {
+                foreign_imports.insert((*path).clone(), foreign);
+            }
+            let workspace: HashSet<String> = workspace.into_iter().collect();
+            if !workspace.is_empty() {
+                workspace_imports.insert((*path).clone(), workspace);
+            }
+        }
         Self {
             workspace_traits,
             foreign_imports,
@@ -413,8 +485,15 @@ impl UnseenReachNames {
             .contains(name)
     }
 
-    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
-        (is_trait_impl_method(owner)
+    /// The trait-impl language-dispatch clause of [`Self::may_reach_unseen`],
+    /// answered from the same workspace scan. Callers that ask this question
+    /// per owner must not fall back to the per-owner file scan when the
+    /// shared tables exist.
+    pub(in crate::analysis) fn runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        is_trait_impl_method(owner)
             && !implements_trait_in(
                 owner,
                 &self.workspace_traits,
@@ -430,7 +509,11 @@ impl UnseenReachNames {
                         .get(&owner.file)
                         .is_some_and(|imported| imported.contains(name))
                 },
-            ))
+            )
+    }
+
+    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
+        self.runs_through_language_dispatch(owner)
             || self.external_docs
             || named_outside_own_body(
                 owner,
@@ -737,10 +820,46 @@ fn workspace_imported_names(source: &str, workspace_crates: &BTreeSet<String>) -
     imported_names(source, |root| workspace_crates.contains(root))
 }
 
+/// Foreign and workspace-member imports of one source from one masked walk.
+/// A workspace-rooted import is also foreign by the foreign scan's rule.
+/// `foreign` is filtered to workspace trait names here because the only
+/// consumer applies that filter after collecting; skipping the other names
+/// avoids one owned string per unrelated import without changing the answer.
+fn reach_imported_names(
+    source: &str,
+    workspace_crates: &BTreeSet<String>,
+    workspace_traits: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut foreign = Vec::new();
+    let mut workspace = Vec::new();
+    scan_imported_names(
+        source,
+        |root| !matches!(root, "crate" | "self" | "super"),
+        |root, name| {
+            if workspace_crates.contains(root) {
+                workspace.push(name.to_string());
+            }
+            if workspace_traits.contains(name) {
+                foreign.push(name.to_string());
+            }
+        },
+    );
+    (foreign, workspace)
+}
+
 fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut imported = Vec::new();
+    scan_imported_names(source, keep_root, |_, name| imported.push(name.to_string()));
+    imported
+}
+
+fn scan_imported_names(
+    source: &str,
+    keep_root: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, &str),
+) {
     let masked = mask_comments_and_strings(source);
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut names = Vec::new();
     let mut from = 0;
     while let Some(found) = masked[from..].find("use") {
         let at = from + found;
@@ -762,11 +881,12 @@ fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String>
         let body = masked[from..end].trim_start();
         let root = body.split(|c: char| !is_ident(c)).next().unwrap_or("");
         if keep_root(root) {
-            names.extend(identifiers_outside_fn_definition(body).map(str::to_string));
+            for name in identifiers_outside_fn_definition(body) {
+                visit(root, name);
+            }
         }
         from = end;
     }
-    names
 }
 
 /// How many production caller hops [`owner_tested_through_production_caller`]
@@ -927,18 +1047,20 @@ fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
 /// `use .. as` alias), or it is the whole path of a quoted string assigned with `=`
 /// (`#[serde(default = "kb")]`) or passed to a non-transparent macro
 /// (`twice!("kb")`), which names a function by
-/// string. `"4.1 kb"` is prose: it has a space before the name.
+/// string. `"4.1 kb"` is prose: it has a space before the name. A mention
+/// followed by one of those tokens on a whole-line comment where it cannot
+/// run is not a reference (see [`on_line_comment_that_cannot_run`]).
 fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();
     if trimmed.starts_with(['(', ')', ',', ';', '}', ']', ':']) {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     if trimmed
         .strip_prefix("as")
         .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_whitespace()))
     {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     let path_start = source[..at]
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
@@ -964,6 +1086,66 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
         .len();
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
+}
+
+/// Whether byte `at` of `source`, a mention the mask places outside code,
+/// sits on a whole-line comment where it cannot run (#19141):
+///
+/// - on a line that starts with a plain `//` (`////` included), when no
+///   `*/`, `"` or `\` stands between that `//` and the mention and the line
+///   above does not end in a `\`. The line may be a real line comment, or a line
+///   of a block doc comment or doc string, where it is doctest text. There a
+///   line starts in code, in a block comment or in a string: in code the
+///   `//` comments out the rest of the line, and the other two need a `*/`
+///   or a quote before the mention to end (`/* c\n// */ kb();`). In a doc
+///   string a `\` can spell either by escape, and a `\` line continuation
+///   would glue the `//` to other text.
+/// - on a `///` or `//!` doc line, only when one backtick opens the path the
+///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
+///   Rust token, so a name written directly after one is never code that
+///   compiles, whether the line is prose, sits inside a fenced or indented
+///   doctest, or is joined to a doc block this scan cannot see (an inner doc,
+///   a `#[doc = ..]` attribute, a macro). Nothing about the surrounding doc
+///   block is read, so nothing about it can be misread.
+///
+/// Fail closed: a doc-line mention with no backtick before it (prose such as
+/// `See kb() for details` as much as a doctest call), a double backtick, a
+/// trailing comment after code, a block-comment line and a string line that
+/// do not start with `//` answer `false`, so the mention keeps counting as a
+/// naming. The line is read by its text alone, so a `//` line of a string
+/// literal is read as Rust even when something that is not Rust consumes
+/// the string.
+fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
+    let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = source[at..]
+        .find('\n')
+        .map_or(source.len(), |newline| at + newline);
+    if doc_line_text(&source[line_start..line_end]).is_none() {
+        // Not a doc line: inert only when it is a plain `//` comment line
+        // that nothing before the mention can turn back into code.
+        let before = &source[line_start..at];
+        let continued = source[..line_start]
+            .trim_end_matches(['\n', '\r'])
+            .ends_with('\\');
+        return before.trim_start().starts_with("//")
+            && !before.contains("*/")
+            && !before.contains(['"', '\\'])
+            && !continued;
+    }
+    let before_path = source[line_start..at]
+        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+    before_path.ends_with('`') && !before_path.ends_with("``")
+}
+
+/// The text after the `///` or `//!` marker when `line` is a doc-comment
+/// line (`////` is a plain comment).
+fn doc_line_text(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    if let Some(text) = line.strip_prefix("//!") {
+        return Some(text);
+    }
+    line.strip_prefix("///")
+        .filter(|text| !text.starts_with('/'))
 }
 
 /// One source's identifier tallies for [`UnseenReachNames`]: how often it

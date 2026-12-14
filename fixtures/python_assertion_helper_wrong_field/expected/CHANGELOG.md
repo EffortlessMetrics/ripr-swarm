@@ -317,10 +317,10 @@ Updated:
 ## Pending — python_assertion_helper_wrong_field (26)
 
 Reason:
-RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0017: annotation titles name the class (#17913)
 
 Command:
 `cargo xtask goldens bless python_assertion_helper_wrong_field --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/github.txt`

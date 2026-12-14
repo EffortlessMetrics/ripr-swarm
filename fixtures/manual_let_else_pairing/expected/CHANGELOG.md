@@ -172,10 +172,22 @@ Updated:
 ## Pending — manual_let_else_pairing (16)
 
 Reason:
-RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
+- `expected/check.json`
+
+## Pending — manual_let_else_pairing (17)
+
+Reason:
+RIPR-SPEC-0114: two static_unknown findings with no related test now name the transitive witness test_basic -> assert_match_all (#19011)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
 - `expected/human.txt`

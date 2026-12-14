@@ -570,10 +570,11 @@ Updated:
 ## Pending — unsafe_boundary_probe (47)
 
 Reason:
-RIPR-SPEC-0168: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
 
 Command:
 `cargo xtask goldens bless unsafe_boundary_probe --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

@@ -21,6 +21,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 const REPAIR: &str = "ripr agent repair --root . --seam-id s1 --phase before";
+/// How the step summary shows [`REPAIR`]: the public `ripr repair` spelling
+/// `ripr check` prints (#17620).
+const REPAIR_DISPLAY: &str = "ripr repair s1 --root .";
 
 /// Every heading the summary can print, in print order.
 const SECTIONS: &[&str] = &[
@@ -543,7 +546,7 @@ fn a_carried_repair_start_leads_every_block_that_has_one() -> TestResult {
         ("#### Recommended next test at a glance", "Repair start"),
         ("#### PR movement at a glance", "Repair start"),
     ] {
-        let lead = format!("{heading}\n- {label}: `{REPAIR}`\n{after}");
+        let lead = format!("{heading}\n- {label}: `{REPAIR_DISPLAY}`\n{after}");
         assert!(
             summary.contains(&lead),
             "{heading} must lead with the repair start:\n{summary}"
@@ -590,7 +593,7 @@ fn the_agent_review_packet_leads_with_the_repair_before_any_edit() -> TestResult
     let packet = block(&summary, "### Agent review packet");
     assert!(
         packet.starts_with(&format!(
-            "- Receipt: {NO_RECEIPT_BEFORE_REPAIR}\n- Start repair: `{REPAIR}`\n- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n- Full packet: `ripr/workflow/agent-review-summary.md` in the `ripr-reports` artifact.\n"
+            "- Receipt: {NO_RECEIPT_BEFORE_REPAIR}\n- Start repair: `{REPAIR_DISPLAY}`\n- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n- Full packet: `ripr/workflow/agent-review-summary.md` in the `ripr-reports` artifact.\n"
         )),
         "{packet}"
     );
@@ -988,7 +991,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
     // An uploaded diff SARIF becomes code-scanning review comments that
     // `RIPR_COMMENT_MODE` does not control; the summary says so.
-    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`, including findings ripr could not judge. `RIPR_COMMENT_MODE` does not control them; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge, and findings that tests appear to notice, are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
     assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
     let disabled_sarif = block(&disabled, "### SARIF and badge status");
@@ -1267,7 +1270,10 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
         head.contains("- Missing check: `amount == discount_threshold`"),
         "{head}"
     );
-    assert!(head.contains(&format!("- Next step: `{REPAIR}`")), "{head}");
+    assert!(
+        head.contains(&format!("- Next step: `{REPAIR_DISPLAY}`")),
+        "{head}"
+    );
     Ok(())
 }
 
@@ -1291,6 +1297,31 @@ fn check_finding(language: &str, classification: &str, file: &str, line: u64) ->
         "classification": classification,
         "probe": {"file": file, "line": line},
     })
+}
+
+#[test]
+fn context_rows_do_not_make_changed_preview_files_clean() -> TestResult {
+    // #17806 with #17884: context rows no longer block a clean headline, so
+    // the preview-language caveat alone must keep it from reading clean, and
+    // the unchanged-code line comes after the preview lines.
+    let fixture = Fixture::new("headline-preview-context")?;
+    let mut report = preview_only_report();
+    report["summary_only"] = json!([{"summary_reason": "no_safe_changed_line_placement"}]);
+    report["summary"] = json!({"comments": 0, "summary_only": 1});
+    fixture.json("target/ripr/review/comments.json", &report)?;
+    fixture.json(
+        "target/ripr/pr/check.json",
+        &json!({"findings": [check_finding("python", "weakly_exposed", "src/app.py", 9)]}),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(!head.contains("No changed-behavior spot"), "{head}");
+    let preview = head.find("- First: `src/app.py:9`").ok_or("preview line")?;
+    let context = head
+        .find("RIPR also noted 1 spot in unchanged code")
+        .ok_or("context line")?;
+    assert!(preview < context, "{head}");
+    Ok(())
 }
 
 #[test]
@@ -1423,7 +1454,7 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     )?;
     let summary = unfinished.render(&[])?;
     let head = block(&summary, HEADLINE);
-    assert!(head.contains("reported subset"), "{head}");
+    assert!(head.contains("may be incomplete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
     Ok(())
 }
@@ -2362,7 +2393,7 @@ fn a_compact_page_carries_the_packet_repair_start_when_the_headline_has_none() -
     assert!(!compact.contains("- Next step: "), "{compact}");
     assert_eq!(
         compact
-            .matches(&format!("- Start repair: `{REPAIR}`"))
+            .matches(&format!("- Start repair: `{REPAIR_DISPLAY}`"))
             .count(),
         1,
         "{compact}"
@@ -2413,10 +2444,10 @@ fn a_compact_page_prints_one_repair_command_when_the_headline_names_one() -> Tes
     )?;
     let compact = render_event(&fixture, "pull_request")?;
     assert!(
-        compact.contains(&format!("- Next step: `{REPAIR}`")),
+        compact.contains(&format!("- Next step: `{REPAIR_DISPLAY}`")),
         "{compact}"
     );
-    assert_eq!(compact.matches(REPAIR).count(), 1, "{compact}");
+    assert_eq!(compact.matches(REPAIR_DISPLAY).count(), 1, "{compact}");
     assert!(!compact.contains(carried), "{compact}");
     assert!(!compact.contains("- Start repair: "), "{compact}");
     Ok(())

@@ -580,7 +580,19 @@ Updated:
 ## Pending — enum_variant_declaration_not_call (48)
 
 Reason:
-RIPR-SPEC-0046: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
+
+Command:
+`cargo xtask goldens bless enum_variant_declaration_not_call --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — enum_variant_declaration_not_call (49)
+
+Reason:
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless enum_variant_declaration_not_call --reason "..."`

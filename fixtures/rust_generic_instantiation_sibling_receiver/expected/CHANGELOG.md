@@ -16,7 +16,7 @@ Updated:
 ## Pending — rust_generic_instantiation_sibling_receiver (2)
 
 Reason:
-RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
 
 Command:
 `cargo xtask goldens bless rust_generic_instantiation_sibling_receiver --reason "..."`

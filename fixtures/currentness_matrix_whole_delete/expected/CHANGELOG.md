@@ -474,10 +474,11 @@ Updated:
 ## Pending — currentness_matrix_whole_delete (38)
 
 Reason:
-RIPR-SPEC-0156: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
 
 Command:
 `cargo xtask goldens bless currentness_matrix_whole_delete --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

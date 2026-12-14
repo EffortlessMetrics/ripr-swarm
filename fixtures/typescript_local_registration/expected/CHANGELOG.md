@@ -329,10 +329,12 @@ Updated:
 ## Pending — typescript_local_registration (27)
 
 Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0027: the TypeScript unindexed-test limitation names its recovery as checking those tests, not a failure (#18347)
 
 Command:
 `cargo xtask goldens bless typescript_local_registration --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

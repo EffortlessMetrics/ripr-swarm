@@ -9,6 +9,38 @@ use std::time::{Duration, Instant};
 mod common;
 use common::fixture_git::fixture_git_ok;
 
+#[cfg(feature = "lang-typescript")]
+#[path = "support/typescript_related_rows.rs"]
+mod typescript_related_rows;
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_rows_reach_mcp_gap_evidence() -> Result<(), String> {
+    let dir = typescript_related_rows::workspace(false)?;
+    let findings = typescript_related_rows::findings(dir.path())?;
+    let mut session = SequentialStdio::spawn(dir.path())?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+    let refresh = session.call_tool("refresh", "ripr_refresh", json!({}), timeout)?;
+    let refreshed = structured_tool_success(&refresh, "TypeScript refresh")?;
+    assert_eq!(refreshed["attempt"]["state"], "completed");
+    for (index, finding) in findings.iter().enumerate() {
+        let id = finding["id"].as_str().ok_or("missing finding id")?;
+        let response = session.call_tool(
+            &format!("finding-{index}"),
+            "ripr_get_gap",
+            json!({"canonical_id": id}),
+            timeout,
+        )?;
+        let gap = structured_tool_success(&response, "TypeScript gap")?;
+        typescript_related_rows::verify_rows(
+            &finding["related_tests"],
+            &gap["item"]["related_tests"],
+        )?;
+    }
+    Ok(())
+}
+
 #[path = "support/mcp_stdio_observation.rs"]
 mod process_observation;
 
@@ -3549,7 +3581,9 @@ fn empty_gap_pages_keep_structured_outcomes_at_the_response_bound() -> Result<()
 /// (tool and resource) and the catalog answer at once, a repeated refresh is
 /// refused `analysis_in_flight` without starting a second analysis, and a
 /// snapshot read written during the refresh is answered after it, bound to the
-/// snapshot it committed, ahead of the status call written behind it.
+/// snapshot it committed. Input is read past one held read (#17790): status
+/// and the catalog behind it answer during the refresh, a cancelled held read is
+/// never answered, and a second held read stops input until the release.
 ///
 /// The refresh is held inside its own `git diff` by a PATH shim until every
 /// during-refresh reply has been read, so each reply below was produced while
@@ -3719,16 +3753,40 @@ exec '{git}' "$@"
             "tools/list was not answered during a refresh: {catalog}"
         ));
     }
-    // A snapshot read waits for the refresh, and nothing behind it is read.
+    // #17790: a cancelled held read is dropped unanswered, and one held read
+    // does not stop input: status and the catalog written behind it answer
+    // while the refresh runs. Before the fix the status below never arrived
+    // until the release (the cancelled read also kept the held slot).
+    session.send_raw(&tool_line("list-cancelled", "ripr_list_gaps", json!({}))?)?;
+    session.send_raw(&line(json!({
+        "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": "list-cancelled", "reason": "client timeout" }
+    }))?)?;
     session.send_raw(&tool_line("list-behind", "ripr_list_gaps", json!({}))?)?;
+    let beside = session.call_tool("status-behind", "ripr_workspace_status", json!({}), timeout)?;
+    let beside = structured_tool_success(&beside, "status behind a held read")?;
+    if beside.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
+        return Err(format!(
+            "status behind a held read was not answered in flight: {beside}"
+        ));
+    }
+    let catalog = session.call("catalog-behind", "tools/list", json!({}), timeout)?;
+    if catalog.pointer("/result/tools/0/name").is_none() {
+        return Err(format!(
+            "tools/list behind a held read was not answered: {catalog}"
+        ));
+    }
+    // The bound: a second held read stops input, so nothing behind it is
+    // answered before the refresh ends.
+    session.send_raw(&tool_line("list-behind-2", "ripr_list_gaps", json!({}))?)?;
     session.send_raw(&tool_line(
-        "status-behind",
+        "status-blocked",
         "ripr_workspace_status",
         json!({}),
     )?)?;
     if let Ok(early) = session.next_reply(Duration::from_millis(500)) {
         return Err(format!(
-            "a reply arrived while the refresh was still held: {early}"
+            "a reply arrived behind two held reads while the refresh was still held: {early}"
         ));
     }
     std::fs::write(control.join("release"), b"").map_err(|error| error.to_string())?;
@@ -3753,18 +3811,24 @@ exec '{git}' "$@"
         .and_then(Value::as_str)
         .ok_or_else(|| format!("the held refresh committed no snapshot: {refresh}"))?
         .to_owned();
-    let list = session.next_reply(timeout)?;
-    if list.get("id") != Some(&json!("list-behind")) {
-        return Err(format!("the held read was not answered next: {list}"));
-    }
-    let list = structured_tool_success(&list, "list behind refresh")?;
-    if list.pointer("/snapshot_id") != Some(&json!(snapshot)) {
-        return Err(format!("the held read did not bind {snapshot}: {list}"));
+    for held in ["list-behind", "list-behind-2"] {
+        let list = session.next_reply(timeout)?;
+        if list.get("id") != Some(&json!(held)) {
+            return Err(format!(
+                "the held read {held} was not answered in order: {list}"
+            ));
+        }
+        let list = structured_tool_success(&list, "list behind refresh")?;
+        if list.pointer("/snapshot_id") != Some(&json!(snapshot)) {
+            return Err(format!(
+                "the held read {held} did not bind {snapshot}: {list}"
+            ));
+        }
     }
     let after = session.next_reply(timeout)?;
-    if after.get("id") != Some(&json!("status-behind")) {
+    if after.get("id") != Some(&json!("status-blocked")) {
         return Err(format!(
-            "the status behind the held read was not last: {after}"
+            "the status behind the held reads was not last: {after}"
         ));
     }
     let after = structured_tool_success(&after, "status behind refresh")?;
@@ -3774,6 +3838,10 @@ exec '{git}' "$@"
         return Err(format!(
             "status after the refresh is not completed on {snapshot}: {after}"
         ));
+    }
+    // The cancelled held read is never answered.
+    if let Ok(late) = session.next_reply(Duration::from_millis(500)) {
+        return Err(format!("a cancelled held read was answered: {late}"));
     }
     Ok(())
 }
@@ -9841,5 +9909,106 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
             "the close-out must show the moved gap: before {class_before} after {gap}"
         ));
     }
+    Ok(())
+}
+
+/// #10760: the whole-row Vitest boundary that fails in the native control
+/// must yield the same producer decision in the digest, JSON and MCP.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = dir.path();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vitest_for_boundary");
+    for path in [
+        "src/tier.ts",
+        "tests/tier.test.ts",
+        "package.json",
+        "ripr.toml",
+    ] {
+        let dest = root.join(path);
+        std::fs::create_dir_all(dest.parent().ok_or("missing fixture parent")?)
+            .and_then(|()| std::fs::copy(fixture.join(path), &dest))
+            .map_err(|error| format!("install {path}: {error}"))?;
+    }
+    fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+    commit_fixture(root, "Vitest boundary before the owner edit")?;
+    let patch = fixture.join("change.patch");
+    fixture_git_ok(
+        root,
+        &["apply", patch.to_str().ok_or("non-UTF-8 fixture path")?],
+    )?;
+
+    let render = |format| -> Result<String, String> {
+        let output = worktree_ripr()
+            .args([
+                "check",
+                "--worktree",
+                "--base",
+                "HEAD",
+                "--format",
+                format,
+                "--root",
+            ])
+            .arg(root)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = render("human")?;
+    assert!(human.contains("Static exposure: exposed"), "{human}");
+    assert!(
+        human.contains("Related test: tests/tier.test.ts:4 tier %i"),
+        "{human}"
+    );
+    let json: Value = serde_json::from_str(&render("json")?).map_err(|error| error.to_string())?;
+    let [finding] = json["findings"].as_array().ok_or("no findings")?.as_slice() else {
+        return Err(format!("expected one changed owner in {json}"));
+    };
+    assert_eq!(finding["classification"], "exposed");
+    assert_eq!(finding["probe"]["owner"], "typescript:src/tier.ts::tier");
+    assert_eq!(finding["probe"]["line"], 2);
+    assert_eq!(finding["related_tests"][0]["oracle_kind"], "exact_value");
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"],
+        "direct_owner_call"
+    );
+
+    let timeout = Duration::from_secs(90);
+    let mut session = SequentialStdio::spawn(root)?;
+    let mut read = |id, tool, args| {
+        let reply = session.call_tool(id, tool, args, timeout)?;
+        structured_tool_success(&reply, tool)
+    };
+    read(
+        "refresh",
+        "ripr_refresh",
+        json!({"source":"worktree","base":"HEAD"}),
+    )?;
+    let list = read("list", "ripr_list_gaps", json!({}))?;
+    let detail = read(
+        "detail",
+        "ripr_get_gap",
+        json!({"canonical_id": finding["id"]}),
+    )?;
+    let item = &detail["item"];
+    assert_eq!(list["snapshot_id"], detail["snapshot_id"]);
+    assert_eq!(list["items"][0]["canonical_id"], finding["id"]);
+    assert_eq!(list["items"][0]["class"], finding["classification"]);
+    assert_eq!(item["finding_id"], finding["id"]);
+    assert_eq!(item["class"], finding["classification"]);
+    assert_eq!(item["location"]["file"], finding["probe"]["file"]);
+    assert_eq!(item["location"]["line"], finding["probe"]["line"]);
+    assert_eq!(item["related_tests_total"], 1);
+    for key in ["name", "file", "line", "relation_reason", "oracle_kind"] {
+        assert_eq!(
+            item["related_tests"][0][key], finding["related_tests"][0][key],
+            "{key}"
+        );
+    }
+    assert_eq!(item["readiness"]["repair_packet_ready"], false);
     Ok(())
 }
