@@ -726,7 +726,8 @@ scanned after every direct caller, and the relation stays the weak, uncertain
 `helper_owner_call` with no oracle.
 A method is related the same way through a top-level function of its module
 that calls it on an attribute of a typed receiver (#19633): `out.flags.is_(...)`
-where the parameter is annotated `out: Output`, and `Output.__init__` assigns
+where the parameter is annotated `out: Output` (or the function binds `out`
+once, in a statement of its own body, to `Output()`), and `Output.__init__` assigns
 `self.flags = Flags()` directly. The tests that reach that function, itself
 or through the caller walk above it, get the weak `helper_owner_call` relation
 to `Flags.is_`; it carries no graded oracle and never reaches `exposed`, and

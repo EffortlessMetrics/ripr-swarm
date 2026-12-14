@@ -211,6 +211,45 @@ fn given_a_shadowed_receiver_or_an_open_class_then_no_edge_is_made() -> Result<(
 }
 
 #[test]
+fn given_a_receiver_the_function_constructs_itself_then_the_edge_is_made() -> Result<(), String> {
+    // tomli's `loads` builds the `Output` and calls `out.flags.finalize_pending()`.
+    let source = PARSER_PY.replace(
+        "    out = Output()\n    return rule(key, out)\n",
+        "    out = Output()\n    return out.flags.other(key)\n",
+    );
+    assert_ne!(source, PARSER_PY);
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.other")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    let refused = [
+        // The local is bound a second time.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    if key:\n        out = make()\n",
+        ),
+        // The construction is conditional.
+        source.replace(
+            "    out = Output()\n",
+            "    if key:\n        out = Output()\n",
+        ),
+        // The value is not a direct construction of a class of the module.
+        source.replace("    out = Output()\n", "    out = make(Output)\n"),
+        // The class name is a parameter of the function.
+        source.replace("def loads(key):", "def loads(key, Output):"),
+    ];
+    for refused in &refused {
+        assert_ne!(refused, &source, "the fixture edit must apply");
+        assert_eq!(
+            relations(refused, LOADS_TEST_PY, "Flags.other")?,
+            Vec::<String>::new(),
+            "{refused}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn given_a_caller_two_calls_up_then_the_evidence_names_the_function_between() -> Result<(), String>
 {
     let owners = extract_owners(Path::new("src/parser.py"), PARSER_PY);

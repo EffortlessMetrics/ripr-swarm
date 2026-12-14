@@ -9,7 +9,8 @@
 //!
 //! Every condition withholds. The receiver is a parameter annotated with a
 //! top-level class of the module (or `self` in a method of one), bound
-//! nowhere else in the function. That class's single, undecorated `__init__`
+//! nowhere else in the function, or a local the function binds exactly once,
+//! in a statement of its own body, to a direct construction of such a class. That class's single, undecorated `__init__`
 //! assigns the attribute directly, `self.<attr> = <Class>(...)`, and nothing
 //! in the module stores an attribute of that name again, on any receiver.
 //! Both classes are written without bases, keywords, decorators or an
@@ -188,6 +189,35 @@ pub(super) fn receiver_method_callees(
                 receivers.push((receiver, class));
             }
             receivers.retain(|(name, _)| !rebinds(body, name));
+            // A local the function binds once, in a statement of its own body, to
+            // a direct construction of a class of the module (`out = Output()`).
+            for stmt in body {
+                let Stmt::Assign(assign) = stmt else {
+                    continue;
+                };
+                let ([Expr::Name(local)], Expr::Call(call)) =
+                    (assign.targets.as_slice(), assign.value.as_ref())
+                else {
+                    continue;
+                };
+                let Expr::Name(constructed) = call.func.as_ref() else {
+                    continue;
+                };
+                let local = local.id.as_str();
+                let bindings = body
+                    .iter()
+                    .filter(|stmt| own_scope_binds(std::slice::from_ref(*stmt), local))
+                    .count();
+                if bindings == 1
+                    && !binds_parameter(args, local)
+                    && !nested_scope_may_bind(body, local)
+                    && !binds_parameter(args, constructed.id.as_str())
+                    && !own_scope_binds(body, constructed.id.as_str())
+                    && let Some((class, _)) = classes.get_key_value(constructed.id.as_str())
+                {
+                    receivers.push((local, class));
+                }
+            }
             // A lambda parameter or a comprehension target of the same name is
             // another object where it is read.
             own_scope_expressions(body, &mut |expr| {
