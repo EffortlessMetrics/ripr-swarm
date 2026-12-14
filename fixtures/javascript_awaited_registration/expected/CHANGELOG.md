@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — javascript_awaited_registration
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/javascript_awaited_registration/input --diff fixtures/javascript_awaited_registration/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+
 ## Pending — javascript_awaited_registration (1)
 
 Reason:

@@ -38,7 +38,7 @@ Preview actionability
   gap state: already_observed
   category: strong_oracle_observed
   repair packet ready: false
-  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  why not actionable: related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   evidence needed: none for a repair packet; retain strong related-test evidence as non-actionable context
   raw evidence: src/notify.ts:2 (typescript_preview_probe) source=probe:src_notify.ts:typescript_preview:ea4f6421 owner=notify
@@ -69,7 +69,7 @@ TypeScript preview card (advisory)
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   repair packet ready: false
-  why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  why not actionable: related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
@@ -78,7 +78,7 @@ TypeScript preview card (advisory)
 
 TypeScript repair packet (advisory)
   status: not actionable
-  limitation: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
+  limitation: related `assert.*` evidence already has a strong exact oracle; no repair packet should be emitted
   next capability needed: none for a repair packet; retain strong related-test evidence as non-actionable context
 
 Next step

@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending — typescript_enum_canonical_alias
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/typescript_enum_canonical_alias/input --diff fixtures/typescript_enum_canonical_alias/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
 ## Pending — typescript_enum_canonical_alias (1)
 
 Reason:

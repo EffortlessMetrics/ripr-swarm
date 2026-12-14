@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending — javascript_rounding_wrap_fractional_input_exposed
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/javascript_rounding_wrap_fractional_input_exposed/input --diff fixtures/javascript_rounding_wrap_fractional_input_exposed/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
 ## Pending — javascript_rounding_wrap_fractional_input_exposed (1)
 
 Reason:
