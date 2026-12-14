@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! An in-package "may reach" call graph for Python, built from annotations
 //! (#11425, RIPR-SPEC-0028).
 //!

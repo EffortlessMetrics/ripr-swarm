@@ -60,6 +60,22 @@ pub(in crate::analysis::classify) fn receiver_cell_value(
     index: &RustIndex,
     binding: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
+    receiver_cell_value_typed_in(argument, index, binding, None)
+}
+
+/// [`receiver_cell_value`] for a receiver written in `typed_file`, a test file
+/// where the owner-pin receiver reader has already established that this
+/// receiver's type name is the workspace declaration (#19131): that file's own
+/// `use` of the name (`use bytesize::ByteSize;` in `tests/*.rs`) is how the
+/// test reaches the one declaration, not a second meaning of the name. Every
+/// other file's import still declines, and so do the reader's own refusals
+/// (a foreign, renamed or aliased import, a same-named item in the test).
+pub(in crate::analysis::classify) fn receiver_cell_value_typed_in(
+    argument: &str,
+    index: &RustIndex,
+    binding: &dyn Fn(&str) -> Option<String>,
+    typed_file: Option<&std::path::Path>,
+) -> Option<String> {
     // The parameter's declared type is `Type`, `&Type` or `&mut Type`
     // (checked when the method hop resolved), so a borrow of the constructed
     // value is the same value.
@@ -73,7 +89,7 @@ pub(in crate::analysis::classify) fn receiver_cell_value(
     let arguments = split_call_arguments_text(argument.get(open - callee.len()..)?, callee)?;
     match head.split_once("::") {
         None if is_identifier(head) => {
-            let tuple = tuple_struct(index, head)?;
+            let tuple = tuple_struct(index, head, typed_file)?;
             canonical(
                 &tuple,
                 head,
@@ -85,7 +101,7 @@ pub(in crate::analysis::classify) fn receiver_cell_value(
                 && is_identifier(ctor_name)
                 && !ctor_name.contains("::") =>
         {
-            let tuple = tuple_struct(index, type_name)?;
+            let tuple = tuple_struct(index, type_name, typed_file)?;
             let values =
                 constructor_values(index, &tuple, type_name, ctor_name, &arguments, binding)?;
             canonical(&tuple, type_name, &values)
@@ -188,16 +204,23 @@ struct TupleStruct {
 /// The tuple struct `name`, when it is declared exactly once in the
 /// workspace as `struct Name(<integer fields>);` at file top level and no
 /// other item, import or macro fragment can stand for the name.
-fn tuple_struct(index: &RustIndex, name: &str) -> Option<TupleStruct> {
+///
+/// `typed_file` names the one file whose `use` of the name is not read as a
+/// second meaning (see [`receiver_cell_value_typed_in`]); a declaration of the
+/// name there still counts.
+fn tuple_struct(
+    index: &RustIndex,
+    name: &str,
+    typed_file: Option<&std::path::Path>,
+) -> Option<TupleStruct> {
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let mut declaration: Option<(String, usize)> = None;
     let mut declarations = 0usize;
-    for facts in index.files().values() {
+    for (file, facts) in index.files().iter() {
         let masked = crate::analysis::language::mask_rust_comments_and_strings(&facts.source);
-        if masked.len() != facts.source.len()
-            || masked.contains("struct $")
-            || name_imported_in_file(&facts.source, name)
-        {
+        let imported = typed_file.is_none_or(|typed| typed != file.as_path())
+            && name_imported_in_file(&facts.source, name);
+        if masked.len() != facts.source.len() || masked.contains("struct $") || imported {
             return None;
         }
         for (at, _) in masked.match_indices(name) {
@@ -267,7 +290,7 @@ pub(in crate::analysis) fn single_tuple_field_type(
     index: &RustIndex,
     name: &str,
 ) -> Option<String> {
-    let tuple = tuple_struct(index, name)?;
+    let tuple = tuple_struct(index, name, None)?;
     (tuple.arity == 1).then_some(tuple.field_type)
 }
 

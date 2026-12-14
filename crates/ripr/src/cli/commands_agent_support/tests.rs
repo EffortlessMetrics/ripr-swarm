@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 // Regression guard for #2449: the agent-brief `--files` and `--brief-diff`

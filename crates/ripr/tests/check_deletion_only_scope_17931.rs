@@ -228,3 +228,77 @@ fn deletion_only_diff_file_claims_no_analyzed_range() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #18054: a deletion-only range is a valid diff with a real change, so the
+/// `github` warning names the deletion instead of asking the reader to check
+/// the diff format.
+#[test]
+fn deletion_only_github_names_the_deletion_not_the_diff_format() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "delete"])?;
+    let github = repo.check(&["--base", "HEAD~1", "--format", "github"])?;
+    require(&github, "::warning title=ripr nothing analyzed::", true)?;
+    require(&github, DELETED_FACT, true)?;
+    require(&github, "Review the removed behavior", true)?;
+    require(&github, "valid unified diff", false)
+}
+
+/// A base where `src/lib.rs` declares the module `src/old.rs` defines.
+fn repo_with_declared_module() -> Result<Repo, String> {
+    let repo = Repo::create()?;
+    repo.write(
+        "src/lib.rs",
+        "pub mod old;\npub fn one() -> i32 {\n    1\n}\n",
+    )?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "declare old"])?;
+    Ok(repo)
+}
+
+/// #18054: deleting a module beside its `mod` line leaves other changed
+/// files, so the run is not nothing-in-scope; the all-clear must still say it
+/// covers only the remaining files and name the deleted one, and must not
+/// suggest an earlier base (the range does carry the change).
+#[test]
+fn deleted_module_beside_its_mod_line_is_named_in_the_all_clear() -> Result<(), String> {
+    let repo = repo_with_declared_module()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    repo.write("src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n")?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "delete old"])?;
+    let human = repo.check(&["--base", "HEAD~1"])?;
+    require(
+        &human,
+        "No findings: ripr checked no changed behavior in the remaining changed files; the diff deleted 1 file(s), first `src/old.rs`",
+        true,
+    )?;
+    require(&human, "Hint: if `HEAD~1` already includes", false)?;
+    let github = repo.check(&["--base", "HEAD~1", "--format", "github"])?;
+    require(
+        &github,
+        "::notice title=ripr::No static exposure findings found in the remaining changed files; the diff deleted 1 file(s), first `src/old.rs`",
+        true,
+    )
+}
+
+/// Control for the test above: the same `mod` line removal without deleting
+/// a file keeps the plain all-clear and the base hint.
+#[test]
+fn mod_line_removal_without_a_deletion_keeps_the_plain_all_clear() -> Result<(), String> {
+    let repo = repo_with_declared_module()?;
+    repo.write("src/lib.rs", "pub fn one() -> i32 {\n    1\n}\n")?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "drop mod line"])?;
+    let human = repo.check(&["--base", "HEAD~1"])?;
+    require(
+        &human,
+        "No findings: ripr checked no changed behavior.\n",
+        true,
+    )?;
+    require(&human, "the diff deleted", false)?;
+    require(&human, "Hint: if `HEAD~1` already includes", true)?;
+    let github = repo.check(&["--base", "HEAD~1", "--format", "github"])?;
+    require(
+        &github,
+        "::notice title=ripr::No static exposure findings found\n",
+        true,
+    )
+}
