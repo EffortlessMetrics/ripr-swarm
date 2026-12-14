@@ -179,7 +179,8 @@ pub(crate) struct TsChangedSinkObservationInput<'a> {
 ///    identifier token (> 3 chars, dot/path-adjacent segments excluded, same
 ///    `identifier_tokens` rules on both sides) or names a side-channel (an
 ///    expression that does NOT name the owner — e.g. a closure-local
-///    side-effect variable or a captured mock).
+///    side-effect variable or a captured mock). A pair of fixed literals
+///    cannot read a side channel (#11244).
 ///
 /// Value-shaped strong oracles (`ExactValue` / `ExactErrorVariant`) that observe
 /// the owner's RETURN VALUE do NOT witness a `console.log`/side-effect change, so
@@ -625,6 +626,13 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     TypeScriptChangedSinkObservation::Unresolved
                 },
             );
+            continue;
+        }
+        // Two fixed literals cannot read a changed effect, even when a
+        // property key or string happens to name the changed call (#11244).
+        // A separate assertion in this test can still observe the effect.
+        if oracle::compares_fixed_literals(assertion, &candidate.test.file) {
+            merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
             continue;
         }
         // RIPR-SPEC-0258 rule 3: a snapshot serializes only the value it names,
@@ -4666,6 +4674,7 @@ pub(crate) fn ts_observation_guard_limitation(
     probe_shape: &TypeScriptProbeShape,
     line_text: &str,
     changed_field: Option<&TypeScriptChangedField>,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> String {
     // #17566: on a one-line object literal the line-text reader names the
     // first field's value; name the single changed field's value instead.
@@ -4687,6 +4696,20 @@ pub(crate) fn ts_observation_guard_limitation(
             "propagation_unknown: changed value sinks to the owner return value or constructed object{sink_hint}; \
              all strong assertions observe an unrelated expression, not the changed sink; \
              propagation unknown"
+        );
+    }
+    if candidates
+        .iter()
+        .filter(|c| c.relation.uses_oracle())
+        .any(|c| {
+            c.test
+                .assertions
+                .iter()
+                .any(|a| oracle::compares_fixed_literals(a, &c.test.file))
+        })
+    {
+        return format!(
+            "propagation_unknown: comparing two fixed literals cannot observe the changed call effect{sink_hint}. No other assertion establishes that observation."
         );
     }
     // Describe the non-escaping sink where possible.
@@ -11875,7 +11898,12 @@ fn classify_resolved_owner_once(
                 owner.name
             )
         } else if boundary_witnessed {
-            ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
+            ts_observation_guard_limitation(
+                &probe_shape,
+                boundary_text,
+                changed_field.as_ref(),
+                related_candidates,
+            )
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
         } else {
@@ -12461,21 +12489,67 @@ fn classify_resolved_owner_once(
         )
     };
     let reach = StageEvidence::new(reach_state.clone(), Confidence::Low, &reach_summary);
-    let infect = match &infection {
-        Some(verdict) => {
-            StageEvidence::new(verdict.state.clone(), Confidence::Low, &verdict.summary)
-        }
-        None => StageEvidence::new(
+    // #11034. Model the two stages together only for an already exposed
+    // row. The existing negative and unknown verdicts keep precedence.
+    let comparison = if matches!(class, ExposureClass::Exposed)
+        && context.single_line_replacement
+        && static_limit.is_none()
+        && infection.is_none()
+        && probe_shape.specific
+        && matches!(family, ProbeFamily::Predicate)
+    {
+        super::direct_comparison::witness(
+            owner,
+            line,
+            line_text,
+            old_line_text,
+            related_candidates,
+            &predicate_activations,
+            super::direct_comparison::Workspace {
+                root: workspace_root,
+                alias_map,
+            },
+        )
+    } else {
+        None
+    };
+    let (infect, propagate) = if let Some(witness) = &comparison {
+        (
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Low,
+                format!(
+                    "On the literal input in `{}`, the comparison returns {} before the edit and {} after it.",
+                    witness.call, witness.old, witness.new
+                ),
+            ),
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Low,
+                format!(
+                    "The assertion at {} compares the whole return value of `{}` with {}.",
+                    witness.assertion, witness.call, witness.expected
+                ),
+            ),
+        )
+    } else {
+        let infect = match &infection {
+            Some(verdict) => {
+                StageEvidence::new(verdict.state.clone(), Confidence::Low, &verdict.summary)
+            }
+            None => StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                "TypeScript preview adapter does not yet model infection.",
+            ),
+        };
+        let propagate = StageEvidence::new(
             StageState::Unknown,
             Confidence::Low,
-            "TypeScript preview adapter does not yet model infection.",
-        ),
+            "TypeScript preview adapter does not yet model propagation.",
+        );
+        (infect, propagate)
     };
-    let propagate = StageEvidence::new(
-        StageState::Unknown,
-        Confidence::Low,
-        "TypeScript preview adapter does not yet model propagation.",
-    );
     let observe_summary = if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank()
     {
         "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
@@ -12751,7 +12825,7 @@ fn classify_resolved_owner_once(
     // #10700: the score above is a per-class constant, so name why it is
     // capped. Evidence-derived and explanatory only: it never changes the
     // score or any actionability decision.
-    let confidence_basis = crate::domain::ConfidenceCap::for_preview(
+    let mut confidence_basis = crate::domain::ConfidenceCap::for_preview(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
@@ -12765,6 +12839,13 @@ fn classify_resolved_owner_once(
             boundary_input_matched: boundary_witnessed || loop_count_credit.is_some(),
         },
     );
+
+    if comparison.is_some() {
+        // This calculation supplies both intermediate stages. Keep the
+        // syntax-only cap, but do not contradict the two stage summaries.
+        confidence_basis
+            .retain(|cap| *cap != crate::domain::ConfidenceCap::PreviewStagesNotModeled);
+    }
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
     // Both the boundary activation and the exact-return witness pair a live
@@ -12790,6 +12871,12 @@ fn classify_resolved_owner_once(
             witness.input,
             witness.before,
             witness.after
+        ));
+    }
+    if let Some(witness) = &comparison {
+        evidence.push(format!(
+            "typescript_direct_comparison: {} ({}, expected {}, old {}, new {})",
+            witness.call, witness.assertion, witness.expected, witness.old, witness.new
         ));
     }
     if !probe_shape.specific {
