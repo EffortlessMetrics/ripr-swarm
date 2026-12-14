@@ -761,7 +761,30 @@ target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
 when the test's text may rebind `self` after its receiver parameter (a tuple
 or loop target, a nested `def` or a `lambda` parameter), or when the test is
 defined in another class, a subclass included. A name assembled at run time,
-a write from another file and a `__getattribute__` hook are not seen.
+a write from another file and a `__getattribute__` hook are not seen. A test
+method may be `async def`; the helper stays synchronous.
+For both helper kinds (#19530), read on the parsed file: a helper call inside
+the body of a `lambda` that nothing in the test invokes
+(`queue.submit(lambda: run(1))`) is not a call of the helper. A lambda is
+invoked when it is called on the spot or handed to a `raises` or `warns`
+checker (`self.assertRaises(ValueError, lambda: run(1))`), `sorted`, `sort`,
+`max`, `min` or `reduce`; a call in a lambda's parameter default runs where
+the lambda is built. Code that does not run on a call of the helper is not
+read for the owner call: a generator expression nothing consumes
+(`return (total(n) for n in values)`), where a generator is consumed when it
+is an argument of a call, and the name of a method called on a literal
+(`{"key": 1}.get("key")`), which is never a workspace method. `iter`, `map`,
+`filter`, `zip`, `enumerate` and `reversed` are lazy: they consume a
+generator, and `map` and `filter` apply a lambda, only when their own result
+is an argument of another call (`list(map(...))`). A generator bound to a
+name and consumed later reads as unconsumed, and so does its eagerly
+evaluated first iterable; a generator or a lazy builtin that is starred,
+unpacked or the iterable of a `for` statement or of a list, set or dict
+comprehension is consumed (`for v in map(lambda n: run(n), cases)`). A lambda handed to any other
+callee (`Thread(target=...)`, `executor.submit`) reads as not invoked. A
+name, a call result or a subscript as a method's receiver keeps the
+attribute-name reading. A test whose definition is nested or repeated keeps
+the text reading alone.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level

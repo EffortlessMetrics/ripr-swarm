@@ -463,3 +463,179 @@ fn given_reads_and_comparisons_of_the_helper_attribute_then_the_helper_still_rel
     assert_eq!(finding.related_tests.len(), 1, "{tests}");
     Ok(())
 }
+
+#[test]
+fn given_a_deferred_helper_call_or_an_unconsumed_generator_then_the_test_stays_unrelated()
+-> Result<(), String> {
+    for tests in [
+        // The test only builds a callback around the module helper (#19530).
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    callback = lambda: run(1)\n    assert callback is not None\n".to_string(),
+        // The module helper returns a generator nothing here consumes.
+        "from pkg.core import total\n\n\ndef run(values):\n    return (total(n) for n in values)\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
+        // The same generator bound to a local first.
+        "from pkg.core import total\n\n\ndef run(values):\n    rows = (total(n) for n in values)\n    return rows\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
+        // A lazy builtin around the generator consumes nothing.
+        "from pkg.core import total\n\n\ndef run(values):\n    return iter(total(n) for n in values)\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
+        // The callback is one argument among others.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total(queue):\n    queue.submit(1, lambda: run(1))\n    assert queue is not None\n".to_string(),
+        // A lambda body on a continuation line.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    callback = (lambda:\n        run(1))\n    assert callback is not None\n".to_string(),
+        // `map` is lazy: nothing here consumes it.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    pending = map(lambda n: run(n), [1])\n    assert pending is not None\n".to_string(),
+        // An invoking call earlier on the line is not the lambda's callee.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    sorted([1]); callback = lambda: run(1)\n    assert callback is not None\n".to_string(),
+        // A doubly grouped generator is still returned unconsumed.
+        "from pkg.core import total\n\n\ndef run(values):\n    return ((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
+        // The class helper, called only inside a callback.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        callback = lambda: self.run_total(1)\n        self.assertIsNotNone(callback)\n"),
+        // The class helper behind a lazy wrapper nothing consumes.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return iter(total(n) for n in values)\n\n    def test_total(self):\n        self.assertIsNotNone(self.run_total([1]))\n"),
+        // The class helper returns an unconsumed generator.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return (total(n) for n in values)\n\n    def test_total(self):\n        self.assertIsNotNone(self.run_total([1]))\n"),
+    ] {
+        let finding = finding_for(&tests)?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{tests}");
+        assert!(finding.related_tests.is_empty(), "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_still_relates()
+-> Result<(), String> {
+    for tests in [
+        // A generator handed straight to a call is consumed by it.
+        "from pkg.core import total\n\n\ndef run(values):\n    return sum(total(n) for n in values)\n\n\ndef test_total():\n    assert run([1]) == 11\n".to_string(),
+        // A list comprehension runs its element eagerly.
+        "from pkg.core import total\n\n\ndef run(values):\n    return [total(n) for n in values]\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
+        // A lambda on another line does not defer the call.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    key = lambda n: n\n    assert run(key(1)) == 11\n".to_string(),
+        // A lambda whose group closed before the call, or that ended at a comma.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert sorted([1], key=lambda n: n) == [run(1) - 10]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert max(lambda: 0, run(1), key=id) is not None\n".to_string(),
+        // A builtin that applies the lambda it is handed.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert sorted([1], key=lambda n: run(n)) == [1]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert list(map(lambda n: run(n), [1])) == [11]\n".to_string(),
+        // A lambda called on the spot, and a call in a lambda's default.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert (lambda: run(1))() == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    callback = lambda value=run(1): value\n    assert callback() == 11\n".to_string(),
+        // `lambda` spelled in a string on the call's line.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    label = \"lambda: \"; assert run(1) == 11\n".to_string(),
+        // A lazy wrapper inside an eager consumer.
+        "from pkg.core import total\n\n\ndef run(values):\n    return list(iter(total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
+        // An unconsumed generator beside an eager owner call.
+        "from pkg.core import total\n\n\ndef run(n):\n    rows = (x for x in [1])\n    return total(n)\n\n\ndef test_total():\n    assert run(1) == 11\n".to_string(),
+        // A generator the test iterates, stars or unpacks runs its element.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for value in (run(n) for n in [1]):\n        assert value == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [*(run(n) for n in [1])] == [11]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    first, second = (run(n) for n in [1, 1])\n    assert first == second == 11\n".to_string(),
+        // A lazy builtin the test iterates, stars or comprehends runs too.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for value in map(lambda n: run(n), [1]):\n        assert value == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for _, value in enumerate(run(n) for n in [1]):\n        assert value == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [*map(lambda n: run(n), [1])] == [11]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [v for v in map(lambda n: run(n), [1])] == [11]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(values):\n    return [v for v in (total(n) for n in values)]\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
+        // The class helper behind a lazy wrapper an eager call consumes.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return list(iter(total(n) for n in values))\n\n    def test_total(self):\n        self.assertEqual(self.run_total([1]), [11])\n"),
+        // A generator group that is itself a call's argument.
+        "from pkg.core import total\n\n\ndef run(values):\n    return list((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
+        // `for` spelled inside a string of the helper.
+        "from pkg.core import total\n\n\ndef run(n):\n    label = (\"sum for n\")\n    return total(n)\n\n\ndef test_total():\n    assert run(1) == 11\n".to_string(),
+        // The class helper with a consumed generator.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return list(total(n) for n in values)\n\n    def test_total(self):\n        self.assertEqual(self.run_total([1]), [11])\n"),
+    ] {
+        let finding = finding_for(&tests)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+        assert_eq!(finding.related_tests.len(), 1, "{tests}");
+        assert_shown_not_graded(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_call_in_a_lambda_handed_to_a_raises_checker_then_the_test_is_related_ungraded()
+-> Result<(), String> {
+    for tests in [
+        // A `raises` checker invokes the lambda it is handed.
+        "import pytest\nfrom pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    pytest.raises(TypeError, lambda: run(None))\n".to_string(),
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        self.assertRaises(TypeError, lambda: self.run_total(None))\n"),
+    ] {
+        let finding = finding_for(&tests)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+        assert_eq!(finding.related_tests.len(), 1, "{tests}");
+        let row = &finding.related_tests[0];
+        assert_eq!(row.oracle_strength, OracleStrength::Unknown, "{row:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line == "related_test_relation: helper_owner_call (test_total)"),
+            "{:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_async_test_calling_a_synchronous_helper_method_then_the_test_is_related_reach_only()
+-> Result<(), String> {
+    let tests = class_tests(
+        "class TestTotal(unittest.IsolatedAsyncioTestCase):\n    def run_total(self, n):\n        return total(n)\n\n    async def test_total(self):\n        self.assertEqual(self.run_total(1), 11)\n",
+    );
+    let finding = finding_for(&tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
+    assert_eq!(finding.related_tests.len(), 1, "{tests}");
+    assert_shown_not_graded(&finding);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "related_test_relation: helper_owner_call (test_total)"),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_calling_the_method_name_on_a_literal_then_a_method_owner_is_not_related()
+-> Result<(), String> {
+    let core = "class Cache:\n    def get(self, key):\n        return key\n";
+    let owners = extract_owners(Path::new(CORE), core);
+    let helper_evidence = |tests: &str| {
+        classify_change(
+            Path::new(CORE),
+            3,
+            "        return key",
+            &owners,
+            &extract_tests(Path::new(TESTS), tests),
+        )
+        .map(|finding| {
+            finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("helper_owner_call"))
+        })
+        .ok_or_else(|| "expected a finding for the changed method line".to_string())
+    };
+    for tests in [
+        // A dict literal's `get`, in a class helper and in a module helper.
+        "import unittest\n\n\nclass TestRead(unittest.TestCase):\n    def read_value(self):\n        return {\"key\": 1}.get(\"key\")\n\n    def test_it(self):\n        self.assertEqual(self.read_value(), 1)\n",
+        "def read_value():\n    return {\"key\": 1}.get(\"key\")\n\n\ndef test_it():\n    assert read_value() == 1\n",
+        // A grouped literal is still a literal.
+        "def read_value():\n    return ({\"key\": 1}).get(\"key\")\n\n\ndef test_it():\n    assert read_value() == 1\n",
+        // A string literal as the receiver.
+        "def read_value():\n    return \"key\".get(\"key\")\n\n\ndef test_it():\n    assert read_value() == 1\n",
+    ] {
+        assert!(!helper_evidence(tests)?, "{tests}");
+    }
+    for tests in [
+        // Controls: a built instance, and a name whose value is not known.
+        "from pkg.core import Cache\n\n\ndef read_value():\n    return Cache().get(\"key\")\n\n\ndef test_it():\n    assert read_value() == \"key\"\n",
+        "def read_value(cache):\n    return cache.get(\"key\")\n\n\ndef test_it():\n    assert read_value(object()) == \"key\"\n",
+    ] {
+        assert!(helper_evidence(tests)?, "{tests}");
+    }
+    Ok(())
+}
