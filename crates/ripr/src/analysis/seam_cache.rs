@@ -5420,8 +5420,11 @@ fn toml_names_a_file_url(table: &toml::Table, keys: &[&str]) -> bool {
 /// climbs above the root.
 fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
     use std::path::Component;
+    // A `\` is a separator on Windows only; read it as one everywhere, so a
+    // manifest written on Windows withholds the same way on every host.
+    let path = path.replace('\\', "/");
     let mut depth = 0usize;
-    for component in directory.components().chain(Path::new(path).components()) {
+    for component in directory.components().chain(Path::new(&path).components()) {
         match component {
             Component::Normal(_) => depth += 1,
             Component::CurDir => {}

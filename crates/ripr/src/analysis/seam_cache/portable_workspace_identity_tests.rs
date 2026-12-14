@@ -388,6 +388,12 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
             false,
         ),
         (
+            "backslash path dependency outside",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = '..\\helper' }}\n"),
+            false,
+        ),
+        (
             "absolute path dependency",
             "Cargo.toml",
             format!("{WITH_DEPENDENCY}h = {{ path = \"/opt/helper\" }}\n"),
