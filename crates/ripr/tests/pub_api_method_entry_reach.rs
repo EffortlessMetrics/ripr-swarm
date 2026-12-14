@@ -300,8 +300,47 @@ fn counts_substrings() {
 }
 
 #[test]
-fn a_second_method_with_the_entry_name_fails_closed() -> Result<(), String> {
-    let lib = format!(
+fn a_second_method_with_the_entry_name_still_relates_a_receiver_typed_as_the_entry_type()
+-> Result<(), String> {
+    // #19010: uniqueness is per resolved impl type, so a struct-literal receiver
+    // declared as `VersionReq` is not confused with `Other::matches`.
+    let repo = TempRepo::create(&second_matches_lib(), &api_tests(LITERAL_RECEIVER))?;
+    let findings = repo.findings()?;
+    assert_eq!(
+        tests_by(&findings, RelationReason::HelperOwnerCall),
+        ["caret_matches_a_newer_version"],
+        "{findings:?}"
+    );
+    assert_no_exposed(&findings);
+    Ok(())
+}
+
+#[test]
+fn a_second_method_with_the_entry_name_fails_closed_for_an_unresolved_receiver()
+-> Result<(), String> {
+    let repo = TempRepo::create(
+        &second_matches_lib(),
+        &api_tests(
+            "#[test]
+fn caret_matches_a_newer_version() {
+    let req = build_req();
+    assert!(req.matches(&Version { major: 5 }));
+}
+",
+        ),
+    )?;
+    let findings = repo.findings()?;
+    assert_eq!(
+        call_related(&findings),
+        Vec::<String>::new(),
+        "{findings:?}"
+    );
+    assert_no_exposed(&findings);
+    Ok(())
+}
+
+fn second_matches_lib() -> String {
+    format!(
         "{LIB}
 pub struct Other;
 
@@ -311,16 +350,7 @@ impl Other {{
     }}
 }}
 "
-    );
-    let repo = TempRepo::create(&lib, &api_tests(LITERAL_RECEIVER))?;
-    let findings = repo.findings()?;
-    assert_eq!(
-        call_related(&findings),
-        Vec::<String>::new(),
-        "{findings:?}"
-    );
-    assert_no_exposed(&findings);
-    Ok(())
+    )
 }
 
 #[test]

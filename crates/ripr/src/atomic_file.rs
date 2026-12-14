@@ -3,6 +3,8 @@
 use std::io::Write;
 use std::path::Path;
 
+mod contained;
+pub(crate) use contained::ContainedFile;
 pub(crate) mod replace_retry;
 
 static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -304,9 +306,10 @@ pub(crate) fn ensure_default_output_contained_with(
 /// traversal after `create_dir_all` made `new`.
 ///
 /// Non-claim: this is check-then-use. A link swapped in between this check and
-/// the later `create_dir_all`/write is not defended against; that needs
-/// `openat`-style handling and the threat here is a link already committed in
-/// a cloned repository.
+/// the later `create_dir_all`/write is not defended against; the threat here is
+/// a link already committed in a cloned repository. A writer that must also
+/// survive a concurrent swap uses [`ContainedFile`] (#6688), which runs this
+/// check and then writes through a descriptor-relative, no-follow handle.
 pub(crate) fn ensure_path_within_root(
     root: &Path,
     target: &Path,
@@ -593,7 +596,8 @@ fn replace_failure_text(
     error_path_policy: ErrorPathPolicy,
 ) -> String {
     let subject = error_path_policy.suffix(&failure.subject);
-    let err = failure.error;
+    // #15255: the OS reason in plain words, without the `(os error N)` suffix.
+    let err = crate::bounded_input::read_failure_detail(&failure.error);
     match failure.stage {
         Stage::CreateDirectory => format!("failed to create {label} directory{subject}: {err}"),
         Stage::NoFileName => format!("atomic write path{subject} has no file name"),
@@ -732,16 +736,19 @@ fn publish_with(
         );
         return Err(fail(Stage::SpecialDestination, path, err));
     }
+    let tmp_path = dir.join(staging_file_name());
+    publish_staged(path, &tmp_path, sync_before_publish, publish, fill)
+}
+
+/// Short, unique staging name `.ripr-atomic-<pid>-<nanos>-<seq>.tmp`; the
+/// stale-file sweep recognizes exactly this shape.
+fn staging_file_name() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = dir.join(format!(
-        ".ripr-atomic-{}-{nanos}-{sequence}.tmp",
-        std::process::id()
-    ));
-    publish_staged(path, &tmp_path, sync_before_publish, publish, fill)
+    format!(".ripr-atomic-{}-{nanos}-{sequence}.tmp", std::process::id())
 }
 
 /// Whether the entry at `path` is a device, FIFO or socket, either directly or
@@ -811,7 +818,7 @@ fn publish_staged(
                 .map_err(|err| fail(Stage::Sync, tmp_path, err))?;
         }
         drop(file);
-        pause_in_publish_window_for_test();
+        pause_in_publish_window_for_test(path);
         match publish {
             Publish::Replace => {
                 // A synced publish is a file the user asked for, so it rides
@@ -844,6 +851,13 @@ fn publish_staged(
 #[cfg(debug_assertions)]
 const TEST_PAUSE_AFTER_TEMP_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP";
 
+/// Optional directory narrowing the pause to publishes whose destination lies
+/// under it (#17995). A cold classified walk publishes several cache layers in
+/// sequence; without the filter the first publish always takes the pause, so a
+/// later layer's window cannot be reached.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_ONLY_UNDER_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER";
+
 /// How long a paused publish waits before carrying on, so a leaked paused
 /// process cannot hang forever.
 #[cfg(debug_assertions)]
@@ -853,12 +867,18 @@ const TEST_PAUSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30)
 /// is published, create the marker file named by
 /// `RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP` and wait so a test can terminate the
 /// process inside the publish window. Compiled out of release builds; with the
-/// variable unset it does nothing.
+/// variable unset it does nothing. When `RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER`
+/// names a directory, only a publish to a destination under it pauses.
 #[cfg(debug_assertions)]
-fn pause_in_publish_window_for_test() {
+fn pause_in_publish_window_for_test(destination: &Path) {
     let Some(marker) = std::env::var_os(TEST_PAUSE_AFTER_TEMP_ENV) else {
         return;
     };
+    if let Some(only_under) = std::env::var_os(TEST_PAUSE_ONLY_UNDER_ENV)
+        && !destination.starts_with(Path::new(&only_under))
+    {
+        return;
+    }
     if std::fs::write(&marker, b"paused").is_err() {
         return;
     }
@@ -866,7 +886,7 @@ fn pause_in_publish_window_for_test() {
 }
 
 #[cfg(not(debug_assertions))]
-fn pause_in_publish_window_for_test() {}
+fn pause_in_publish_window_for_test(_destination: &Path) {}
 
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on

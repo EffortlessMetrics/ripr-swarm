@@ -12216,7 +12216,8 @@ fn ts_fieldconstruction_multi_value_change_untouched_field_through_plain_chain_d
 
 /// #14928 controls: the same plain-chain shapes that read EITHER changed
 /// field, or receive the whole object, keep `exposed`; a compound base
-/// (`??`, a comparison, a ternary) is not a projection and keeps its credit.
+/// (`??`, a ternary arm) is not a projection and keeps its credit. A
+/// comparison base reads weak (#18871, #18185).
 #[test]
 fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays_exposed()
 -> Result<(), String> {
@@ -14735,7 +14736,9 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
-            observed_expression: None,
+            // The live extractor carries the `expect(...)` argument; the
+            // payload guard (#18869) reads it to see the owner is the call thrown.
+            observed_expression: Some("() => applyDiscount(-1, 'gold')".to_string()),
             expected_value_or_variant: Some("'Invalid amount'".to_string()),
             has_dynamic_matcher_arg: false,
             dynamic_expected_text: None,
@@ -16349,6 +16352,80 @@ fn spec_0027_guard_without_comparison_is_not_exposed() -> Result<(), String> {
         "no discriminator means no repair packet: {:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+/// #19531: only the two strong-but-untied readings carry the marker that
+/// demotes them to a possible gap: an unrecognised line shape and an
+/// unwitnessed boundary with no named input. A boundary whose missing input
+/// is named, and a reading the related test discriminates, do not. The
+/// change-specific-reason control is the unchanged `warning` golden
+/// `typescript_vitest_ternary_boundary_off_input`.
+#[test]
+fn untied_strong_oracle_marker_only_on_the_two_untied_readings() -> Result<(), String> {
+    let marker = |finding: &Finding| {
+        finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix(crate::domain::UNTIED_STRONG_ORACLE_PREFIX))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let tests = [exact_value_test("parseLimit", "parseLimit('10')", "10")];
+
+    let shape = classify_boundary_line("parseLimit", "  n.value", &tests)?;
+    assert_eq!(shape.class, ExposureClass::WeaklyExposed);
+    assert!(
+        shape
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("does not recognise the shape of the changed line"),
+        "fixture subject: {}",
+        shape.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&shape), ["line_shape_unrecognised"]);
+    assert!(crate::domain::is_untied_strong_oracle(&shape));
+
+    let guard = classify_boundary_line("parseLimit", "  if (Number.isNaN(n)) {", &tests)?;
+    assert_eq!(guard.class, ExposureClass::WeaklyExposed);
+    assert!(
+        guard
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("boundary is not statically witnessed"),
+        "fixture subject: {}",
+        guard.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&guard), ["boundary_unwitnessed"]);
+
+    // A named missing boundary input is a signal-carrying reading.
+    let other = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, 'silver')",
+        "95",
+    )];
+    let named = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &other)?;
+    assert_eq!(named.class, ExposureClass::WeaklyExposed);
+    assert!(
+        !named.activation.missing_discriminators.is_empty(),
+        "fixture subject: {:?}",
+        named.ripr.reveal.discriminate.summary
+    );
+    assert!(marker(&named).is_empty(), "{:?}", named.evidence);
+
+    // Discriminated: exposed, no marker.
+    let gold = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, \"gold\")",
+        "90",
+    )];
+    let exposed = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &gold)?;
+    assert_eq!(exposed.class, ExposureClass::Exposed);
+    assert!(marker(&exposed).is_empty(), "{:?}", exposed.evidence);
     Ok(())
 }
 
@@ -22187,6 +22264,7 @@ mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
 mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
+mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod cross_module_entry_tests;
@@ -22195,6 +22273,7 @@ mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
 mod derived_operand_tests;
+mod direct_comparison_tests;
 mod directory_specifier_tests;
 mod dropped_operand_tests;
 mod dropped_term_tests;
@@ -22223,6 +22302,7 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
 mod jsx_barrel_render_tests;
+mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -22241,6 +22321,7 @@ mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
+mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
@@ -22265,6 +22346,7 @@ mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
+mod runner_test_exclude_tests;
 mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;

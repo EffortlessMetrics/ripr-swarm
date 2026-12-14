@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the closed allow-list of non-comparison guard forms
 //! (RIPR-SPEC-0260, "Understood guard forms"). Each form has a case that must
 //! stop crediting `exposed` and a control that must keep crediting it when an
@@ -272,6 +273,77 @@ fn an_isinstance_guard_is_read_for_builtin_classes() -> Result<(), String> {
         classify(int_arm, OLD_NIL, &test_of("label(True)", "'num'"))?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+#[test]
+fn an_isinstance_guard_excludes_a_literal_container_input() -> Result<(), String> {
+    // #17393: a list, tuple, set or dict display is an instance of none of
+    // the builtin scalar classes, so `to_bool([])` never enters
+    // `if isinstance(x, str):`.
+    let arm = "def label(x):\n    if isinstance(x, str):\n        return 'text'\n";
+    for input in ["[]", "[1, 2]", "(1, 2)", "{1}", "{}", "{'a': 1}"] {
+        assert_eq!(
+            classify(arm, OLD_NIL, &test_of(&format!("label({input})"), "None"))?,
+            ExposureClass::WeaklyExposed,
+            "a container display never satisfies isinstance(x, str): {input}"
+        );
+    }
+    // A tuple of builtin classes is excluded the same way.
+    let tuple_arm = "def label(x):\n    if isinstance(x, (int, str)):\n        return 'scalar'\n";
+    assert_eq!(
+        classify(tuple_arm, OLD_NIL, &test_of("label([1])", "None"))?,
+        ExposureClass::WeaklyExposed
+    );
+    // Controls: a class outside the builtin scalar list (`list` itself, a
+    // user class) is not read, so the arm keeps its credit.
+    for classes in ["list", "(str, list)", "Text"] {
+        let owner =
+            format!("def label(x):\n    if isinstance(x, {classes}):\n        return 'text'\n");
+        assert_eq!(
+            classify(&owner, OLD_NIL, &test_of("label([])", "None"))?,
+            ExposureClass::Exposed,
+            "an unread class keeps the credit: {classes}"
+        );
+    }
+    // A parenthesized scalar is the scalar, which does enter the arm.
+    assert_eq!(
+        classify(arm, OLD_NIL, &test_of("label(('s'))", "'text'"))?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn builtin_names_inside_string_text_are_not_rebindings() -> Result<(), String> {
+    // #17393: attrs' `to_bool` raises `f"Cannot convert value to bool: {val!r}"`;
+    // the text `bool:` inside the string is not an annotated binding of `bool`.
+    let arm = "def label(x):\n    if isinstance(x, str):\n        return 'text'\n";
+    for text in [
+        "MESSAGE = f\"Cannot convert value to bool: {VALUE!r}\"\n\n\n",
+        "MESSAGE = 'str = text'\n\n\n",
+        "MESSAGE = \"int: \\\"quoted\\\" float = 1\"\n\n\n",
+    ] {
+        let owner = format!("{text}{arm}");
+        assert_eq!(
+            classify(&owner, OLD_NIL, &test_of("label(3)", "None"))?,
+            ExposureClass::WeaklyExposed,
+            "string text must not suppress the guard: {text:?}"
+        );
+    }
+    // A walrus inside an f-string replacement field does bind the name, so
+    // such a line keeps refusing; a real annotated binding still refuses.
+    for shadow in [
+        "MESSAGE = f\"{(str := Text)}\"\n\n\n",
+        "str: type = Text\n\n\n",
+    ] {
+        let owner = format!("{shadow}{arm}");
+        assert_eq!(
+            classify(&owner, OLD_NIL, &test_of("label(3)", "None"))?,
+            ExposureClass::Exposed,
+            "a real rebinding must fail closed: {shadow:?}"
+        );
+    }
     Ok(())
 }
 

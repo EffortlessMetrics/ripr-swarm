@@ -254,6 +254,11 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
+    /// Whole-index facts about workspace `use`/`extern crate` bindings
+    /// (does any file bind a name, rebind a std root), keyed by fact. Each
+    /// answer masks and flattens every indexed file and depends on the
+    /// indexed sources alone, so it is read once per index.
+    workspace_import_facts: Mutex<BTreeMap<String, bool>>,
     /// Whether a bare name in one test file is an imported unit variant of
     /// one enum (#12940). The receiver check asks this for every bare
     /// receiver of every (owner, test) pair, and each answer parses the
@@ -390,6 +395,21 @@ impl CallIdentityMemos {
         let answer = compute();
         if let Ok(mut cache) = self.std_impl_sources.lock() {
             cache.insert(key, answer);
+        }
+        answer
+    }
+
+    /// The memoized whole-index import fact `key`, computed by `compute` on
+    /// first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn workspace_import_fact(&self, key: &str, compute: impl FnOnce() -> bool) -> bool {
+        if let Ok(cache) = self.workspace_import_facts.lock()
+            && let Some(found) = cache.get(key)
+        {
+            return *found;
+        }
+        let answer = compute();
+        if let Ok(mut cache) = self.workspace_import_facts.lock() {
+            cache.insert(key.to_string(), answer);
         }
         answer
     }
@@ -642,9 +662,20 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
-    let read: Vec<CallIdentityFileReading> = if super::owner_pin::nested_parallelism_allowed() {
+    let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
-        files.into_par_iter().map(read_file).collect()
+        // A reading asks the member-crate authority for the file's package,
+        // which reads manifests through the committed-source overlay. The
+        // overlay is per thread, so each pool worker installs the caller's
+        // (#19525): without it a worker would read the working-tree manifest
+        // in a committed-history check.
+        let overlay = crate::analysis::committed_source::current_overlay();
+        files
+            .into_par_iter()
+            .map(|file| {
+                crate::analysis::committed_source::with_overlay(overlay.clone(), || read_file(file))
+            })
+            .collect()
     } else {
         files.into_iter().map(read_file).collect()
     };
@@ -756,6 +787,25 @@ impl CallIdentityMemos {
 /// Workspace `const`/`static` items by name: file, masked initializer, and
 /// the declared `T` of `: T` when the item states one (#8112).
 pub(crate) type ConstantTable = BTreeMap<String, Vec<(std::path::PathBuf, String, Option<String>)>>;
+
+/// #19525: pay the whole-index call-identity scan once, before the
+/// classify workers start. The first probe to ask otherwise runs it in line
+/// on one worker (a scan reached from classification must not fan out,
+/// #8756) while every sibling that asks sleeps on the cell until each
+/// `#[path]` and `include!` candidate is parsed. Call it on a classify-pool
+/// thread before any probe is queued, as
+/// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] is. The
+/// cell holds what the first consumer would have produced (the per-file
+/// readings are independent and folded in index order either way), so no
+/// output changes.
+pub(in crate::analysis) fn prime_call_identity_shapes(index: &RustIndex) {
+    super::owner_pin::with_primed_scan_fan_out(|| {
+        index
+            .call_identity_memos
+            .shapes
+            .get_or_init(|| scan_call_identity_shapes(index));
+    });
+}
 
 /// The memoized (or freshly scanned) whole-index answers for `package`.
 fn call_identity_shape(
@@ -4847,7 +4897,7 @@ fn renamed_path_places_another_function(
 /// file directly under `tests/`, `benches/` or `examples/` that automatic
 /// target discovery alone makes a root and no sibling root mounts. A synthetic index without manifest authority keeps the path
 /// shape alone, as the other crate-identity checks do (#7097).
-fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
+pub(super) fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
     let members = &index.member_crates;
     if !members.has_manifest_root() {
         return true;

@@ -5636,12 +5636,19 @@ fn run_gap_bound_before_phase(
             ));
         }
         GapStartLookup::NotReady { reason } => {
-            refusal.start_refused = true;
+            // #19533: a gap the shared validator declines is a typed
+            // not-started refusal (exit 3, `cli_refusal` under `--json`), the
+            // same answer `ripr repair` gives for a seam that is not
+            // repair-eligible. It is typed rather than `start_refused`, which
+            // would map back to the operational exit 2 on this spelling.
+            let reason = crate::app::gap_bound_repair::plain_not_ready_reason(&reason);
+            refusal.typed = true;
+            refusal.code = Some(crate::app::task_first::RepairRefusalCode::SeamNotRepairEligible);
             // Python check output prints the gap and test node as its
             // manual route, and a verify command only when it has one;
             // TypeScript prints a Next step. Each message is one literal so
             // the refusal floor test reads its next step.
-            return Err(if python {
+            let message = if python {
                 format!(
                     "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself; no repair attempt was started."
                 )
@@ -5649,7 +5656,12 @@ fn run_gap_bound_before_phase(
                 format!(
                     "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
                 )
-            });
+            };
+            crate::cli::usage_refusal::note_typed_refusal(
+                crate::app::task_first::RepairRefusalCode::SeamNotRepairEligible,
+                &message,
+            );
+            return Err(message);
         }
     };
     // An unknown or not-ready gap keeps its own, more specific refusal; a
@@ -5672,7 +5684,7 @@ fn run_gap_bound_before_phase(
     // refuse an obviously production dirty file before the packet; any doubt
     // falls through to the exact policy check below. #16958: this runs only
     // after the gap lookup and analysis-completeness refusals, so a gap that
-    // can never start reports its own `not_repairable` text instead of a
+    // can never start reports its own not-ready reason instead of a
     // "commit your source changes first" hold that a commit cannot satisfy.
     if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
         && let Ok(preflight_attempt) =
