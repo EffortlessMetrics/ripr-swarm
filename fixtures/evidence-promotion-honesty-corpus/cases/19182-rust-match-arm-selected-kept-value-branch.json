@@ -1,0 +1,25 @@
+{
+  "id": "rust_match_arm_selected_kept_value_branch_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/match_arm_selected_kept_value_branch_control",
+  "vector": "selected_arm_with_a_whole_body_rewrite_that_keeps_the_old_value_in_one_branch",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

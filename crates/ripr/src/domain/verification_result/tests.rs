@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
 use crate::domain::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, CommandExecutionMode,

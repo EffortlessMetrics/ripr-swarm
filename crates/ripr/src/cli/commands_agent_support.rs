@@ -181,7 +181,7 @@ fn validate_agent_receipt_artifact_path(
 
 fn agent_receipt_config_fingerprint(root: &Path) -> Result<Option<String>, String> {
     let path = root.join(CONFIG_FILE_NAME);
-    match crate::bounded_input::read_to_string(&path) {
+    match crate::bounded_input::read_metadata_toml(&path) {
         Ok(text) => Ok(Some(config_fingerprint(&text))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if crate::config::config_present_at_root(root) {
@@ -229,8 +229,9 @@ pub(super) fn validate_agent_verify_snapshot_path(
         // here, so it gets the shared producer shape without a fabricated
         // command (mirrors the #4307 receipt anchoring).
         let failure = format!(
-            "failed to read agent verify {flag} snapshot {}: {err}",
-            path.display()
+            "failed to read agent verify {flag} snapshot {}: {}",
+            path.display(),
+            crate::bounded_input::read_failure_detail(&err)
         );
         let workflow_artifact = if flag == "--before" {
             crate::agent::loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::*;
 
 const BEFORE: &str = "#[test]\nfn below() { assert_eq!(1, 1); }\n";

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Behavior suite for the Python preview adapter.
 //!
 //! Moved verbatim from the former inline `mod tests` in `python.rs`.
@@ -2381,6 +2382,21 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
             "inline receiver",
             "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    TokenValidator([\"a\"]).validate(\"a\")\n    assert PaymentProcessor().validate(\"a\") == True\n",
         ),
+        (
+            // #19180: an attribute read without a call is judged the same way.
+            "attribute of another class",
+            "from src.auth import TokenValidator\n\n\nclass Flags:\n    validate = True\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert Flags.validate == True\n",
+        ),
+        (
+            "attribute of another instance",
+            "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    flags = SimpleNamespace(validate=True)\n    assert flags.validate == True\n",
+        ),
+        (
+            // An uncalled bound method object beside a foreign call observes
+            // nothing of the owner's result (review of #19195).
+            "uncalled bound method beside a foreign call",
+            "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert [PaymentProcessor().validate(\"a\"), validator.validate][0] == True\n",
+        ),
     ] {
         let finding = classify(source)?;
         assert_eq!(
@@ -2394,6 +2410,9 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
     for source in [
         "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    proc = PaymentProcessor()\n    assert proc.validate(\"a\") == True\n    assert validator.validate(\"a\") == True\n",
         "from src.auth import TokenValidator\n\n\ndef test_validate():\n    assert TokenValidator([\"a\"]).validate(\"a\") == True\n",
+        // #19180: a longer attribute name on a foreign object is not the
+        // method name, so the bound call beside it still decides.
+        "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    flags = SimpleNamespace(validated=True)\n    assert flags.validated == validator.validate(\"a\")\n",
     ] {
         assert_eq!(classify(source)?.class, ExposureClass::Exposed);
     }
@@ -5515,6 +5534,9 @@ fn a_caplog_that_is_not_the_builtin_fixture_keeps_abstaining() -> Result<(), Str
                 isolated: false,
                 scope_imports: Vec::new(),
                 client_fixture_chain: Vec::new(),
+                extra_decorators: false,
+                autouse: false,
+                client_patch_possible: false,
             });
         }
         tests
@@ -6543,6 +6565,57 @@ fn classify_change_uses_same_stem_test_as_weak_proximity() -> Result<(), String>
         finding.evidence.iter().any(|entry| entry
             == "related_test_relation: same_stem (test_boundary_documented_elsewhere)")
     );
+    Ok(())
+}
+
+#[test]
+fn patched_heuristic_relation_stays_a_direct_call_gap() -> Result<(), String> {
+    let file = Path::new("shop.py");
+    let owner = "def fee(n):\n    return n * 2\n\ndef other():\n    return 30\n";
+    let owners = extract_owners(file, owner);
+    for (assertion, class, relation) in [
+        (
+            "reference = fee\n    assert target() == 30",
+            ExposureClass::WeaklyExposed,
+            "same_stem",
+        ),
+        (
+            "assert fee(10) == 30",
+            ExposureClass::StaticUnknown,
+            "syntactic_call",
+        ),
+    ] {
+        let tests = extract_tests(
+            Path::new("tests/test_shop.py"),
+            &format!(
+                "from unittest.mock import patch\nfrom shop import fee\n\n@patch('shop.other', return_value=30)\ndef test_fee(target):\n    {assertion}\n"
+            ),
+        );
+        let finding = super::classify::classify_change_with_source(
+            file,
+            2,
+            "    return n * 2",
+            Some("    return n * 3"),
+            &owners,
+            &tests,
+            Some(owner),
+        )
+        .ok_or("expected a finding for fee")?;
+        assert_eq!(finding.class, class, "{finding:?}");
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s == &format!("related_test_relation: {relation} (test_fee)"))
+        );
+        assert_eq!(
+            finding
+                .evidence
+                .iter()
+                .any(|s| s.starts_with("static_limit mocked_module")),
+            relation == "syntactic_call"
+        );
+    }
     Ok(())
 }
 
@@ -12834,6 +12907,9 @@ fn name_prefilter_keeps_a_fixture_only_mention() {
             isolated: false,
             scope_imports: Vec::new(),
             client_fixture_chain: Vec::new(),
+            extra_decorators: false,
+            autouse: false,
+            client_patch_possible: false,
         });
     }
     assert_eq!(owners[0].name, "make_order");

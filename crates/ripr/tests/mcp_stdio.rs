@@ -9,6 +9,38 @@ use std::time::{Duration, Instant};
 mod common;
 use common::fixture_git::fixture_git_ok;
 
+#[cfg(feature = "lang-typescript")]
+#[path = "support/typescript_related_rows.rs"]
+mod typescript_related_rows;
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_rows_reach_mcp_gap_evidence() -> Result<(), String> {
+    let dir = typescript_related_rows::workspace(false)?;
+    let findings = typescript_related_rows::findings(dir.path())?;
+    let mut session = SequentialStdio::spawn(dir.path())?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+    let refresh = session.call_tool("refresh", "ripr_refresh", json!({}), timeout)?;
+    let refreshed = structured_tool_success(&refresh, "TypeScript refresh")?;
+    assert_eq!(refreshed["attempt"]["state"], "completed");
+    for (index, finding) in findings.iter().enumerate() {
+        let id = finding["id"].as_str().ok_or("missing finding id")?;
+        let response = session.call_tool(
+            &format!("finding-{index}"),
+            "ripr_get_gap",
+            json!({"canonical_id": id}),
+            timeout,
+        )?;
+        let gap = structured_tool_success(&response, "TypeScript gap")?;
+        typescript_related_rows::verify_rows(
+            &finding["related_tests"],
+            &gap["item"]["related_tests"],
+        )?;
+    }
+    Ok(())
+}
+
 #[path = "support/mcp_stdio_observation.rs"]
 mod process_observation;
 
@@ -6101,6 +6133,215 @@ fn unwritable_stderr_does_not_abort_unusable_root_session() -> Result<(), String
     Ok(())
 }
 
+/// #17007: a failed refresh after a good one must not present the retained
+/// snapshot and scope as the answer to the failed request.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String> {
+    let root = install_b4_repair_ready_fixture()?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    fixture_git_ok(&root, &["branch", "-m", "main", "trunk"])?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+
+    let good = session.call_tool("good", "ripr_refresh", json!({ "base": "trunk" }), timeout)?;
+    let good = structured_tool_success(&good, "good ripr_refresh")?;
+    if good.pointer("/attempt/state").and_then(Value::as_str) != Some("completed")
+        || good.pointer("/snapshot/stale").is_some()
+        || good.pointer("/scope/stale").is_some()
+    {
+        return Err(format!("a good refresh must carry no stale marker: {good}"));
+    }
+
+    let bad = session.call_tool(
+        "bad",
+        "ripr_refresh",
+        json!({ "base": "no-such-base-17007" }),
+        timeout,
+    )?;
+    let bad = structured_tool_success(&bad, "failed ripr_refresh")?;
+    if bad.pointer("/attempt/state").and_then(Value::as_str) != Some("failed") {
+        return Err(format!("the bad-base refresh must fail: {bad}"));
+    }
+    for pointer in ["/snapshot", "/scope"] {
+        let value = bad.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base-17007"))
+        {
+            return Err(format!(
+                "{pointer} must be marked stale after failure: {bad}"
+            ));
+        }
+    }
+    // #18296: the reads served from the same retained snapshot carry the
+    // same marker at their document root, so none looks fresher than status.
+    let item = marked_snapshot_reads(&mut session, timeout, Some("no-such-base-17007"))?;
+    let status = session.call_tool("status", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "ripr_workspace_status")?;
+    if status.pointer("/session/last_completed_snapshot/stale") != Some(&json!(true))
+        || status.pointer("/session/last_completed_snapshot/retained_from")
+            != Some(&json!("last_good"))
+        || status.pointer("/session/scope/stale") != Some(&json!(true))
+        || status.pointer("/session/scope/retained_from") != Some(&json!("last_good"))
+    {
+        return Err(format!(
+            "status must mark the retained snapshot and scope stale: {status}"
+        ));
+    }
+
+    // The issue's main scenario: a DEFAULT-base request fails after an
+    // explicit-base snapshot. The marker must name the failed request's base
+    // as `default` even though no base was passed.
+    let default_bad = session.call_tool("default-bad", "ripr_refresh", json!({}), timeout)?;
+    let default_bad = structured_tool_success(&default_bad, "default-base ripr_refresh")?;
+    if default_bad
+        .pointer("/attempt/state")
+        .and_then(Value::as_str)
+        != Some("failed")
+        || default_bad.pointer("/snapshot/stale") != Some(&json!(true))
+        || default_bad.pointer("/snapshot/failed_request_base") != Some(&json!("default"))
+        || default_bad.pointer("/snapshot/retained_from") != Some(&json!("last_good"))
+    {
+        return Err(format!(
+            "a failed default-base request must be marked failed_request_base default: {default_bad}"
+        ));
+    }
+
+    // Recovery: a good refresh clears every marker key.
+    let recovered = session.call_tool(
+        "recovered",
+        "ripr_refresh",
+        json!({ "base": "trunk" }),
+        timeout,
+    )?;
+    let recovered = structured_tool_success(&recovered, "recovered ripr_refresh")?;
+    for pointer in ["/snapshot", "/scope"] {
+        let value = recovered.pointer(pointer).unwrap_or(&Value::Null);
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            if value.get(key).is_some() {
+                return Err(format!("{pointer} kept {key} after recovery: {recovered}"));
+            }
+        }
+    }
+    let recovered_item = marked_snapshot_reads(&mut session, timeout, None)?;
+    if recovered_item != item {
+        return Err(format!(
+            "the recovered snapshot must serve the same item: {item} vs {recovered_item}"
+        ));
+    }
+    let status = session.call_tool("status-2", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "recovered ripr_workspace_status")?;
+    if status
+        .pointer("/session/last_completed_snapshot/stale")
+        .is_some()
+        || status.pointer("/session/scope/stale").is_some()
+    {
+        return Err(format!(
+            "status kept the stale marker after recovery: {status}"
+        ));
+    }
+    Ok(())
+}
+
+/// #18296: reads the gap list, the first item's gap and repair card, and the
+/// snapshot resource. With `failed_base` each must carry the stale marker
+/// naming that base; without it none may carry any marker key. Returns the
+/// item read.
+#[cfg(feature = "lang-rust")]
+fn marked_snapshot_reads(
+    session: &mut SequentialStdio,
+    timeout: Duration,
+    failed_base: Option<&str>,
+) -> Result<String, String> {
+    let tag = failed_base.unwrap_or("recovered");
+    let list = session.call_tool(&format!("{tag}-list"), "ripr_list_gaps", json!({}), timeout)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let item = list
+        .pointer("/items/0/canonical_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the fixture must list an item: {list}"))?
+        .to_string();
+    let snapshot_id = list
+        .get("snapshot_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the gap list lost snapshot_id: {list}"))?
+        .to_string();
+    let gap = session.call_tool(
+        &format!("{tag}-gap"),
+        "ripr_get_gap",
+        json!({ "canonical_id": item }),
+        timeout,
+    )?;
+    let gap = structured_tool_success(&gap, "ripr_get_gap")?;
+    let card = session.call_tool(
+        &format!("{tag}-card"),
+        "ripr_get_repair_card",
+        json!({ "canonical_id": item }),
+        timeout,
+    )?;
+    let card = structured_tool_success(&card, "ripr_get_repair_card")?;
+    let resource = session.call(
+        &format!("{tag}-snapshot"),
+        "resources/read",
+        json!({ "uri": format!("ripr://snapshot/{snapshot_id}") }),
+        timeout,
+    )?;
+    let snapshot = resource
+        .pointer("/result/contents/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the snapshot resource returned no text: {resource}"))
+        .and_then(|text| {
+            serde_json::from_str::<Value>(text)
+                .map_err(|error| format!("snapshot resource text is not JSON: {error}"))
+        })?;
+    for (surface, document) in [
+        ("ripr_list_gaps", &list),
+        ("ripr_get_gap", &gap),
+        ("ripr_get_repair_card", &card),
+        ("ripr://snapshot", &snapshot),
+    ] {
+        match failed_base {
+            Some(base) => {
+                if document.get("stale") != Some(&json!(true))
+                    || document.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+                    || document.get("retained_from") != Some(&json!("last_good"))
+                    || document.get("failed_request_base") != Some(&json!(base))
+                {
+                    return Err(format!(
+                        "{surface} after a failed refresh must carry the stale marker: {document}"
+                    ));
+                }
+            }
+            None => {
+                for key in [
+                    "stale",
+                    "freshness_state",
+                    "retained_from",
+                    "failed_request_base",
+                ] {
+                    if document.get(key).is_some() {
+                        return Err(format!(
+                            "{surface} kept {key} after a good refresh: {document}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(item)
+}
+
 /// Cold-agent recovery journey for a repository whose default branch is
 /// `trunk` (no main/master/origin): the failed refresh must name a route the
 /// MCP session can take, and that route must work. `ripr mcp` has no `--base`
@@ -6958,7 +7199,25 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
     }
     // #13273 removal control: deriving the retained hint from the request's
     // base again names `no-such-ref-for-the-audit` here and fails this check.
-    if failed["snapshot"] != good_snapshot {
+    // #17007: the retained summary is unchanged except for the additive
+    // stale marker that says it does not answer the failed request.
+    let mut failed_snapshot = failed["snapshot"].clone();
+    if failed_snapshot["stale"] != json!(true) {
+        return Err(format!(
+            "the retained snapshot must be marked stale: {failed}"
+        ));
+    }
+    if let Some(object) = failed_snapshot.as_object_mut() {
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            object.remove(key);
+        }
+    }
+    if failed_snapshot != good_snapshot {
         return Err(format!(
             "a failed attempt must never replace the retained snapshot object: {failed}"
         ));
@@ -6990,10 +7249,27 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
         .pointer("/result/structuredContent")
         .cloned()
         .ok_or("config_invalid refresh omitted structuredContent")?;
+    let mut invalid_snapshot = invalid["snapshot"].clone();
+    if let Some(object) = invalid_snapshot.as_object_mut() {
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            object.remove(key);
+        }
+    }
+    if invalid_snapshot != good_snapshot {
+        return Err(format!(
+            "a config_invalid attempt must never replace the retained snapshot object: {invalid}"
+        ));
+    }
     if invalid.pointer("/attempt/failure/code") != Some(&json!("config_invalid"))
         || invalid.get("requested_base") != Some(&json!("HEAD~1"))
         || invalid.pointer("/last_known_good/snapshot_id") != Some(&snapshot_id)
-        || invalid["snapshot"] != good_snapshot
+        || invalid["snapshot"]["stale"] != json!(true)
+        || invalid["snapshot"]["failed_request_base"] != json!("HEAD~1")
         || invalid.get("empty_scope_hint") != good.get("empty_scope_hint")
     {
         return Err(format!(
@@ -7009,6 +7285,8 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
         || recovered.pointer("/snapshot/outcome_kind") != Some(&json!("no_scope"))
         || recovered.get("empty_scope_hint") != good.get("empty_scope_hint")
         || recovered.get("requested_base").is_some()
+        || recovered.pointer("/snapshot/stale").is_some()
+        || recovered.pointer("/snapshot/retained_from").is_some()
     {
         return Err(format!(
             "the recovered default-base refresh must keep the original no-scope identity and hint: {recovered}"
@@ -9877,5 +10155,106 @@ fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> 
             "the close-out must show the moved gap: before {class_before} after {gap}"
         ));
     }
+    Ok(())
+}
+
+/// #10760: the whole-row Vitest boundary that fails in the native control
+/// must yield the same producer decision in the digest, JSON and MCP.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = dir.path();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vitest_for_boundary");
+    for path in [
+        "src/tier.ts",
+        "tests/tier.test.ts",
+        "package.json",
+        "ripr.toml",
+    ] {
+        let dest = root.join(path);
+        std::fs::create_dir_all(dest.parent().ok_or("missing fixture parent")?)
+            .and_then(|()| std::fs::copy(fixture.join(path), &dest))
+            .map_err(|error| format!("install {path}: {error}"))?;
+    }
+    fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+    commit_fixture(root, "Vitest boundary before the owner edit")?;
+    let patch = fixture.join("change.patch");
+    fixture_git_ok(
+        root,
+        &["apply", patch.to_str().ok_or("non-UTF-8 fixture path")?],
+    )?;
+
+    let render = |format| -> Result<String, String> {
+        let output = worktree_ripr()
+            .args([
+                "check",
+                "--worktree",
+                "--base",
+                "HEAD",
+                "--format",
+                format,
+                "--root",
+            ])
+            .arg(root)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = render("human")?;
+    assert!(human.contains("Static exposure: exposed"), "{human}");
+    assert!(
+        human.contains("Related test: tests/tier.test.ts:4 tier %i"),
+        "{human}"
+    );
+    let json: Value = serde_json::from_str(&render("json")?).map_err(|error| error.to_string())?;
+    let [finding] = json["findings"].as_array().ok_or("no findings")?.as_slice() else {
+        return Err(format!("expected one changed owner in {json}"));
+    };
+    assert_eq!(finding["classification"], "exposed");
+    assert_eq!(finding["probe"]["owner"], "typescript:src/tier.ts::tier");
+    assert_eq!(finding["probe"]["line"], 2);
+    assert_eq!(finding["related_tests"][0]["oracle_kind"], "exact_value");
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"],
+        "direct_owner_call"
+    );
+
+    let timeout = Duration::from_secs(90);
+    let mut session = SequentialStdio::spawn(root)?;
+    let mut read = |id, tool, args| {
+        let reply = session.call_tool(id, tool, args, timeout)?;
+        structured_tool_success(&reply, tool)
+    };
+    read(
+        "refresh",
+        "ripr_refresh",
+        json!({"source":"worktree","base":"HEAD"}),
+    )?;
+    let list = read("list", "ripr_list_gaps", json!({}))?;
+    let detail = read(
+        "detail",
+        "ripr_get_gap",
+        json!({"canonical_id": finding["id"]}),
+    )?;
+    let item = &detail["item"];
+    assert_eq!(list["snapshot_id"], detail["snapshot_id"]);
+    assert_eq!(list["items"][0]["canonical_id"], finding["id"]);
+    assert_eq!(list["items"][0]["class"], finding["classification"]);
+    assert_eq!(item["finding_id"], finding["id"]);
+    assert_eq!(item["class"], finding["classification"]);
+    assert_eq!(item["location"]["file"], finding["probe"]["file"]);
+    assert_eq!(item["location"]["line"], finding["probe"]["line"]);
+    assert_eq!(item["related_tests_total"], 1);
+    for key in ["name", "file", "line", "relation_reason", "oracle_kind"] {
+        assert_eq!(
+            item["related_tests"][0][key], finding["related_tests"][0][key],
+            "{key}"
+        );
+    }
+    assert_eq!(item["readiness"]["repair_packet_ready"], false);
     Ok(())
 }
