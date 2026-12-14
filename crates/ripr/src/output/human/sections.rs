@@ -11,9 +11,12 @@ use crate::output::finding_severity::is_callee_only_reach;
 pub(in crate::output::human) use crate::output::finding_severity::reach_claim_is_unsupported;
 use crate::output::next_step::reconcile_next_step;
 use crate::output::path::display_path;
-use crate::output::perl_preview_card::{PerlPreviewCard, PerlRawEvidenceRef, perl_preview_card};
+use crate::output::perl_gap_record_projection::perl_preview_projection_for;
 use crate::output::preview_actionability::{
     PreviewActionability, PreviewRawEvidenceRef, preview_actionability_for,
+};
+use crate::output::preview_card_projection::{
+    PREVIEW_RECEIPT_STATUS, PREVIEW_VERIFY_STATUS, PreviewCardProjection, PreviewCardRawEvidenceRef,
 };
 use crate::output::python_repair_card::{
     PythonRepairCard, manual_python_raw, python_repair_card, rooted_pytest_action,
@@ -243,6 +246,18 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
 /// reason in the same words. `None` when no hint applies or the digest's own
 /// `Analyzer limit` line already states the reason.
 pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
+    if finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated)
+    {
+        let reach = &finding.ripr.reach;
+        let reason = if reach.state == StageState::Unknown && !reach.summary.is_empty() {
+            reach.summary.as_str()
+        } else {
+            "TypeScript workspace discovery stopped at its scan limit before it finished looking for tests"
+        };
+        return Some(format!("Why {}: {reason}", finding.class.plain_label()));
+    }
     let refused_macro = refused_assertion_macro(finding);
     // #11519: an owner reached without a placeable call prints an `Analyzer
     // limit` line and a Next step that already say why ripr could not
@@ -1176,12 +1191,8 @@ fn render_finding_block(
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
         push_typescript_repair_packet_field_note(&mut out, finding, explain);
-        // ADR-0019 §83-86 bespoke path (Campaign 31 item 6): advisory-only,
-        // hard-pinned to never flip an authority flag. See perl_preview_card.rs
-        // `advisory_only_readiness()` + the invariant test. Decommissioned in
-        // the post-Phase-B PR.
-    } else if let Some(card) = perl_preview_card(finding) {
-        push_perl_preview_card(&mut out, &card);
+    } else if let Some((card, _)) = perl_preview_projection_for(finding) {
+        push_shared_preview_card(&mut out, &card);
     } else if let Some(placement) = finding
         .is_candidate_actionable()
         .then(|| repair_placement_from_evidence(finding))
@@ -1755,7 +1766,7 @@ pub(crate) fn push_typescript_repair_packet_field_note(
     }
 }
 
-fn push_perl_preview_card(out: &mut String, card: &PerlPreviewCard) {
+fn push_shared_preview_card(out: &mut String, card: &PreviewCardProjection) {
     out.push_str("\nPerl preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1812,14 +1823,14 @@ fn push_perl_preview_card(out: &mut String, card: &PerlPreviewCard) {
         card.suggested_assertion
     ));
     out.push_str(&format!(
-        "  verify: {} (preview_fact_only_not_delegated)\n",
-        card.verify_command
+        "  verify: {} ({})\n",
+        card.verify_command, PREVIEW_VERIFY_STATUS
     ));
-    out.push_str("  receipt: preview_available_not_delegated\n");
+    out.push_str(&format!("  receipt: {}\n", PREVIEW_RECEIPT_STATUS));
     out.push_str(&format!("  confidence: {}\n", card.confidence));
     for raw_ref in &card.raw_evidence_refs {
         out.push_str("  raw evidence: ");
-        push_perl_raw_ref(out, raw_ref);
+        push_preview_card_raw_ref(out, raw_ref);
         out.push('\n');
     }
     if !card.stop_if.is_empty() {
@@ -1840,7 +1851,7 @@ fn push_perl_preview_card(out: &mut String, card: &PerlPreviewCard) {
     }
 }
 
-fn push_perl_raw_ref(out: &mut String, raw_ref: &PerlRawEvidenceRef) {
+fn push_preview_card_raw_ref(out: &mut String, raw_ref: &PreviewCardRawEvidenceRef) {
     out.push_str(&format!(
         "{} {}:{}",
         raw_ref.leg, raw_ref.file, raw_ref.line

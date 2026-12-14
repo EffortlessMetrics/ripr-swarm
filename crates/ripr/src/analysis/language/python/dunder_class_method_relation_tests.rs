@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A dunder owner whose test builds the instance through a method called on
 //! the class (`Parts.parse("1.2.3")[1]`, #17859). The protocol syntax runs the
 //! dunder on that instance, but nothing binds the syntax to it, so the test
