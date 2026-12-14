@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path};
 
+pub(crate) use crate::corpus_identity::parse_json_without_duplicate_keys;
+use crate::corpus_identity::{normalize_path, order_diagnostics};
 use ra_ap_syntax::{Edition, SourceFile, SyntaxKind};
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 mod calibration;
@@ -214,85 +215,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Nullable<T> {
     }
 }
 
-struct StrictJson(serde_json::Value);
-
-impl<'de> Deserialize<'de> for StrictJson {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(StrictJsonVisitor)
-    }
-}
-
-struct StrictJsonVisitor;
-
-impl<'de> Visitor<'de> for StrictJsonVisitor {
-    type Value = StrictJson;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("JSON without duplicate object keys")
-    }
-
-    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-        serde_json::Number::from_f64(value)
-            .map(serde_json::Value::Number)
-            .map(StrictJson)
-            .ok_or_else(|| E::custom("non-finite JSON number"))
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
-        Ok(StrictJson(value.into()))
-    }
-
-    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(StrictJson(serde_json::Value::Null))
-    }
-
-    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
-        Ok(StrictJson(serde_json::Value::Null))
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
-        let mut values = Vec::new();
-        while let Some(StrictJson(value)) = sequence.next_element()? {
-            values.push(value);
-        }
-        Ok(StrictJson(serde_json::Value::Array(values)))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut values = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let StrictJson(value) = map.next_value()?;
-            if values.insert(key.clone(), value).is_some() {
-                return Err(de::Error::custom(format!("duplicate object key `{key}`")));
-            }
-        }
-        Ok(StrictJson(serde_json::Value::Object(values)))
-    }
-}
-
-fn parse_json_without_duplicate_keys(body: &str) -> Result<serde_json::Value, serde_json::Error> {
-    let mut deserializer = serde_json::Deserializer::from_str(body);
-    let StrictJson(value) = StrictJson::deserialize(&mut deserializer)?;
-    deserializer.end()?;
-    Ok(value)
-}
-
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     match args {
         [subcommand] if subcommand == "check" => {
@@ -365,8 +287,7 @@ pub(crate) fn load_and_validate_at(
     let manifest: RustJudgedPanelManifest = serde_json::from_value(value)
         .map_err(|error| format!("parse Rust judged panel manifest `{display}`: {error}"))?;
     let mut violations = validate_manifest(root, &manifest);
-    violations.sort();
-    violations.dedup();
+    order_diagnostics(&mut violations);
     if violations.is_empty() {
         Ok(manifest)
     } else {
@@ -1155,10 +1076,6 @@ fn require_non_empty(violations: &mut Vec<String>, field: &str, value: &str) {
     }
 }
 
-fn normalize_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
-}
-
 // ---------------------------------------------------------------------------
 // Release-challenge selection (#1675 freeze inputs)
 // ---------------------------------------------------------------------------
@@ -1296,8 +1213,7 @@ pub(crate) fn check_release_selection_at(root: &Path) -> Result<RustJudgedPanelM
         format!("parse release-challenge selection `{RELEASE_SELECTION_PATH}`: {error}")
     })?;
     let mut violations = validate_release_selection(root, &manifest);
-    violations.sort();
-    violations.dedup();
+    order_diagnostics(&mut violations);
     if violations.is_empty() {
         Ok(manifest)
     } else {

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Predicate boundary witness through a method receiver (#16482).
 //!
 //! A test calls a changed method through a receiver the relation resolves: an
