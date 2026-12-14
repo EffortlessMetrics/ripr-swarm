@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_forwarded_param_dropped (3)
+
+Reason:
+RIPR-SPEC-0028: #17976 review: finding text true for both a dropped and a None-replaced forward
+
+Command:
+`cargo xtask goldens bless python_forwarded_param_dropped --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

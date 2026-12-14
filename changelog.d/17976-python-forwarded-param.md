@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python: an edit that drops a forwarded parameter (or replaces it with `None` when the default is `None`) no longer reads `exposed` when no related test passes that parameter; it reads `weakly_exposed` and names the parameter to pass (#17976).
+- Python: an edit that drops a forwarded parameter (or replaces it with `None` when the default is `None`) no longer reads `exposed` when no related test passes that parameter; it reads `weakly_exposed` and names the parameter to pass. This covers a one-line call edit in a free function with a related test; methods, multi-line calls and other edits keep their ordinary reading (#17976).

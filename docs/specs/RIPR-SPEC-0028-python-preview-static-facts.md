@@ -2568,9 +2568,10 @@ parameter of a free-function owner (#17976), changes behavior only for a call
 that passes `p` to the owner. When no test passes `p`, the old line forwards the
 owner's default and the new line uses the callee's (or `None`); the tests cannot
 tell them apart unless those defaults differ, which the reader cannot know for a
-drop. Unless a related test with a strong oracle binds `p` (by keyword or
-position, under the owner's name, an import alias or a module receiver), the
-edit reads `weakly_exposed` and the missing discriminator names the call to add.
+drop. When the owner has related tests and none with a strong oracle binds `p`
+(by keyword or position, under the owner's name, an import alias or a module
+receiver), the edit reads `weakly_exposed` and the missing discriminator names
+the call to add. An owner with no related test keeps `no_static_path`.
 A `None` replacement is withheld only when the owner's default for `p` is
 literally `None`; with any other default a test that omits `p` already sees the
 change and the ordinary reading stands. A call the reader cannot account for

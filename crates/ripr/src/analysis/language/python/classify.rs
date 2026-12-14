@@ -2355,7 +2355,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             StageState::Weak,
             vec![format!(
-                "A strong Python oracle reaches `{}`, but the edit stops forwarding {} and no related call passes {}, so the old line forwards the owner's default and the new line uses the callee's, which the tests cannot tell apart unless those defaults differ. Add a test that calls `{}` with {} set to a non-default value.",
+                "A strong Python oracle reaches `{}`, but the edit stops forwarding {} and no related call passes {}, so a call that omits it behaves the same on the old and new line (unless, for a dropped argument, the owner's and the callee's defaults differ). Add a test that calls `{}` with {} set to a non-default value.",
                 owner.name,
                 format_param_name_list(params),
                 if params.len() == 1 {
