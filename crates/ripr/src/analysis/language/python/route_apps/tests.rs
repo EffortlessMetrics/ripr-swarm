@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Route-application aliases (#14144 factories, #14145 router inclusion):
 //! the per-module facts, the workspace pass that ties them to route owners,
 //! and the client relation that reads them. Every relation here runs the

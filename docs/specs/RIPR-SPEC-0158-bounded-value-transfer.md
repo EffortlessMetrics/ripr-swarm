@@ -116,7 +116,8 @@ exercised boundary from a missing one.
   is not, and the credit is withheld when the rows with remainder `R` and the
   rows without are shown to agree, read exactly as for the emptiness guard
   (#19477). The credit covers the guard's negation and constant
-  `true`/`false` mutants; another modulus or remainder is a neighbour the rows do not
+  `true`/`false` mutants; another modulus or remainder is a neighbour the
+  rows do not
   separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
   method chain before `.len()` and rows on one side only stay unknown. For
   both guards, only the owner call's own argument list is checked for a call
@@ -445,6 +446,29 @@ provenance on the assertion's own line. A receiver the reader cannot evaluate (a
 binding, a field, a chained call) refuses the whole line, and an owner with any
 statement besides the comparison reads nothing
 (`analysis/classify/activation/receiver_boundary.rs`).
+
+The comparison may also be relational, and its other operand may be a constant
+(#9637). `self.0 >= KIB` with `pub const KIB: u64 = 1_024;` reads the boundary
+`1024` through the shared named-constant lookup: the owner's own file declares
+the constant exactly once with a plain integer value. A computed or suffixed
+initializer, an offset (`KIB - 1`), a second declaration, and a constant from
+another file give no boundary. A receiver that stores the boundary separates
+two versions of the comparison only when exactly one of them holds at equality
+(`>` against `>=`, `<` against `<=`, `==` against `!=`). So a relational
+comparison is read only when the pre-edit text is the same two operands under
+an operator that answers differently at equality; `>` to `<`, `>=` to `<=`, a
+moved constant and a new line record nothing. An equality whose known old form
+also held at equality (`>=` to `==`) records nothing either. Receivers beside
+the boundary (`b(1023)`, `b(2048)`) never credit it.
+
+The receiver may be written in another file of the workspace, such as an
+integration test under `tests/` (#19131). The receiver-value reader treats any
+`use` of the type's name as a possible second meaning and declines. At a direct
+owner call the owner-pin receiver reader has already established, in that test's
+file, that the receiver's type is the workspace declaration: it refuses a
+foreign import, a rename, an alias and a same-named item in the test's module
+chain. So that one file's own import does not decline the read. An import in any
+other file, and a second declaration of the name anywhere, still do.
 
 ## Required Evidence
 

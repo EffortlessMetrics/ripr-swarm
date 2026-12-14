@@ -70,11 +70,19 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- After a save, the status bar no longer turns yellow `ripr: limited`. Saves
+  always defer the spot inventory to stay fast, so that warning was the normal
+  state. The status now reads `ripr: spots deferred` in the default colour,
+  and its tooltip still says spot and gap evidence waits for
+  `ripr: Refresh Full Analysis`
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
 - When the matching ripr release has no server download published yet (its
   server manifest returns 404), the missing-server message now offers Copy
   Install Command and the `cargo install ripr` route. Installing ripr on PATH
   is what fixes it, and the message offered only settings, diagnostics and
   retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
 - Status bar: every state now has its own words. Three first-action states
   all read `ripr: first action` and differed only by icon and background;
   they now read `ripr: first action ready`, `ripr: first action needs

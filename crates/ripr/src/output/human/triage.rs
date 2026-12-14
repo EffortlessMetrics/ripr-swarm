@@ -409,6 +409,30 @@ fn top_gap_safe_action_line(digest_has_next_step: bool) -> &'static str {
     }
 }
 
+/// #18008: the leading `Start here` line for a run whose limitation is
+/// `unresolved_conflict_markers` while Git has a merge, rebase or cherry-pick
+/// in progress at the analysis root. It reuses the operation text the doctor
+/// advisory names; without both the limitation and a live operation (for
+/// example conflict markers in a `--diff` file) nothing is printed, so every
+/// other run keeps its `Start here` bytes.
+fn interrupted_operation_line(output: &CheckOutput) -> Option<String> {
+    let has_conflict_markers = output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            limitation.kind
+                == crate::analysis_outcome::AnalysisLimitationKind::UnresolvedConflictMarkers
+        })
+    });
+    if !has_conflict_markers {
+        return None;
+    }
+    let step =
+        crate::analysis::git_operation_step(&output.root, Some(std::time::Duration::from_secs(5)))?;
+    Some(format!(
+        "  Interrupted: {} in progress; its conflict regions are not read as changes, so this run is incomplete. Finish it (`{}`) or abort it (`{}`), then rerun `ripr check`\n",
+        step.name, step.finish, step.abort
+    ))
+}
+
 pub(crate) fn render_human_triage(
     out: &mut String,
     triage: &HumanTriage<'_>,
@@ -418,6 +442,11 @@ pub(crate) fn render_human_triage(
     provenance: CheckDiffProvenance,
 ) {
     out.push_str("Start here:\n");
+    // #18008: a run stopped by unresolved conflict markers inside an
+    // in-progress merge/rebase leads with the operation's finish-or-abort step.
+    if let Some(line) = interrupted_operation_line(output) {
+        out.push_str(&line);
+    }
     // #8165: the default (bounded) human render speaks plain language only;
     // the `HumanTriageState` schema token stays in machine surfaces.
     // The canonical decision (#6304) selects the line family, so the decision
@@ -1372,7 +1401,8 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    let shape = match finding.probe.family {
+    let formatter_step: String;
+    let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
         // directly (an `Err` payload, a wrapper), so it cannot be read off
         // the return value as `result.field`.
@@ -1403,6 +1433,29 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
         _ if stub_refusal == TestStubRefusal::OwnerGeneric.reason() => {
             "call the function with concrete types for its type parameters and an input on each side of the changed behavior, and assert the exact result each time"
         }
+        // #18827: the function's text leaves only through the formatter, and
+        // its `fmt::Result` says nothing about that text.
+        // #19004 review: a changed predicate keeps its input-pair advice.
+        _ if stub_refusal == TestStubRefusal::FormatterParameter.reason() => {
+            let inputs = match finding.probe.family {
+                ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
+                    PredicateTestShape::Ordering => {
+                        "an input just below, exactly on, and just above the changed limit"
+                    }
+                    PredicateTestShape::Equality => {
+                        "inputs whose compared values are equal and inputs whose compared values differ"
+                    }
+                    PredicateTestShape::Condition => {
+                        "an input that makes the changed condition true and one that makes it false"
+                    }
+                },
+                _ => "an input on each side of the changed behavior",
+            };
+            formatter_step = format!(
+                "write a small type in the test whose `Display::fmt` calls the function, format it with {inputs}, and assert the exact text each time"
+            );
+            &formatter_step
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
@@ -1426,15 +1479,43 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
             "call the function with an input that reaches the changed line and assert the exact value it returns"
         }
     };
+    // #2379: when no test is confirmed to reach the change, the existing
+    // tests often already catch it (real mutation runs caught most such
+    // changes), so the step checks them first and makes the new test
+    // conditional, matching the Next step printed above it.
+    // The no-route close must stay conditional too: someone who finds a
+    // suitable existing test is not told to add another.
+    let (lead, add_then_rerun) = if reach_confirmed(finding) {
+        (
+            "Write this test by hand",
+            "add the test, then rerun `ripr check`",
+        )
+    } else {
+        (
+            "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand",
+            "if you add one, rerun `ripr check`",
+        )
+    };
     if no_route {
         format!(
-            "Write this test by hand: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; add the test, then rerun `ripr check`.\n"
+            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
         )
     } else {
         // The repair advisory above names its own next step; do not claim
         // that no route exists beside it.
-        format!("Write this test by hand: {shape}; then rerun `ripr check`.\n")
+        format!("{lead}: {shape}; then rerun `ripr check`.\n")
     }
+}
+
+/// Reach is `yes` and not callee-only: the same guard the SARIF message and
+/// the human Summary apply before saying the change is reached (#7003).
+fn reach_confirmed(finding: &Finding) -> bool {
+    finding.ripr.reach.state == crate::domain::StageState::Yes
+        && !finding
+            .ripr
+            .reach
+            .summary
+            .starts_with(crate::domain::CALLEE_ONLY_REACH_PREFIX)
 }
 
 /// The kind of input pair that tells a changed predicate's two outcomes apart.

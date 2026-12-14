@@ -104,6 +104,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_caplog_alias_in_literal", FamilySelection, 1),
     ("python_class_attr_text_unobserved", Direct, 1),
     ("python_class_attr_text_unrelated_operand", Direct, 1),
+    (
+        "python_class_attr_value_same_file_base_weakly_exposed",
+        Direct,
+        1,
+    ),
     ("python_class_attr_value_unread_weakly_exposed", Direct, 1),
     ("python_class_method_owner", NoStrongOracle, 1),
     ("python_cli_output_repair_gap", NoStrongOracle, 1),
@@ -133,6 +138,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         NoStrongOracle,
         1,
     ),
+    (
+        "python_expected_any_import_alias_weakly_exposed",
+        NoStrongOracle,
+        1,
+    ),
+    ("python_expected_any_only_weakly_exposed", NoStrongOracle, 1),
     ("python_factor_reorder", Direct, 4),
     ("python_factor_reorder_rebound", Direct, 1),
     ("python_fallthrough_return_early_exit", Direct, 1),
@@ -186,6 +197,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_message_pin_local_no_exposed_credit", Direct, 1),
     ("python_message_pin_no_exposed_credit", Direct, 1),
     ("python_method_owner", NoStrongOracle, 1),
+    (
+        "python_method_owner_same_named_class_other_module_weak",
+        Orthogonal,
+        1,
+    ),
     ("python_mock_interaction_shape", NoStrongOracle, 1),
     ("python_model_field_repair_gap", NoStrongOracle, 1),
     (
@@ -202,6 +218,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_parametrized_boundary_repair_gap", NoStrongOracle, 1),
     ("python_parent_collected_test_shadow", Orthogonal, 1),
     ("python_positional_only_marker_no_exposed_credit", Direct, 1),
+    (
+        "python_protocol_entry_both_sides_relational",
+        NoStrongOracle,
+        1,
+    ),
     (
         "python_public_container_record_unread_no_exposed_credit",
         Direct,
@@ -255,6 +276,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
     ("python_unittest_basic", NoStrongOracle, 1),
     ("python_unittest_oracle_shapes", NoStrongOracle, 1),
+    (
+        "python_unittest_patched_class_receivers_weak",
+        NoStrongOracle,
+        1,
+    ),
     ("python_unreached_get_default", Direct, 1),
     ("python_unreached_match_arm", Direct, 1),
     ("python_while_counter_past_bound", Direct, 1),

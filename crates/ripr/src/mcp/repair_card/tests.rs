@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 /// Closed gap: the card says "nothing to do" only when the caller's typed
 /// `GapItem::is_closed_gap` holds; the pinned `policy_omitted` code never
 /// changes and every other case keeps the policy wording.
@@ -196,6 +197,7 @@ fn session_with_completeness(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -226,6 +228,7 @@ fn session_with_finding_and_binding(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
