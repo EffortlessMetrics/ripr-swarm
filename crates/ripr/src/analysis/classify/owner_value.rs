@@ -30,6 +30,15 @@
 //! The shared `value_transfer` evaluator is untyped and credit-only, so it
 //! cannot say that `u8` arithmetic overflowed; this one is typed.
 
+/// An arithmetic panic Rust raises whatever the overflow-check setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArithmeticPanic {
+    DivideByZero,
+    RemainderByZero,
+    DivideOverflow,
+    RemainderOverflow,
+}
+
 /// A value the closed subset can compute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Outcome {
@@ -272,6 +281,9 @@ enum Ret {
 pub(super) struct ClosedOwner {
     parameters: Vec<String>,
     range: (i128, i128),
+    /// The parameters are `isize`/`usize`, whose range here is the 32-bit
+    /// one: the low bound is not the type's minimum on a 64-bit target.
+    pointer_sized: bool,
     guards: Vec<(Cond, Ret)>,
     tail: Ret,
     /// The declared return type when the signature ends in exactly
@@ -581,6 +593,7 @@ impl ClosedOwner {
             }
         }
         let range = range_of(parameter_type.as_deref()?)?;
+        let pointer_sized = matches!(parameter_type.as_deref(), Some("isize" | "usize"));
         // Only `-> <type>` may follow the parameter list: no generics, no
         // `where`, no lifetimes.
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
@@ -639,6 +652,7 @@ impl ClosedOwner {
         (parser.at == body.len()).then_some(Self {
             parameters,
             range,
+            pointer_sized,
             guards,
             tail,
             returns,
@@ -753,24 +767,116 @@ impl ClosedOwner {
     }
 
     fn eval(&self, expr: &Expr, arguments: &[i128]) -> Option<i128> {
+        self.strict(expr, arguments).ok()
+    }
+
+    /// `expr` evaluated in Rust's order. `Err(Some(..))` is an arithmetic
+    /// panic every build profile raises; `Err(None)` is anything else the
+    /// subset cannot represent (an out-of-range value, which panics only
+    /// with overflow checks on).
+    fn strict(&self, expr: &Expr, arguments: &[i128]) -> Result<i128, Option<ArithmeticPanic>> {
         let (low, high) = self.range;
         let value = match expr {
-            Expr::Literal(value) => *value,
-            Expr::Param(position) => *arguments.get(*position)?,
-            Expr::Negate(inner) => self.eval(inner, arguments)?.checked_neg()?,
+            Expr::Literal(value) => Some(*value),
+            Expr::Param(position) => arguments.get(*position).copied(),
+            Expr::Negate(inner) => self.strict(inner, arguments)?.checked_neg(),
             Expr::Binary(left, operator, right) => {
-                let (left, right) = (self.eval(left, arguments)?, self.eval(right, arguments)?);
+                let (left, right) = (
+                    self.strict(left, arguments)?,
+                    self.strict(right, arguments)?,
+                );
+                let divides = matches!(operator, '/' | '%');
+                if divides && right == 0 {
+                    return Err(Some(match operator {
+                        '/' => ArithmeticPanic::DivideByZero,
+                        _ => ArithmeticPanic::RemainderByZero,
+                    }));
+                }
+                // #19571: `MIN / -1` and `MIN % -1` overflow at the declared
+                // signed width and panic in Rust. In `i128` the remainder is
+                // an in-range `0`, which is not what the call computes. A
+                // pointer-sized owner's low bound here is not its minimum on
+                // a 64-bit target, where that remainder is `0`, so it keeps
+                // the plain reading below.
+                if divides && right == -1 && low < 0 && left == low && !self.pointer_sized {
+                    return Err(Some(match operator {
+                        '/' => ArithmeticPanic::DivideOverflow,
+                        _ => ArithmeticPanic::RemainderOverflow,
+                    }));
+                }
                 match operator {
-                    '+' => left.checked_add(right)?,
-                    '-' => left.checked_sub(right)?,
-                    '*' => left.checked_mul(right)?,
-                    '/' => left.checked_div(right)?,
-                    '%' => left.checked_rem(right)?,
-                    _ => return None,
+                    '+' => left.checked_add(right),
+                    '-' => left.checked_sub(right),
+                    '*' => left.checked_mul(right),
+                    '/' => left.checked_div(right),
+                    '%' => left.checked_rem(right),
+                    _ => None,
                 }
             }
         };
-        (low..=high).contains(&value).then_some(value)
+        value
+            .filter(|value| (low..=high).contains(value))
+            .ok_or(None)
+    }
+
+    /// A condition in Rust's order: `&&` and `||` skip the right side when
+    /// the left decides, so a division the left side guards does not run.
+    fn strict_holds(
+        &self,
+        cond: &Cond,
+        arguments: &[i128],
+    ) -> Result<bool, Option<ArithmeticPanic>> {
+        Ok(match cond {
+            Cond::Compare(left, operator, right) => {
+                let (left, right) = (
+                    self.strict(left, arguments)?,
+                    self.strict(right, arguments)?,
+                );
+                match *operator {
+                    "==" => left == right,
+                    "!=" => left != right,
+                    "<=" => left <= right,
+                    ">=" => left >= right,
+                    "<" => left < right,
+                    ">" => left > right,
+                    _ => return Err(None),
+                }
+            }
+            Cond::And(left, right) => {
+                self.strict_holds(left, arguments)? && self.strict_holds(right, arguments)?
+            }
+            Cond::Or(left, right) => {
+                self.strict_holds(left, arguments)? || self.strict_holds(right, arguments)?
+            }
+        })
+    }
+
+    /// #19571: the arithmetic panic the call provably raises (a zero divisor,
+    /// or the signed minimum divided by `-1`), in every build profile.
+    /// `None` is "no evidence": the call returns, or stops on something the
+    /// subset cannot read.
+    fn arithmetic_panic(&self, arguments: &[i128]) -> Option<ArithmeticPanic> {
+        if arguments.len() != self.parameters.len()
+            || arguments
+                .iter()
+                .any(|argument| !(self.range.0..=self.range.1).contains(argument))
+        {
+            return None;
+        }
+        let returned = |ret: &Ret| match ret {
+            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) => {
+                self.strict(expr, arguments).err().flatten()
+            }
+            Ret::Err | Ret::None => None,
+        };
+        for (cond, ret) in &self.guards {
+            match self.strict_holds(cond, arguments) {
+                Ok(true) => return returned(ret),
+                Ok(false) => {}
+                Err(stop) => return stop,
+            }
+        }
+        returned(&self.tail)
     }
 
     fn holds(&self, cond: &Cond, arguments: &[i128]) -> Option<bool> {
@@ -1028,6 +1134,18 @@ impl ClosedChange {
         matches!(
             (self.after.run(&arguments), self.before.run(&arguments)),
             (Some(after), Some(before)) if after == before
+        ) || self.panic_alike(&arguments)
+    }
+
+    /// #19571: both versions provably stop on the same arithmetic panic for
+    /// these arguments, so the test's outcome is the same on either version.
+    fn panic_alike(&self, arguments: &[i128]) -> bool {
+        matches!(
+            (
+                self.after.arithmetic_panic(arguments),
+                self.before.arithmetic_panic(arguments),
+            ),
+            (Some(after), Some(before)) if after == before
         )
     }
 
@@ -1131,10 +1249,17 @@ impl ClosedChange {
     }
 
     /// Whether `expected` is a value neither version provably returns for
-    /// `call`. `false` is "no evidence", or a version agrees with the pin.
+    /// `call`: each returns something else or stops on an arithmetic panic
+    /// (#19571), so the pin fails on both. Callers admit only tests without
+    /// `should_panic`, where any panic fails the test. `false` is "no
+    /// evidence", or a version agrees with the pin.
     pub(super) fn provably_unpinned(&self, name: &str, call: &str, expected: &str) -> bool {
-        self.after.provably_differs(name, call, expected)
-            && self.before.provably_differs(name, call, expected)
+        let misses = |owner: &ClosedOwner| {
+            owner.provably_differs(name, call, expected)
+                || call_arguments(call, name)
+                    .is_some_and(|arguments| owner.arithmetic_panic(&arguments).is_some())
+        };
+        misses(&self.after) && misses(&self.before)
     }
 }
 
