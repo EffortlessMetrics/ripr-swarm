@@ -416,16 +416,47 @@ jobs:
       # in isolation, then admit the retained report against the checkout head,
       # facade log, cargo status, subject sidecar, and packet oracle (#5044).
       #
-      # This step sits directly after run 2 on purpose (#12245). The facade's own
-      # observation inside runs 1 and 2 spawns `cargo test --no-run -p xtask
-      # --bin xtask` (the last selector of `non-rust-allowlist.toml`), which
-      # leaves Cargo's fingerprints in the `-p xtask` selection this step builds.
-      # Any in-between `--workspace` step (the doctests, or the real-ACL step
-      # below) unifies features differently and makes the outer `cargo test -p
-      # xtask` recompile `ripr` and `xtask`: 7m35s of the 20-minute deadline on
-      # run 49071240050, whose remaining 12m24s of checks were still cut off even
-      # though the same facade had passed inside both unit lanes. Ordering is the
-      # fix; the deadline is unchanged.
+      # The facade's outer invocation selects only the `xtask` package, while this
+      # job's other build steps select `--workspace`. In test mode `--workspace`
+      # also builds `ripr` with its dev-dependencies, unifying features of shared
+      # crates that `-p xtask` leaves off (`tokio` `process` and `test-util`;
+      # `xtask/src/policy/file_policy.rs` records the same rebuild under #12245).
+      # The two selections compile distinct `xtask` test binaries: on run
+      # 49219291645 the workspace build produced `build/xtask/6ef01f4fcdbc6b64`
+      # and the facade step compiled `build/xtask/da2d1b7309f356a7` (`ripr` then
+      # `xtask`, 6m08s) before its 20-minute wrapper expired; run 49071240050 had
+      # the same shape (`c5a82d76b6bef997`, 7m35s build, wrapper expired). Run
+      # 48935858144 was already warm instead (`Finished test profile in 0.49s`,
+      # 97s step). Which earlier invocation or cache state leaves the package
+      # selection fresh was not isolated by a controlled A/B; the observable
+      # fact is that the job mixes both selections, so the build is paid
+      # explicitly here.
+      #
+      # `cargo test -p xtask --no-run` is the facade command's own build
+      # selection: both select the xtask package with its default features and
+      # targets. The facade's only extra Cargo arguments are the TESTNAME
+      # positional and the harness flags after `--`; a test-name filter changes
+      # which tests run, never what Cargo compiles (`preparation_args_identity`
+      # in `xtask/src/policy/file_policy.rs` asserts the same invariant, and xtask
+      # has no lib target, so there are no doctests). `--bin xtask` is
+      # deliberately absent because the facade command selects the whole
+      # package. The step runs under `!cancelled()` with its own 25-minute budget
+      # and fails closed: a failed or timed-out warm-up fails this step and the
+      # job, while the facade and admission steps still run under their own
+      # `!cancelled()` guards and admission still refuses missing evidence. The
+      # pair sits directly after run 2 (#12245), whose own facade observation
+      # ends with the last covered_by selector, `milestone_parity`
+      # (`policy/non-rust-allowlist.toml:1684`), enumerated by a final `cargo
+      # test -p xtask --bin xtask … --list` spawn after its `--no-run`
+      # preparation. That preparation shares this package feature selection, so
+      # the warm-up is usually seconds while the explicit build no longer
+      # depends on run 2 having reached it.
+      - name: Warm the facade's cargo selection (#12245)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: bash
+        run: cargo test -p xtask --no-run
+
       - name: Admit retained file-policy evidence (#5044)
         if: ${{ !cancelled() }}
         timeout-minutes: 25
