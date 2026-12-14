@@ -1022,6 +1022,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The changed line is a `self.<field>` store that no `return`/`yield`
+    /// able to follow it reads, so the returned value cannot carry it (#19409).
+    pub(super) unreturned_field_store: bool,
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1456,6 +1459,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        unreturned_field_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2126,6 +2130,16 @@ pub(super) fn sink_alignment_and_rows(
                     owner_name_reference::references_method_in_code(&unit.text, token)
                 }) || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
+                    // The call must run the owner: a test that replaces the
+                    // method on the receiver never does, and a changed field
+                    // store the result does not carry is not observed by it
+                    // (#19409, RIPR-SPEC-0238).
+                    && !unreturned_field_store
+                    && !unit.test.is_some_and(|test| {
+                        method_name_token.as_ref().is_some_and(|method| {
+                            super::bound_receiver_guard::test_replaces_method(test, method)
+                        })
+                    })
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)
             },
