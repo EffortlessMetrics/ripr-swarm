@@ -1774,12 +1774,20 @@ fn ts_effect_observed_may_reach_changed_statement(
         == Some("mock");
     let binding = if reads_call_record {
         effect_target::ObservedRoot::Opaque
-    } else if test
+    } else if let Some(import) = test
         .imports_in_file
         .iter()
-        .any(|import| import.local == root)
+        .find(|import| import.local == root)
     {
-        effect_target::ObservedRoot::Plain
+        // Only an unrenamed named import (`import { log }`) is the owner's own
+        // name for the state. An alias (`log as l`), a namespace (`* as m`) or
+        // a default import names it differently, so the owner's statement
+        // cannot be matched by that name: keep the reading.
+        if !import.namespace && import.imported.as_deref() == Some(root.as_str()) {
+            effect_target::ObservedRoot::Plain
+        } else {
+            effect_target::ObservedRoot::Opaque
+        }
     } else {
         match single_local_initializer(test, &root) {
             Some(declaration) => {

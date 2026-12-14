@@ -354,10 +354,29 @@ fn callees(code: &str) -> Vec<Call> {
 /// `true` when `text` (masked) reads the asserted path from its root: the
 /// root identifier is the head of an access path (not a property after a
 /// `.`), or `this.<first property>` when the asserted root is an instance.
-fn names_path(text: &str, segments: &[String]) -> bool {
+/// `true` when `text` reads a member named `property` on any receiver
+/// (`x.property`, `x?.property`).
+fn names_member(text: &str, property: &str) -> bool {
+    text.match_indices(property).any(|(at, _)| {
+        let before = text[..at].trim_end();
+        let after = &text[at + property.len()..];
+        before.ends_with('.') && !after.starts_with(ident_char)
+    })
+}
+
+fn names_path(text: &str, segments: &[String], any_receiver: bool) -> bool {
     let Some(root) = segments.first() else {
         return false;
     };
+    // A test-built instance reaches owner code under any name (`store.items`,
+    // `self.items`, `this.store.items`), so any member read of its first
+    // property counts.
+    if any_receiver
+        && let Some(property) = segments.get(1)
+        && names_member(text, property)
+    {
+        return true;
+    }
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -862,6 +881,7 @@ fn call_reaches(
     call: &Call,
     source: &str,
     segments: &[String],
+    any_receiver: bool,
     visited: &mut BTreeSet<String>,
     depth: usize,
 ) -> bool {
@@ -869,11 +889,11 @@ fn call_reaches(
         return true;
     }
     // The statement is handed the state, or reads it through its receiver.
-    if names_path(&call.args, segments)
+    if names_path(&call.args, segments, any_receiver)
         || call
             .receiver
             .as_deref()
-            .is_some_and(|receiver| names_path(receiver, segments))
+            .is_some_and(|receiver| names_path(receiver, segments, any_receiver))
     {
         return true;
     }
@@ -923,7 +943,7 @@ fn call_reaches(
         return false;
     }
     let body = *body;
-    if names_path(body, segments) {
+    if names_path(body, segments, any_receiver) {
         return true;
     }
     if depth + 1 >= MAX_CALLEE_DEPTH {
@@ -931,7 +951,7 @@ fn call_reaches(
     }
     callees(body)
         .iter()
-        .any(|inner| call_reaches(inner, source, segments, visited, depth + 1))
+        .any(|inner| call_reaches(inner, source, segments, any_receiver, visited, depth + 1))
 }
 
 /// `true` when `line` reads as a whole statement: its brackets balance and it
@@ -992,13 +1012,21 @@ pub(super) fn observed_may_reach_changed_statement(
     let Some(source) = owner_file_source else {
         return true;
     };
+    let any_receiver = root_binding == ObservedRoot::Built;
     let changed = ts_mask_literals_and_comments(changed_line);
-    if names_path(&changed, &segments) {
+    if names_path(&changed, &segments, any_receiver) {
         return true;
     }
     let masked_source = ts_mask_literals_and_comments(source);
     let mut visited = BTreeSet::new();
-    callees(&changed)
-        .iter()
-        .any(|call| call_reaches(call, &masked_source, &segments, &mut visited, 0))
+    callees(&changed).iter().any(|call| {
+        call_reaches(
+            call,
+            &masked_source,
+            &segments,
+            any_receiver,
+            &mut visited,
+            0,
+        )
+    })
 }

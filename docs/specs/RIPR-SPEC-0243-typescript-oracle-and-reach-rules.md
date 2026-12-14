@@ -1948,8 +1948,12 @@ StaticUnknown families always pass it.
   there, only a builtin collection or string method, which writes nothing
   but its receiver, is ruled out. A `new` construction reads the file's one
   `constructor` body, and keeps the reading when there is not exactly one.
-  The asserted root is resolved only when it is an import or a `new X()`
-  instance. A test local initialized from a literal that names nothing and
+  The asserted root is resolved only when it is an unrenamed named import
+  (`import { log }`; an alias, a namespace or a default import names the
+  state differently and keeps the reading) or a `new X()` instance. Owner
+  code reaches a test-built instance under its own name, so for one, any
+  member read of the asserted first property (`store.items`, `self.items`)
+  counts as naming it. A test local initialized from a literal that names nothing and
   that the test never mentions again outside the assertion cannot be written
   by anything, so it never witnesses the change. Any other local (copied
   from other state, built from another call, written or passed on after its
