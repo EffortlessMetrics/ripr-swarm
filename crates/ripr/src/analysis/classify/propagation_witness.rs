@@ -441,6 +441,7 @@ pub(in crate::analysis) fn constant_tail_change_witness(
 pub(in crate::analysis) fn early_return_literal_witness(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
     if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
@@ -469,10 +470,11 @@ pub(in crate::analysis) fn early_return_literal_witness(
         // reads the owner as only `if COND { return RET; }` guards and a
         // tail in both versions (no closure, loop or nested exit). Which
         // exit a test's call takes is the closed pin's per-call question.
-        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
-            && super::owner_pin::closed_guard_return_reads(
-                &owner.body,
-                &owner.name,
+        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
+            || super::owner_pin::closed_guard_literal_payload(&payload))
+            && super::owner_pin::closed_guard_return_reads_for_owner(
+                owner,
+                index,
                 changed_line,
                 &probe.expression,
                 probe.before.as_deref(),
