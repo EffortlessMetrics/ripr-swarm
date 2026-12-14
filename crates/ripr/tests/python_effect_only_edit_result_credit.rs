@@ -451,8 +451,11 @@ fn a_member_that_reads_the_stored_field_outside_its_result_stays_weak() -> Resul
     // `self` is a plain parameter: none of them carries the store.
     let logs = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @property\n    def label(self):\n        print(self.total)\n        return 0\n\n    def add(self, x):\n        self.total += x\n        return self.label\n";
     let bare = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average\n";
+    // `self.average.__name__.upper()` calls an attribute of the bound
+    // method, never `average` itself.
+    let chained = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average.__name__.upper()\n";
     let static_member = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @staticmethod\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average(None)\n";
-    for (old, line) in [(logs, 11), (bare, 9), (static_member, 10)] {
+    for (old, line) in [(logs, 11), (bare, 9), (chained, 9), (static_member, 10)] {
         reads_as(
             old,
             &old.replace("self.total += x", "self.total += 2 * x"),

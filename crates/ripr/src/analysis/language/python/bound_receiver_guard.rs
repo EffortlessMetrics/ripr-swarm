@@ -760,7 +760,7 @@ fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
 /// returns `self.total` as carrying the store).
 fn reads_field_reading_member(
     attribute: &ast::ExprAttribute,
-    called: &BTreeSet<usize>,
+    called: &BTreeSet<(usize, usize)>,
     member_reads: &dyn Fn(&str, bool) -> bool,
 ) -> bool {
     matches!(attribute.ctx, ast::ExprContext::Load)
@@ -768,19 +768,26 @@ fn reads_field_reading_member(
         && !attribute.attr.as_str().starts_with("__")
         && member_reads(
             attribute.attr.as_str(),
-            called.contains(&usize::from(attribute.range().start())),
+            called.contains(&(
+                usize::from(attribute.range().start()),
+                usize::from(attribute.range().end()),
+            )),
         )
 }
 
-/// The start offsets of the attributes `expr` calls directly (`self.m` in
-/// `self.m(...)`).
-fn called_attributes(expr: &Expr) -> BTreeSet<usize> {
+/// The ranges of the attributes `expr` calls directly (`self.m` in
+/// `self.m(...)`, but not the `self.m` inside `self.m.x(...)`, which starts
+/// at the same offset and so is told apart by its end).
+fn called_attributes(expr: &Expr) -> BTreeSet<(usize, usize)> {
     let mut called = BTreeSet::new();
     walk_expr(expr, &mut |inner| {
         if let Expr::Call(call) = inner
             && let Expr::Attribute(attribute) = &*call.func
         {
-            called.insert(usize::from(attribute.range().start()));
+            called.insert((
+                usize::from(attribute.range().start()),
+                usize::from(attribute.range().end()),
+            ));
         }
     });
     called
