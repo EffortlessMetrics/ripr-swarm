@@ -141,6 +141,11 @@ its entry and the owner, so the user has a path to inspect. The class stays
 `static_unknown`, nothing is related and no credit is added; the finding no
 longer carries a canonical gap, as for every other witnessed limit. Fixture:
 `fixtures/rust_const_branch_reader_transitive_limit/`.
+A finding that is `static_unknown` because a helper name is not unique
+(stop reason `helper_identity_unresolved`, RIPR-SPEC-0159) is not admitted
+(#18829): it already names its reason and its definition sites, and the
+name-only walk cannot tell the same-named functions apart, so it keeps its
+own next step.
 
 For a weak-reach `infection_unknown` finding, the human digest labels the transitive witness's limitation description **Analyzer limit**. Direct-call and unwitnessed findings keep their existing guidance.
 
