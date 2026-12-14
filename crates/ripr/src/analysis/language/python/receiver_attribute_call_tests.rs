@@ -202,6 +202,10 @@ fn given_a_shadowed_receiver_or_an_open_class_then_no_edge_is_made() -> Result<(
         // The receiver's class is bound to a second name and subclassed
         // through it.
         format!("{PARSER_PY}\n\nBase = Output\n\n\nclass Child(Base):\n    flags = None\n"),
+        // The same through an annotated assignment.
+        format!("{PARSER_PY}\n\nBase: type = Output\n\n\nclass Child(Base):\n    flags = None\n"),
+        // The receiver's `__init__` is replaced after the class is written.
+        format!("{PARSER_PY}\n\ndef patched(self):\n    return None\n\n\nOutput.__init__ = patched\n"),
         // The call is written in a lambda the function only returns.
         PARSER_PY.replace(
             "    if out.flags.is_(key):\n        return 1\n    return 0\n",

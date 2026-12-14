@@ -158,7 +158,8 @@ pub(super) fn receiver_method_callees(
         let Some(receiver) = first_parameter(&init.args) else {
             continue;
         };
-        if rebinds(&init.body, receiver, false) {
+        // A store of `__init__` anywhere may replace the one read here.
+        if rebinds(&init.body, receiver, false) || stores.contains_key("__init__") {
             continue;
         }
         for stmt in &init.body {
