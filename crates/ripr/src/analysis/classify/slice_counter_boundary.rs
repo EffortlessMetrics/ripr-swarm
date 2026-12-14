@@ -267,10 +267,18 @@ fn row_agrees_with_counter_model(
     if fires {
         guard_value.is_some_and(|guard| normalized_value(guard) == expected)
     } else {
-        !expected.starts_with("Err(")
-            && expected != "None"
-            && guard_value.is_none_or(|guard| normalized_value(guard) != expected)
+        non_firing_expected_reads_as_completion(&expected, guard_value)
     }
+}
+
+/// Whether a normalized expected value on a row below the counter limit can
+/// only come from a loop that ran to completion. Any `Err` or `None` segment
+/// refuses, so an alias spelling such as `MyResult::Err(..)` cannot pass a
+/// masked early exit as a completed loop (#14372 review).
+fn non_firing_expected_reads_as_completion(expected: &str, guard_value: Option<&str>) -> bool {
+    !mentions_word(expected, "Err")
+        && !mentions_word(expected, "None")
+        && guard_value.is_none_or(|guard| normalized_value(guard) != expected)
 }
 
 /// The operand of the `assert_eq!` on `line` that does not call `owner`.

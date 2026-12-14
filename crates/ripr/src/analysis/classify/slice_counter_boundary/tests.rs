@@ -338,6 +338,29 @@ fn values_compare_without_whitespace_or_relative_path_roots() {
 /// #14372 review: an expected value must name only constants, so a local or a
 /// helper bound to an earlier owner call cannot stand in for one.
 #[test]
+fn a_non_firing_row_refuses_any_err_or_none_spelling() {
+    let guard = Some("Err(ChunkError::TooLong)");
+    assert!(non_firing_expected_reads_as_completion("Ok(255)", guard));
+    assert!(non_firing_expected_reads_as_completion("Some(3)", None));
+    for expected in [
+        "Err(ChunkError::BadDigit)",
+        "MyResult::Err(ChunkError::TooLong)",
+        "Outcome::Err",
+        "None",
+        "MyOption::None",
+    ] {
+        assert!(
+            !non_firing_expected_reads_as_completion(expected, guard),
+            "{expected}"
+        );
+    }
+    assert!(!non_firing_expected_reads_as_completion(
+        "Ok(255)",
+        Some("Ok(255)")
+    ));
+}
+
+#[test]
 fn an_expected_value_names_only_constants() {
     for text in [
         "Ok(255)",
