@@ -674,6 +674,13 @@ string text make no edge, nor does a caller wrapped by any decorator
 `click.argument`, with `import click` in its module) is a caller as well, since
 its decorators build a command that runs the body; an `async def` caller is
 allowed (#4568, #9226).
+A method of the helper's file that calls it is also reached through the
+protocol dunders of its own class that call the method through `self.`
+(`Version(1) < Version(2)` runs `__lt__`, which calls `self.compare`, which
+calls `_cmp`; #17472). Whether a test exercises such a dunder follows the
+module-helper dunder rule (RIPR-SPEC-0201 example 7), these callers are
+scanned after every direct caller, and the relation stays the weak, uncertain
+`helper_owner_call` with no oracle.
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
 direct-call rules, read with the helper's module imports, where a
@@ -1444,7 +1451,30 @@ values defined in RIPR-SPEC-0026:
   inlining amendment below)
 - `property_based_test` (e.g., a related test uses Hypothesis `@given(...)`
   generated inputs whose concrete discriminator coverage is not statically
-  known)
+  known). It is also the limit for a registered generated Hypothesis
+  state-machine test (#10761): a changed owner with no related test that the
+  class of a module-level `Name = Machine.TestCase` registration calls (a call
+  the related-test matching accepts, in a test file whose imports reach the
+  owner module) reads `static_unknown`, and the limit names the registration,
+  the machine class and the test file. `Machine` must be a top-level class
+  whose only base is `RuleBasedStateMachine` resolved through a top-level
+  import of `hypothesis.stateful` (`from hypothesis.stateful import ...`, an
+  `as` alias, `import hypothesis.stateful as m` or `from hypothesis import
+  stateful`), with no decorator, keyword or class-body `TestCase`; the
+  registration, machine and import names are each bound once at module level.
+  The registration name starts with `Test` (pytest's default class pattern;
+  another name keeps the prior reading even where a unittest runner would
+  collect it), and no top-level statement or the class body writes
+  `__test__` on the registration or the machine. The owner is matched by the
+  name the machine class spells, so a renamed import (`import increment as
+  inc`) keeps the prior reading. Collection settings (`collect_ignore`,
+  `python_files`, `python_classes`) are not read (accepted: the limit only
+  withdraws a confident claim).
+  The generated test runs rules ripr does not analyze, so the limit grants no
+  relation, oracle credit or repair card and names no rule, invariant, input
+  or pytest node id. Any other shape, a comment or string mention, a machine
+  that does not name the owner, `run_state_machine_as_test(...)` in a plain
+  test, and an owner with an ordinary related test keep their prior reading.
 - `unresolved_pytest_fixture` (e.g., a related pytest test uses fixture-sourced
   input or expected values whose concrete discriminator coverage is not
   statically known)
@@ -1541,7 +1571,10 @@ namespace writer in code (`exec`, `eval`, `globals`, `vars`, `locals`,
 `setattr`, `__setattr__`, `delattr`, `reload`, `patch`, `sys.modules`,
 `__dict__`), whether called, named in an f-string, or named as a
 whitespace-free string such as `getattr(m, "exec")` (a word in a comment or in
-prose, like a docstring saying "env vars", is not a writer, #10979; a module
+prose, like a docstring saying "env vars", is not a writer, #10979; nor is
+`__dict__` or `vars(name)` as the whole operand of a `**` unpacking, such as
+`f(**ops.__dict__)` or `{**vars(ops)}`, which copies the attributes into a new
+mapping and binds nothing, #17645; a module
 the lexer rejects falls back to the whole-text scan; for the names a
 `parametrize` decorator reads at import, that is the `pytest` root, a `@cases` name and
 argnames, a writer inside the body of a `test*` function or a `test*` method of a

@@ -21,6 +21,7 @@ use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
 };
 use super::dunder_truthiness;
+use super::effect_alignment;
 use super::exception_variant::exception_variant_credits;
 use super::guard_activation;
 use super::imported_call_operator::imported_call_credits;
@@ -46,7 +47,7 @@ use super::related_tests::{
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
-    AlignmentPrep, AlignmentSite, CreditedAssertion, SinkAlignment,
+    AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
     classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
@@ -488,9 +489,10 @@ pub(super) struct OldGuardView<'a> {
 /// Classify a change at a resolved owner.
 ///
 /// A non-substituting related test is credited independently of mock-patched
-/// siblings (#13633): the finding is first read with the siblings set aside,
-/// and kept only when that reading is `exposed`. Any weaker reading falls back
-/// to the full read, where the siblings still keep their `mocked_module` limit.
+/// siblings (#13633) and of property-based siblings (#17646): the finding is
+/// first read with the siblings set aside, and kept only when that reading is
+/// `exposed`. Any weaker reading falls back to the full read, where the
+/// siblings still keep their `mocked_module` or `property_based_test` limit.
 #[allow(
     clippy::too_many_arguments,
     reason = "resolved owner inputs plus explicit run-local origin context"
@@ -777,12 +779,13 @@ fn classify_change_for_owner_inner<'a>(
         })
         .collect();
     if let Some(dropped) = set_aside_mock_siblings {
-        *dropped = super::callee_patch::drop_substituting_siblings(
+        *dropped = super::callee_patch::drop_limited_siblings(
             &mut related_candidates,
             owner,
             owner_source.unwrap_or(""),
             old_line_text,
             line_text,
+            &focus,
         );
     }
     // A module-level constant edit has no callable owner. A test whose
@@ -1025,6 +1028,13 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    let result_unread_effect = owner_source.is_some_and(|source| {
+        effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
+    });
+    let line_facts = ChangedLineFacts {
+        guard_entered,
+        result_unread_effect,
+    };
     let result_selectors = super::method_result_local::changed_result_selectors(
         owner_source,
         owner,
@@ -1048,7 +1058,7 @@ fn classify_change_for_owner_inner<'a>(
         old_line_text,
         &related,
         alignment_prep,
-        guard_entered,
+        line_facts,
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
@@ -1226,6 +1236,7 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, &related_candidates))
+        .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
             unpinned_equality_dunder_limit(owner, &related_candidates, alignment.credited.is_some())
@@ -1318,7 +1329,7 @@ fn classify_change_for_owner_inner<'a>(
     // Whether any oracle-eligible row projects a different assertion than the
     // pre-#5572 strength-only pick. Delegation stays fail-closed for such a
     // finding: its rows are not the rows the delegation rules were established on.
-    let selection_moved = related_candidates
+    let mut selection_moved = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .any(|candidate| {
@@ -2587,6 +2598,19 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         SinkAlignment::unknown(alignment.changed_sink.clone())
     };
+    // Resolve an exact-value tie using this row's own credit (#6910).
+    // Only the text can change: kind, strength and shape already agree,
+    // and the classifier has finished deciding class and stages.
+    if matches!(family, ProbeFamily::Predicate | ProbeFamily::ReturnValue)
+        && surfaced_alignment.observes()
+    {
+        for (row, state) in related.iter_mut().zip(&row_alignments) {
+            if let Some(winner) = &state.exact_tie_winner {
+                row.oracle = Some(winner.clone());
+                selection_moved = true;
+            }
+        }
+    }
     // Repair delegation stays fail-closed under family selection (#5572,
     // RIPR-SPEC-0224): a weakly exposed finding with a row that has no
     // family-relevant assertion, or whose row now shows a different assertion
@@ -2602,7 +2626,7 @@ fn classify_change_for_owner_inner<'a>(
             old_line_text,
             &strength_only_related,
             alignment_prep,
-            guard_entered,
+            line_facts,
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
@@ -2685,12 +2709,22 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_implicit_dunder_dispatch_limit);
+    let generated_machine_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_generated_state_machine_limit);
+    let unbound_dunder_reach = unbound_dunder_reach || generated_machine_reach;
     let reach_state = if unbound_dunder_reach {
         StageState::Unknown
     } else {
         reach_state
     };
-    let reach_summary = if unbound_dunder_reach {
+    let reach_summary = if generated_machine_reach {
+        format!(
+            "`{}` is called by a generated Hypothesis state-machine test whose rules the preview adapter does not analyze; test reach is not established.",
+            owner.name
+        )
+    } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
             owner.name
@@ -3227,7 +3261,7 @@ fn classify_change_for_owner_inner<'a>(
             owner,
             line_text,
             old_line_text,
-            guard_entered,
+            line_facts,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
             focus: &focus,
@@ -3367,6 +3401,14 @@ fn classify_change_for_owner_inner<'a>(
             ));
         }
         if let Some(helper) = helper_callers
+            .iter()
+            .find(|helper| std::ptr::eq(helper.candidate.test, test) && helper.import_time)
+        {
+            evidence.push(format!(
+                "helper_owner_call: module-level code calls {} at import time; the test imports its module through {} ({})",
+                owner.name, helper.caller, test.name
+            ));
+        } else if let Some(helper) = helper_callers
             .iter()
             .find(|helper| std::ptr::eq(helper.candidate.test, test))
         {
