@@ -629,9 +629,48 @@ fn crate_paths_keep_the_credit() -> Result<(), String> {
 }
 
 #[test]
+fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
+    // The mounting file compiles the same text under its own macros (a
+    // `macro_rules! assert` before `mod t;` calls the crate), crate root and
+    // edition, so the reader stands down.
+    let test = format!("use other::C;\n\n{OTHER}\n{TEST}");
+    let mounts = [
+        ("a `mod t;` in another test", "mod t;\n"),
+        (
+            "an include! of the file",
+            "mod inner {\n    include!(\"t.rs\");\n}\n",
+        ),
+    ];
+    for (name, mount) in mounts {
+        let class = predicate_class_files(LIB, &[("tests/t.rs", &test), ("tests/y.rs", mount)])?;
+        if class != ExposureClass::Exposed {
+            return Err(format!(
+                "{name}: a mounted test file lost its credit ({class:?})"
+            ));
+        }
+    }
+    // `include_str!` reads data, not items: the reader still withholds.
+    let class = predicate_class_files(
+        LIB,
+        &[
+            ("tests/t.rs", &test),
+            (
+                "tests/y.rs",
+                "#[test]\nfn y() {\n    assert!(!include_str!(\"t.rs\").is_empty());\n}\n",
+            ),
+        ],
+    )?;
+    if class == ExposureClass::Exposed {
+        return Err("an include_str! elsewhere switched the reader off".to_string());
+    }
+    Ok(())
+}
+
+#[test]
 fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
-    // Edition 2015 reads `use other::C;` from the crate root, so the reader
-    // stands down rather than resolve it lexically.
+    // The reader does not model edition 2015 paths (`use a::C` inside a
+    // module reads from the crate root), so it stands down for the whole
+    // package, here even where the root-level reading would agree.
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2015\"\n\n[workspace]\n";
     let test = format!("use other::C;\n\n{OTHER}\n{TEST}");

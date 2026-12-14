@@ -293,6 +293,9 @@ pub(crate) struct CallIdentityMemos {
     /// #19619: per test file, the facts the test-file-type reading reads
     /// once instead of once per (test, owner) pair.
     test_file_facts: Mutex<BTreeMap<PathBuf, Arc<test_file_type::FileFacts>>>,
+    /// #19619: which indexed files may compile another file's text (`mod`,
+    /// `#[path]`, `include!`), read once per index.
+    test_file_mounts: std::sync::OnceLock<test_file_type::Mounts>,
 }
 
 impl CallIdentityMemos {
@@ -313,6 +316,14 @@ impl CallIdentityMemos {
             cache.insert(file.to_path_buf(), Arc::clone(&built));
         }
         built
+    }
+
+    /// The workspace's module mounts, built by `build` on first use.
+    fn test_file_mounts(
+        &self,
+        build: impl FnOnce() -> test_file_type::Mounts,
+    ) -> &test_file_type::Mounts {
+        self.test_file_mounts.get_or_init(build)
     }
 
     /// The memoized bare-call prefilter spellings of `file`, read from its

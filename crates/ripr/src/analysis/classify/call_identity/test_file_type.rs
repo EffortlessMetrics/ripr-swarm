@@ -48,6 +48,12 @@
 //! - no binding on the way is read through `crate::`: the same file text can
 //!   be compiled under another root (`mod x;` in another test, `#[path]`
 //!   from `src/`, `include!`), where `crate::` names that root;
+//! - no indexed file may compile the test file's text again: the workspace
+//!   holds no `#[path]` and no `include!`, and no out-of-line `mod name;`
+//!   named like the file's stem (or, for `mod.rs` and `main.rs`, its
+//!   directory). A mounting file brings its own macros (`macro_rules!
+//!   assert` before `mod x;`), crate and edition. A file the index skips is
+//!   not read;
 //! - the package reads paths as edition 2018 or later (own or inherited
 //!   edition, no target overriding it): edition 2015 reads `use a::C` from
 //!   the crate root;
@@ -870,6 +876,15 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     {
         return false;
     }
+    // Another file that mounts this one compiles its text again, under that
+    // file's macros (`macro_rules! assert` before `mod x;`), crate and
+    // edition.
+    let mounts = index
+        .call_identity_memos
+        .test_file_mounts(|| Mounts::build(index));
+    if mounts.may_mount(&test.file) {
+        return false;
+    }
     // Edition 2015 reads `use a::C` from the crate root, not the module.
     if !index
         .member_crates
@@ -888,6 +903,100 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     match resolve_name(&context, &chain, type_name, 0) {
         Reading::TestFile(rival) => facts.rival_is_closed(&context, &rival, &owner.name),
         Reading::Elsewhere => false,
+    }
+}
+
+/// What the indexed files say about mounting other files as modules.
+#[derive(Debug, Default)]
+pub(in crate::analysis) struct Mounts {
+    /// Some indexed file holds a `#[path]` or an `include!`, which can mount
+    /// any file.
+    any_path_or_include: bool,
+    /// Every name an out-of-line `mod name;` declares, anywhere.
+    declared: BTreeSet<String>,
+}
+
+impl Mounts {
+    fn build(index: &RustIndex) -> Self {
+        let mut mounts = Self::default();
+        for (_, file) in index.files().iter() {
+            let source: &str = &file.source;
+            if !source.contains("mod") && !source.contains("include") && !source.contains("path") {
+                continue;
+            }
+            let masked = mask_comments_and_strings(source);
+            if has_path_attribute(source) || calls_include(&masked) {
+                mounts.any_path_or_include = true;
+                return mounts;
+            }
+            out_of_line_module_names(&masked, &mut mounts.declared);
+        }
+        mounts
+    }
+
+    /// Whether another file may compile `file`'s text as a module: any
+    /// `#[path]` or `include!` in the workspace, or a `mod` declaration named
+    /// like the file's stem or, for `mod.rs` and `main.rs`, its directory.
+    fn may_mount(&self, file: &std::path::Path) -> bool {
+        if self.any_path_or_include {
+            return true;
+        }
+        let stem = file
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(|stem| stem.trim_start_matches("r#"));
+        let directory = file
+            .parent()
+            .and_then(std::path::Path::file_name)
+            .and_then(|name| name.to_str());
+        [stem, directory]
+            .into_iter()
+            .flatten()
+            .any(|name| self.declared.contains(name))
+    }
+}
+
+/// Whether masked text invokes `include!` (not `include_str!` or
+/// `include_bytes!`, which read data, not items).
+fn calls_include(masked: &str) -> bool {
+    masked.match_indices("include").any(|(at, _)| {
+        let before = masked.get(..at).and_then(|text| text.chars().next_back());
+        let after = masked
+            .get(at + "include".len()..)
+            .map(str::trim_start)
+            .and_then(|text| text.chars().next());
+        !before.is_some_and(is_ident_char) && after == Some('!')
+    })
+}
+
+/// The names of `mod name;` declarations (no inline body) in masked text.
+fn out_of_line_module_names(masked: &str, out: &mut BTreeSet<String>) {
+    let chars: Vec<char> = masked.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        let Some(word) = read_word(&chars, &mut at) else {
+            at += 1;
+            continue;
+        };
+        if word != "mod" {
+            continue;
+        }
+        let mut cursor = at;
+        skip_whitespace(&chars, &mut cursor);
+        let Some(mut name) = read_word(&chars, &mut cursor) else {
+            continue;
+        };
+        if name == "r" && chars.get(cursor) == Some(&'#') {
+            cursor += 1;
+            let Some(raw) = read_word(&chars, &mut cursor) else {
+                continue;
+            };
+            name = raw;
+        }
+        skip_whitespace(&chars, &mut cursor);
+        if chars.get(cursor) == Some(&';') {
+            out.insert(name.trim_start_matches("r#").to_string());
+        }
     }
 }
 
