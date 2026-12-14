@@ -1594,4 +1594,7 @@ thread_local! {
 mod read_current_tests;
 
 #[cfg(test)]
+mod str_guard_tests;
+
+#[cfg(test)]
 mod tests;
