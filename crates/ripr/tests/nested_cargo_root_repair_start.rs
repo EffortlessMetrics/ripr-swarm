@@ -41,9 +41,11 @@ fn named_top_level(text: &str) -> Option<&str> {
 
 /// The documented rendering of the canonicalized fixture top-level on
 /// Windows: `root_path_display` spells `\` as `/` and folds a reducible
-/// verbatim drive root (`\\?\C:\...`) to `C:/...`. The fixture lives under
-/// the host temp dir, a local drive path, so `canonicalize` hands back that
-/// verbatim drive form; any other shape is refused instead of guessed at.
+/// verbatim drive root (the `\\?\` prefix plus a drive letter, colon and
+/// native separators) to the plain drive-letter slash spelling. The fixture
+/// lives under the host temp dir, a local drive path, so `canonicalize` hands
+/// back that verbatim drive form; any other shape is refused instead of
+/// guessed at.
 fn documented_windows_top_level(canonical_top: &Path) -> Result<String, String> {
     let raw = canonical_top.to_string_lossy();
     let Some(rest) = raw.strip_prefix(r"\\?\") else {
