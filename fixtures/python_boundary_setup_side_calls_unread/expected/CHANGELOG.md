@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_boundary_setup_side_calls_unread (2)
+
+Reason:
+RIPR-SPEC-0028: #18246 body call plus requested conftest fixture row
+
+Command:
+`cargo xtask goldens bless python_boundary_setup_side_calls_unread --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

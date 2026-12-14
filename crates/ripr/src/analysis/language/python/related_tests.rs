@@ -1899,7 +1899,7 @@ fn is_free_function(owner: &PythonOwner) -> bool {
 /// uses (#4563). A test that rebinds the parameter name in its body no longer
 /// holds the fixture value. One hop only: a fixture's own fixtures are not
 /// followed.
-fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool {
+pub(super) fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool {
     test.fixture_defs.iter().any(|def| {
         if test_body_binds_local(test, &def.name) {
             return false;

@@ -11,7 +11,7 @@
 //! reaches it. Such a channel is an unread input: the boundary is not
 //! handed out as a repair target, the same as a `*args` row.
 
-use super::super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
+use super::super::related_tests::{PythonRelatedCandidate, PythonRelationKind, fixture_owner_call};
 use super::super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 
@@ -26,7 +26,12 @@ pub(super) fn setup_side_owner_channel(
 ) -> Option<String> {
     for candidate in related_candidates {
         let test = candidate.test;
-        if candidate.relation == PythonRelationKind::FixtureOwnerCall {
+        // A test that also calls the owner in its body takes a stronger
+        // relation, so its requested fixtures are read directly with the
+        // relation rule's own body-rebinding check.
+        if candidate.relation == PythonRelationKind::FixtureOwnerCall
+            || fixture_owner_call(test, owner)
+        {
             return Some(format!(
                 "`{}` in {} requests a fixture that calls `{}`",
                 test.name,

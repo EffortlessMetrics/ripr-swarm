@@ -4,10 +4,10 @@
   "mode": "fast",
   "root": "fixtures/python_boundary_setup_side_calls_unread/input",
   "config_path": "<cwd>/fixtures/python_boundary_setup_side_calls_unread/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":4,"findings":4,"exposed":0,"weakly_exposed":4,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "summary": {"changed_rust_files":0,"probes":5,"findings":5,"exposed":0,"weakly_exposed":5,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:61f5cfa1ceeda4b3caa895c0930e9671c06b92c3be89e6c75052e72610809890","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":8,"candidate_line_count":4,"probe_count":4,"finding_count":4},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:a99608ac7d53cb4eba3400b487f53d57141b3177edd803a5163df101a479a513","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":10,"candidate_line_count":5,"probe_count":5,"finding_count":5},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
@@ -452,6 +452,113 @@
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_retries.py:python_preview:d9d8c794",
+      "canonical_gap_id": "gap:python:src/retries.py:body_and_fixture:predicate_boundary:predicate:retries<=0",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/retries.py:body_and_fixture:predicate_boundary:predicate:retries<=0",
+        "language": "python",
+        "file": "src/retries.py",
+        "owner": "body_and_fixture",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "retries<=0"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_retries.py:python_preview:d9d8c794",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/retries.py",
+        "line": 26,
+        "expression": "    if retries <= 0:",
+        "owner": "python:src/retries.py::body_and_fixture"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `body_and_fixture`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `body_and_fixture`", "infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if retries <= 0: (line 26)", "related test tests/body_and_fixture_case/test_body_and_fixture.py:4 test_positive_count uses strong exact value oracle: assert body_and_fixture(2) == 2", "source function argument value retries = 2 at line 5"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"if retries <= 0:","line":26}
+      ],
+      "evidence": ["owner: body_and_fixture", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/body_and_fixture_case/test_body_and_fixture.py", "suggested_test_name: test_positive_count", "suggested_test_node_id: tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count", "suggested_verify_command: python -m pytest tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_positive_count)", "test_fixtures: zero (test_positive_count)", "test_verify_command: python -m pytest tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count (test_positive_count)", "related_test_relation: syntactic_call (test_positive_count)", "test_oracle: exact_value strong (test_positive_count)"],
+      "missing": ["A strong Python oracle reaches `body_and_fixture`, but static evidence does not place a related test input at the changed predicate boundary. `test_positive_count` in tests/body_and_fixture_case/test_body_and_fixture.py requests a fixture that calls `body_and_fixture`, so static evidence cannot determine whether a call there reaches the changed boundary of `retries <= 0`."],
+      "assertion_texts": {
+        "5": "assert body_and_fixture(2) == 2"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "retries = 2",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "retries = 2",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_positive_count",
+          "file": "tests/body_and_fixture_case/test_body_and_fixture.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert body_and_fixture(2) == 2"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/body_and_fixture_case/test_body_and_fixture.py",
+        "suggested_test_name": "test_positive_count",
+        "suggested_test_node_id": "tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count",
+        "verify_command": "python -m pytest tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "retries",
+      "observed_sink": "assert body_and_fixture(2) == 2",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
     }
   ],
   "preview_languages": [
@@ -465,5 +572,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/retries.py","digest":"sha256:aa9c7bba5ce9e845fc87420995fe5ca9dd64ec0359af6fd768675dad0dc77c5c"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/retries.py","digest":"sha256:e5db2e1b318cd61bfb8a58624daa38ddee34f371372ae1f2e07a67624619cdff"}]}
 }

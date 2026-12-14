@@ -25,3 +25,9 @@ diff --git a/src/retries.py b/src/retries.py
 +    if retries <= 0:
          raise ValueError("retries")
      return retries
+@@ -25,4 +25,4 @@
+ def body_and_fixture(retries=3):
+-    if retries < 0:
++    if retries <= 0:
+         raise ValueError("retries")
+     return retries
