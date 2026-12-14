@@ -240,7 +240,7 @@ fn third_review_late_aliases_multi_line_values_and_bases_resolve_unresolved() {
         ),
         // A class-level alias read through the instance, and a default.
         (
-            "from contextlib import suppress\nclass T:\n    quiet = suppress\n",
+            "from contextlib import suppress\nclass Case:\n    quiet = suppress\n",
             "self.quiet",
         ),
         (
