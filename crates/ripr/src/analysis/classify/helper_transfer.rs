@@ -1401,8 +1401,9 @@ fn resolve_chain_typed(
         // #6614: a unique local-macro identifier argument is the only
         // caller edge; it carries reach, never a forwarded result.
         // #18829: a function of an integration-test target cannot name a
-        // crate-private callee, so its macro argument of that name is its
-        // own target's function, never this callee.
+        // crate-private callee, so a macro argument of that name there is
+        // some other item of its own target, never this callee. Only a
+        // strictly unique name reaches here (`rival_named` stopped above).
         let Some((caller, call_text)) = macro_argument::macro_argument_caller(callee_name, index)
             .filter(|(caller, _)| {
                 !(super::call_identity::is_plain_integration_test_file(index, &caller.file)
