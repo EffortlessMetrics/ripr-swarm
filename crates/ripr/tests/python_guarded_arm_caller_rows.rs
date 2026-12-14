@@ -140,3 +140,43 @@ fn unrelated_exact_assertion_beside_a_weak_caller_check_keeps_the_reading() -> R
     }
     Ok(())
 }
+
+#[test]
+fn cross_module_strong_caller_test_keeps_the_unentered_reading() -> Result<(), String> {
+    // The caller lives in another module and its input ("gold") is in the
+    // table, so the changed default is never reached (corpus row
+    // py-shapes-relative-import-missing-tier).
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("ripr-py-caller-rows-xmod-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("tests")).map_err(|error| format!("mkdir: {error}"))?;
+    for (path, text) in [
+        ("pyproject.toml", "[project]\nname = \"rows\"\n"),
+        (
+            "table.py",
+            "TABLE = {\"gold\": 10, \"silver\": 5}\n\n\ndef lookup(tier):\n    return TABLE.get(tier, 1)\n",
+        ),
+        (
+            "quote.py",
+            "from table import lookup\n\n\ndef quote(tier, units):\n    return lookup(tier) * units\n",
+        ),
+        (
+            "change.diff",
+            "diff --git a/table.py b/table.py\nindex 0000000..1111111 100644\n--- a/table.py\n+++ b/table.py\n@@ -2,4 +2,4 @@ TABLE = {\"gold\": 10, \"silver\": 5}\n \n \n def lookup(tier):\n-    return TABLE.get(tier, 0)\n+    return TABLE.get(tier, 1)\n",
+        ),
+        (
+            "tests/test_rates.py",
+            "from table import lookup\nfrom quote import quote\n\n\ndef test_quote_gold():\n    assert quote(\"gold\", 3) == 30\n\n\ndef test_lookup_silver():\n    assert lookup(\"silver\") == 5\n",
+        ),
+    ] {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let out = run(&root)?;
+    let _ = fs::remove_dir_all(&root);
+    if is_exposed(&out) {
+        return Err(format!(
+            "a cross-module caller whose input misses the default must not credit the edit:\n{out}"
+        ));
+    }
+    Ok(())
+}

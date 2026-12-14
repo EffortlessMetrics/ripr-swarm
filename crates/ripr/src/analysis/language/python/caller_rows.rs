@@ -44,6 +44,12 @@ pub(super) fn strong_test_reaches_owner_through_caller(
     helper_owner_call_candidates(owner, owners, all_tests)
         .iter()
         .filter(|helper| helper.candidate.relation != PythonRelationKind::ActivationLimited)
+        // A caller in another module that imports the owner is ungraded
+        // reach (#12955), and it transforms the input on the way
+        // (`lookup(tier) * units`), so its test is not an established strong
+        // caller of the arm. Refusing the reading for it would credit a
+        // changed default no observed input enters.
+        .filter(|helper| !helper.cross_module)
         .any(|helper| {
             let caller = caller_call_name(&helper.caller);
             let observing: Vec<_> = helper
