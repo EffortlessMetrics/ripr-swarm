@@ -131,7 +131,6 @@ impl EarlierExit {
         }
         let body = function.body()?;
         let name = function.name()?.text().to_string();
-        let reaching = names_reaching(&name, file_source.unwrap_or(text));
         let comparisons: Vec<SyntaxNode> = body
             .syntax()
             .descendants()
@@ -147,6 +146,8 @@ impl EarlierExit {
         if typed.is_empty() {
             return None;
         }
+        // The same-file call graph is read only once a row could be withdrawn.
+        let reaching = names_reaching(&name, file_source.unwrap_or(text));
         Some(Self {
             file,
             body,
