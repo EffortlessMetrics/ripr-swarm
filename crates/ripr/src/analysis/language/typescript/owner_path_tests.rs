@@ -564,6 +564,7 @@ fn owner_path_dynamic_import_destructure_needs_a_named_function_export() -> Resu
             test,
             TypeScriptRelationKind::SameFileProximity,
             &default_export,
+            &ReExportIndex::empty(),
             None,
             None
         ),
@@ -574,6 +575,7 @@ fn owner_path_dynamic_import_destructure_needs_a_named_function_export() -> Resu
             test,
             TypeScriptRelationKind::SameFileProximity,
             &named,
+            &ReExportIndex::empty(),
             None,
             None
         ),
