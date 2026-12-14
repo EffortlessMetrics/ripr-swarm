@@ -7280,23 +7280,43 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
 
 /// The operands of a top-level assertion macro, the text a return-value
 /// token must appear in to confirm observation (not a diagnostic argument).
-/// `None` for any other statement shape.
+/// The macro may be written bare or through the standard-library path
+/// (`std::assert_eq!`, `core::assert_eq!`, `::std::assert_eq!`) and with any
+/// delimiter (`assert_eq![..]`, `assert_eq!{..}`, #19539). `None` for any
+/// other statement shape, including a macro under another path, whose
+/// operands this reading cannot tell from its diagnostic.
 fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
-    let top_level_assertion = [
-        "assert!(",
-        "assert_eq!(",
-        "assert_ne!(",
-        "debug_assert!(",
-        "debug_assert_eq!(",
-        "debug_assert_ne!(",
-        "assert_matches!(",
-        "debug_assert_matches!(",
-        "ensure!(",
-    ]
-    .iter()
-    .any(|prefix| assertion_text.trim_start().starts_with(prefix));
-    top_level_assertion
-        .then(|| crate::analysis::extract::assertion_oracle_text(assertion_text))
+    const MACROS: &[&str] = &[
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "debug_assert",
+        "debug_assert_eq",
+        "debug_assert_ne",
+        "assert_matches",
+        "debug_assert_matches",
+        "ensure",
+    ];
+    let mut rest = assertion_text.trim_start();
+    rest = rest.strip_prefix("::").unwrap_or(rest);
+    for root in ["std", "core"] {
+        if let Some(tail) = rest
+            .strip_prefix(root)
+            .and_then(|tail| tail.trim_start().strip_prefix("::"))
+        {
+            rest = tail.trim_start();
+            break;
+        }
+    }
+    let name_end = rest
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .unwrap_or(rest.len());
+    let (name, after) = rest.split_at(name_end);
+    let delimited = after
+        .strip_prefix('!')
+        .is_some_and(|tail| tail.trim_start().starts_with(['(', '[', '{']));
+    (MACROS.contains(&name) && delimited)
+        .then(|| crate::analysis::extract::assertion_oracle_text(rest))
         .flatten()
 }
 

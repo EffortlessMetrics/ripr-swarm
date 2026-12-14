@@ -1786,12 +1786,67 @@ impl OwnerReach<'_, '_> {
         })
     }
 
-    /// Whether the name walk cannot see every call of the owner (#19151):
-    /// the language can dispatch into it without naming it (`.into()` for a
+    /// Whether the name walk cannot see every call of `owner` (#19151): the
+    /// language can dispatch into it without naming it (`.into()` for a
     /// `From::from` owner, `Default::default`), or a macro body may name it.
     /// A test with no named call may still run such an owner.
-    pub(in crate::analysis) fn name_walk_is_blind(&self) -> bool {
-        self.implicit_dispatch || self.path_untraced
+    ///
+    /// The implicit-dispatch half is keyed on the selected owner (#19539), not
+    /// on its bare name: an inherent method or free function that merely
+    /// shares a name with some other type's trait method is reached by name
+    /// only, so `Size::from` beside `impl From<u64> for Other` is not blind. An
+    /// inherent method is dispatchable only when its own type implements a
+    /// trait method of that name (`impl From<u64> for Size`). Functions with a
+    /// name path to the owner keep the per-name reading, since the walk is by
+    /// name there.
+    pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
+        self.path_untraced || self.owner_dispatches_implicitly(owner)
+    }
+
+    fn owner_dispatches_implicitly(&self, owner: &FunctionSummary) -> bool {
+        if !self.implicit_dispatch {
+            // The per-name flag is a superset of the keyed reading.
+            return false;
+        }
+        let owner_dispatches = IMPLICIT_DISPATCH_METHODS.contains(&self.owner_name.as_str())
+            && match &owner.item.container {
+                FunctionContainer::Free | FunctionContainer::Local => false,
+                FunctionContainer::Inherent { self_ty } => self
+                    .graph
+                    .by_name
+                    .get(self.owner_name.as_str())
+                    .is_some_and(|same_name| {
+                        same_name.iter().any(|candidate| {
+                            matches!(
+                                &candidate.item.container,
+                                FunctionContainer::TraitImpl { self_ty: other, .. }
+                                    if other == self_ty
+                            )
+                        })
+                    }),
+                FunctionContainer::TraitImpl { .. }
+                | FunctionContainer::Trait { .. }
+                | FunctionContainer::Unknown => true,
+            };
+        owner_dispatches
+            || self
+                .reaching
+                .iter()
+                .copied()
+                .filter(|name| *name != self.owner_name.as_str())
+                .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+                .any(|name| {
+                    self.graph.by_name.get(name).is_none_or(|functions| {
+                        functions.iter().any(|function| {
+                            matches!(
+                                function.item.container,
+                                FunctionContainer::TraitImpl { .. }
+                                    | FunctionContainer::Trait { .. }
+                                    | FunctionContainer::Unknown
+                            )
+                        })
+                    })
+                })
     }
 
     /// Supplemental negative evidence for a changed field assignment. Keep

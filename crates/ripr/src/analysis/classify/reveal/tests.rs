@@ -7163,6 +7163,51 @@ fn assertion_shares_only_constant_names_reads_the_shared_names() {
     assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
 }
 
+/// #19539: the compared operands are read for an assertion macro written with
+/// the standard-library path or another delimiter, never the message.
+#[test]
+fn return_confirmation_operands_read_path_and_delimiter_spellings() {
+    let operands = |text: &str| return_confirmation_operands(text);
+    for text in [
+        "assert_eq!(a, b, \"Size\");",
+        "std::assert_eq!(a, b, \"Size\");",
+        "core::assert_eq!(a, b, \"Size\");",
+        "::std::assert_eq!(a, b, \"Size\");",
+        "assert_eq![a, b, \"Size\"];",
+        "assert_eq!{a, b, \"Size\"}",
+        "std::assert_eq! [a, b, \"Size\"];",
+    ] {
+        let read = operands(text).unwrap_or_default();
+        assert!(
+            read.contains('a') && read.contains('b') && !read.contains("Size"),
+            "{text} read {read:?}"
+        );
+    }
+    // A macro under another path, or a non-assertion, is not read.
+    for text in [
+        "other::assert_eq!(a, b);",
+        "my_assert_eq!(a, b);",
+        "std::println!(\"{}\", a);",
+        "std::assert_eq(a, b);",
+        "let x = std::assert_eq!(a, b);",
+    ] {
+        assert_eq!(operands(text), None, "{text}");
+    }
+    let parameters = vec!["count".to_string()];
+    // The message is not an operand: only `MIB` is shared.
+    assert!(assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        &parameters
+    ));
+    // An operand that names the type still keeps the credit.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152);",
+        &parameters
+    ));
+}
+
 fn probe_named_lower() -> Probe {
     probe(ProbeFamily::ReturnValue, "self.0 >= limit")
 }
