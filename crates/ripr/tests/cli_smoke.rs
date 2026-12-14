@@ -178,6 +178,11 @@ mod parse_failure_path_outcome;
 mod partial_preview_disclosure;
 #[path = "cli_smoke/root_default_outputs.rs"]
 mod root_default_outputs;
+
+// #17756: kept in its own group so rustfmt keeps it here.
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/pr_target_base.rs"]
+mod pr_target_base;
 // Unix only: the test installs a `#!/bin/sh` git shim with `PermissionsExt`.
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/pilot_timeout_retry.rs"]
@@ -36026,7 +36031,12 @@ fn pr_summary_help_exits_cleanly() {
 #[test]
 fn pr_summary_rendered_help_describes_selected_root() -> Result<(), String> {
     let output = run_ripr(&["pr-summary", "--help"]);
-    let help = String::from_utf8_lossy(&output.stdout);
+    // Option descriptions wrap at 80 columns (#17342), so read the help
+    // with whitespace runs collapsed.
+    let help = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if !output.status.success()
         || !help.contains("--root <path>")
         || !help.contains("default: current directory")

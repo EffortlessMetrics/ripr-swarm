@@ -8,7 +8,7 @@
 # hand when an issue is opened or closed. `flaky = true` is required whenever the
 # title contains "flak". Closed issues stay so that `fixed` rows can name them.
 
-captured = "2026-12-11"
+captured = "2026-12-13"
 
 [[issue]]
 number = 12791
@@ -150,7 +150,7 @@ title = "Flaky scale control: twin_check_stays_fast_on_deep_chains_that_share_a_
 
 [[issue]]
 number = 16463
-state = "open"
+state = "closed"
 flaky = true
 title = "test(windows): cli::progress shadowed_eprintln flakes under load (global ActiveStderrOwnerGuard race)"
 
