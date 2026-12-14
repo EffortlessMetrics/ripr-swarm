@@ -12142,7 +12142,7 @@ fn classify_resolved_owner_once(
         verdict.missing = vec![format!(
             "The related test `{}` ({}:{}) passes {} attempts and asserts {} calls; the modeled rejecting path gives {} calls after the change.",
             witness.test_name,
-            witness.test_file.display(),
+            normalized_path(&witness.test_file),
             witness.assertion_line,
             witness.input,
             witness.before,
@@ -12782,7 +12782,7 @@ fn classify_resolved_owner_once(
     {
         format!(
             "Inspect the named object member in {}:{} and run the project's test for that registration to check whether it observes the changed behavior.",
-            site.file.display(),
+            normalized_path(&site.file),
             site.line
         )
     } else if let Some(step) =
@@ -12967,7 +12967,7 @@ fn classify_resolved_owner_once(
         evidence.push(format!(
             "typescript_loop_count_witness: {} ({}:{}, input {}, old {}, new {})",
             witness.test_name,
-            witness.test_file.display(),
+            normalized_path(&witness.test_file),
             witness.assertion_line,
             witness.input,
             witness.before,
