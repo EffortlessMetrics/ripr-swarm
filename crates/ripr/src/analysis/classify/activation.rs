@@ -285,6 +285,129 @@ fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec
         .collect()
 }
 
+/// #17961: the parts of `argument` that carry `parameter`'s input values:
+/// the read fields' initializers when it is a record literal the owner
+/// reads only through named fields, else the whole argument.
+fn record_field_parts(
+    owner: Option<&FunctionSummary>,
+    parameter: &str,
+    argument: &str,
+) -> Vec<String> {
+    owner
+        .and_then(|owner| parameter_fields_read(owner, parameter))
+        .and_then(|fields| record_argument_fields(argument, &fields))
+        .unwrap_or_else(|| vec![argument.to_string()])
+}
+
+/// #17961: the fields of `parameter` that `owner`'s body reads, when it
+/// reads the parameter only as `parameter.field`. Any other use (passed on,
+/// matched, borrowed whole, a shorthand `W { p }` field, named inside a
+/// macro's tokens) or no field read at all gives `None`, and the argument keeps all
+/// its values.
+fn parameter_fields_read(
+    owner: &FunctionSummary,
+    parameter: &str,
+) -> Option<std::collections::BTreeSet<String>> {
+    use ra_ap_syntax::{AstNode, ast};
+    let parse = crate::analysis::syntax::parse_clean_source_file(&owner.body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body = function.body()?;
+    let mut fields = std::collections::BTreeSet::new();
+    for node in body.syntax().descendants() {
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            let tokens = call
+                .token_tree()
+                .map(|tree| tree.syntax().text().to_string())
+                .unwrap_or_default();
+            if super::reveal::contains_as_whole_word(&tokens, parameter) {
+                return None;
+            }
+            continue;
+        }
+        let Some(path) = ast::PathExpr::cast(node) else {
+            continue;
+        };
+        let Some(path_inner) = path.path() else {
+            continue;
+        };
+        if path_inner.qualifier().is_some()
+            || path_inner
+                .segment()
+                .and_then(|segment| segment.name_ref())
+                .is_none_or(|name| name.text().trim_start_matches("r#") != parameter)
+        {
+            continue;
+        }
+        let field = path
+            .syntax()
+            .parent()
+            .and_then(ast::FieldExpr::cast)
+            .filter(|field| {
+                field
+                    .expr()
+                    .is_some_and(|expr| expr.syntax() == path.syntax())
+            })
+            .and_then(|field| field.name_ref())?;
+        fields.insert(field.text().trim_start_matches("r#").to_string());
+    }
+    // No field read seen (a destructured or unused parameter) says nothing
+    // about which values reach the owner: keep the whole argument.
+    if fields.is_empty() {
+        return None;
+    }
+    Some(fields)
+}
+
+/// #17961: the initializer texts of the fields in `read` when `argument` is a
+/// record literal (`&P { age: 40, score: 18 }` -> `40` for `{age}`), a
+/// shorthand field giving its name. `None` when it is not one, when it has
+/// a `..base` spread (a read field's value may come from the base, which
+/// this text does not show), or when a read field has no written
+/// initializer.
+fn record_argument_fields(
+    argument: &str,
+    read: &std::collections::BTreeSet<String>,
+) -> Option<Vec<String>> {
+    use ra_ap_syntax::{AstNode, ast};
+    let mut expr = super::owner_value_sink::parse_expression(argument.trim())?;
+    while let ast::Expr::RefExpr(reference) = &expr {
+        expr = reference.expr()?;
+    }
+    let ast::Expr::RecordExpr(record) = expr else {
+        return None;
+    };
+    let list = record.record_expr_field_list()?;
+    if list.spread().is_some() || list.dotdot_token().is_some() {
+        return None;
+    }
+    let mut written = std::collections::BTreeSet::new();
+    let mut values = Vec::new();
+    for field in list.fields() {
+        let Some(name) = field.field_name() else {
+            continue;
+        };
+        let name = name.text().trim_start_matches("r#").to_string();
+        if !read.contains(&name) {
+            continue;
+        }
+        values.push(match field.expr() {
+            Some(value) => value.syntax().text().to_string(),
+            None => name.clone(),
+        });
+        written.insert(name);
+    }
+    // Every read field must carry its own written value; otherwise keep the
+    // whole argument rather than drop an input that does reach the owner.
+    if !read.is_subset(&written) {
+        return None;
+    }
+    Some(values)
+}
+
 /// The value context of a qualified path token found in a test (#5357):
 /// `Constant` when the path's spelling establishes a constant, otherwise the
 /// historical `EnumVariant`.
@@ -324,7 +447,17 @@ fn value_facts_for_test(
         }
         for arguments in argument_rows {
             for (idx, argument) in arguments.iter().enumerate() {
-                for value in owner_row_argument_values(test, argument, false, scope) {
+                // #17961: a record literal passed to a parameter the owner
+                // reads only through named fields carries just those
+                // fields' values (`score: 18` is no input of `p.age > 18`).
+                let parts = match parameters.get(idx) {
+                    Some(parameter) => record_field_parts(owner_fn, parameter, argument),
+                    None => vec![argument.to_string()],
+                };
+                for value in parts
+                    .iter()
+                    .flat_map(|part| owner_row_argument_values(test, part, false, scope))
+                {
                     let value = parameters
                         .get(idx)
                         .map(|parameter| format!("{parameter} = {value}"))
@@ -437,12 +570,15 @@ pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
 ///
 /// Fail closed: the owner is an inherent method taking exactly `self` or
 /// `&self`; one side of the comparison is exactly `self.<tuple index>` and the
-/// other a plain decimal literal; the constructed value is read only by the
+/// other a plain decimal literal or a constant the owner's file declares once
+/// with a plain integer value (#9637); the constructed value is read only by the
 /// shared receiver-value authority (a same-crate tuple struct declared once,
 /// and a unique `const fn` constructor whose whole body is the evaluated
 /// `Self(<expr>)`), on a line where every owner call has an own-type
-/// receiver. The comparison must be the owner's whole body, because the
-/// generic diversion rule declines a one-line owner. A constructor that
+/// receiver. The comparison (`==`, or since #9637 any of `!=`, `<`, `<=`, `>`,
+/// `>=` whose pre-edit form answers differently at equality) must be the
+/// owner's whole body, because the generic diversion rule declines a one-line
+/// owner. A constructor that
 /// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
 /// only a `1024` boundary. A fact is recorded only when the stored value
 /// equals the boundary exactly, and only for a line that carries exactly one
@@ -452,6 +588,7 @@ fn receiver_constructor_boundary_facts(
     owner: &FunctionSummary,
     left: &str,
     right: &str,
+    before: Option<&str>,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Vec<ValueFact> {
@@ -464,9 +601,9 @@ fn receiver_constructor_boundary_facts(
         (None, Some(field)) => (field, left.trim()),
         _ => return Vec::new(),
     };
-    if boundary.is_empty() || !boundary.chars().all(|ch| ch.is_ascii_digit()) {
+    let Some(boundary_value) = receiver_boundary_value(owner, boundary, index) else {
         return Vec::new();
-    }
+    };
     // The comparison is the owner's whole body: no earlier branch, return or
     // `?` can take a receiver away from it.
     let masked_body = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
@@ -479,10 +616,31 @@ fn receiver_constructor_boundary_facts(
         return Vec::new();
     };
     let (left_compact, right_compact) = (compact(left), compact(right));
-    if inner != format!("{left_compact}=={right_compact}")
-        && inner != format!("{right_compact}=={left_compact}")
-    {
+    let Some(holds_at_boundary) =
+        comparison_holds_at_equality(&inner, &left_compact, &right_compact)
+    else {
         return Vec::new();
+    };
+    // #9637: the stored value sits exactly on the boundary, so it tells the
+    // old comparison from the new one only when exactly one of them holds at
+    // equality (`>` against `>=`, `==` against `!=`). A relational comparison
+    // therefore needs its pre-edit text, over the same two operands; an
+    // equality keeps the #17810 reading when no such text is known, and is
+    // refused when the known old comparison held at equality too (`>= 0` to
+    // `== 0`).
+    let old_holds = before.and_then(|before| {
+        let masked = crate::analysis::language::mask_rust_comments_and_strings(before);
+        let old = compact(&masked);
+        let old = old.rsplit_once('{').map_or(old.as_str(), |(_, body)| body);
+        let old = old.strip_suffix('}').unwrap_or(old);
+        let old = old.strip_suffix(';').unwrap_or(old);
+        comparison_holds_at_equality(old, &left_compact, &right_compact)
+    });
+    let equality = inner.contains("==");
+    match old_holds {
+        Some(old_holds) if old_holds == holds_at_boundary => return Vec::new(),
+        None if !equality => return Vec::new(),
+        _ => {}
     }
     let plain_self = signature_parameter_texts(owner)
         .first()
@@ -520,11 +678,11 @@ fn receiver_constructor_boundary_facts(
             ) else {
                 continue;
             };
-            if values.iter().any(|value| value == boundary) {
+            if values.contains(&boundary_value) {
                 facts.push(ValueFact {
                     file: Some(test.file.clone()),
                     line: call.line,
-                    text: format!("{}{RECEIVER_CONSTRUCTOR_MARKER}{boundary}", call.text),
+                    text: format!("{}{RECEIVER_CONSTRUCTOR_MARKER}{boundary_value}", call.text),
                     value: format!("{left} == {right}"),
                     context: ValueContext::FunctionArgument,
                 });
@@ -532,6 +690,52 @@ fn receiver_constructor_boundary_facts(
         }
     }
     facts
+}
+
+/// Whether `text` is exactly one comparison of the two compacted operands, in
+/// either order, and whether that comparison holds when they are equal
+/// (`==`, `>=`, `<=` do; `!=`, `>`, `<` do not). Equality is symmetric, so the
+/// operand order does not change the answer.
+fn comparison_holds_at_equality(text: &str, left: &str, right: &str) -> Option<bool> {
+    [
+        ("==", true),
+        (">=", true),
+        ("<=", true),
+        ("!=", false),
+        (">", false),
+        ("<", false),
+    ]
+    .into_iter()
+    .find(|(operator, _)| {
+        text == format!("{left}{operator}{right}") || text == format!("{right}{operator}{left}")
+    })
+    .map(|(_, holds)| holds)
+}
+
+/// The decimal value of a receiver-field comparison's other operand (#9637):
+/// a plain decimal literal as written, or a constant the owner's own file
+/// declares exactly once with a plain integer value (`KIB` with
+/// `pub const KIB: u64 = 1_024;`), through the shared named-constant lookup.
+/// A computed operand, an offset, an ambiguous or opaque constant and a
+/// constant declared in another file have no value here.
+fn receiver_boundary_value(
+    owner: &FunctionSummary,
+    boundary: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let plain = |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit());
+    if plain(boundary) {
+        return Some(boundary.to_string());
+    }
+    crate::analysis::value_resolution::constant_operand_name(boundary)?;
+    let constant = boundary_constant(owner, boundary, index)?;
+    if constant.offset != 0 || !constant.lookup.is_declared_once() {
+        return None;
+    }
+    let value = visible_operand(boundary, Some(&constant))?
+        .value
+        .replace('_', "");
+    plain(&value).then_some(value)
 }
 
 fn observed_discriminator_values(
@@ -582,7 +786,7 @@ fn observed_discriminator_values(
     ) {
         return element_boundary_observations(owner, &view, index);
     }
-    let text_cells = emptiness_guard_operand(probe, &left, &right).is_some();
+    let text_cells = equality_guard_operand(probe, &left, &right).is_some();
     let call_values = call_values_for_owner(
         owner,
         &parameters,
@@ -591,6 +795,9 @@ fn observed_discriminator_values(
         index,
         text_cells,
     );
+    // #17955: a call whose literal arguments take an earlier return never
+    // evaluates the changed comparison, so it is no boundary row.
+    let call_values = earlier_exit::reaching_rows(owner, probe.location.line, call_values);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -869,6 +1076,7 @@ fn observed_discriminator_values(
         owner,
         &left,
         &right,
+        probe.before.as_deref(),
         related_tests,
         index,
     ));
@@ -1504,11 +1712,17 @@ fn ordering_predicate(expression: &str) -> bool {
     false
 }
 
-/// The length operand of an emptiness guard: the changed condition is the one
-/// comparison `text.len() == 0` or `text.len() != 0` (either orientation) and
-/// nothing else. A compound condition, a literal other than `0` or an ordering
-/// operator is not one.
-fn emptiness_guard_operand<'a>(probe: &Probe, left: &'a str, right: &'a str) -> Option<&'a str> {
+/// The closed-form operand and the literal of an equality guard: the changed
+/// condition is the one comparison `text.len() == 0`, `text.len() != 0`,
+/// `text.len() % K == R` or `text.len() % K != R` (either orientation) and
+/// nothing else. A compound condition, an ordering operator, a length compared
+/// with a literal other than `0`, a modulus below 2 and a remainder the
+/// modulus cannot produce are not one.
+fn equality_guard_operand<'a>(
+    probe: &Probe,
+    left: &'a str,
+    right: &'a str,
+) -> Option<(&'a str, u64)> {
     let expression = probe.expression.as_str();
     let equality_operators = expression.matches("==").count() + expression.matches("!=").count();
     if equality_operators != 1
@@ -1518,10 +1732,32 @@ fn emptiness_guard_operand<'a>(probe: &Probe, left: &'a str, right: &'a str) -> 
     {
         return None;
     }
-    match (left.trim(), right.trim()) {
-        (length, "0") | ("0", length) if length.ends_with(".len()") => Some(length),
-        _ => None,
-    }
+    let guard = |operand: &'a str, literal: &str| {
+        let operand = operand.trim();
+        let literal = literal.trim();
+        if operand.ends_with(".len()") {
+            return (literal == "0").then_some((operand, 0));
+        }
+        // #12771: a remainder guard (`data.len() % 2 != 0`). The length is
+        // one receiver's `.len()`, with no arithmetic of its own, and both
+        // the modulus and the remainder are plain decimal literals.
+        let (length, modulus) = operand.split_once('%')?;
+        let plain_decimal =
+            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let (length, modulus) = (length.trim(), modulus.trim());
+        if !length
+            .strip_suffix(".len()")
+            .is_some_and(is_plain_identifier)
+            || !plain_decimal(modulus)
+            || !plain_decimal(literal)
+        {
+            return None;
+        }
+        let modulus = modulus.parse::<u64>().ok()?;
+        let remainder = literal.parse::<u64>().ok()?;
+        (modulus >= 2 && remainder < modulus).then_some((operand, remainder))
+    };
+    guard(left, right).or_else(|| guard(right, left))
 }
 
 /// Whether a closed-form operand (`text.len()`) may stand for the boundary.
@@ -1537,6 +1773,12 @@ fn emptiness_guard_operand<'a>(probe: &Probe, left: &'a str, right: &'a str) -> 
 /// guard. Rows on one side only, other literals and any unreadable row keep
 /// the unknown reading. Rows reach this through the same call-value reader as
 /// every other boundary input, so a literal table loop counts row by row.
+///
+/// A remainder guard, `text.len() % K == R` or `!= R` (#12771), is admitted
+/// on the same terms: some row's remainder is `R` and some row's is not, so
+/// the rows separate the guard from its negation and from either constant.
+/// Another modulus or remainder (`% 4 == 0` against rows of length 2 and 3)
+/// is a neighbour these rows do not separate, and is not claimed.
 fn admits_closed_form(
     owner: &FunctionSummary,
     probe: &Probe,
@@ -1549,12 +1791,12 @@ fn admits_closed_form(
     if ordering_predicate(&probe.expression) {
         return true;
     }
-    let Some(length) = emptiness_guard_operand(probe, left, right) else {
+    let Some((guarded, literal)) = equality_guard_operand(probe, left, right) else {
         return false;
     };
     let Some(resolved @ ResolvedOperand::Expression(..)) = resolve_boundary_operand(
         owner,
-        (length, "0"),
+        (guarded, &literal.to_string()),
         probe.location.line,
         &function_parameters(owner),
         index,
@@ -1622,7 +1864,7 @@ fn admits_closed_form(
     if !call_values.iter().all(|row| asserted(row)) {
         return false;
     }
-    let (mut empty, mut non_empty) = (false, false);
+    let (mut on_literal, mut off_literal) = (false, false);
     for row in call_values {
         let inputs: super::value_transfer::ExactInputs = row
             .iter()
@@ -1634,12 +1876,12 @@ fn admits_closed_form(
             return false;
         };
         match exact.value.trim().parse::<u64>() {
-            Ok(0) => empty = true,
-            Ok(_) => non_empty = true,
+            Ok(value) if value == literal => on_literal = true,
+            Ok(_) => off_literal = true,
             Err(_) => return false,
         }
     }
-    empty && non_empty
+    on_literal && off_literal
 }
 
 /// The same-file constants a local's initializer names, as name and plain
@@ -3596,6 +3838,21 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
         index,
     )?;
+    // #17955: the only rows on the boundary value belong to calls that take
+    // an earlier return, so no observed input reaches the comparison. That is
+    // not a missing input a new row would be told apart from.
+    if let Some(reason) = earlier_exit::boundary_rows_leave_first(
+        probe,
+        owner,
+        (&left, &right),
+        related_tests,
+        helper_chain,
+        index,
+        workspace_complete,
+    ) {
+        *unresolved = Some(reason);
+        return None;
+    }
     if let Some(view) = adaptor_element_view(
         probe,
         owner,
@@ -3607,7 +3864,7 @@ fn missing_boundary_discriminator_in(
     ) {
         return element_boundary_discriminator(owner, &view, flow_sinks, index, unresolved);
     }
-    let text_cells = emptiness_guard_operand(probe, &left, &right).is_some();
+    let text_cells = equality_guard_operand(probe, &left, &right).is_some();
     let call_values = call_values_for_owner(
         owner,
         &parameters,
@@ -8859,6 +9116,9 @@ struct ReceiverParameters<'a> {
     /// nullary helper argument (RIPR-SPEC-0158); without it only the test's
     /// own bindings fold.
     index: Option<&'a crate::analysis::rust_index::RustIndex>,
+    /// #17961: the owner whose body says which fields of a record
+    /// argument it reads; without it a record literal keeps all its values.
+    field_owner: Option<&'a FunctionSummary>,
 }
 
 type ReceiverReader<'a> = dyn Fn(&TestSummary, &str) -> Option<String> + 'a;
@@ -8870,6 +9130,14 @@ impl<'a> ReceiverParameters<'a> {
             value: None,
             text_cells: false,
             index: None,
+            field_owner: None,
+        }
+    }
+
+    fn reading_fields_of(self, owner: &'a FunctionSummary) -> Self {
+        Self {
+            field_owner: Some(owner),
+            ..self
         }
     }
 
@@ -9024,12 +9292,17 @@ fn owner_call_parameter_values_reporting(
                     if let Some(values) = receivers.cell(test, parameter, argument) {
                         return Some((parameter, values, argument.trim(), false));
                     }
-                    let values = owner_row_argument_values(
-                        test,
-                        argument,
-                        receivers.text_cells,
-                        receivers.fold_scope(test),
-                    );
+                    let values = record_field_parts(receivers.field_owner, parameter, argument)
+                        .iter()
+                        .flat_map(|part| {
+                            owner_row_argument_values(
+                                test,
+                                part,
+                                receivers.text_cells,
+                                receivers.fold_scope(test),
+                            )
+                        })
+                        .collect::<Vec<_>>();
                     let table_column = !values.is_empty()
                         && crate::analysis::syntax::constant_table_column(
                             &test.body,
@@ -9208,8 +9481,37 @@ fn argument_text_calls_nothing(call_text: &str, owner_name: &str) -> bool {
     }
     // The owner's own opening parenthesis follows the name directly; any later
     // parenthesis that follows an identifier, `]`, a closing `)` (grouped
-    // callee), `>` (turbofish) or `!` (macro) is a call.
+    // callee), `>` (turbofish) or `!` (macro) is a call. Only the owner's own
+    // argument list is judged (#12771): text after its closing parenthesis is
+    // the rest of the statement (`, Err(1))` of an `assert_eq!`), not an
+    // argument. An argument list that does not start here or never closes
+    // declines.
     let chars: Vec<char> = arguments.chars().collect();
+    if chars.first() != Some(&'(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let Some(close) = chars.iter().position(|ch| {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    }) else {
+        return false;
+    };
+    // A second owner call in the same text (`let _ = f(""); assert_eq!(f("a"),
+    // 'A');` on one line) keeps declining: the line's assertion cannot be
+    // told to belong to this call.
+    if chars[close + 1..]
+        .iter()
+        .collect::<String>()
+        .contains(owner_name)
+    {
+        return false;
+    }
+    let chars = &chars[..=close];
     !chars.iter().enumerate().skip(1).any(|(idx, ch)| {
         *ch == '('
             && chars.get(idx - 1).is_some_and(|prev| {
@@ -9290,7 +9592,9 @@ fn call_values_for_owner(
                 index, owner, test, &call.text, call.line,
             )
         },
-        &ReceiverParameters::reading_text_cells(text_cells).reading_files_of(index),
+        &ReceiverParameters::reading_text_cells(text_cells)
+            .reading_files_of(index)
+            .reading_fields_of(owner),
     );
     // #11401: a chain through another workspace crate is a separate test's
     // input, not a stand-in for a direct call, so a direct call beside it must
@@ -9776,6 +10080,7 @@ fn chain_entry_rows(
         value: Some(&receiver_reader),
         text_cells: false,
         index: Some(index),
+        field_owner: None,
     };
     owner_call_parameter_values_where(
         related_tests,
@@ -11705,6 +12010,20 @@ fn owner_row_argument_values(
     }
 }
 
+/// Whether the `r` at `at` begins a literal prefix (`r`, `br`, `cr`) rather
+/// than ending an identifier.
+fn raw_prefix_starts_a_token(bytes: &[u8], at: usize) -> bool {
+    let word = |index: usize| bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_';
+    match at.checked_sub(1) {
+        None => true,
+        Some(prev) if !word(prev) => true,
+        Some(prev) => {
+            matches!(bytes[prev], b'b' | b'c')
+                && prev.checked_sub(1).is_none_or(|before| !word(before))
+        }
+    }
+}
+
 /// [`owner_argument_values`], optionally reading a whole string or char
 /// literal in a constant-row table column as the exact input it is. Only an
 /// emptiness guard asks for it (see [`admits_closed_form`]): a text cell
@@ -12342,6 +12661,32 @@ fn scalar_values(text: &str) -> Vec<String> {
     let mut idx = 0usize;
     while idx < chars.len() {
         let (byte_idx, ch) = chars[idx];
+        // #12771: a raw string is not the cooked string its quoted text
+        // spells. Read from its first quote, `r"\n"` (two bytes) became the
+        // one-byte `"\n"`, and `r#"a"b"#` was cut at its inner quote. A raw
+        // string with no hash and no backslash spells the same value cooked
+        // and is read as that; any other yields no value.
+        if ch == 'r' && raw_prefix_starts_a_token(text.as_bytes(), byte_idx) {
+            let rest = &text[byte_idx + 1..];
+            let hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
+            if rest[hashes..].starts_with('"') {
+                let body_start = byte_idx + 1 + hashes + 1;
+                let closer = format!("\"{}", "#".repeat(hashes));
+                let body_len = text[body_start..]
+                    .find(&closer)
+                    .unwrap_or(text.len() - body_start);
+                let body = &text[body_start..body_start + body_len];
+                if hashes == 0 && !body.contains('\\') {
+                    values.push(format!("\"{body}\""));
+                }
+                let end = (body_start + body_len + closer.len()).min(text.len());
+                idx = chars
+                    .iter()
+                    .position(|(at, _)| *at >= end)
+                    .unwrap_or(chars.len());
+                continue;
+            }
+        }
         if ch == '"' {
             let mut end = byte_idx + ch.len_utf8();
             let mut cursor = idx + 1;
@@ -12780,6 +13125,8 @@ impl BuilderPattern {
 fn looks_like_builder_method(line: &str) -> bool {
     BuilderPattern::of(line).is_some()
 }
+
+mod earlier_exit;
 
 #[cfg(test)]
 mod method_hop_rows;

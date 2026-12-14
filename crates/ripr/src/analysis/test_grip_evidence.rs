@@ -35,6 +35,8 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
 use local_operand_alias::boundary_local_operand_parameter_index;
@@ -59,6 +61,8 @@ use related_tests::{
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
+
+pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -6115,7 +6119,7 @@ fn effective_oracle_strength(
             evaluated,
         } => (
             OracleStrength::Weak,
-            Some(contradiction_summary(&expected, evaluated)),
+            Some(contradiction_summary(&expected, &evaluated)),
         ),
         _ if boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax)) => {
             (OracleStrength::Strong, None)
@@ -6290,7 +6294,16 @@ fn oracle_discriminates_seam_in_test(
                 );
         return direct_read
             || assertion_observes_collection_argument(
-                receiver, owner, index, test, oracle, pin_syntax,
+                receiver,
+                owner,
+                index,
+                test,
+                oracle,
+                pin_syntax,
+                Some(&crate::analysis::classify::VectorPushComparison::inventory(
+                    seam.display_line(),
+                    count_reads,
+                )),
             )
             || (count_reads
                 && assertion_pins_pushed_collection_count(

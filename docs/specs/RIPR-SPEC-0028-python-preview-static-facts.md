@@ -345,8 +345,16 @@ Test discovery:
   section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
   `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
   comment does not count, and a file above the project directory is not
-  read. Files are read with the Python lexer; nothing is imported or
-  run. A settings module exported in the user's shell, a project runner
+  read. A settings write, `settings.configure(` call or `django.setup()`
+  call counts only where loading the file runs it (#18643): at module level
+  or in a class body, or in a module-level function that such code calls by
+  its bare name (followed through further bare-name calls); in a
+  `conftest.py`, a module-level `pytest_*` hook function also counts,
+  because pytest calls it. A function nothing calls on import, a method,
+  and the suite of `if __name__ == "__main__":` configure nothing for an
+  imported module. A function reached only through an attribute, a
+  decorator or a fixture is not followed. Files are read with the Python
+  lexer; nothing is imported or run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
@@ -354,7 +362,9 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above)
+  where running the file as the script reaches it (module level, the
+  `__main__` guard, or a function either calls, #18643),
   the command becomes `python manage.py test <label>` with the same
   shell-quoted label, as do the per-test lines for the same module. A test
   module that already runs under unittest (its modules name the settings
@@ -472,6 +482,19 @@ mock expectations, and custom `assert_*` helpers.
   file does not patch or rebind `f`, and, for the unittest forms, the file
   defines none of `assertTrue`/`assertFalse`/`assertIs`/`assertEqual` and every
   class base is `unittest.TestCase` or `TestCase` imported from `unittest`.
+  The file must also not hand the class, or a same-file base, on as a value
+  (#17880): `helpers.soften(AgeChecks)` or `patched = [AgeChecks]` gives code
+  this scan cannot see the class object, which may install its own
+  `assertTrue`. Any mention outside comments and strings other than the
+  `class` statement, a class base, a call of the class, a plain (non-dunder)
+  attribute read or the first argument of `super(` counts as handing it on.
+  A class decorator other than `unittest.skip`, `skipIf`, `skipUnless` or
+  `expectedFailure` (spelled through `unittest`), `type(self` or `__class__`
+  anywhere in the file, and text the lexer cannot follow to the end refuse
+  the same way. An instance handed on (`soften(AgeChecks("test_x"))`), `cls`
+  handed on from a classmethod such as `setUpClass`, the module handed on
+  (`sys.modules[__name__]`, `globals()`) and a class patched from another
+  file are not detected.
   `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
@@ -702,6 +725,23 @@ Such a test does not hide the rows of tests that reach the owner through a
 same-module or cross-module caller; a test both reach keeps one row. Because a
 value-helper test reaches the owner from its own file, its row also keeps the
 reading weak where cross-module callers alone would read the edit as unresolved.
+The same weak relation holds for a value helper the test's own class defines
+as a method and the test body calls as `self.<name>(...)`
+(`def get_params(self, *argv): return parse_args(list(argv))`, #18924). The
+method follows the module-helper rules read on the class body (undecorated,
+synchronous, not named `test*`, the only binding of its name in the class
+body, the same straight-line body) with `self` as its first parameter and
+never rebound, and a body that calls no method on `self`; its class is a
+module-level, undecorated class without class keywords whose name the module
+binds once and that no other class in the file lists as a base. The helper
+does not relate when the file writes an attribute of its name
+(`self.get_params = ...`, `TestCli.get_params = ...`, an augmented, annotated
+or tuple-target write), ends a string with its name (a `setattr` or patch
+target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
+when the test's text may rebind `self` after its receiver parameter (a tuple
+or loop target, a nested `def` or a `lambda` parameter), or when the test is
+defined in another class, a subclass included. A name assembled at run time,
+a write from another file and a `__getattribute__` hook are not seen.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
@@ -1451,7 +1491,30 @@ values defined in RIPR-SPEC-0026:
   inlining amendment below)
 - `property_based_test` (e.g., a related test uses Hypothesis `@given(...)`
   generated inputs whose concrete discriminator coverage is not statically
-  known)
+  known). It is also the limit for a registered generated Hypothesis
+  state-machine test (#10761): a changed owner with no related test that the
+  class of a module-level `Name = Machine.TestCase` registration calls (a call
+  the related-test matching accepts, in a test file whose imports reach the
+  owner module) reads `static_unknown`, and the limit names the registration,
+  the machine class and the test file. `Machine` must be a top-level class
+  whose only base is `RuleBasedStateMachine` resolved through a top-level
+  import of `hypothesis.stateful` (`from hypothesis.stateful import ...`, an
+  `as` alias, `import hypothesis.stateful as m` or `from hypothesis import
+  stateful`), with no decorator, keyword or class-body `TestCase`; the
+  registration, machine and import names are each bound once at module level.
+  The registration name starts with `Test` (pytest's default class pattern;
+  another name keeps the prior reading even where a unittest runner would
+  collect it), and no top-level statement or the class body writes
+  `__test__` on the registration or the machine. The owner is matched by the
+  name the machine class spells, so a renamed import (`import increment as
+  inc`) keeps the prior reading. Collection settings (`collect_ignore`,
+  `python_files`, `python_classes`) are not read (accepted: the limit only
+  withdraws a confident claim).
+  The generated test runs rules ripr does not analyze, so the limit grants no
+  relation, oracle credit or repair card and names no rule, invariant, input
+  or pytest node id. Any other shape, a comment or string mention, a machine
+  that does not name the owner, `run_state_machine_as_test(...)` in a plain
+  test, and an owner with an ordinary related test keep their prior reading.
 - `unresolved_pytest_fixture` (e.g., a related pytest test uses fixture-sourced
   input or expected values whose concrete discriminator coverage is not
   statically known)
@@ -1599,10 +1662,18 @@ not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
 (#15287). When the calls the reader recognizes pass only expressions it does
-not evaluate (a list of objects, a constructor call, a dict display), or no
-strong related test makes a recognized owner call at all (an implicit dunder
-such as `__bool__`, a construct-call `Owner()(...)`), the oracle verdict stands and an `exposed` finding carries a
-`boundary_activation_unresolved` evidence line naming that limitation; an
+not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
+a dict display), no input is placed at the boundary either: the finding fails
+closed the same way, and its reason quotes one such call (#18095; a related
+test whose input could not be read was credited `exposed` on a real Django
+app although its suite passed on the edit). The oracle verdict stands, with a
+`boundary_activation_unresolved` evidence line naming the limitation, when a
+recognized call did give the reader something to judge (a list display with
+readable elements, which the loop-selector and identity rules weigh, when no
+compared parameter of that call is left unread, or comparison operands that
+all resolve, such as a parameter's literal default),
+and when no strong related test makes a recognized owner call at all (an
+implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
 operand the owner rebinds keeps the same limitation. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
@@ -2766,6 +2837,8 @@ For a marked owner:
   so, declines;
 - the changed `match` alternatives rule declines when no test call witnesses
   the edit;
+- the whole `match` arm rule (#16300) declines when no test call witnesses
+  the added or removed arm;
 - the nested-call rule declines when the enclosing function is marked;
 - a removed line is classified with the mark read from the new file.
 
@@ -2891,6 +2964,59 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
+## String Method Chain Amendment (#17798)
+
+A strong exact-value assertion on an owner does not establish that a changed
+string literal inside a chain of string methods affects that call.
+`value = name.lower().replace("_", "-")` changed to `.replace("_", "+")`
+returns the same text for every `name` without an underscore, so
+`assert canonicalize("Foo") == "foo"` passes before and after the edit.
+
+The Python adapter withholds `exposed` (the finding reads `weakly_exposed`)
+when all of the following hold. This is the string twin of the changed numeric
+literal rule (#16973) and uses the same gates.
+
+- The changed line is `return <expr>` or `<name> = <expr>`, at the same
+  indentation on both sides, and the old and new lines differ only in string
+  literal tokens.
+- `<expr>` is one owner parameter the body never rebinds, followed by one or
+  more of `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
+  argument and `.replace(old, new)` with two plain string literals and a
+  non-empty `old`.
+- Every string in the chain is an unprefixed literal whose decoded value is
+  printable ASCII (an escape that decodes to printable ASCII, such as `"\x5f"`,
+  is read as the text it decodes to). Every call input is printable ASCII with
+  no escape and no prefix. On that text the modeled methods have one meaning.
+- The owner is a function or method that does not call itself, every strong
+  related call binds the parameter to such a string literal, and every way a
+  test reaches the owner is a direct call the row reader enumerates.
+- Both chains give the same text for every one of those inputs.
+- The owner's module does not spell the owner's name followed by `(` anywhere
+  but its `def` (a mention in a docstring or comment counts), so no helper of
+  that module can re-enter the changed line with an input the rows do not
+  show.
+- Some string built from the strings the chains name (each searched string,
+  its upper-case form, and the string padded with spaces or set between two
+  letters) is transformed differently by the two versions. When a later step undoes the edit
+  (`.replace("_", "-").replace("+", "-")` against
+  `.replace("_", "+").replace("+", "-")`), no such string is found and the
+  rule does not apply.
+- Each chain has at most 32 steps, and the input and every intermediate text
+  stay within 64 KiB. The size of a replacement is computed before it is
+  built, so a chain of growing replacements is refused without building its
+  result. A chain past either limit is not evaluated and keeps the previous
+  verdict.
+
+When every call runs the changed line, the missing discriminator names an
+input the two chains transform differently, tried from the strings the chain
+itself names (`"_"` in the example).
+
+Any other shape keeps the existing oracle verdict: a keyword argument, a
+`count` argument, another method, an f-string or concatenation, a non-ASCII
+or escaped string, an argument the row reader cannot bind, or a test that
+reaches the owner through a helper. One call whose input the chains transform
+differently keeps `exposed`.
 
 ## Metrics
 

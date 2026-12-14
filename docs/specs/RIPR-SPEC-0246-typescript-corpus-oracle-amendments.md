@@ -578,6 +578,18 @@ says "comparison" where the ternary form says "condition". An owner with a neste
 function still fails open (the rule 3 stability check), so a comparison
 inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
 
+Amended 2026-12-12 (#19444): a bare operand may open the changed line when
+the lines around it show it is still a whole operand. The line above, read
+from the owner's source with a trailing `//` comment removed, must end in
+`&&`, `||`, a lone `?`, `(`, `[` or `,` (`return ready &&` above, `a > 60;`
+changed). A line above that ends in `+`, `=`, `??`, `return` or anything
+else keeps the ladder result. When the comparison runs to the end of the
+changed line, the line below must open with `)`, `]`, `}`, `,`, `;`, `:`,
+`&&`, `||` or a lone `?`, so the right side cannot continue (`a > 60` above
+`+ base`). The reading also fails open when a template literal is open
+across the line break, or when the owner's source does not hold the added
+line at that position. Everything else is the #17885 reading.
+
 Amended 2026-12-09 (#17885 review): both forms, and every other rule that
 reads the observed owner calls (the rounding-mode reading), fail open for an
 owner that can run again inside one tested call. That is an owner whose body
@@ -585,6 +597,32 @@ names itself, or whose own file calls it from other code (a helper it may
 call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
+
+**Rule 12. A closure the owner only hands to another call needs a test in
+which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
+function around the changed line's last character is a closure that opens
+on an earlier line inside a function of the owner (not the owner's own body
+handed to a wrapper), and the owner only passes it as an argument (inline,
+or bound to a `const`/`let` local whose every use in its declaring function
+is an argument of a call), an `exposed` ladder result reads `weakly_exposed`.
+The missing line names the closure and the callee (a chained or long member
+callee by its last member, `.tap`) and says ripr did not establish that the
+callee calls it. A closure the owner calls directly, returns, stores, aliases
+or immediately invokes, one handed to an always-invoking member callee in
+the position it runs (first argument of `map`, `forEach`, `filter`,
+`reduce`, `reduceRight`, `some`, `every`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `flatMap`, `sort`, `toSorted`, `catch` and `finally`;
+either argument of `then`; second argument of `from`, `replace` and
+`replaceAll`) or to `new Promise`, and any file the reader cannot parse or whose analyzed line
+text differs from disk, keep the ladder result. Rule 12 runs after rule 6
+(and its #17777 `JSON.parse` catch-arm reading) and before the value-seam
+and dropped-term demotions, and removes credit only.
+
+Known limits: the reader does not follow the callee, so a same-file helper
+that always calls its argument or a bare imported iterator (`map(xs, f)`)
+still demotes (a false gap, never false credit). A computed or call-result
+callee (an indexed function value, `getFn()(cb)`) has no name to show, so
+the rule does not apply and the ladder result stands.
 
 ### Decisions
 
@@ -785,6 +823,14 @@ and the rejected alternative.
     An argument the RIPR-SPEC-0243 rule 18 evaluator cannot read (a variable,
     a missing argument): `exposed`; one only that evaluator can read
     (`1 + 1`) reads `weakly_exposed` with the generic unexercised-arm note.
+20. `const add = (x) => { sum = sum + x; }; each(xs, add); return sum;`
+    with `sum = sum + x` changed, test `expect(total([1, 2])).toBe(3)`:
+    `weakly_exposed`, naming `each`. The same closure inline in `each(...)`
+    or as a `function` expression: `weakly_exposed`. Called as `add(x)`,
+    also called once before `each(xs, add)`, handed to `xs.forEach`,
+    `xs.map`, `Array.from`, or `new Promise`, or with the change on the line
+    that opens the closure: `exposed`. Passed as `map`'s `thisArg`
+    (`xs.map((x) => x, add)`): `weakly_exposed`.
 
 ## Test Mapping
 
@@ -814,6 +860,9 @@ and the rejected alternative.
   rule 11 operand amendment through the built binary; fixture
   `typescript_field_comparison_far_input` and its honesty-corpus case pin
   the field form.
+- `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
+  pins rule 12 (example 20): the classifier verdicts, the reader's callee
+  naming, the stale-line refusal and the wrapper-owner refusal.
 
 ## Implementation Mapping
 
@@ -843,6 +892,9 @@ and the rejected alternative.
 - `crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs`,
   `rounding_mode_guard.rs`: `observed_numeric_calls`; `classifier.rs`: the
   rule 11 hook in `ts_apply_post_ladder_rules`.
+- `crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs`:
+  `changed_line_in_passed_closure`; `classifier.rs`: `ts_passed_closure`
+  (rule 12).
 - `crates/ripr/src/analysis/language/typescript/table_rows.rs`:
   `callback_case_assertions`, shared with RIPR-SPEC-0243 rule 11.
 - `crates/ripr/src/analysis/language/typescript/literal_matcher_guard.rs`:

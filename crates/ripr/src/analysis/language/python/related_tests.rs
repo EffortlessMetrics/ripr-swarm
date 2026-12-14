@@ -21,15 +21,19 @@ mod fstring_call_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod import_time_caller_tests;
+#[cfg(test)]
 mod method_result_local_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
+pub(super) mod import_time_calls;
 mod project_names;
 mod route_response;
 mod route_response_bindings;
+mod same_class_callers;
 mod test_local_shadow;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
@@ -415,11 +419,19 @@ pub(super) fn sort_related_candidates(candidates: &mut [PythonRelatedCandidate<'
 /// the first row and the repair placement name a test that supplies the
 /// changed input when one exists. Order only: no relation, oracle or class is
 /// read from it.
+///
+/// `helper_row_names_attribute` is `Some(names)` for a reach-only helper row
+/// (RIPR-SPEC-0201 item 5, #18345): whether its test names an attribute the
+/// changed line reads. Inside a run, the helper rows that name one keep the
+/// lead over those that do not, and the keyword order applies inside each
+/// group; each helper row stays in a helper row's slot, so a direct row
+/// keeps its place (#18375 review).
 pub(super) fn prefer_candidates_passing_changed_parameters(
     candidates: &mut [PythonRelatedCandidate<'_>],
     owner: &PythonOwner,
     line_text: &str,
     old_line_text: Option<&str>,
+    helper_row_names_attribute: &dyn Fn(&PythonTest) -> Option<bool>,
 ) {
     let names: Vec<&str> = owner
         .parameters
@@ -446,6 +458,35 @@ pub(super) fn prefer_candidates_passing_changed_parameters(
             tie.sort_by_cached_key(|candidate| {
                 keyword_pass_order(&candidate.test.body_text, &names, owner_name)
             });
+            keep_attribute_helper_rows_first(tie, helper_row_names_attribute);
+        }
+    }
+}
+
+/// Stably moves the helper rows whose test names a changed-line attribute
+/// ahead of the other helper rows, within the slots helper rows already hold.
+fn keep_attribute_helper_rows_first(
+    tie: &mut [PythonRelatedCandidate<'_>],
+    helper_row_names_attribute: &dyn Fn(&PythonTest) -> Option<bool>,
+) {
+    let slots: Vec<(usize, bool)> = tie
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, candidate)| {
+            helper_row_names_attribute(candidate.test).map(|names| (slot, names))
+        })
+        .collect();
+    if slots.iter().all(|(_, names)| *names) || slots.iter().all(|(_, names)| !*names) {
+        return;
+    }
+    let mut rows: Vec<(bool, PythonRelatedCandidate<'_>)> = slots
+        .iter()
+        .filter_map(|&(slot, names)| tie.get(slot).map(|candidate| (names, *candidate)))
+        .collect();
+    rows.sort_by_key(|(names, _)| !*names);
+    for (&(slot, _), (_, candidate)) in slots.iter().zip(rows) {
+        if let Some(entry) = tie.get_mut(slot) {
+            *entry = candidate;
         }
     }
 }
@@ -534,6 +575,10 @@ pub(super) struct HelperOwnerCallCandidate<'a> {
     /// from another module that imports it (#12955). Such reach is never
     /// graded: the classifier reads it as `static_unknown`.
     pub(super) cross_module: bool,
+    /// The caller reaches the owner only by importing the owner's module,
+    /// whose module-level statements call it (#18964): the test is related
+    /// through the module import, not through a call the caller makes.
+    pub(super) import_time: bool,
 }
 
 /// Tests that call a caller of a changed top-level helper, for an owner no
@@ -626,8 +671,18 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    // A method owner relates through the same-class methods that call it
+    // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
+    let same_class = same_class_callers::same_class_method_callers(owner, owners);
+    let dunders = dunder_entry_callers(owner, owners, by_class);
     let (callers, dunder_module_helper): (Vec<HelperCaller<'_>>, bool) =
-        if let Some(callers) = dunder_entry_callers(owner, owners, by_class) {
+        if dunders.is_some() || !same_class.is_empty() {
+            let mut callers: Vec<&PythonOwner> = dunders.unwrap_or_default();
+            for caller in same_class {
+                if !callers.iter().any(|seen| std::ptr::eq(*seen, caller)) {
+                    callers.push(caller);
+                }
+            }
             (
                 callers
                     .into_iter()
@@ -667,12 +722,64 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
             callers.sort_by_key(|(_, crossed, _)| *crossed);
             (callers, true)
         };
+    let import_time_callers = if dunder_module_helper {
+        import_time_calls::import_time_callers(owner, owners, &callers)
+    } else {
+        Vec::new()
+    };
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
+    // Method owners, whether reached from a protocol dunder or a same-class
+    // caller (#18332).
+    if !dunder_module_helper && !owner.class_path.is_empty() {
+        // #18332 review: the test must reach the owner's own class, not a
+        // namesake caller on another class or a subclass that overrides the
+        // owner, and must not patch the owner away.
+        found.retain(|candidate| {
+            same_class_callers::test_keeps_same_class_reach(
+                candidate.candidate.test,
+                &candidate.caller,
+                owner,
+                owners,
+            )
+        });
+    }
     if dunder_module_helper {
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);
+        let imported =
+            import_time_candidates(owner, import_time_callers, all_tests, owners, &found);
+        found.extend(imported);
         sort_candidates(&mut found);
+    }
+    found
+}
+
+/// The weak relation for the same-module owners whose tests import the
+/// module that calls `owner` at import time (#18964), for a test no caller
+/// already related. Reach-only like every helper relation; marked
+/// `import_time` so the evidence names the module import, not a call.
+fn import_time_candidates<'a>(
+    owner: &PythonOwner,
+    callers: Vec<HelperCaller<'_>>,
+    all_tests: &'a [PythonTest],
+    owners: &[PythonOwner],
+    related: &[HelperOwnerCallCandidate<'a>],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    if callers.is_empty() {
+        return Vec::new();
+    }
+    let mut scan = CallerScan::default();
+    scan.seen.extend(related.iter().map(|helper| {
+        (
+            helper.candidate.test.file.as_path(),
+            helper.candidate.test.qualified_name.as_str(),
+        )
+    }));
+    let mut found =
+        push_candidates_from_callers(owner, callers, all_tests, false, owners, scan).found;
+    for helper in &mut found {
+        helper.import_time = true;
     }
     found
 }
@@ -1023,6 +1130,7 @@ fn push_candidates_from_callers<'a>(
                     // owner itself (#14150).
                     via: if via_route { Vec::new() } else { via.clone() },
                     cross_module: cross_module && !via_route,
+                    import_time: false,
                 });
             }
         }
@@ -1433,8 +1541,8 @@ fn related_test_relation_with(
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    mentions(parent_name) || mentions(parent)
+                    nested_parent_bare_name(owner, parent).is_some_and(&mentions)
+                        || mentions(parent)
                 }))
         && !owner
             .cli_subcommand
@@ -1449,6 +1557,19 @@ fn related_test_relation_with(
         return None;
     }
     related_test_relation_scan(test, owner)
+}
+
+/// The bare name a test calls or imports to run the enclosing function of a
+/// nested owner (`outer` for `outer.inner`). `None` when the nested function
+/// sits inside a class: its parent is then a method (`Box.render`) or a def
+/// local to one, and a bare `render(...)` or `from m import render` names a
+/// module function of the same name, not that parent (#19074). The qualified
+/// parent (`Box.render(...)`) is still matched by the callers.
+fn nested_parent_bare_name<'a>(owner: &PythonOwner, parent: &'a str) -> Option<&'a str> {
+    owner
+        .class_path
+        .is_empty()
+        .then(|| parent.rsplit('.').next().unwrap_or(parent))
 }
 
 /// The name every relation of `owner` needs the test to spell, or `None` when
@@ -2642,8 +2763,8 @@ pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    contains_call_name(body_text, parent_name)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| contains_call_name(body_text, parent_name))
                         || contains_call_name(body_text, parent)
                 }))
         || (matches!(
@@ -3910,7 +4031,8 @@ fn import_binds_owner_name(import: &PythonImport, owner: &PythonOwner, test: &Py
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    import.imported == parent.rsplit('.').next().unwrap_or(parent)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| import.imported == parent_name)
                 }))
         || (import.imported == "*"
             && !owner.name.starts_with('_')
@@ -4488,10 +4610,20 @@ pub(super) fn owner_class_locals(
     class: &str,
 ) -> Vec<String> {
     let mut locals = Vec::new();
+    // The test's module may rebind the class name after the import
+    // (`Stats = Other`, a later `class Stats`, a `global` write, a star
+    // import, `mod.Stats = Other`, `globals()["Stats"] = Other`, #19072): the
+    // name then constructs something other than the owner class, so no local
+    // names it.
+    let rebinding = &test.constant_rebinding;
+    if rebinding.may_replace_class(class) {
+        return locals;
+    }
     for import in &test.imports {
         if import.imported == class
             && !import.alias.is_empty()
             && !locals.contains(&import.alias)
+            && !rebinding.may_replace_class(&import.alias)
             && !test_rebinds_import_alias(test, &import.alias)
             // A second import of the same name rebinds it at module level.
             && test

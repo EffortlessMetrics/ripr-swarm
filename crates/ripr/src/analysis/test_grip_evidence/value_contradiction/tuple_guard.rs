@@ -271,12 +271,19 @@ fn test_inputs(
             return None;
         }
         let sides = equality_assertion_arguments(&mac.syntax().text().to_string())?;
-        let [actual, expected] = sides.as_slice() else {
+        let [left, right] = sides.as_slice() else {
             return None;
         };
-        if !expected_is_literal(expected) {
+        // `assert_eq!` is symmetric, so the literal may be written first
+        // (`assert_eq!(Money(0), f(..))`, #18248). Read the other side as the
+        // call either way; a refusal here would leave the ladder's credit.
+        let actual = if expected_is_literal(right) {
+            left
+        } else if expected_is_literal(left) {
+            right
+        } else {
             return None;
-        }
+        };
         let args = match owner.item.container {
             FunctionContainer::TraitImpl { .. } => {
                 let (left, right) = actual.split_once('+')?;

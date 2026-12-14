@@ -67,7 +67,20 @@ pub(super) fn python_constant_arithmetic_evidence(
         // spells.
         return None;
     }
-    let (old_expr, new_expr, old_text, new_text) = changed_expression(old_line, new_line)?;
+    let Some((old_expr, new_expr, old_text, new_text)) = changed_expression(old_line, new_line)
+    else {
+        // The string twin: a changed string literal in a method chain over
+        // one parameter (#17798).
+        return super::string_transform::python_string_transform_evidence(
+            old_line,
+            new_line,
+            line,
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+        );
+    };
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -137,7 +150,7 @@ pub(super) fn python_constant_arithmetic_evidence(
 
 /// Whether `line` starts a statement of the owner's own body that every
 /// call reaches; see [`straight_prefix`].
-fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
+pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
     straight_prefix(source, owner, line).is_some()
 }
 
@@ -449,7 +462,7 @@ pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<S
 /// import, so they are read; only its `def` name and body are skipped. None
 /// when the file or an f-string does not lex, or an f-string quotes text
 /// around a replacement field the token scan cannot read.
-fn names_outside(
+pub(super) fn names_outside(
     source: &str,
     module: &[Stmt],
     skipped_def: impl Fn(&str) -> bool,
@@ -486,18 +499,24 @@ fn names_outside(
             skipped.push(span(ast::Ranged::range(statement)));
         }
     }
+    // The token walk reads the file in source order, so one forward cursor
+    // over each set of ranges answers every containment question. Scanning
+    // the whole set per token cost time quadratic in the number of selected
+    // functions (#17318).
+    let mut skipped = RangeCursor::new(skipped);
+    let mut defs = RangeCursor::new(defs);
     let mut names = std::collections::BTreeSet::new();
     let mut after_def = false;
     for result in lex(source, Mode::Module) {
         let (tok, range) = result.ok()?;
         let at = usize::from(range.start());
         let follows_def = std::mem::replace(&mut after_def, matches!(tok, Tok::Def));
-        if skipped.iter().any(|span| span.contains(&at)) {
+        if skipped.contains(at) {
             continue;
         }
         match tok {
             // A selected function's own name binds it; it calls nothing.
-            Tok::Name { .. } if follows_def && defs.iter().any(|def| def.contains(&at)) => {}
+            Tok::Name { .. } if follows_def && defs.contains(at) => {}
             Tok::Name { name } => {
                 names.insert(name);
             }
@@ -509,6 +528,55 @@ fn names_outside(
         }
     }
     Some(names.into_iter().collect())
+}
+
+/// Source ranges answered with one forward cursor.
+///
+/// The token walk asks about offsets that only move forward, so each range
+/// is stepped over once instead of rescanned for every token; that scan was
+/// quadratic in the number of selected functions (#17318). Ranges that
+/// overlap or touch are merged, so the answer is the same as "is this
+/// offset inside any of them".
+struct RangeCursor {
+    ranges: Vec<std::ops::Range<usize>>,
+    next: usize,
+}
+
+impl RangeCursor {
+    /// The ranges sorted by start, with the ones that overlap or touch
+    /// merged into one.
+    fn new(mut ranges: Vec<std::ops::Range<usize>>) -> Self {
+        ranges.sort_by_key(|range| (range.start, range.end));
+        let mut merged: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+            merged.push(range);
+        }
+        Self {
+            ranges: merged,
+            next: 0,
+        }
+    }
+
+    /// Whether `at` falls inside one of the ranges. `at` must not move
+    /// backwards.
+    fn contains(&mut self, at: usize) -> bool {
+        while self
+            .ranges
+            .get(self.next)
+            .is_some_and(|range| range.end <= at)
+        {
+            self.next += 1;
+        }
+        self.ranges
+            .get(self.next)
+            .is_some_and(|range| range.contains(&at))
+    }
 }
 
 /// The names an f-string's text spells, read by lexing the whole text as
@@ -668,7 +736,7 @@ fn changed_expression(old_line: &str, new_line: &str) -> Option<(Expr, Expr, Str
 
 /// The assigned name (or None for a `return`), the expression and its
 /// spelling of a one-statement line.
-fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
+pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, String)> {
     let text = line.trim();
     let Mod::Module(module) = parse(text, Mode::Module, "<changed line>").ok()? else {
         return None;
