@@ -1995,6 +1995,7 @@ fn check_inner(
                     )?
                     .with_rust_inventory(
                         report.corpus_key.as_ref(),
+                        report.portable_workspace_identity.as_deref(),
                         &report.analyzed_production_files,
                     );
                 analysis::cancellation::begin_cli_publication()?;
