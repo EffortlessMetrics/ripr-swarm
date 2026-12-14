@@ -952,7 +952,7 @@ fn build_behavior_item(
         None,
         related,
         all_tests,
-        false,
+        Default::default(),
         super::super::sink_alignment::AlignmentSite::default(),
     );
     // The same credited test the finding classifier sees, so a live reader

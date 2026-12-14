@@ -180,7 +180,7 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     }
     let passed = ok && report.status == output::doctor::DoctorStatus::Pass;
     report.elapsed_ms = Some(run_started.elapsed().as_millis() as u64);
-    for line in render_doctor_human_screen(DoctorHumanScreen {
+    let screen = render_doctor_human_screen(DoctorHumanScreen {
         root: &root,
         profile,
         report: &report,
@@ -189,9 +189,22 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         binary: &binary,
         verbose: crate::is_verbose(),
         passed,
-    }) {
-        println!("{line}");
-    }
+    })
+    .join("\n");
+    // The shared styling policy (ADR 0029), env-driven on this surface:
+    // doctor's status glyphs are ripr-owned line starts.
+    let screen = {
+        use std::io::IsTerminal as _;
+        let choice = std::env::var("RIPR_COLOR")
+            .map(|value| crate::output::style::ColorChoice::parse(&value))
+            .unwrap_or_default();
+        let enabled = choice.enabled(
+            std::io::stdout().is_terminal(),
+            std::env::var_os("NO_COLOR").is_some(),
+        );
+        crate::output::style::style_human_report(&screen, enabled)
+    };
+    println!("{screen}");
 
     if passed {
         Ok(())
@@ -489,15 +502,22 @@ fn enabled_languages(config: &Result<RiprConfig, String>) -> Vec<LanguageId> {
 
 /// Names a project file whose ripr settings ripr never reads, so the user is
 /// told why their config is ignored. ripr reads `ripr.toml` only.
+///
+/// A project manifest is a file the checkout controls, so it is read only
+/// when it is a regular file: a FIFO named `pyproject.toml` or
+/// `package.json` would block the doctor on `open` forever (#19217). An
+/// unreadable manifest reads as absent, exactly as an empty one does.
 fn ignored_config_source(root: &Path) -> Option<&'static str> {
-    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    let pyproject =
+        crate::bounded_input::read_metadata_toml(root.join("pyproject.toml")).unwrap_or_default();
     if pyproject.lines().any(|line| {
         let line = line.trim();
         line.starts_with("[tool.ripr]") || line.starts_with("[tool.ripr.")
     }) {
         return Some("pyproject.toml [tool.ripr]");
     }
-    let package = std::fs::read_to_string(root.join("package.json")).unwrap_or_default();
+    let package = crate::bounded_input::read_repository_artifact(root.join("package.json"))
+        .unwrap_or_default();
     let has_key = serde_json::from_str::<serde_json::Value>(&package)
         .ok()
         .is_some_and(|value| value.get("ripr").is_some_and(|ripr| !ripr.is_null()));
@@ -929,10 +949,10 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     // Perl preview dump is verbose-only, but this line is a safety
     // contract (`repo_config_perl_executable_runs_only_with_user_opt_in`).
     if !verbose
-        && let Some(line) =
-            ignored_perl_executable_compact_line(environment.facts.perl_preview.as_ref())
+        && let Some(disclosure) =
+            ignored_perl_executable_compact_lines(environment.facts.perl_preview.as_ref())
     {
-        lines.push(line);
+        lines.extend(disclosure);
     }
     // Same rule for a refused PATH exporter: a security refusal stays
     // visible on the default screen (#5349 finding 1).
@@ -2408,12 +2428,20 @@ fn perl_not_enabled_line(
     ))
 }
 
-fn ignored_perl_executable_compact_line(
+fn ignored_perl_executable_compact_lines(
     preview: Option<&output::doctor::DoctorPerlPreview>,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     preview
         .and_then(|preview| preview.ignored_configured_executable.as_deref())
-        .map(|refused| format!("- {}", ignored_perl_executable_disclosure(refused)))
+        .map(|refused| {
+            vec![
+                format!("- {}", ignored_perl_executable_disclosure(refused)),
+                format!(
+                    "  set {}=1 to trust it",
+                    crate::config::PERL_EXECUTABLE_OPT_IN_ENV
+                ),
+            ]
+        })
 }
 
 /// Compact-screen line for a refused PATH exporter (#5349 finding 1).

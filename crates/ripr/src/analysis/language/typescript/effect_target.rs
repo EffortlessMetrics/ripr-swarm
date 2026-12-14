@@ -934,6 +934,35 @@ fn call_reaches(
         .any(|inner| call_reaches(inner, source, segments, visited, depth + 1))
 }
 
+/// `true` when `line` reads as a whole statement: its brackets balance and it
+/// neither continues the line above nor runs on into the next.
+fn whole_statement(line: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(line);
+    let text = masked.trim();
+    let mut depth = 0i32;
+    for ch in text.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    const CONTINUES: &[char] = &[
+        ',', '(', '[', '{', '+', '-', '*', '/', '%', '?', ':', '=', '&', '|', '.', '<', '>',
+    ];
+    depth == 0
+        && !text.is_empty()
+        && !text.ends_with(CONTINUES)
+        && !text.starts_with(
+            &[
+                '.', '?', ':', ')', ']', '}', ',', '+', '&', '|', '*', '/', '%', '=',
+            ][..],
+        )
+}
+
 /// `true` when the observed state may be written by the changed statement.
 /// `false` only for an affirmatively unrelated plain state read.
 pub(super) fn observed_may_reach_changed_statement(
@@ -946,6 +975,12 @@ pub(super) fn observed_may_reach_changed_statement(
         ObservedRoot::Opaque => return true,
         ObservedRoot::Untouched => return false,
         ObservedRoot::Plain | ObservedRoot::Built => {}
+    }
+    // A line that is only part of a statement (a call argument on its own
+    // line, a ternary arm, an operand) writes through the statement around
+    // it, which this reader does not see: keep the reading.
+    if !whole_statement(changed_line) {
+        return true;
     }
     let Some(segments) = state_path_segments(observed) else {
         return true;
