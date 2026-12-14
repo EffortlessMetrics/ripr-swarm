@@ -2935,6 +2935,8 @@ mod dunder_entry_tests;
 mod dunder_truthiness_tests;
 #[cfg(test)]
 mod generated_machine_tests;
+#[cfg(test)]
+mod method_store_reference_tests;
 
 #[cfg(test)]
 mod module_field_tests;

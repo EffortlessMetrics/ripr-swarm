@@ -910,7 +910,15 @@ comments, strings, and docstrings:
   owner module (`import pricing` then `pricing.loyalty_price`, or
   `import pricing as p` then `p.loyalty_price`);
 - method or class-method owner: an attribute reference `.name`, consistent
-  with the direct rule that relates any `.name(` call for these owners;
+  with the direct rule that relates any `.name(` call for these owners. A
+  store or delete target is not a reference: `Version.bump =
+  staticmethod(...)`, `obj.bump += 1` and `del Version.bump` replace or
+  remove the attribute without running the method, so a test whose only
+  mention is such a target gets no name-proximity relation. Only the
+  statement's first target is read this way; the right-hand side
+  (`a.bump = b.bump`) and a later tuple or chain target still count,
+  as does a store or delete through the attribute's value
+  (`del a.bump.cache`) (#19506);
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is

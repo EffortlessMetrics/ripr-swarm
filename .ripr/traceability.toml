@@ -4404,6 +4404,10 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_only_a_store_or_delete_target_then_the_test_does_not_relate",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_read_of_the_attribute_then_the_name_heuristic_is_kept",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_call_of_the_method_then_the_call_relation_is_unchanged",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_the_target_text_in_a_string_or_comment_then_nothing_changes",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_reads_static_unknown",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_with_settings_attribute_reads_static_unknown",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::reach_stage_is_unknown_not_no",
