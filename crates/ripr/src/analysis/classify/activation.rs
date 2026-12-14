@@ -1794,11 +1794,38 @@ fn admits_closed_form(
     call_values: &[Vec<ParameterValue>],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
+    closed_form_reading(owner, probe, left, right, related_tests, call_values, index)
+        == ClosedFormReading::Admitted
+}
+
+/// How [`admits_closed_form`] read a closed-form guard's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedFormReading {
+    /// The rows separate the guard; the closed-form operand is credited.
+    Admitted,
+    /// Rows sit on both sides of the guard, but every row on one side is
+    /// shown to expect what every row on the other side expects (#19477),
+    /// so the credit is withheld and the unknown names that agreement.
+    RowsAgree,
+    /// Anything else: not a closed-form guard, or rows that do not separate
+    /// it.
+    Withheld,
+}
+
+fn closed_form_reading(
+    owner: &FunctionSummary,
+    probe: &Probe,
+    left: &str,
+    right: &str,
+    related_tests: &[&TestSummary],
+    call_values: &[Vec<ParameterValue>],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> ClosedFormReading {
     if ordering_predicate(&probe.expression) {
-        return true;
+        return ClosedFormReading::Admitted;
     }
     let Some((guarded, literal)) = equality_guard_operand(probe, left, right) else {
-        return false;
+        return ClosedFormReading::Withheld;
     };
     let Some(resolved @ ResolvedOperand::Expression(..)) = resolve_boundary_operand(
         owner,
@@ -1809,7 +1836,7 @@ fn admits_closed_form(
         true,
         true,
     ) else {
-        return false;
+        return ClosedFormReading::Withheld;
     };
     let every_call_pinned = related_tests
         .iter()
@@ -1822,7 +1849,7 @@ fn admits_closed_form(
                     .all(|assertion| matches!(assertion.strength, OracleStrength::Strong))
         });
     if !every_call_pinned {
-        return false;
+        return ClosedFormReading::Withheld;
     }
     // A call whose argument ripr cannot read yields no row, and may be the
     // input that sits on a neighbour of the guard. Per test, either its one
@@ -1839,19 +1866,19 @@ fn admits_closed_form(
         }
         let rows = call_values_for_owner(owner, &[], &[*test], None, index, true).len();
         if rows == 0 {
-            return false;
+            return ClosedFormReading::Withheld;
         }
         // Several owner calls in one test: counting rows against calls cannot
         // tell an unreadable direct call beside a two-row table (two rows, two
         // calls) from two readable ones, so each call must read a row itself.
         if calls > 1 && !every_owner_call_reads_a_row(owner, test, index) {
-            return false;
+            return ClosedFormReading::Withheld;
         }
         // The cell reader takes a literal it finds inside a call chain as the
         // argument (#10484), so a call that runs one is no row even when it
         // is the test's only owner call.
         if !every_owner_call_argument_is_plain(owner, test) {
-            return false;
+            return ClosedFormReading::Withheld;
         }
     }
     // Every row must sit on a line that carries a strong assertion, so an
@@ -1868,7 +1895,7 @@ fn admits_closed_form(
         })
     };
     if !call_values.iter().all(|row| asserted(row)) {
-        return false;
+        return ClosedFormReading::Withheld;
     }
     let expected = row_expected_operands(owner, related_tests, call_values);
     let (mut on_literal, mut off_literal) = (false, false);
@@ -1883,7 +1910,7 @@ fn admits_closed_form(
         // One unreadable row may be the input that sits on a neighbour of the
         // guard, so it withholds the credit rather than being skipped.
         let Some(exact) = exact_operand_for_row(&resolved, row, &inputs, index, true) else {
-            return false;
+            return ClosedFormReading::Withheld;
         };
         let operand = expected.get(position).cloned().flatten();
         match exact.value.trim().parse::<u64>() {
@@ -1895,25 +1922,33 @@ fn admits_closed_form(
                 off_literal = true;
                 off_expected.push(operand);
             }
-            Err(_) => return false,
+            Err(_) => return ClosedFormReading::Withheld,
         }
     }
+    if !(on_literal && off_literal) {
+        return ClosedFormReading::Withheld;
+    }
     // Rows that agree on both sides of the guard (`initial("")` and
-    // `initial("?a")` both `'?'`) pass the guard negated, forced either way or
-    // left alone, so the credit is withheld when every row on the guard's
-    // literal is shown to expect what every row off it expects (#19477); a
-    // remainder guard (#12771) is read alike. An expected value that cannot
-    // be located, or that is not shown equal, keeps the credit.
-    on_literal
-        && off_literal
-        && !on_expected.iter().all(|on_value| {
-            off_expected.iter().all(|off_value| {
-                matches!(
-                    (on_value, off_value),
-                    (Some(left), Some(right)) if left.shown_equal_to(right)
-                )
-            })
+    // `initial("?a")` both `'?'`) do not show which branch ran, so the credit
+    // is withheld when every row on the guard's literal is shown to expect
+    // what every row off it expects (#19477); a remainder guard (#12771) is
+    // read alike. Agreement is read from the asserted values only, so it may
+    // also withhold rows whose fall-through would compute another value. An
+    // expected value that cannot be located, or that is not shown equal,
+    // keeps the credit.
+    let rows_agree = on_expected.iter().all(|on_value| {
+        off_expected.iter().all(|off_value| {
+            matches!(
+                (on_value, off_value),
+                (Some(left), Some(right)) if left.shown_equal_to(right)
+            )
         })
+    });
+    if rows_agree {
+        ClosedFormReading::RowsAgree
+    } else {
+        ClosedFormReading::Admitted
+    }
 }
 
 /// What one input row's strong `assert_eq!` expects: its operand read as a
@@ -1951,7 +1986,7 @@ enum ExpectedLiteral {
 
 impl ExpectedLiteral {
     /// Reads `text` as a char or string literal (escapes decoded; a raw
-    /// string, hashed or not, read verbatim; a bare quote inside, a raw string
+    /// string, hashed or not, read verbatim; a bare delimiter quote inside, a raw string
     /// holding a quote and a line continuation are not read), an integer
     /// literal in any radix (an integer type suffix is dropped), or
     /// `true`/`false`, in balanced parentheses or
@@ -1970,7 +2005,7 @@ impl ExpectedLiteral {
             _ => {}
         }
         if let Some(inner) = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
-            let decoded = decode_literal_escapes(inner)?;
+            let decoded = decode_literal_escapes(inner, '\'')?;
             let mut chars = decoded.chars();
             return match (chars.next(), chars.next()) {
                 (Some(ch), None) => Some(Self::Char(ch)),
@@ -1978,7 +2013,7 @@ impl ExpectedLiteral {
             };
         }
         if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
-            return decode_literal_escapes(inner).map(Self::Text);
+            return decode_literal_escapes(inner, '"').map(Self::Text);
         }
         if let Some(raw) = text.strip_prefix('r') {
             let hashes = raw.chars().take_while(|ch| *ch == '#').count();
@@ -2023,14 +2058,16 @@ fn parentheses_balanced(text: &str) -> bool {
 }
 
 /// The value of the inside of a char or string literal: the simple escapes,
-/// `\xNN` and `\u{..}` decoded. `None` for a bare quote, a line-continuing
+/// `\xNN` and `\u{..}` decoded. `None` for a bare `delimiter`, a line-continuing
 /// backslash or an escape it does not know.
-fn decode_literal_escapes(inner: &str) -> Option<String> {
+fn decode_literal_escapes(inner: &str, delimiter: char) -> Option<String> {
     let mut decoded = String::new();
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
         match ch {
-            '"' | '\'' => return None,
+            // Only the literal's own delimiter cannot stand bare inside it:
+            // `"don't"` and `'"'` are valid, `"a"b"` is no one literal.
+            ch if ch == delimiter => return None,
             '\\' => match chars.next()? {
                 'n' => decoded.push('\n'),
                 'r' => decoded.push('\r'),
@@ -4266,7 +4303,7 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
     );
 
-    let closed_form = admits_closed_form(
+    let closed_form_rows = closed_form_reading(
         owner,
         probe,
         &left,
@@ -4275,6 +4312,7 @@ fn missing_boundary_discriminator_in(
         &call_values,
         index,
     );
+    let closed_form = closed_form_rows == ClosedFormReading::Admitted;
     // #3295 exact path: when either operand is a computed local, the
     // bounded evaluator resolves its value from the row's exact
     // inputs; the boundary is observed when both sides compare equal
@@ -4556,6 +4594,18 @@ fn missing_boundary_discriminator_in(
     })
     .map(|(operand, _, _, _)| operand.as_str())
     .collect::<Vec<_>>();
+    // #19477: rows on both sides of a closed-form guard that all expect one
+    // value withhold the credit, and the operand stays unknown. Name that
+    // agreement instead of asking for inputs the tests already pass. With an
+    // unknown operand the reason below is always given, so only its words
+    // change, never the reading.
+    if closed_form_rows == ClosedFormReading::RowsAgree && !unknown_operands.is_empty() {
+        *unresolved = Some(format!(
+            "the related tests pass inputs on both sides of `{}`, but every one asserts the same expected value, so no assertion tells the two branches apart; a row on one side whose expected value differs would let ripr decide",
+            probe.expression
+        ));
+        return None;
+    }
     if let Some(reason) = unresolved_boundary_input(
         owner,
         &parameters,

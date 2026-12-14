@@ -625,12 +625,14 @@ fn an_expected_value_on_the_left_of_the_assertion_still_credits() -> Result<(), 
 #[test]
 fn spellings_of_one_value_are_shown_equal_and_stay_unknown() -> Result<(), String> {
     // `'?'` is `'\u{3f}'`; `1` is `1u8` is `0x1`; `"a"` is `r"a"` and
-    // `r#"a"#`: each pair is one value in two spellings, so the rows are shown
-    // to agree.
+    // `r#"a"#`; `"don't"` holds the other quote kind, as `'"'` does: each
+    // pair is one value in two spellings, so the rows are shown to agree.
     for (empty_want, other_want) in [
         ("'?'", "'\\u{3f}'"),
         ("\"a\"", "r\"a\""),
         ("\"a\"", "r#\"a\"#"),
+        ("\"don't\"", "\"don\\'t\""),
+        ("'\"'", "'\\x22'"),
         ("\"a\"", "\"\\u{61}\""),
         ("1", "0x1"),
         ("1", "1u8"),
@@ -789,5 +791,24 @@ fn a_remainder_guard_with_one_expected_value_on_both_sides_is_withheld() -> Resu
 fn a_remainder_guard_with_differing_expected_values_keeps_the_credit() -> Result<(), String> {
     let findings = guard_findings(EVEN, &direct_text(&[("\"ab\"", "'?'"), ("\"ada\"", "'A'")]))?;
     assert!(infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+#[test]
+fn agreeing_rows_name_the_agreement_instead_of_asking_for_inputs() -> Result<(), String> {
+    // The tests already pass inputs on both sides; the unknown says the
+    // expected values agree rather than asking for literal inputs.
+    let findings = guard_findings(NEW, &direct_text(&[("\"\"", "'?'"), ("\"?a\"", "'?'")]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    let summary = &findings[0].ripr.infect.summary;
+    assert!(
+        summary.contains("every one asserts the same expected value"),
+        "{summary}"
+    );
+    assert!(!summary.contains("passes literal inputs"), "{summary}");
+    // Rows on one side only keep the request for an input on the other.
+    let findings = guard_findings(NEW, &direct_text(&[("\"ab\"", "'A'"), ("\"cd\"", "'C'")]))?;
+    let summary = &findings[0].ripr.infect.summary;
+    assert!(!summary.contains("same expected value"), "{summary}");
     Ok(())
 }
