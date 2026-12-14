@@ -28,24 +28,23 @@
 //! inside a macro) can call itself again with other arguments, so leaving the
 //! outer call's branch does not by itself keep that call away from the
 //! comparison. For such an owner a row is withdrawn only when the same
-//! reading also shows the call skipping every place in the body that could
-//! re-enter: each mention of the owner, a path call or name of a same-file
-//! function that may reach it, every call this file cannot resolve (a method
-//! call, another module, a macro, a closure, an imported name), and every
-//! expression that can run code without naming it (an operator or deref
-//! that is not over integer and bool parameters and literals, an index, a
-//! `?`, a `for`, an `.await`, a struct literal of a type declared elsewhere,
-//! a path into another module, a static or const whose initializer runs
-//! code). When the file implements a trait it does not declare, or calls a
-//! macro at item level, no row of such an owner is withdrawn. So
-//! `fee(18, 0)` leaves by `if depth == 0 { return 0; }` and is withdrawn even
-//! though the comparison's own `else` recurses, while a guard, an exit, a
-//! statement before the exit or a fall-through path that can re-enter keeps
-//! the row. Recorded limits, both keeping the row: a site in a guard that
-//! short-circuit skips still counts, and a call back that a helper never
-//! takes for these inputs still counts. An owner whose body never names
-//! itself reads as before, even when it re-enters only through another
-//! function.
+//! reading also shows the call skipping every expression that could run code
+//! the reading cannot see. Only a closed subset counts as running nothing:
+//! literals, locals and parameters, operators over integer and bool literals
+//! and parameters, `&&`/`||`, references, casts, tuples, arrays, ranges,
+//! plain blocks and control flow, and path calls to same-file functions whose
+//! own bodies stay in that subset and never reach the owner. Anything else (a
+//! mention of the owner, a method call, a macro, a field access, an index, a
+//! `?`, a struct literal, any other path or operator) keeps the row when the
+//! call can reach it, and a parameter that could run code on being dropped
+//! keeps every row. So `fee(18, 0)` leaves by `if depth == 0 { return 0; }`
+//! and is withdrawn even though the comparison's own `else` recurses, while a
+//! guard, an exit, a statement before the exit or a fall-through path that
+//! leaves the subset keeps the row. Recorded limits, both keeping the row: a
+//! site in a guard that short-circuit skips still counts, and a call back
+//! that a helper never takes for these inputs still counts. An owner whose
+//! body never names itself reads as before, even when it re-enters only
+//! through another function.
 
 use super::ParameterValue;
 use crate::analysis::facts::FunctionSummary;
@@ -214,7 +213,16 @@ impl<'a> EarlierExit<'a> {
             else {
                 return vec![self.body.syntax().clone()];
             };
-            reentry_sites(&self.name, &self.body, mentions, &FileCalls::read(&file))
+            let Some(function) = self.body.syntax().parent().and_then(ast::Fn::cast) else {
+                return vec![self.body.syntax().clone()];
+            };
+            reentry_sites(
+                &self.name,
+                &function,
+                &self.body,
+                mentions,
+                &FileCalls::read(&file),
+            )
         })
     }
 
@@ -535,63 +543,109 @@ fn always_returns(block: &ast::BlockExpr) -> bool {
         })
 }
 
-/// The free and associated functions one file declares, by name, to resolve
-/// a path call to a same-file function. Same-named functions share one
-/// entry, so each name stands for all of them.
+/// The functions one file declares, read only as far as the re-entry
+/// reading needs: which ones may run code it cannot see, and which
+/// same-file functions each one calls. Same-named functions share one entry,
+/// so each name stands for all of them.
 struct FileCalls {
-    /// For each name: whether any body makes a call the file cannot
-    /// resolve, and the same-file names its bodies call or name.
+    /// For each name: whether any body may run code beyond the closed
+    /// subset [`FileCalls::purity`] reads, and the same-file names it calls.
     calls: BTreeMap<String, (bool, BTreeSet<String>)>,
-    /// Struct, enum, union and trait names, for `Type::function` paths.
-    types: BTreeSet<String>,
     /// `(type, function)` for each function an `impl` block in this file
     /// declares, so `Type::function` resolves only to one declared here.
     impl_fns: BTreeSet<(String, String)>,
-    /// Statics and consts whose initializer runs code (a call, a method
-    /// call, a macro or a closure), which reading them can run.
-    computed_items: BTreeSet<String>,
     /// Names a `use` item brings in, which may shadow a same-file name.
     imported: BTreeSet<String>,
     /// A glob `use` other than `super::*` or `self::*` can bring in any name.
     glob: bool,
-    /// The file implements a trait it does not declare (an operator,
-    /// `Index`, `Deref`, `Drop`, `From`, `Iterator` and the like, however
-    /// spelled or aliased), or calls a macro at item level, which can
-    /// generate such an impl. A plain expression may then call code here.
-    implicit: bool,
 }
 
-/// Where a call goes, as far as one file can tell.
-enum Callee {
-    /// A function declared in this file.
-    Local(String),
-    /// A method call, another module, a macro, a closure or any other
-    /// callee this file does not resolve.
-    Unresolved,
+/// What evaluating one expression node can run.
+enum Purity {
+    /// Nothing beyond built-in operations on values the closed subset makes.
+    Pure,
+    /// A call to the same-file function of this name.
+    Calls(String),
+    /// Possibly any code: a method call, a macro, a field access (a `Deref`
+    /// may run), an index, a `?`, a struct literal (a `Drop` may run), an
+    /// operator not over integer and bool values, a path to anything but a
+    /// local or parameter, or any shape the subset does not list.
+    Open,
+}
+
+/// A function's names as the closed subset reads them.
+struct Scope {
+    /// Parameters declared `bool` or a primitive integer and bound nowhere
+    /// else in the function: an operator over them runs no user code.
+    primitives: BTreeSet<String>,
+    /// Every name a parameter or a pattern in the body binds.
+    bound: BTreeSet<String>,
+}
+
+impl Scope {
+    fn read(function: &ast::Fn) -> Self {
+        let mut primitives = BTreeSet::new();
+        let mut bound = BTreeSet::new();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for ident in function
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+        {
+            if let Some(name) = ident.name() {
+                *counts.entry(name.text().to_string()).or_default() += 1;
+                bound.insert(name.text().to_string());
+            }
+        }
+        for param in function
+            .param_list()
+            .into_iter()
+            .flat_map(|list| list.params())
+        {
+            let (Some(ast::Pat::IdentPat(ident)), Some(ty)) = (param.pat(), param.ty()) else {
+                continue;
+            };
+            let ty = ty.syntax().text().to_string();
+            if let Some(name) = ident.name().map(|name| name.text().to_string())
+                && (ty == "bool" || integer_range(&ty).is_some())
+                && counts.get(&name) == Some(&1)
+            {
+                primitives.insert(name);
+            }
+        }
+        Self { primitives, bound }
+    }
+}
+
+/// Whether every parameter of `function` is a reference, a `bool` or a
+/// primitive integer: dropping none of them at an early return runs code.
+fn drop_free_parameters(function: &ast::Fn) -> bool {
+    let Some(list) = function.param_list() else {
+        return false;
+    };
+    let self_free = list.self_param().is_none_or(|param| {
+        param.amp_token().is_some()
+            || param
+                .ty()
+                .is_some_and(|ty| matches!(ty, ast::Type::RefType(_)))
+    });
+    self_free
+        && list.params().all(|param| {
+            param.ty().is_some_and(|ty| {
+                matches!(ty, ast::Type::RefType(_)) || {
+                    let text = ty.syntax().text().to_string();
+                    text == "bool" || integer_range(&text).is_some()
+                }
+            })
+        })
 }
 
 impl FileCalls {
     fn read(file: &SourceFile) -> Self {
-        let mut types = BTreeSet::new();
-        let mut traits = BTreeSet::new();
         let mut imported = BTreeSet::new();
         let mut impl_fns = BTreeSet::new();
-        let mut computed_items = BTreeSet::new();
-        let mut implemented: Vec<Option<String>> = Vec::new();
         let mut glob = false;
-        let mut implicit = false;
         let mut functions: Vec<(String, ast::Fn, ast::BlockExpr)> = Vec::new();
-        let runs_code = |node: &SyntaxNode| {
-            node.descendants().any(|inner| {
-                matches!(
-                    inner.kind(),
-                    SyntaxKind::CALL_EXPR
-                        | SyntaxKind::METHOD_CALL_EXPR
-                        | SyntaxKind::MACRO_CALL
-                        | SyntaxKind::CLOSURE_EXPR
-                )
-            })
-        };
         for node in file.syntax().descendants() {
             if let Some(function) = ast::Fn::cast(node.clone()) {
                 if let (Some(name), Some(body)) = (function.name(), function.body()) {
@@ -614,84 +668,45 @@ impl FileCalls {
                         .filter(|token| token.kind() == SyntaxKind::IDENT)
                         .map(|token| token.text().to_string()),
                 );
-            } else if let Some(item) = ast::Impl::cast(node.clone()) {
-                if let Some(ty) = item.trait_() {
-                    implemented.push(last_segment(&ty));
-                }
-                if let (Some(self_ty), Some(items)) = (
+            } else if let Some(item) = ast::Impl::cast(node.clone())
+                && let (Some(self_ty), Some(items)) = (
                     item.self_ty().and_then(|ty| last_segment(&ty)),
                     item.assoc_item_list(),
-                ) {
-                    for function in items.assoc_items().filter_map(|assoc| match assoc {
-                        ast::AssocItem::Fn(function) => function.name(),
-                        _ => None,
-                    }) {
-                        impl_fns.insert((self_ty.clone(), function.text().to_string()));
-                    }
+                )
+            {
+                for name in items.assoc_items().filter_map(|assoc| match assoc {
+                    ast::AssocItem::Fn(function) => function.name(),
+                    _ => None,
+                }) {
+                    impl_fns.insert((self_ty.clone(), name.text().to_string()));
                 }
-            } else if node.kind() == SyntaxKind::MACRO_CALL {
-                implicit |= node.parent().is_some_and(|parent| {
-                    matches!(
-                        parent.kind(),
-                        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS
-                    )
-                });
-            } else if let Some(item) = ast::Static::cast(node.clone()) {
-                if let Some(name) = item.name().filter(|_| runs_code(item.syntax())) {
-                    computed_items.insert(name.text().to_string());
-                }
-            } else if let Some(item) = ast::Const::cast(node.clone()) {
-                if let Some(name) = item.name().filter(|_| runs_code(item.syntax())) {
-                    computed_items.insert(name.text().to_string());
-                }
-            } else if let Some(name) = type_name(&node) {
-                if node.kind() == SyntaxKind::TRAIT {
-                    traits.insert(name.clone());
-                }
-                types.insert(name);
             }
         }
-        implicit |= implemented
-            .iter()
-            .any(|name| name.as_ref().is_none_or(|name| !traits.contains(name)));
-        let declared: BTreeSet<String> =
-            functions.iter().map(|(name, _, _)| name.clone()).collect();
-        let mut calls: BTreeMap<String, (bool, BTreeSet<String>)> = declared
-            .iter()
-            .map(|name| (name.clone(), (false, BTreeSet::new())))
-            .collect();
-        // `callee` needs the declared names; the call sets are filled below.
         let mut file_calls = Self {
-            calls: calls.clone(),
-            types,
+            calls: functions
+                .iter()
+                .map(|(name, _, _)| (name.clone(), (false, BTreeSet::new())))
+                .collect(),
             impl_fns,
-            computed_items,
             imported,
             glob,
-            implicit,
         };
+        let mut calls = file_calls.calls.clone();
         for (name, function, body) in &functions {
-            let primitives = primitive_parameters(function);
-            let mut opaque = false;
+            let scope = Scope::read(function);
+            let mut open = !drop_free_parameters(function);
             let mut names = BTreeSet::new();
             for node in body.syntax().descendants() {
-                opaque |= file_calls.implicit_site(&node, &primitives);
-                match file_calls.callee(&node) {
-                    Some(Callee::Unresolved) => opaque = true,
-                    Some(Callee::Local(callee)) => {
+                match file_calls.purity(&node, &scope) {
+                    Purity::Pure => {}
+                    Purity::Calls(callee) => {
                         names.insert(callee);
                     }
-                    None => {}
-                }
-                if let Some(name_ref) = ast::NameRef::cast(node) {
-                    let text = name_ref.text().to_string();
-                    if declared.contains(&text) {
-                        names.insert(text);
-                    }
+                    Purity::Open => open = true,
                 }
             }
             if let Some(entry) = calls.get_mut(name) {
-                entry.0 |= opaque;
+                entry.0 |= open;
                 entry.1.extend(names);
             }
         }
@@ -699,107 +714,109 @@ impl FileCalls {
         file_calls
     }
 
-    /// Where `node` calls, or `None` when it is not a call. Only a path call
-    /// resolves: `helper`, `Self::helper` or `Pricing::helper` for a type
-    /// this file declares, naming a function the file declares and no `use`
-    /// brings in. A method call can dispatch to any type's method of that
-    /// name, here or elsewhere, so it never resolves.
-    fn callee(&self, node: &SyntaxNode) -> Option<Callee> {
-        if node.kind() == SyntaxKind::MACRO_CALL || node.kind() == SyntaxKind::METHOD_CALL_EXPR {
-            return Some(Callee::Unresolved);
-        }
-        let call = ast::CallExpr::cast(node.clone())?;
-        let Some(ast::Expr::PathExpr(path)) = call.expr() else {
-            return Some(Callee::Unresolved);
+    /// What evaluating `node` itself can run, apart from its children, which
+    /// are read on their own. A node that is not an expression is pure.
+    fn purity(&self, node: &SyntaxNode, scope: &Scope) -> Purity {
+        let Some(expr) = ast::Expr::cast(node.clone()) else {
+            return Purity::Pure;
         };
-        let Some(path) = path.path() else {
-            return Some(Callee::Unresolved);
-        };
-        let name = path
-            .segment()
-            .and_then(|segment| segment.name_ref())
-            .map(|name| name.text().to_string());
-        // `helper`, `Self::helper`, or `Pricing::helper` where an `impl
-        // Pricing` in this file declares `helper`.
-        let qualified_here = path.qualifier().is_none_or(|qualifier| {
-            qualifier.qualifier().is_none()
-                && qualifier.segment().is_some_and(|segment| {
-                    let text = segment.syntax().text().to_string();
-                    text == "Self"
-                        || name
-                            .as_ref()
-                            .is_some_and(|name| self.impl_fns.contains(&(text, name.clone())))
-                })
-        });
-        match name {
-            Some(name)
-                if qualified_here
-                    && !self.glob
-                    && !self.imported.contains(&name)
-                    && self.calls.contains_key(&name) =>
-            {
-                Some(Callee::Local(name))
+        match &expr {
+            ast::Expr::Literal(_)
+            | ast::Expr::ParenExpr(_)
+            | ast::Expr::TupleExpr(_)
+            | ast::Expr::ArrayExpr(_)
+            | ast::Expr::RefExpr(_)
+            | ast::Expr::CastExpr(_)
+            | ast::Expr::RangeExpr(_)
+            | ast::Expr::IfExpr(_)
+            | ast::Expr::MatchExpr(_)
+            | ast::Expr::LetExpr(_)
+            | ast::Expr::ReturnExpr(_)
+            | ast::Expr::BreakExpr(_)
+            | ast::Expr::ContinueExpr(_)
+            | ast::Expr::LoopExpr(_)
+            | ast::Expr::WhileExpr(_)
+            | ast::Expr::UnderscoreExpr(_) => Purity::Pure,
+            ast::Expr::BlockExpr(block) if plain_block(block) => Purity::Pure,
+            ast::Expr::BinExpr(bin) => match bin.op_kind() {
+                Some(ast::BinaryOp::LogicOp(_)) => Purity::Pure,
+                _ if primitive(&expr, &scope.primitives) => Purity::Pure,
+                _ => Purity::Open,
+            },
+            ast::Expr::PrefixExpr(_) if primitive(&expr, &scope.primitives) => Purity::Pure,
+            ast::Expr::PathExpr(path) => {
+                // A call's callee is read with the call.
+                let callee = node
+                    .parent()
+                    .and_then(ast::CallExpr::cast)
+                    .and_then(|call| call.expr())
+                    .is_some_and(|callee| callee.syntax() == node);
+                let local = path
+                    .path()
+                    .filter(|path| path.qualifier().is_none())
+                    .and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|name| scope.bound.contains(name.text()));
+                if callee || local {
+                    Purity::Pure
+                } else {
+                    Purity::Open
+                }
             }
-            _ => Some(Callee::Unresolved),
+            ast::Expr::CallExpr(call) => self.callee(call, scope),
+            _ => Purity::Open,
         }
     }
 
-    /// Whether `node` can run code without naming it: an operator, a
-    /// negation or deref, an index, a `?`, a `for`, an `.await`, a struct
-    /// literal of a type this file does not declare (its `Drop` may run), a
-    /// path into another module, or a read of a static or const whose
-    /// initializer runs code. An operator over integer and bool literals and
-    /// `primitives` parameters calls nothing, and `&&`/`||` only join their
-    /// operands, which are read on their own.
-    fn implicit_site(&self, node: &SyntaxNode, primitives: &BTreeSet<String>) -> bool {
-        match node.kind() {
-            SyntaxKind::INDEX_EXPR
-            | SyntaxKind::TRY_EXPR
-            | SyntaxKind::FOR_EXPR
-            | SyntaxKind::AWAIT_EXPR => true,
-            SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node.clone()).is_some_and(|bin| {
-                !matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
-                    && !primitive(&ast::Expr::BinExpr(bin), primitives)
-            }),
-            SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node.clone())
-                .is_some_and(|prefix| !primitive(&ast::Expr::PrefixExpr(prefix), primitives)),
-            SyntaxKind::RECORD_EXPR => ast::RecordExpr::cast(node.clone())
-                .and_then(|record| record.path())
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .is_none_or(|name| !self.types.contains(name.text())),
-            SyntaxKind::PATH_EXPR => ast::PathExpr::cast(node.clone())
-                .and_then(|path| path.path())
-                .is_some_and(|path| {
-                    let foreign = path.qualifier().is_some_and(|qualifier| {
-                        let text = qualifier.syntax().text().to_string();
-                        text != "Self" && !self.types.contains(&text)
-                    });
-                    let computed = path
-                        .segment()
-                        .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| self.computed_items.contains(name.text()));
-                    foreign || computed
-                }),
-            _ => false,
+    /// A path call to a same-file function: `helper`, `Self::helper`, or
+    /// `Pricing::helper` where an `impl Pricing` in this file declares
+    /// `helper`, and no binding, `use` or glob import can stand for the name.
+    fn callee(&self, call: &ast::CallExpr, scope: &Scope) -> Purity {
+        let Some(ast::Expr::PathExpr(path)) = call.expr() else {
+            return Purity::Open;
+        };
+        let Some(path) = path.path() else {
+            return Purity::Open;
+        };
+        let Some(name) = path
+            .segment()
+            .and_then(|segment| segment.name_ref())
+            .map(|name| name.text().to_string())
+        else {
+            return Purity::Open;
+        };
+        let here = match path.qualifier() {
+            None => !self.glob && !self.imported.contains(&name) && !scope.bound.contains(&name),
+            Some(qualifier) => {
+                qualifier.qualifier().is_none()
+                    && qualifier.segment().is_some_and(|segment| {
+                        let text = segment.syntax().text().to_string();
+                        text == "Self" || self.impl_fns.contains(&(text, name.clone()))
+                    })
+            }
+        };
+        if here && self.calls.contains_key(&name) {
+            Purity::Calls(name)
+        } else {
+            Purity::Open
         }
     }
 
     /// `owner` plus every same-file function that may reach it: one that
-    /// calls or names a function in the set, or makes any unresolved call.
+    /// calls a function in the set or may run code the subset cannot read.
     /// One pass over the reversed call graph.
     fn may_reach(&self, owner: &str) -> BTreeSet<String> {
         let mut callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         let mut set = BTreeSet::from([owner.to_string()]);
         let mut work: Vec<String> = vec![owner.to_string()];
-        for (name, (opaque, names)) in &self.calls {
+        for (name, (open, names)) in &self.calls {
             for callee in names {
                 callers
                     .entry(callee.as_str())
                     .or_default()
                     .push(name.as_str());
             }
-            if *opaque && set.insert(name.clone()) {
+            if *open && set.insert(name.clone()) {
                 work.push(name.clone());
             }
         }
@@ -825,27 +842,9 @@ fn last_segment(ty: &ast::Type) -> Option<String> {
         .map(|name| name.text().to_string())
 }
 
-/// The parameters of `function` bound by a plain name and declared `bool`
-/// or a primitive integer: operators over them call no user code.
-fn primitive_parameters(function: &ast::Fn) -> BTreeSet<String> {
-    function
-        .param_list()
-        .into_iter()
-        .flat_map(|list| list.params())
-        .filter_map(|param| {
-            let Some(ast::Pat::IdentPat(ident)) = param.pat() else {
-                return None;
-            };
-            let ty = param.ty()?.syntax().text().to_string();
-            (ty == "bool" || integer_range(&ty).is_some())
-                .then(|| ident.name().map(|name| name.text().to_string()))
-                .flatten()
-        })
-        .collect()
-}
-
 /// An expression built only from integer and bool literals and `primitives`
-/// parameters, with operators: it calls no user code.
+/// parameters, with operators other than a deref or an assignment: it runs
+/// no user code.
 fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
     match expr {
         ast::Expr::Literal(literal) => matches!(
@@ -876,22 +875,6 @@ fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
     }
 }
 
-/// The name of a type item `node` declares, if it is one.
-fn type_name(node: &SyntaxNode) -> Option<String> {
-    let name = if let Some(item) = ast::Struct::cast(node.clone()) {
-        item.name()
-    } else if let Some(item) = ast::Enum::cast(node.clone()) {
-        item.name()
-    } else if let Some(item) = ast::Union::cast(node.clone()) {
-        item.name()
-    } else if let Some(item) = ast::Trait::cast(node.clone()) {
-        item.name()
-    } else {
-        None
-    }?;
-    Some(name.text().to_string())
-}
-
 /// Every token in `body` that spells the owner's name, as the node holding
 /// it: a call, a path, a value or a token inside a macro.
 fn mentions(name: &str, body: &ast::BlockExpr) -> Vec<SyntaxNode> {
@@ -904,41 +887,32 @@ fn mentions(name: &str, body: &ast::BlockExpr) -> Vec<SyntaxNode> {
 }
 
 /// Every place in a self-naming owner's `body` that could make it call
-/// itself again: each mention of the owner, a call or name of a same-file
-/// function that may reach it, every call `calls` cannot resolve, and every
-/// expression that can run code without naming it
-/// ([`FileCalls::implicit_site`]). When the file implements a trait it does
-/// not declare or calls a macro at item level, the whole body is one site,
-/// so no row is withdrawn.
+/// itself again: each mention of the owner, a call to a same-file function
+/// that may reach it, and every expression outside the closed subset
+/// [`FileCalls::purity`] reads. When a parameter could run code on being
+/// dropped, the whole body is one site, so no row is withdrawn.
 fn reentry_sites(
     name: &str,
+    function: &ast::Fn,
     body: &ast::BlockExpr,
     mentions: Vec<SyntaxNode>,
     calls: &FileCalls,
 ) -> Vec<SyntaxNode> {
-    if calls.implicit {
+    if !drop_free_parameters(function) {
         return vec![body.syntax().clone()];
     }
-    let primitives = body
-        .syntax()
-        .parent()
-        .and_then(ast::Fn::cast)
-        .map(|function| primitive_parameters(&function))
-        .unwrap_or_default();
+    let scope = Scope::read(function);
     let may_reach = calls.may_reach(name);
     let mut sites = mentions;
-    sites.extend(body.syntax().descendants().filter(|node| {
-        if calls.implicit_site(node, &primitives) {
-            return true;
-        }
-        match calls.callee(node) {
-            Some(Callee::Unresolved) => return true,
-            Some(Callee::Local(callee)) if may_reach.contains(&callee) => return true,
-            _ => {}
-        }
-        ast::NameRef::cast(node.clone())
-            .is_some_and(|name| may_reach.contains(name.text().to_string().as_str()))
-    }));
+    sites.extend(
+        body.syntax()
+            .descendants()
+            .filter(|node| match calls.purity(node, &scope) {
+                Purity::Pure => false,
+                Purity::Calls(callee) => may_reach.contains(&callee),
+                Purity::Open => true,
+            }),
+    );
     sites
 }
 

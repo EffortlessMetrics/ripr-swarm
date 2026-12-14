@@ -190,6 +190,8 @@ const FEE_CALLBACK_NOT_TAKEN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n 
 const FEE_REENTER_ALIASED_OPERATOR: &str = "use std::ops::Add as Plus;\npub struct W { pub v: u32 }\nimpl Plus for W {\n    type Output = u32;\n    fn add(self, other: W) -> u32 { fee(self.v, 1) + other.v }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return W { v: a } + W { v: 0 };\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
 const FEE_REENTER_STATIC: &str = "use std::sync::LazyLock;\nstatic CACHE: LazyLock<u32> = LazyLock::new(|| fee(18, 1));\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return *CACHE;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
 const FEE_REENTER_QUESTION_MARK: &str = "mod other {\n    pub struct E {\n        pub v: u32,\n    }\n    impl From<E> for u32 {\n        fn from(e: E) -> u32 {\n            crate::fee(e.v, 1).unwrap_or(0)\n        }\n    }\n}\nconst R: Result<u32, other::E> = Err(other::E { v: 18 });\nconst DONE: Result<u32, u32> = Ok(0);\npub fn fee(a: u32, depth: u32) -> Result<u32, u32> {\n    if depth == 0 {\n        let _v = R?;\n        return DONE;\n    }\n    if a > 18 {\n        Ok(2)\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        Ok(1)\n    }\n}\n";
+const FEE_REENTER_SHADOWING_PARAMETER: &str = "fn log(_v: u32) -> u32 {\n    0\n}\npub fn fee(a: u32, depth: u32, log: &dyn Fn(u32) -> u32) -> u32 {\n    let _w = log(a);\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, log)\n    } else {\n        1\n    }\n}\n";
+const STEPS_WITH_DISPLAY: &str = "pub struct Report(pub u32);\nimpl std::fmt::Display for Report {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"{}\", self.0)\n    }\n}\npub fn steps(a: u64, limit: u32) -> u32 {\n    if limit == 0 {\n        return 0;\n    }\n    if a > 18 {\n        0\n    } else if a % 2 == 0 {\n        1 + steps(a / 2, limit - 1)\n    } else {\n        1 + steps(3 * a + 1, limit - 1)\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -327,7 +329,24 @@ fn any_place_the_call_can_reach_that_re_enters_keeps_the_row() -> Result<(), Str
         FEE_REENTER_QUESTION_MARK,
         AGE,
         &["assert_eq!(fee(18, 0), Err(2));"],
+    )?;
+    // A closure parameter that shadows a harmless same-file `fn log`.
+    assert_exposed(
+        FEE_REENTER_SHADOWING_PARAMETER,
+        AGE,
+        &[
+            "let seen = std::cell::Cell::new(0);",
+            "assert_eq!(fee(18, 0, &|x| { seen.set(fee(x, 1, &|_| 0)); 0 }), 0);",
+            "assert_eq!(seen.get(), 2);",
+        ],
     )
+}
+
+#[test]
+fn a_recursive_owner_in_a_file_with_other_trait_impls_still_withdraws() -> Result<(), String> {
+    // A `Display` impl elsewhere in the file cannot run inside `steps`,
+    // whose exit and everything before it are integer-only.
+    assert_withdrawn(STEPS_WITH_DISPLAY, AGE, &["assert_eq!(steps(18, 0), 0);"])
 }
 
 #[test]
