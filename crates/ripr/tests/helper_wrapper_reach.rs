@@ -3012,6 +3012,25 @@ fn forwarder_method_name_shared_with_another_type_relates_by_receiver_type() -> 
     Ok(())
 }
 
+/// #19010: an unresolved receiver keeps a shared method name a refusal.
+#[test]
+fn forwarder_method_name_shared_with_another_type_unresolved_receiver_is_not_related()
+-> Result<(), String> {
+    let unresolved = forwarder_source(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS).replace(
+        "let mut pool = Pool { spilled: false };",
+        "let mut pool = build_pool();",
+    );
+    let finding = predicate_finding(&unresolved, FORWARDER_DIFF)?;
+    assert_ne!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
 #[test]
 fn forwarder_method_name_shared_with_another_type_is_not_related_through_that_type()
 -> Result<(), String> {
