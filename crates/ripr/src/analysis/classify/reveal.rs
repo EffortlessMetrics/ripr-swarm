@@ -899,7 +899,18 @@ fn field_collection_observer_confirms(
             return false;
         }
     }
-    if owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line) {
+    if owner_fed.len() > 1
+        && equivalent_owner_histories(
+            test,
+            &owner_fed,
+            path,
+            assertion.line,
+            ErasableSetup {
+                owner: owner.name(),
+                callee_bodies,
+            },
+        )
+    {
         return false;
     }
     reads.into_iter().any(|read| {
@@ -1024,6 +1035,7 @@ fn equivalent_owner_histories(
     bindings: &std::collections::BTreeMap<&str, Option<&str>>,
     path: &str,
     read_line: usize,
+    erasable: ErasableSetup<'_>,
 ) -> bool {
     let masked = mask_comments_and_strings(&test.body);
     let offset = read_window_end(&masked, test.start_line, read_line);
@@ -1078,6 +1090,11 @@ fn equivalent_owner_histories(
     let mut histories: Vec<Vec<String>> = Vec::new();
     for (binding, getter) in bindings {
         let mut history = Vec::new();
+        // #19220: per history entry, whether a later `clear()` or field
+        // assignment provably erases everything it did (it touched only the
+        // compared field). An entry that may have set other owner state keeps
+        // the history from restarting past it.
+        let mut erased_by_field_rewrite: Vec<bool> = Vec::new();
         let mut constructed = false;
         // #19220: where the live declaration sits (history index, brace depth,
         // whether it builds an empty collection), so an unconditional full
@@ -1116,7 +1133,11 @@ fn equivalent_owner_histories(
                     return true;
                 }
                 constructed = true;
-                declaration = Some((history.len(), stmt_depth, empty_constructor(rhs)));
+                declaration = Some((
+                    history.len(),
+                    stmt_depth,
+                    empty_constructor(rhs) && erasable.constructor_starts_empty(rhs, path),
+                ));
                 entry = Some(format!("let {}", abstracted(rhs, binding)));
             } else if let Some((index, decl_depth, empty)) = declaration
                 && stmt_depth == decl_depth
@@ -1126,6 +1147,10 @@ fn equivalent_owner_histories(
                     .keys()
                     .any(|other| other != binding && mentions(rewrite.rhs, other))
                 && (rewrite.kind != RewriteKind::Clear || empty)
+                && (rewrite.kind == RewriteKind::Owner
+                    || erased_by_field_rewrite
+                        .get(index + 1..)
+                        .is_some_and(|erased| erased.iter().all(|&only_field| only_field)))
             {
                 // Everything before an unconditional full rewrite of the
                 // compared field is erased, so the history restarts there.
@@ -1137,7 +1162,12 @@ fn equivalent_owner_histories(
                     }
                     RewriteKind::Owner => {
                         history.truncate(index);
-                        declaration = Some((index, decl_depth, empty_constructor(rewrite.rhs)));
+                        declaration = Some((
+                            index,
+                            decl_depth,
+                            empty_constructor(rewrite.rhs)
+                                && erasable.constructor_starts_empty(rewrite.rhs, path),
+                        ));
                         entry = Some(format!("let {}", abstracted(rewrite.rhs, binding)));
                     }
                 }
@@ -1147,8 +1177,10 @@ fn equivalent_owner_histories(
             } {
                 entry = Some(abstracted(text, binding));
             }
+            erased_by_field_rewrite.truncate(history.len());
             if let Some(entry) = entry {
                 history.push(entry);
+                erased_by_field_rewrite.push(erasable.touches_only_field(code, binding, path));
             }
         }
         if !constructed {
@@ -1157,6 +1189,132 @@ fn equivalent_owner_histories(
         histories.push(history);
     }
     histories.windows(2).all(|pair| pair[0] == pair[1])
+}
+
+/// #19220: what the twin history needs to know before a `clear()` or field
+/// assignment may erase earlier statements: the owner's name and the bodies of
+/// workspace functions by name.
+#[derive(Clone, Copy)]
+struct ErasableSetup<'a> {
+    owner: &'a str,
+    callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
+}
+
+impl ErasableSetup<'_> {
+    /// Whether `statement` changes nothing of `binding` but its `path` field,
+    /// so emptying or reassigning that field erases all it did: a statement
+    /// that names `binding` only as `binding.path…`, or a bare owner call
+    /// `binding.owner(..)` naming `binding` once whose every body reads and
+    /// writes no `self` state but `self.path`. Anything else (another method,
+    /// an owner that may set a counter or a scale, an unknown body) is not
+    /// provably erased.
+    fn touches_only_field(&self, statement: &str, binding: &str, path: &str) -> bool {
+        let uses = word_uses(statement, binding);
+        if uses.is_empty() {
+            return false;
+        }
+        let field = format!("{binding}.{path}");
+        let only_field = uses.iter().all(|&at| {
+            statement[at..]
+                .strip_prefix(&field)
+                .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        });
+        if only_field {
+            return true;
+        }
+        let trimmed = statement.trim();
+        let call = format!("{binding}.{}(", self.owner);
+        if uses.len() != 1 || !trimmed.starts_with(&call) || !trimmed.ends_with(')') {
+            return false;
+        }
+        let bodies = (self.callee_bodies)(self.owner);
+        !bodies.is_empty() && bodies.iter().all(|body| self_touches_only(body, path))
+    }
+
+    /// Whether the constructor `rhs` (`Bag::new()`) provably leaves `path`
+    /// empty: every workspace body of that name that mentions the field
+    /// initializes it as `path: Vec::new()`, `vec![]`, `Default::default()` or
+    /// an argument-free `::new()` / `::default()`. A body that cannot be found
+    /// (a derived `Default`) is not proof.
+    fn constructor_starts_empty(&self, rhs: &str, path: &str) -> bool {
+        // `Bag::new` selects that type's associated function.
+        let Some(name) = rhs.trim().strip_suffix("()") else {
+            return false;
+        };
+        let bodies = (self.callee_bodies)(name);
+        let mentioning: Vec<&String> = bodies
+            .iter()
+            .filter(|body| !word_uses(body, path).is_empty())
+            .collect();
+        !mentioning.is_empty()
+            && mentioning.iter().all(|body| {
+                let masked = mask_comments_and_strings(body);
+                let uses = word_uses(&masked, path);
+                uses.len() == 1
+                    && uses.iter().all(|&at| {
+                        let rest = masked[at + path.len()..].trim_start();
+                        rest.strip_prefix(':').is_some_and(|value| {
+                            let value = value.trim_start();
+                            let value = value
+                                .split([',', '}', '\n'])
+                                .next()
+                                .unwrap_or_default()
+                                .trim();
+                            value == "vec![]"
+                                || value == "Vec::new()"
+                                || value == "Default::default()"
+                                || empty_constructor(value)
+                        })
+                    })
+            })
+    }
+}
+
+/// Byte offsets of `name` as a whole word, not after `.` (not a field or
+/// method of something else).
+fn word_uses(text: &str, name: &str) -> Vec<usize> {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(at, found)| {
+            !text[..*at]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ident(ch) || ch == '.')
+                && !text[at + found.len()..].starts_with(ident)
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Whether every `self` in a method body is `self.path` (`self.items.push(x)`),
+/// so running it changes no owner state but that field.
+fn self_touches_only(body: &str, path: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let field = format!("self.{path}");
+    // A body that carries its signature names `&mut self` before the first
+    // brace; only the statements after it run.
+    let start = masked
+        .find('{')
+        .filter(|&brace| masked[..brace].contains("fn "))
+        .map_or(0, |brace| brace + 1);
+    word_uses(&masked, "self")
+        .iter()
+        .filter(|&&at| at >= start)
+        .all(|&at| {
+            // A bare `self` returned for chaining (`self` as the tail, or
+            // `return self;`) hands the owner back without changing it.
+            let after = masked[at + "self".len()..].trim_start();
+            let before = masked[..at].trim_end();
+            let returned = (after.is_empty() || after.starts_with([';', '}']))
+                && (before.ends_with([';', '{', '}'])
+                    || before
+                        .strip_suffix("return")
+                        .is_some_and(|head| head.trim_end().ends_with([';', '{', '}'])));
+            let field_only = masked[at..].strip_prefix(&field).is_some_and(|rest| {
+                !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+            });
+            returned || field_only
+        })
 }
 
 /// How a statement rewrites the compared field.
