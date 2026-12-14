@@ -518,6 +518,249 @@ fn an_input_outside_the_moved_range_keeps_the_multi_value_threshold_gap() -> Res
     Ok(())
 }
 
+/// #19481 controls. The owner moves `x > 100` to `x >= 100`, so 100 separates
+/// the versions (false before, true after) and 500 does not (true both). The
+/// boundary test feeds 100 without asserting; only `far` holds a whole-return
+/// pin, which is the reported false `exposed`.
+const NON_SEPARATING_SPLIT_FAR: &str = "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n";
+
+fn return_value(findings: &[Finding]) -> Result<&Finding, String> {
+    family(findings, "return_value")
+}
+
+fn assert_withheld(findings: &[Finding]) -> Result<(), String> {
+    let returned = return_value(findings)?;
+    assert_eq!(returned.class, ExposureClass::WeaklyExposed, "{returned:?}");
+    assert_eq!(returned.ripr.reveal.discriminate.state, StageState::Weak);
+    assert!(
+        returned
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("non_separating_return_pin"),
+        "{returned:?}"
+    );
+    Ok(())
+}
+
+fn assert_not_withheld(findings: &[Finding]) -> Result<(), String> {
+    let returned = return_value(findings)?;
+    assert!(
+        !returned
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("non_separating_return_pin"),
+        "{returned:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_non_separating_whole_return_pin_withholds_the_split_boundary_return() -> Result<(), String> {
+    // The issue's reproduction: `far` pins 500, which is true under both
+    // versions, so the pin cannot see the moved boundary.
+    let findings = findings("    x >= 100", "    x > 100", NON_SEPARATING_SPLIT_FAR)?;
+    assert_withheld(&findings)
+}
+
+#[test]
+fn a_separating_whole_return_pin_at_the_moved_boundary_keeps_the_return_exposed()
+-> Result<(), String> {
+    // Control: the same move, but an exact assertion pins the boundary input
+    // 100, which is false before and true after.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn near() {\n    assert_eq!(thr(100), true);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn an_unreadable_whole_return_pin_argument_keeps_the_return_exposed() -> Result<(), String> {
+    // F1: a suffixed, hexadecimal, parenthesised or let-bound input may
+    // separate the versions, so the reader must keep the credit rather than
+    // claim the call returns the same value.
+    for pin in [
+        "assert_eq!(thr(500i32), true);",
+        "assert_eq!(thr(0x1f4), true);",
+        "assert_eq!(thr((500)), true);",
+        "let n: i32 = 500; assert_eq!(thr(n), true);",
+    ] {
+        let test = format!(
+            "use thr::thr;\n\n#[test]\nfn boundary() {{\n    let _ = thr(100);\n    let _ = thr(90);\n}}\n\n#[test]\nfn far() {{\n    {pin}\n}}\n"
+        );
+        let findings = findings("    x >= 100", "    x > 100", &test)?;
+        let returned = return_value(&findings)?;
+        assert_eq!(
+            returned.class,
+            ExposureClass::Exposed,
+            "{pin}: {returned:?}"
+        );
+        assert_not_withheld(&findings)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_underscored_literal_is_read_as_the_same_input() -> Result<(), String> {
+    // Tolerance control: 5_00 is the same non-separating input as 500, so the
+    // guard must read it and withhold.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(5_00), true);\n}\n",
+    )?;
+    assert_withheld(&findings)
+}
+
+#[test]
+fn a_bound_local_separating_observation_keeps_the_return_exposed() -> Result<(), String> {
+    // F1: the separating call's value is asserted through a bound local, so
+    // that test's assertion is not a whole-return pin this reader evaluates.
+    // It may be the discriminator, so nothing is withheld.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn near() {\n    let got = thr(100);\n    assert_eq!(got, true);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn every_related_test_pin_must_agree_before_withholding() -> Result<(), String> {
+    // Both related tests hold admitted owner-return pins on inputs that return
+    // the same value under the old and new comparison, so every assertion
+    // agrees and the returned comparison is withheld.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn first() {\n    assert_eq!(thr(500), true);\n}\n\n#[test]\nfn second() {\n    assert_eq!(thr(600), true);\n}\n",
+    )?;
+    assert_withheld(&findings)
+}
+
+#[test]
+fn a_further_unrelated_assertion_in_the_same_test_keeps_the_return_exposed() -> Result<(), String> {
+    // F1: an assertion this reader cannot admit as a whole-return pin may be
+    // the discriminator, so it keeps the credit instead of agreeing.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    assert_eq!(2 + 2, 4);\n}\n",
+    )?;
+    let returned = return_value(&findings)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn a_wrapper_pin_spelling_another_function_keeps_the_return_exposed() -> Result<(), String> {
+    // The assertion names the wrapper, not the owner, so the pinned input is
+    // not readable here and the pin keeps its credit.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\nfn is_large(n: i32) -> bool {\n    thr(n)\n}\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(is_large(500), true);\n}\n",
+    )?;
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn a_rebound_compared_parameter_keeps_the_return_value_reading() -> Result<(), String> {
+    // The compared `x` is the locally rebound value, not the caller's 500, so
+    // the pin's input cannot be folded through the comparison.
+    let findings = findings_after(
+        "    let x = x + 5;\n",
+        "    x >= 100",
+        "    x > 100",
+        NON_SEPARATING_SPLIT_FAR,
+    )?;
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn a_reversed_operand_order_keeps_the_return_value_reading() -> Result<(), String> {
+    // The shared returned-comparison view reads the parameter on the left
+    // side; `100 < x` to `101 < x` is outside it, so the pin keeps its credit.
+    let findings = findings("    101 < x", "    100 < x", NON_SEPARATING_SPLIT_FAR)?;
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn an_operator_family_change_keeps_the_return_value_reading() -> Result<(), String> {
+    // `x == 100` to `x > 101` can separate at an off-boundary input, so the
+    // shape is not a threshold move this guard folds.
+    let findings = findings("    x > 101", "    x == 100", NON_SEPARATING_SPLIT_FAR)?;
+    assert_not_withheld(&findings)
+}
+
+#[test]
+fn a_message_operand_whole_return_pin_is_read() -> Result<(), String> {
+    // An `assert_eq!` message is a third operand; the pin's compared call and
+    // expected value are still the first two.
+    let findings = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true, \"why\");\n}\n",
+    )?;
+    assert_withheld(&findings)
+}
+
+#[test]
+fn a_two_owner_call_or_assert_ne_assertion_is_not_a_whole_return_pin() -> Result<(), String> {
+    for pin in [
+        "assert_eq!(thr(500), thr(500));",
+        "assert_ne!(thr(500), false);",
+    ] {
+        let test = format!(
+            "use thr::thr;\n\n#[test]\nfn boundary() {{\n    let _ = thr(100);\n    let _ = thr(90);\n}}\n\n#[test]\nfn far() {{\n    {pin}\n}}\n"
+        );
+        let findings = findings("    x >= 100", "    x > 100", &test)?;
+        assert_not_withheld(&findings)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_explicit_return_whole_return_pin_withholds() -> Result<(), String> {
+    // The explicit `return`/`;` is dropped by the shared view before the move
+    // is read.
+    let findings = findings(
+        "    return x >= 100;",
+        "    return x > 100;",
+        NON_SEPARATING_SPLIT_FAR,
+    )?;
+    assert_withheld(&findings)
+}
+
+#[test]
+fn an_if_selected_return_is_not_a_returned_comparison_probe() -> Result<(), String> {
+    // A value chosen by an `if` over the changed comparison is not a
+    // returned-comparison probe, so the guard has nothing to fold.
+    let findings = findings(
+        "    if x >= 100 { true } else { false }",
+        "    if x > 100 { true } else { false }",
+        NON_SEPARATING_SPLIT_FAR,
+    )?;
+    let families: Vec<&str> = findings
+        .iter()
+        .map(|finding| finding.probe.family.as_str())
+        .collect();
+    assert!(
+        !families.contains(&"return_value"),
+        "if-selected return gained a return_value probe: {families:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_shadowed_parameter_does_not_take_the_intermediate_input() -> Result<(), String> {
     // The compared `x` is the local 500, not the caller's 101, so 101 says

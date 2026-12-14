@@ -10,17 +10,18 @@ use crate::analysis::classify::{
     body_contains_owner_call, bool_field_assertion, call_parameter_names,
     call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
-    confidence_score, constructor_starts_empty, contains_as_whole_word,
-    current_path_witness_with_operators, direct_collection_mutation_receiver, error_path_arm_probe,
-    expected_operand_value, fallible_check_receipt, fallible_literal_witness,
-    function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
-    has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    infection_evidence_for_owner, is_drop_destructor, local_flow_sinks, method_cannot_store,
-    observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
-    outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
-    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
-    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
+    comparison_holds, comparison_threshold, confidence_score, constructor_starts_empty,
+    contains_as_whole_word, current_path_witness_with_operators,
+    direct_collection_mutation_receiver, error_path_arm_probe, expected_operand_value,
+    fallible_check_receipt, fallible_literal_witness, function_returns_value, getter_plainly_reads,
+    getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
+    helper_pins_owner_call, infection_evidence_for_owner, is_drop_destructor, local_flow_sinks,
+    method_cannot_store, observes_returned_element_field, operand_only_pin,
+    oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
+    owner_returns_record, owner_touches_field_only_at, package_prefix, parameter_rebound,
+    plain_integer, predicate_initialized_field, propagation_evidence_with_witness,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    returned_array_construction_plain, returned_comparison_view, reveal_outcome,
     same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -2564,7 +2565,7 @@ impl ClassifiedProbeEvidence {
         // same under the old and new comparison does not discriminate a
         // returned comparison. Fold the pinned call's literal arguments
         // through the old and new comparison and refuse the pin when both
-        // agree. Withhold-only: an unreadable shape keeps the pin, and a
+        // agree. Withhold-only: an unreadable assertion keeps the pin, and a
         // separating intermediate input keeps the credit.
         let discriminate = if matches!(context.probe.family, ProbeFamily::ReturnValue)
             && discriminate.state == StageState::Yes
@@ -4575,17 +4576,23 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
     (top_level == 1).then_some((value, declared_type?))
 }
 
-/// #19481: whether the asserted whole-return pins on a returned comparison
-/// all run the pinned input to the same boolean under the old and new
+/// #19481: whether the whole-return pins asserted on a returned comparison all
+/// run their pinned input to the same boolean under the old and new
 /// comparison, so none of them distinguishes the change.
 ///
-/// Only admitted owner-return pins with a direct literal call in the
-/// assertion are evaluated; a bound local (`let r = owner(..);`), an
-/// unreadable expected value, a rebound parameter, or any shape outside the
-/// bare integer-threshold move keeps the pin (withhold-only). When at least
-/// one evaluated pin runs to the same value on both sides and none separates
-/// them, the returned summary demotes the finding; otherwise there is nothing
-/// to withhold.
+/// Withhold-only, and only over assertions this reader can evaluate in full.
+/// The shared returned-comparison shape owner (`returned_comparison_view`)
+/// first requires one top-level bare comparison on the same operand side and
+/// operator family, with an explicit `return`/`;` dropped; anything else keeps
+/// the reading. Then the returned comparison is demoted only when every
+/// assertion in every related test is an admitted owner-return pin, every such
+/// assertion names the owner directly, and every call's argument at the
+/// compared parameter's position is a plain decimal integer literal the old and
+/// new comparison agree on. A separating input keeps the credit, and so does
+/// anything this reader cannot read: a bound local (`let r = owner(..);`), a
+/// wrapper or chain entry pin that names another function, a non-literal or
+/// typed-suffix argument, a missing argument, a rebound compared parameter, a
+/// reversed or compound comparison, or an `if`-selected or computed return.
 fn returned_comparison_pin_withholds(
     probe: &Probe,
     owner: Option<&FunctionSummary>,
@@ -4593,40 +4600,42 @@ fn returned_comparison_pin_withholds(
     pin_admits: &dyn Fn(&TestSummary, &OracleFact) -> bool,
 ) -> Option<String> {
     let owner = owner?;
-    let before = probe.before.as_deref()?;
-    let (old_operator, old_left, old_threshold) = comparison_parts(before)?;
-    let (new_operator, new_left, new_threshold) = comparison_parts(&probe.expression)?;
-    if old_left != new_left || !same_comparison_family(old_operator, new_operator) {
+    let view = returned_comparison_view(probe)?;
+    let before = view.before.as_deref()?;
+    let (old_operator, old_operand, old_threshold) = comparison_threshold(before)?;
+    let (new_operator, new_operand, new_threshold) = comparison_threshold(&view.expression)?;
+    if old_operand != new_operand {
         return None;
     }
     let parameters = call_parameter_names(owner);
-    let compared_index = parameters.iter().position(|name| *name == new_left)?;
-    if parameter_rebound(owner.body.as_str(), &new_left) {
+    let compared_index = parameters.iter().position(|name| *name == new_operand)?;
+    if parameter_rebound(owner.body.as_str(), &new_operand) {
         return None;
     }
     let mut evaluated_any = false;
     for test in tests {
         for assertion in &test.assertions {
+            // An assertion this path cannot admit, or an admitted pin whose
+            // call the reader cannot name, may separate the versions. It is
+            // withheld from the demotion, never treated as agreeing.
             if !pin_admits(test, assertion) {
-                continue;
+                return None;
             }
-            for call in owner_calls_in_assertion(&assertion.text, &owner.name) {
+            let calls = owner_calls_in_assertion(&assertion.text, &owner.name);
+            if calls.is_empty() {
+                return None;
+            }
+            for call in calls {
                 let Some(argument) = call.get(compared_index) else {
-                    continue;
-                };
-                let Some(value) = plain_integer(argument) else {
-                    continue;
-                };
-                evaluated_any = true;
-                let old_result = holds(old_operator, value, old_threshold);
-                let new_result = holds(new_operator, value, new_threshold);
-                if old_result == new_result {
-                    continue;
-                }
-                let Some(expected) = expected_bool(&assertion.text, &owner.name) else {
                     return None;
                 };
-                if expected == old_result || expected == new_result {
+                let Some(value) = plain_integer(argument) else {
+                    return None;
+                };
+                evaluated_any = true;
+                if comparison_holds(old_operator, value, old_threshold)
+                    != comparison_holds(new_operator, value, new_threshold)
+                {
                     return None;
                 }
             }
@@ -4638,101 +4647,6 @@ fn returned_comparison_pin_withholds(
     })
 }
 
-/// A bare integer comparison as `(operator, parameter side, threshold)`, read
-/// from either operand order: `input >= 10` and `10 <= input` both read as the
-/// parameter compared against the threshold. `None` for anything else (a
-/// compound, a non-integer side, a missing operator).
-fn comparison_parts(expression: &str) -> Option<(&'static str, String, i128)> {
-    let stripped = strip_return(expression);
-    for operator in [">=", "<=", "==", "!=", ">", "<"] {
-        if let Some((left, right)) = stripped.split_once(operator) {
-            let (left, right) = (clean_comparison_operand(left), clean_comparison_operand(right));
-            if left.is_empty() || right.is_empty() {
-                return None;
-            }
-            if let Some(threshold) = plain_integer(&right) {
-                return Some((operator, left, threshold));
-            }
-            if let Some(threshold) = plain_integer(&left) {
-                let flipped = match operator {
-                    ">" => "<",
-                    "<" => ">",
-                    ">=" => "<=",
-                    "<=" => ">=",
-                    "==" => "==",
-                    "!=" => "!=",
-                    _ => return None,
-                };
-                return Some((flipped, right, threshold));
-            }
-            return None;
-        }
-    }
-    None
-}
-
-/// Whether two comparison operators move the same boundary (`>` with `>=`,
-/// `<` with `<=`); an operator change across families can separate the
-/// versions at an off-boundary input, so it keeps the pin.
-fn same_comparison_family(first: &str, second: &str) -> bool {
-    fn family(operator: &str) -> &str {
-        match operator {
-            ">" | ">=" => ">",
-            "<" | "<=" => "<",
-            "==" => "==",
-            "!=" => "!=",
-            _ => operator,
-        }
-    }
-    family(first) == family(second)
-}
-
-/// `return x > 1;` as `x > 1`; any other text unchanged.
-fn strip_return(expression: &str) -> String {
-    let trimmed = expression.trim();
-    match trimmed.strip_prefix("return") {
-        Some(rest) if rest.starts_with(char::is_whitespace) => rest
-            .trim()
-            .trim_end_matches(';')
-            .trim()
-            .to_string(),
-        _ => trimmed.to_string(),
-    }
-}
-
-/// A comparison operand without its surrounding `if`/block wrappers.
-fn clean_comparison_operand(operand: &str) -> String {
-    operand
-        .trim()
-        .trim_start_matches("if ")
-        .trim_end_matches('{')
-        .trim_end_matches(';')
-        .trim()
-        .to_string()
-}
-
-/// A plain decimal integer literal, underscores ignored; `None` otherwise.
-fn plain_integer(text: &str) -> Option<i128> {
-    let digits = text.trim().replace('_', "");
-    let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
-    if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
-}
-
-/// The old/new comparison result for one input value.
-fn holds(operator: &str, value: i128, threshold: i128) -> bool {
-    match operator {
-        ">=" => value >= threshold,
-        "<=" => value <= threshold,
-        "==" => value == threshold,
-        "!=" => value != threshold,
-        ">" => value > threshold,
-        _ => value < threshold,
-    }
-}
-
 /// The argument lists of the direct calls naming `owner` in `text`, in order.
 /// A call preceded by `.` is a method call on another value, not the owner.
 fn owner_calls_in_assertion(text: &str, owner: &str) -> Vec<Vec<String>> {
@@ -4742,11 +4656,10 @@ fn owner_calls_in_assertion(text: &str, owner: &str) -> Vec<Vec<String>> {
     while let Some(found) = text[from..].find(owner) {
         let start = from + found;
         let end = start + owner.len();
-        let before_ok = start == 0
-            || {
-                let before = bytes[start - 1];
-                !(before.is_ascii_alphanumeric() || before == b'_' || before == b'.')
-            };
+        let before_ok = start == 0 || {
+            let before = bytes[start - 1];
+            !(before.is_ascii_alphanumeric() || before == b'_' || before == b'.')
+        };
         let after = text[end..].trim_start();
         if before_ok && after.starts_with('(') {
             let open = end + (text[end..].len() - after.len());
@@ -4795,114 +4708,6 @@ fn balanced_arguments(text: &str, open: usize) -> Option<Vec<String>> {
         index += 1;
     }
     None
-}
-
-/// Whether `text` holds a direct call naming `owner` outside a longer word.
-fn contains_owner_call(text: &str, owner: &str) -> bool {
-    !owner_calls_in_assertion(text, owner).is_empty()
-}
-
-/// The boolean an assertion pins the owner's result to, when it is exactly
-/// one: `assert_eq!(owner(..), true)` (either operand order) or
-/// `assert!(owner(..))` / `assert!(!owner(..))`. Anything else (a message
-/// operand, a compared expression, another macro) is unreadable here.
-fn expected_bool(assertion: &str, owner: &str) -> Option<bool> {
-    let trimmed = assertion.trim();
-    if trimmed.starts_with("assert_eq!") || trimmed.starts_with("debug_assert_eq!") {
-        let arguments = extract_macro_arguments(trimmed)?;
-        let operands = split_top_level(&arguments);
-        if operands.len() < 2 {
-            return None;
-        }
-        let (left, right) = (operands[0].trim(), operands[1].trim());
-        let left_is_owner = contains_owner_call(left, owner);
-        let right_is_owner = contains_owner_call(right, owner);
-        if left_is_owner == right_is_owner {
-            return None;
-        }
-        match if left_is_owner { right } else { left } {
-            "true" => Some(true),
-            "false" => Some(false),
-            _ => None,
-        }
-    } else if trimmed.starts_with("assert!") || trimmed.starts_with("debug_assert!") {
-        let condition = extract_macro_arguments(trimmed)?;
-        if !contains_owner_call(&condition, owner) {
-            return None;
-        }
-        if condition.contains("==") || condition.contains("!=") {
-            return None;
-        }
-        let mut negated = Vec::new();
-        let mut from = 0;
-        while let Some(found) = condition[from..].find(owner) {
-            let start = from + found;
-            let mut before = condition[..start].trim_end().to_string();
-            while before.ends_with('(') {
-                before.pop();
-                before = before.trim_end().to_string();
-            }
-            negated.push(before.ends_with('!'));
-            from = start + owner.len();
-        }
-        if negated.is_empty() || negated.iter().any(|state| *state != negated[0]) {
-            return None;
-        }
-        Some(!negated[0])
-    } else {
-        None
-    }
-}
-
-/// The text inside the outer macro parens of `assert..!(..)`.
-fn extract_macro_arguments(assertion: &str) -> Option<String> {
-    let open = assertion.find('(')?;
-    let bytes = assertion.as_bytes();
-    let mut depth = 0usize;
-    let mut index = open;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(assertion[open + 1..index].to_string());
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-/// The top-level comma-separated parts of already-unparenthesized `text`.
-fn split_top_level(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
-    let mut depth = 0usize;
-    let mut current = String::new();
-    let mut parts = Vec::new();
-    for byte in bytes {
-        match byte {
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                current.push(*byte as char);
-            }
-            b')' | b']' | b'}' => {
-                depth = depth.saturating_sub(1);
-                current.push(*byte as char);
-            }
-            b',' if depth == 0 => {
-                parts.push(current.trim().to_string());
-                current = String::new();
-            }
-            _ => current.push(*byte as char),
-        }
-    }
-    if !current.trim().is_empty() || !parts.is_empty() {
-        parts.push(current.trim().to_string());
-    }
-    parts
 }
 
 #[cfg(test)]
