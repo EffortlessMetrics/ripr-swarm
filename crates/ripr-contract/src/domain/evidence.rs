@@ -317,9 +317,11 @@ impl RelationReason {
             // #5335: a captured callee call is a call fact, so it outranks
             // name and file proximity; it still establishes no owner reach.
             Self::SeamCalleeCall => 3,
-            Self::SameTestFile => 4,
-            Self::SameModule => 5,
-            Self::OwnerNamedTest => 6,
+            // Classification precedence in find_related_tests checks the
+            // owner-named test before same-file, then same-module proximity.
+            Self::OwnerNamedTest => 4,
+            Self::SameTestFile => 5,
+            Self::SameModule => 6,
             Self::ImportPathAffinity => 7,
             // Re-export chain follows: same priority as import-path affinity —
             // the inference is explicit in-source but involves one hop of indirection.
@@ -608,9 +610,9 @@ mod tests {
                 "helper_owner_call",
                 "assertion_target_affinity",
                 "seam_callee_call",
+                "owner_named_test",
                 "same_test_file",
                 "same_module",
-                "owner_named_test",
                 "import_path_affinity",
                 "re_export_chain_followed",
                 "fixture_owner_affinity",

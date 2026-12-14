@@ -865,6 +865,60 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<String> {
     best.map(str::to_string)
 }
 
+/// The explicit path qualifier before `callee` in `text`
+/// (`strict` in `strict::decode(..)`), when the call is path qualified.
+/// A bare or method call carries no explicit qualifier.
+fn explicit_callee_qualifier(text: &str, callee: &str) -> Option<String> {
+    for (start, _) in text.match_indices(callee) {
+        let before = &text[..start];
+        let after = text[start + callee.len()..].trim_start();
+        if !(after.starts_with('(') || after.starts_with("::<")) {
+            continue;
+        }
+        if start > 0
+            && text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            continue;
+        }
+        let Some(path) = before.strip_suffix("::") else {
+            continue;
+        };
+        // The qualifier is the trailing identifier of the path prefix
+        // (`strict` in both `strict::` and `a::strict::`).
+        let qualifier: String = path
+            .chars()
+            .rev()
+            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if qualifier.is_empty() {
+            continue;
+        }
+        return Some(qualifier);
+    }
+    None
+}
+
+/// Whether a test call explicitly qualifies the seam callee through a
+/// different module than the wrapper uses, so the namesake call does not
+/// exercise the wrapper callee (#5335 namesake control).
+fn seam_callee_qualifier_conflicts(
+    call_text: &str,
+    callee: &str,
+    wrapper_qualifier: Option<&str>,
+) -> bool {
+    let Some(expected) = wrapper_qualifier else {
+        return false;
+    };
+    explicit_callee_qualifier(call_text, callee)
+        .is_some_and(|qualifier| qualifier != expected)
+}
+
 #[derive(Clone, Copy)]
 enum RelatedTestCandidates<'a> {
     Indexed(&'a RelatedTestCandidateIndex),
@@ -988,6 +1042,9 @@ fn find_related_tests_with_candidates<'a>(
     // whose captured calls name it relates as SeamCalleeCall; the captured
     // call outranks name and file proximity (#5335).
     let seam_callee = wrapper_seam_callee(probe);
+    let seam_callee_qualifier = seam_callee
+        .as_deref()
+        .and_then(|callee| explicit_callee_qualifier(&probe.expression, callee));
     // Module identity, not the bare file stem: `serialize/mod.rs` is module
     // `serialize`, and a crate root (`lib.rs`, `main.rs`) names no module, so
     // `tokenizer/mod.rs` tests are not related to a `serialize/mod.rs` change
@@ -1533,6 +1590,11 @@ fn find_related_tests_with_candidates<'a>(
                 };
                 test.calls.iter().any(|call| {
                     call.name == callee
+                        && !seam_callee_qualifier_conflicts(
+                            &call.text,
+                            callee,
+                            seam_callee_qualifier.as_deref(),
+                        )
                         // Defeat only when a shadow PRECEDES the call: fn
                         // items hoist (whole body), `let` bindings are
                         // positional (shadow at or before the call line;
@@ -17201,6 +17263,52 @@ let r = try_parse_summary();",
         assert_eq!(related.len(), 1, "{related:?}");
         assert_eq!(related[0].1, RelationReason::OwnerNamedTest, "{related:?}");
         assert!(!related[0].1.establishes_reach(true), "{related:?}");
+    }
+
+    #[test]
+    fn given_namesake_qualified_callee_when_wrapper_probe_then_proximity_relation_stays() {
+        // Namesake control: the wrapper converts `strict::decode`, while
+        // the test calls a different module namesake. The explicit
+        // qualifier conflict defeats the callee relation, so the test
+        // keeps its owner-name proximity instead of seam-callee credit.
+        let owner = function("src/lib.rs", "parse_summary");
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: vec![function("src/lib.rs", "parse_summary")],
+            tests: vec![test_with_call(
+                "src/lib.rs",
+                "parse_summary_accepts_lenient_input",
+                "let result = lenient::decode(raw);",
+                "decode",
+            )],
+            ..Default::default()
+        });
+        let probe = wrapper_error_probe("src/lib.rs", "strict::decode(raw).map_err(Into::into)");
+
+        let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+        assert_eq!(related.len(), 1, "{related:?}");
+        assert_eq!(related[0].1, RelationReason::OwnerNamedTest, "{related:?}");
+    }
+
+    #[test]
+    fn given_matching_qualified_callee_when_wrapper_probe_then_seam_callee_call() {
+        let owner = function("src/lib.rs", "parse_summary");
+        let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: vec![function("src/lib.rs", "parse_summary")],
+            tests: vec![test_with_call(
+                "src/lib.rs",
+                "parse_summary_accepts_strict_input",
+                "let result = strict::decode(raw);",
+                "decode",
+            )],
+            ..Default::default()
+        });
+        let probe = wrapper_error_probe("src/lib.rs", "strict::decode(raw).map_err(Into::into)");
+
+        let related = find_related_tests(&probe, Some(&owner), &index, true, None, None);
+
+        assert_eq!(related.len(), 1, "{related:?}");
+        assert_eq!(related[0].1, RelationReason::SeamCalleeCall, "{related:?}");
     }
 
     #[test]
