@@ -10,7 +10,7 @@ use super::{
 };
 use crate::domain::{ExposureClass, OracleKind, OracleStrength, OwnerKind, RelatedTest};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -21,15 +21,19 @@ mod fstring_call_tests;
 #[cfg(test)]
 mod hidden_code_scan_tests;
 #[cfg(test)]
+mod import_time_caller_tests;
+#[cfg(test)]
 mod method_result_local_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
+pub(super) mod import_time_calls;
 mod project_names;
 mod route_response;
 mod route_response_bindings;
+mod same_class_callers;
 mod test_local_shadow;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
@@ -210,6 +214,7 @@ pub(super) struct RelatedCandidateMemo<'a> {
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
     cross_module_over_cap: HashMap<OwnerKey, bool>,
+    caller_chain_cut: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
     table_readers: super::table_readers::TableReaderMemo,
@@ -287,6 +292,14 @@ impl<'a> RelatedCandidateMemo<'a> {
             .cross_module_over_cap
             .entry(owner_key(owner))
             .or_insert_with(|| cross_module_callers_exceed_cap(owner, owners))
+    }
+
+    /// [`helper_caller_chain_cut`] for the owner, once per run (#18927).
+    pub(super) fn caller_chain_cut(&mut self, owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+        *self
+            .caller_chain_cut
+            .entry(owner_key(owner))
+            .or_insert_with(|| helper_caller_chain_cut(owner, owners))
     }
 
     /// The owner's sink-alignment prep, once per owner (#10914): the owner's
@@ -415,11 +428,19 @@ pub(super) fn sort_related_candidates(candidates: &mut [PythonRelatedCandidate<'
 /// the first row and the repair placement name a test that supplies the
 /// changed input when one exists. Order only: no relation, oracle or class is
 /// read from it.
+///
+/// `helper_row_names_attribute` is `Some(names)` for a reach-only helper row
+/// (RIPR-SPEC-0201 item 5, #18345): whether its test names an attribute the
+/// changed line reads. Inside a run, the helper rows that name one keep the
+/// lead over those that do not, and the keyword order applies inside each
+/// group; each helper row stays in a helper row's slot, so a direct row
+/// keeps its place (#18375 review).
 pub(super) fn prefer_candidates_passing_changed_parameters(
     candidates: &mut [PythonRelatedCandidate<'_>],
     owner: &PythonOwner,
     line_text: &str,
     old_line_text: Option<&str>,
+    helper_row_names_attribute: &dyn Fn(&PythonTest) -> Option<bool>,
 ) {
     let names: Vec<&str> = owner
         .parameters
@@ -446,6 +467,35 @@ pub(super) fn prefer_candidates_passing_changed_parameters(
             tie.sort_by_cached_key(|candidate| {
                 keyword_pass_order(&candidate.test.body_text, &names, owner_name)
             });
+            keep_attribute_helper_rows_first(tie, helper_row_names_attribute);
+        }
+    }
+}
+
+/// Stably moves the helper rows whose test names a changed-line attribute
+/// ahead of the other helper rows, within the slots helper rows already hold.
+fn keep_attribute_helper_rows_first(
+    tie: &mut [PythonRelatedCandidate<'_>],
+    helper_row_names_attribute: &dyn Fn(&PythonTest) -> Option<bool>,
+) {
+    let slots: Vec<(usize, bool)> = tie
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, candidate)| {
+            helper_row_names_attribute(candidate.test).map(|names| (slot, names))
+        })
+        .collect();
+    if slots.iter().all(|(_, names)| *names) || slots.iter().all(|(_, names)| !*names) {
+        return;
+    }
+    let mut rows: Vec<(bool, PythonRelatedCandidate<'_>)> = slots
+        .iter()
+        .filter_map(|&(slot, names)| tie.get(slot).map(|candidate| (names, *candidate)))
+        .collect();
+    rows.sort_by_key(|(names, _)| !*names);
+    for (&(slot, _), (_, candidate)) in slots.iter().zip(rows) {
+        if let Some(entry) = tie.get_mut(slot) {
+            *entry = candidate;
         }
     }
 }
@@ -511,8 +561,19 @@ fn keyword_pass_order(body_text: &str, names: &[&str], owner_name: &str) -> u8 {
     order
 }
 
-/// Most caller hops followed from a changed helper (#4568, #12955).
-const MAX_HELPER_CALLER_DEPTH: usize = 3;
+/// Most caller hops followed from a changed helper (#4568, #12955, #18927).
+/// A parser's leaf sits four or more bare-name calls below the entry point
+/// its tests call (tomli: `loads`, `key_value_rule`, `parse_key_value_pair`,
+/// `parse_value`, `parse_inline_table`), so the walk goes well past that;
+/// each caller is visited once, which ends a recursive cycle.
+pub(super) const MAX_HELPER_CALLER_DEPTH: usize = 12;
+
+/// Most callers followed from one changed helper, over every hop (#18927).
+/// Each one costs a scan of every test, so the walk stops here, nearest
+/// callers first; [`helper_caller_chain_cut`] lets the classifier read an
+/// owner no followed caller relates to a test as unresolved rather than as a
+/// gap.
+pub(super) const MAX_HELPER_CALLERS: usize = 64;
 
 /// Most functions of other modules followed as direct callers of one changed
 /// helper (#12955). Each one costs a scan of every test, so an owner a wide
@@ -534,6 +595,10 @@ pub(super) struct HelperOwnerCallCandidate<'a> {
     /// from another module that imports it (#12955). Such reach is never
     /// graded: the classifier reads it as `static_unknown`.
     pub(super) cross_module: bool,
+    /// The caller reaches the owner only by importing the owner's module,
+    /// whose module-level statements call it (#18964): the test is related
+    /// through the module import, not through a call the caller makes.
+    pub(super) import_time: bool,
 }
 
 /// Tests that call a caller of a changed top-level helper, for an owner no
@@ -626,8 +691,18 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    // A method owner relates through the same-class methods that call it
+    // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
+    let same_class = same_class_callers::same_class_method_callers(owner, owners);
+    let dunders = dunder_entry_callers(owner, owners, by_class);
     let (callers, dunder_module_helper): (Vec<HelperCaller<'_>>, bool) =
-        if let Some(callers) = dunder_entry_callers(owner, owners, by_class) {
+        if dunders.is_some() || !same_class.is_empty() {
+            let mut callers: Vec<&PythonOwner> = dunders.unwrap_or_default();
+            for caller in same_class {
+                if !callers.iter().any(|seen| std::ptr::eq(*seen, caller)) {
+                    callers.push(caller);
+                }
+            }
             (
                 callers
                     .into_iter()
@@ -667,12 +742,64 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
             callers.sort_by_key(|(_, crossed, _)| *crossed);
             (callers, true)
         };
+    let import_time_callers = if dunder_module_helper {
+        import_time_calls::import_time_callers(owner, owners, &callers)
+    } else {
+        Vec::new()
+    };
     let mut found =
         helper_candidates_from_callers(owner, callers, all_tests, dunder_module_helper, owners);
+    // Method owners, whether reached from a protocol dunder or a same-class
+    // caller (#18332).
+    if !dunder_module_helper && !owner.class_path.is_empty() {
+        // #18332 review: the test must reach the owner's own class, not a
+        // namesake caller on another class or a subclass that overrides the
+        // owner, and must not patch the owner away.
+        found.retain(|candidate| {
+            same_class_callers::test_keeps_same_class_reach(
+                candidate.candidate.test,
+                &candidate.caller,
+                owner,
+                owners,
+            )
+        });
+    }
     if dunder_module_helper {
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);
+        let imported =
+            import_time_candidates(owner, import_time_callers, all_tests, owners, &found);
+        found.extend(imported);
         sort_candidates(&mut found);
+    }
+    found
+}
+
+/// The weak relation for the same-module owners whose tests import the
+/// module that calls `owner` at import time (#18964), for a test no caller
+/// already related. Reach-only like every helper relation; marked
+/// `import_time` so the evidence names the module import, not a call.
+fn import_time_candidates<'a>(
+    owner: &PythonOwner,
+    callers: Vec<HelperCaller<'_>>,
+    all_tests: &'a [PythonTest],
+    owners: &[PythonOwner],
+    related: &[HelperOwnerCallCandidate<'a>],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    if callers.is_empty() {
+        return Vec::new();
+    }
+    let mut scan = CallerScan::default();
+    scan.seen.extend(related.iter().map(|helper| {
+        (
+            helper.candidate.test.file.as_path(),
+            helper.candidate.test.qualified_name.as_str(),
+        )
+    }));
+    let mut found =
+        push_candidates_from_callers(owner, callers, all_tests, false, owners, scan).found;
+    for helper in &mut found {
+        helper.import_time = true;
     }
     found
 }
@@ -688,7 +815,8 @@ fn sort_candidates(found: &mut [HelperOwnerCallCandidate<'_>]) {
     });
 }
 
-/// Callers of the owner within [`MAX_HELPER_CALLER_DEPTH`] hops, each with
+/// Callers of the owner within [`MAX_HELPER_CALLER_DEPTH`] hops and
+/// [`MAX_HELPER_CALLERS`] callers, each visited once, each with
 /// whether its path crossed into the owner's module from another module
 /// (#12955). Same-module callers come first, at every hop. An edge is read
 /// from the caller's textual list of callees, which counts a call anywhere
@@ -703,6 +831,47 @@ fn module_function_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
 ) -> Vec<HelperCaller<'o>> {
+    module_function_caller_chain(owner, owners).callers
+}
+
+/// The callers [`module_function_callers`] follows, and whether a bound
+/// stopped the walk while a caller it had not followed remained.
+struct CallerChain<'o> {
+    callers: Vec<HelperCaller<'o>>,
+    cut: bool,
+    /// A caller the walk did not follow because its name is bound more than
+    /// once in its module. Which binding a caller of that name runs is not
+    /// read, so a test further up may still reach the owner.
+    rebound_unfollowed: bool,
+}
+
+/// Whether the caller walk for `owner` stopped at [`MAX_HELPER_CALLER_DEPTH`]
+/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927). A test
+/// may reach the owner through that caller, so an owner with no related test
+/// is not shown to have no test path.
+pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+    helper_owner_is_unique_top_level_function(owner, owners)
+        && module_function_caller_chain(owner, owners).cut
+}
+
+/// Whether the caller walk for `owner` left any caller unfollowed: at a bound
+/// ([`helper_caller_chain_cut`]) or at a function whose name its module binds
+/// more than once. The second is no named limit, since the usual reading is
+/// that the replacement runs, but it is not shown either, so a rule that
+/// needs every path to the owner enumerated must not treat the walk as
+/// complete (review of #19080).
+pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+    if !helper_owner_is_unique_top_level_function(owner, owners) {
+        return false;
+    }
+    let chain = module_function_caller_chain(owner, owners);
+    chain.cut || chain.rebound_unfollowed
+}
+
+fn module_function_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
     let cross_module_entries: Vec<&PythonOwner> = {
         let entries = cross_module_callers(owner, owners);
         if entries.len() > MAX_CROSS_MODULE_CALLERS {
@@ -711,22 +880,62 @@ fn module_function_callers<'o>(
             entries
         }
     };
+    // Positions of the owners of each file, in owner order: a hop reads only
+    // the files its frontier names, so a deep walk does not rescan the
+    // workspace once per hop.
+    let mut by_file: HashMap<&Path, Vec<usize>> = HashMap::new();
+    for (position, caller) in owners.iter().enumerate() {
+        if !caller.is_module_owner() && caller.owner_kind.is_some() {
+            by_file
+                .entry(caller.file.as_path())
+                .or_default()
+                .push(position);
+        }
+    }
+    let cross_module_positions: HashSet<usize> = owners
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            cross_module_entries
+                .iter()
+                .any(|entry| std::ptr::eq(*entry, *candidate))
+        })
+        .map(|(position, _)| position)
+        .collect();
     // (file the name is bound in, bare name, path crossed a module boundary,
     // the functions between that name and the owner in call order)
     let mut frontier: Vec<(&Path, &str, bool, Vec<String>)> =
         vec![(owner.file.as_path(), &owner.name, false, Vec::new())];
     let mut callers: Vec<HelperCaller<'o>> = Vec::new();
-    for _ in 0..MAX_HELPER_CALLER_DEPTH {
-        let mut same_module: Vec<HelperCaller<'o>> = Vec::new();
-        let mut crossing: Vec<HelperCaller<'o>> = Vec::new();
-        for caller in owners {
-            if caller.is_module_owner()
-                || caller.owner_kind.is_none()
-                || std::ptr::eq(caller, owner)
+    let mut followed: HashSet<usize> = HashSet::new();
+    let mut cut = false;
+    let mut rebound_unfollowed = false;
+    // One hop past the bound is read only to learn whether the bound cut a
+    // caller off; nothing it finds is followed.
+    for hop in 0..=MAX_HELPER_CALLER_DEPTH {
+        let at_owner = frontier
+            .iter()
+            .any(|(file, name, _, _)| *file == owner.file.as_path() && *name == owner.name);
+        let mut positions: Vec<usize> = frontier
+            .iter()
+            .filter_map(|(file, _, _, _)| by_file.get(file))
+            .flatten()
+            .copied()
+            .collect();
+        if at_owner {
+            positions.extend(cross_module_positions.iter().copied());
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        let mut same_module: Vec<(usize, HelperCaller<'o>)> = Vec::new();
+        let mut crossing: Vec<(usize, HelperCaller<'o>)> = Vec::new();
+        for position in positions {
+            let Some(caller) = owners.get(position) else {
+                continue;
+            };
+            if std::ptr::eq(caller, owner)
                 || (caller.file == owner.file && caller.name == owner.name)
-                || callers
-                    .iter()
-                    .any(|(seen, _, _)| std::ptr::eq(*seen, caller))
+                || followed.contains(&position)
             {
                 continue;
             }
@@ -740,11 +949,12 @@ fn module_function_callers<'o>(
                             caller,
                             // A bare name reaches a top-level function of that
                             // file, not a method that spells the same.
-                            owners.iter().find(|bound| {
-                                top_level_function(bound)
-                                    && bound.file.as_path() == *file
-                                    && bound.name == *name
-                            }),
+                            by_file
+                                .get(file)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|position| owners.get(*position))
+                                .find(|bound| top_level_function(bound) && bound.name == *name),
                             name,
                         )
                 })
@@ -771,26 +981,52 @@ fn module_function_callers<'o>(
                     // caller: a test's bare `name(` call is not shown to reach
                     // a method of another module (Devin review of #13890).
                     if top_level_function(caller) {
-                        crossing.push((caller, true, via));
+                        crossing.push((position, (caller, true, via)));
                     }
                 } else {
-                    same_module.push((caller, false, via));
+                    same_module.push((position, (caller, false, via)));
                 }
-            } else if frontier
-                .iter()
-                .any(|(file, name, _, _)| *file == owner.file.as_path() && *name == owner.name)
-                && cross_module_entries
-                    .iter()
-                    .any(|entry| std::ptr::eq(*entry, caller))
+            } else if at_owner
+                && cross_module_positions.contains(&position)
                 && calls_the_imported_helper_in_own_scope(caller, owner, owners)
             {
-                crossing.push((caller, true, Vec::new()));
+                crossing.push((position, (caller, true, Vec::new())));
             }
         }
         let mut next = Vec::new();
-        for (caller, crossed, via) in same_module.into_iter().chain(crossing) {
-            // Only a top-level function is callable by bare name again.
-            if top_level_function(caller) {
+        for (position, (caller, crossed, via)) in same_module.into_iter().chain(crossing) {
+            if hop == MAX_HELPER_CALLER_DEPTH || callers.len() == MAX_HELPER_CALLERS {
+                cut = true;
+                break;
+            }
+            followed.insert(position);
+            // Only a top-level function is callable by bare name again, and
+            // only while its name still resolves to it: a second `def` of
+            // that name or a later module-level binding replaces it, so a
+            // caller of the name runs the replacement, which need not reach
+            // the owner (Devin review of #19080). The caller itself stays
+            // recorded, as on main: a test that calls it by name is still
+            // related.
+            // A module whose bindings cannot be enumerated (`*`: a star
+            // import, say) is no evidence that this name was replaced, so
+            // its functions are followed as before.
+            let bound_once = !caller
+                .class_facts
+                .module_rebound_names
+                .iter()
+                .any(|name| name == &caller.name)
+                && by_file
+                    .get(caller.file.as_path())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|position| owners.get(*position))
+                    .filter(|other| top_level_function(other) && other.name == caller.name)
+                    .count()
+                    == 1;
+            if top_level_function(caller) && !bound_once {
+                rebound_unfollowed = true;
+            }
+            if top_level_function(caller) && bound_once {
                 next.push((
                     caller.file.as_path(),
                     caller.name.as_str(),
@@ -800,7 +1036,7 @@ fn module_function_callers<'o>(
             }
             callers.push((caller, crossed, via));
         }
-        if next.is_empty() {
+        if cut || next.is_empty() {
             break;
         }
         frontier = next;
@@ -809,7 +1045,11 @@ fn module_function_callers<'o>(
     // path that crossed a module boundary, so a test both reach keeps the
     // same-module reading (the fold credits the first caller).
     callers.sort_by_key(|(_, crossed, _)| *crossed);
-    callers
+    CallerChain {
+        callers,
+        cut,
+        rebound_unfollowed,
+    }
 }
 
 /// Whether `caller` may be followed through the bare call of `name` that its
@@ -1023,6 +1263,7 @@ fn push_candidates_from_callers<'a>(
                     // owner itself (#14150).
                     via: if via_route { Vec::new() } else { via.clone() },
                     cross_module: cross_module && !via_route,
+                    import_time: false,
                 });
             }
         }
@@ -1433,8 +1674,8 @@ fn related_test_relation_with(
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    mentions(parent_name) || mentions(parent)
+                    nested_parent_bare_name(owner, parent).is_some_and(&mentions)
+                        || mentions(parent)
                 }))
         && !owner
             .cli_subcommand
@@ -1449,6 +1690,19 @@ fn related_test_relation_with(
         return None;
     }
     related_test_relation_scan(test, owner)
+}
+
+/// The bare name a test calls or imports to run the enclosing function of a
+/// nested owner (`outer` for `outer.inner`). `None` when the nested function
+/// sits inside a class: its parent is then a method (`Box.render`) or a def
+/// local to one, and a bare `render(...)` or `from m import render` names a
+/// module function of the same name, not that parent (#19074). The qualified
+/// parent (`Box.render(...)`) is still matched by the callers.
+fn nested_parent_bare_name<'a>(owner: &PythonOwner, parent: &'a str) -> Option<&'a str> {
+    owner
+        .class_path
+        .is_empty()
+        .then(|| parent.rsplit('.').next().unwrap_or(parent))
 }
 
 /// The name every relation of `owner` needs the test to spell, or `None` when
@@ -2642,8 +2896,8 @@ pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    let parent_name = parent.rsplit('.').next().unwrap_or(parent);
-                    contains_call_name(body_text, parent_name)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| contains_call_name(body_text, parent_name))
                         || contains_call_name(body_text, parent)
                 }))
         || (matches!(
@@ -3910,7 +4164,8 @@ fn import_binds_owner_name(import: &PythonImport, owner: &PythonOwner, test: &Py
                 .qualified_name
                 .rsplit_once('.')
                 .is_some_and(|(parent, _)| {
-                    import.imported == parent.rsplit('.').next().unwrap_or(parent)
+                    nested_parent_bare_name(owner, parent)
+                        .is_some_and(|parent_name| import.imported == parent_name)
                 }))
         || (import.imported == "*"
             && !owner.name.starts_with('_')
@@ -4488,10 +4743,20 @@ pub(super) fn owner_class_locals(
     class: &str,
 ) -> Vec<String> {
     let mut locals = Vec::new();
+    // The test's module may rebind the class name after the import
+    // (`Stats = Other`, a later `class Stats`, a `global` write, a star
+    // import, `mod.Stats = Other`, `globals()["Stats"] = Other`, #19072): the
+    // name then constructs something other than the owner class, so no local
+    // names it.
+    let rebinding = &test.constant_rebinding;
+    if rebinding.may_replace_class(class) {
+        return locals;
+    }
     for import in &test.imports {
         if import.imported == class
             && !import.alias.is_empty()
             && !locals.contains(&import.alias)
+            && !rebinding.may_replace_class(&import.alias)
             && !test_rebinds_import_alias(test, &import.alias)
             // A second import of the same name rebinds it at module level.
             && test

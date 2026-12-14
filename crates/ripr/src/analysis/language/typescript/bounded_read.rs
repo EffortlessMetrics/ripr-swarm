@@ -21,6 +21,32 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
+pub(super) const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
+
+/// Read from the analyzed snapshot, under the adapter's bounded-read policy.
+pub(super) fn read_small_source(root: &Path, path: &Path) -> Option<String> {
+    if path.is_absolute()
+        || path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    crate::analysis::input_boundary::observe_module_read(root, &root.join(path), false);
+    let mut read = read_workspace_sources_capped(
+        root,
+        &[path.to_path_buf()],
+        MAX_WITNESS_SOURCE_BYTES,
+        MAX_WITNESS_SOURCE_BYTES,
+    );
+    read.sources.remove(path)
+}
+
 /// Env override for [`DEFAULT_TS_MAX_FILE_READ_BYTES`].
 pub(crate) const TS_MAX_FILE_READ_BYTES_ENV: &str = "RIPR_TS_MAX_FILE_READ_BYTES";
 /// Per-file read cap, mirroring `edit_cage.rs::MAX_CAPTURE_FILE_BYTES`.
