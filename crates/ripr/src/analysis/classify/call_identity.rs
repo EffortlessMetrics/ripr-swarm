@@ -90,8 +90,10 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
+pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 
 /// `(bare name, enum name, test file)`.
@@ -173,6 +175,14 @@ pub(crate) struct CallIdentityMemos {
     /// file and masked initializer, built once per index on first use by
     /// the owner-return pin's self-computed expected-value check.
     constants: std::sync::OnceLock<ConstantTable>,
+    /// #19210: whether a built `tests/` target loads each test file asked
+    /// about, so the chain walk and manifest reads run once per file.
+    loaded_test_files:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, std::sync::Arc<bool>>>,
+    /// #19210: whether each package's composition is fully modeled, one
+    /// whole-index pass per package rather than per queried test file.
+    settled_packages:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<Option<String>, std::sync::Arc<bool>>>,
     /// #9209: the workspace's non-plain `Drop` impls, read once per index so
     /// `drop_is_plain` is a lookup instead of a per-probe corpus parse.
     drop_impls: std::sync::OnceLock<super::element_field_pin::DropImplIndex>,
@@ -4084,6 +4094,12 @@ pub(in crate::analysis) fn qualified_owner_calls_resolve(
     call_line: usize,
 ) -> bool {
     if owner.item.container != FunctionContainer::Free {
+        return true;
+    }
+    // #19210: the one identity every consumer reads (rows, chain edges,
+    // withheld declines), so a `#[path]`-loaded helper's call is settled by
+    // the same predicate everywhere and never in one consumer alone.
+    if loaded_test_helper_call_resolves(index, owner, test, call_text) {
         return true;
     }
     call_qualifiers(call_text, &owner.name)
