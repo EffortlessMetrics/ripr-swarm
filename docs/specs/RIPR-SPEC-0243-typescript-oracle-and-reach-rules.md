@@ -47,6 +47,7 @@ Linked issues:
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
+- #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
@@ -221,14 +222,24 @@ counts, even when its type annotation contains a method signature.
 A plain `const` function value with no reference outside its declaration
 does not execute its body. Relation discovery masks that initializer in a
 separate reach view, including heuristic fallbacks and supported named
-callback bodies, while retaining the original source for evidence. Called, aliased or passed functions retain
-the existing bounded rules; opaque `eval`, `with` and escaped identifiers
+callback bodies, while retaining the original source for evidence. Opaque
+`eval`, `with` and escaped identifiers
 prevent this unused-value proof. Byte-preserving masking keeps Unicode
 source offsets aligned with parser spans. If the owner call is only in that
 unused closure, no test path is established. If the owner executes outside
 the closure but only its assertion is dead, the existing `weakly_exposed`
 with unknown oracle remains correct. Supported executed callbacks retain
 RIPR-SPEC-0246 semantics; this is not a general invocation graph.
+
+A recognized synchronous `expect` value matcher can inspect an inline
+function without invoking it (#19280). Mask that argument, including its
+parameter defaults, in the reach view. A check on that function object
+cannot observe a separate executed call. This applies to `toBe`,
+`toHaveLength`, smoke checks, literal `toEqual` and `toStrictEqual`, and
+checks against the built-in `Function` constructor with `toBeInstanceOf`
+or `expect.any`. The same holds under `.not`. Throw matchers, promise
+modifiers, files that may register matchers, immediately invoked functions
+and other passed or aliased functions keep their existing rules.
 
 The complementary `jest-mined-local-noop-describe` and
 `jest-mined-local-noop-test` corpus cases are incorporated from #8968,
@@ -582,7 +593,19 @@ ragged rows keep `typescript_table_case_unresolved`.
 Each assertion expression is tried in this order; the first match wins:
 
 1. chai BDD `expect(...).<chain>.<terminal>`, only when the file binds
-   chai `expect` or the chai module;
+   chai `expect` or the chai module, or imports `expect` from `vitest`
+   (Vitest's `expect` is built on chai and answers both APIs, #19166; the
+   `@jest/globals` one does not, and a chain on it stays unread; a file
+   that spells `<binding>.extend` on its Vitest `expect` keeps only step 2,
+   since an added matcher can replace a chai terminal; other spellings of
+   the call (a bracket member, a copy of the binding) and a matcher added in
+   a setup file are not seen, as chai plugins are not for chai's own
+   `expect`; `v.expect`, `.resolves`/`.rejects` ahead of a chai chain and
+   Vitest globals with no import stay unread). A chai equality terminal
+   takes the step 2 caps on `toBe`: a self-comparing dynamic expected
+   (rule 9), a top-level asymmetric matcher, and an equality on a derived
+   property (`typeof f(x)`, `[f(x)].length`) read `relational_check` / weak
+   on either library's `expect`;
 2. Jest/Vitest `expect(...)[.resolves|.rejects][.not].<matcher>(...)`;
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported
@@ -2232,6 +2255,42 @@ of these hold, and otherwise the call reads as before:
 A helper in another file, a call under a
 condition or loop, a nested `describe` test, a computed argument, or a helper
 with control flow stays `no_static_path` exactly as before.
+
+**An exact assertion on a collapsing projection of the owner earns no exact
+credit (#18185).** A value-seam `exact_value` assertion whose actual expression
+names the owner only inside projections that commonly map the old and the new
+result to the same answer does not confirm the changed sink and reads
+`weakly_exposed`: an ordering comparison (`<`, `>`, `<=`, `>=`, `instanceof`,
+`in`), `%`, boolean coercion (prefix `!`, a ternary condition, the left side of
+`&&`, `Boolean(...)`), `typeof` / `void`, `Math.sign`, `isNaN` / `isFinite` and
+the `Number.is*` / `Array.isArray` checks, a predicate method
+(`.includes`, `.has`, `.startsWith`, `.endsWith`, `.some`, `.every`, `.test`)
+on or around the owner value, the length of a stringified value
+(`String(score(1)).length`), and `.length` / `.size` of
+the owner value when the changed line may keep the length (it returns a string
+or array literal, or pads with `padStart` / `padEnd`, and calls no
+length-changing method such as `.slice(`). `assert.strictEqual(score(1) > 0, true)`
+passes on `n + 1` and `n + 2`, so it reads weak.
+
+Every other expression keeps the reading it had before this rule. A lossless
+projection still discriminates: `String(score(1))`, a character of it
+(`String(score(1))[0]`, `.charAt(0)`), `Number(score(1))`,
+`score(1) === 3`, `score(1) * 10`, `score(1) + 0`, `.toString()`, unary minus,
+member and index reads, and `??` / `||` fallbacks. Value-preserving wrappers
+(`await`, parentheses, non-null `!`, `as T`, `satisfies T`, a receiver chain,
+type arguments, one-argument `Array.from` / `JSON.stringify`) are read through
+before the context is judged. When the owner appears more than once, one
+value-bearing occurrence keeps the reading
+(`typeof price === 'function' ? price(150) : 0` is judged by `price(150)`). A
+local initialized from a collapsing projection (`const ok = score(1) > 0`) is no
+owner alias for the one-hop credit, also when the initializer names a token of
+the changed line (`const ok = score(total) > 0` while `total + 1` becomes
+`total + 2`); the initializer is read to its statement end across lines and
+brackets, and one that cannot be closed keeps the prior reading. An alias has
+no changed-line context, so the two context-dependent projections keep their
+prior reading there: its `.length` is judged as a length the edit moves, and a
+boolean coercion (`const ok = !score(1)`) as one over a boolean value. Same-length literal swaps read through any other path are
+the #17980 literal-collapse judgment.
 
 **A dropped boolean operand needs a tested input it decides (#16969).** When the
 only difference between the old and new changed line is one operand of a `&&`
