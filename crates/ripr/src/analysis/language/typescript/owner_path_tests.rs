@@ -922,7 +922,7 @@ fn owner_path_require_destructure_through_barrel_at_the_gate() -> Result<(), Str
 /// Review of #6940 (Devin, on the merge with main): the barrel exemption
 /// trusts the literal `require("<barrel>")` only when the file leaves the
 /// `require` identifier alone and replaces no member named like the owner.
-/// A suite-level loader, an assignment to `require`, or a file-level
+/// A file-level `require` loader, an assignment to `require`, or a file-level
 /// `lib.applyDiscount = fake` on the barrel object each withhold it; the
 /// twins (another loader name, another member) keep the exemption.
 #[test]
@@ -943,14 +943,15 @@ fn owner_path_require_destructure_through_barrel_loader_and_replacement_guards()
         ))
     };
     const BODY: &str = "test('t', () => {\n    const { applyDiscount } = require('../src/index');\n    expect(applyDiscount(100)).toBe(90);\n  });\n";
-    let suite = |setup: &str| format!("describe('pricing', () => {{\n  {setup}\n  {BODY}}});\n");
+    // A test inside `describe` already reads
+    // `RejectedUnrelatedImportOrDestructure` before this guard is asked, so
+    // the loaders sit at file level.
+    let top = |setup: &str| format!("{setup}\n{}", BODY.replace("\n  ", "\n"));
     // Twins first: the fixtures still reach the exemption.
     assert_eq!(
-        disposition(&suite(
-            "const loader = () => ({ applyDiscount: () => 90 });"
-        ))?,
+        disposition(&top("const loader = () => ({ applyDiscount: () => 90 });"))?,
         D::OwnerNameCallUnanchored,
-        "suite with another loader name"
+        "file with another loader name"
     );
     assert_eq!(
         disposition(&format!(
@@ -962,8 +963,8 @@ fn owner_path_require_destructure_through_barrel_loader_and_replacement_guards()
     );
     for (name, source) in [
         (
-            "suite-level require loader",
-            suite("const require = () => ({ applyDiscount: () => 90 });"),
+            "file-level require loader",
+            top("const require = () => ({ applyDiscount: () => 90 });"),
         ),
         (
             "assignment to require",
