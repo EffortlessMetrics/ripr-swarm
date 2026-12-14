@@ -126,9 +126,11 @@ pub(super) fn unreturned_field_store(
     }
     !fields.is_empty()
         && (store_is_dead(body, line, &line_of)
-            || !fields
-                .iter()
-                .any(|field| field_reaches_result(body, field, line, &line_of)))
+            || !fields.iter().any(|field| {
+                let member_reads =
+                    |member: &str| class_member_reads_field(owner_source, owner, member, field);
+                field_reaches_result(body, field, line, &line_of, &member_reads)
+            }))
 }
 
 /// The `self.<field>` names a store statement writes: each target (a
@@ -573,6 +575,7 @@ fn field_reaches_result(
     field: &str,
     changed_line: usize,
     line_of: &dyn Fn(usize) -> usize,
+    member_reads: &dyn Fn(&str) -> bool,
 ) -> bool {
     let mut flow = OwnerFlow::default();
     let mut returns_self = false;
@@ -708,7 +711,10 @@ fn field_reaches_result(
         }
         returns_self |= hands_back_self(expr);
         walk_expr(expr, &mut |inner| match inner {
-            Expr::Attribute(attribute) if reads_self_field(attribute, field) => {
+            Expr::Attribute(attribute)
+                if reads_self_field(attribute, field)
+                    || reads_field_reading_member(attribute, member_reads) =>
+            {
                 result_names.insert(None);
             }
             Expr::Name(name) => {
@@ -730,7 +736,8 @@ fn field_reaches_result(
                 let mut read = false;
                 walk_expr(value, &mut |inner| {
                     if let Expr::Attribute(attribute) = inner {
-                        read |= reads_self_field(attribute, field);
+                        read |= reads_self_field(attribute, field)
+                            || reads_field_reading_member(attribute, member_reads);
                     }
                 });
                 read
@@ -742,6 +749,90 @@ fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
     attribute.attr.as_str() == field
         && matches!(attribute.ctx, ast::ExprContext::Load)
         && matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self")
+}
+
+/// `self.<member>` (a property read, or a method the expression calls) where
+/// `<member>` is a method of the owner's class whose own body reads the
+/// stored field (#18908 pins `return self.average` over a `@property` that
+/// returns `self.total` as carrying the store).
+fn reads_field_reading_member(
+    attribute: &ast::ExprAttribute,
+    member_reads: &dyn Fn(&str) -> bool,
+) -> bool {
+    matches!(attribute.ctx, ast::ExprContext::Load)
+        && matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self")
+        && !attribute.attr.as_str().starts_with("__")
+        && member_reads(attribute.attr.as_str())
+}
+
+/// Whether a method named `member` of the owner's class reads
+/// `self.<field>` in its own body. The class is the one in the owner's file
+/// whose body holds the owner's first line; a member defined more than once
+/// there, an unparsable file, or a class not found answers `false`.
+fn class_member_reads_field(
+    owner_source: &str,
+    owner: &PythonOwner,
+    member: &str,
+    field: &str,
+) -> bool {
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner>"), owner_source)
+    else {
+        return false;
+    };
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(owner_source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let line_of = |offset: usize| line_starts.partition_point(|&start| start <= offset);
+    let mut classes: Vec<&ast::StmtClassDef> = Vec::new();
+    collect_classes(&module.body, &mut classes);
+    let Some(class) = classes
+        .into_iter()
+        .filter(|class| {
+            let range = class.range();
+            (line_of(usize::from(range.start()))..=line_of(usize::from(range.end())))
+                .contains(&owner.start_line)
+        })
+        .min_by_key(|class| usize::from(class.range().end()) - usize::from(class.range().start()))
+    else {
+        return false;
+    };
+    let bodies: Vec<&[Stmt]> = class
+        .body
+        .iter()
+        .filter_map(|statement| match statement {
+            Stmt::FunctionDef(function) if function.name.as_str() == member => {
+                Some(&function.body[..])
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str() == member => {
+                Some(&function.body[..])
+            }
+            _ => None,
+        })
+        .collect();
+    let [body] = bodies[..] else {
+        return false;
+    };
+    let mut read = false;
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Attribute(attribute) = expr {
+            read |= reads_self_field(attribute, field);
+        }
+    });
+    read
+}
+
+/// Every class definition in `statements`, nested ones included.
+fn collect_classes<'a>(statements: &'a [Stmt], classes: &mut Vec<&'a ast::StmtClassDef>) {
+    for statement in statements {
+        if let Stmt::ClassDef(class) = statement {
+            classes.push(class);
+            collect_classes(&class.body, classes);
+        }
+        for suite in compound_suites(statement).unwrap_or_default() {
+            collect_classes(suite, classes);
+        }
+    }
 }
 
 /// `self`, or a tuple/list/starred element list holding it directly.

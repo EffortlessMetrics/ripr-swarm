@@ -771,3 +771,21 @@ fn bot_review_over_withholds_keep_their_credit() -> Result<(), String> {
     assert!(!withholds_at(source, "self.total = 2")?);
     Ok(())
 }
+
+#[test]
+fn a_returned_class_member_that_never_reads_the_stored_field_is_not_credited() -> Result<(), String>
+{
+    let unrelated = "class Ledger:\n    def __init__(self):\n        self.total = 0\n        self.count = 0\n\n    @property\n    def size(self):\n        return self.count\n\n    def add(self, amount):\n        self.total += amount * 2\n        return self.size\n";
+    // The same name on another class of the file does not stand in for the
+    // owner's own member.
+    let elsewhere = "class Other:\n    @property\n    def size(self):\n        return self.total\n\n\nclass Ledger:\n    def __init__(self):\n        self.total = 0\n        self.count = 0\n\n    @property\n    def size(self):\n        return self.count\n\n    def add(self, amount):\n        self.total += amount * 2\n        return self.size\n";
+    // A member defined twice in the class is not resolved.
+    let twice = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def size(self):\n        return self.total\n\n    def size(self):\n        return 0\n\n    def add(self, amount):\n        self.total += amount * 2\n        return self.size()\n";
+    for source in [unrelated, elsewhere, twice] {
+        assert_withheld(&ledger(
+            source,
+            "    ledger = Ledger()\n    assert ledger.add(3) == 0",
+        )?);
+    }
+    Ok(())
+}

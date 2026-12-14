@@ -415,6 +415,36 @@ fn a_self_field_read_through_a_property_keeps_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn a_self_field_read_through_a_method_call_keeps_exposed() -> Result<(), String> {
+    // #19409's unreturned-store guard credits a returned class member whose
+    // own body reads the stored field, a called method as well as a property.
+    let old = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def doubled(self):\n        return self.total * 2\n\n    def add(self, x):\n        self.total += x\n        return self.doubled()\n";
+    reads_as(
+        old,
+        &old.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 6\n",
+        9,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_returned_property_that_never_reads_the_stored_field_stays_weak() -> Result<(), String> {
+    // The member must read the stored field: `size` returns another field,
+    // and a same-named property of another class in the file does not count.
+    let old = "class Other:\n    @property\n    def size(self):\n        return self.total\n\n\nclass Counter:\n    def __init__(self):\n        self.total = 0\n        self.count = 0\n\n    @property\n    def size(self):\n        return self.count\n\n    def add(self, x):\n        self.total += x\n        return self.size\n";
+    reads_as(
+        old,
+        &old.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 0\n",
+        17,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
 fn a_builder_that_returns_self_keeps_exposed() -> Result<(), String> {
     let old =
         "class Builder:\n    def set(self, n):\n        self.value = n * 3\n        return self\n";
