@@ -1723,6 +1723,10 @@ export class RiprClientController {
     if (generation !== this.startGeneration) {
       return true;
     }
+    if (inventory !== undefined && 'refusal' in inventory) {
+      this.runtime.showErrorMessage(inventory.refusal);
+      return true;
+    }
     if (!inventory) {
       this.runtime.showInformationMessage(
         'ripr could not read the repair attempt inventory; Start Current Repair is unavailable until agent status is readable.'
@@ -1834,6 +1838,10 @@ export class RiprClientController {
     const generation = this.startGeneration;
     const rows = await this.readAttemptInventory(server.command, root);
     if (generation !== this.startGeneration) {
+      return;
+    }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.runtime.showErrorMessage(rows.refusal);
       return;
     }
     if (rows === undefined) {
@@ -2703,6 +2711,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the inventory read.');
       return;
     }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.failAttemptStatus(rows.refusal);
+      return;
+    }
     if (rows === undefined) {
       this.failAttemptStatus(
         'ripr repair-attempt status is unavailable: the CLI schema is unrecognized or older than RIPR-SPEC-0217.'
@@ -2762,6 +2774,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the selected read.');
       return;
     }
+    if (status !== undefined && 'refusal' in status) {
+      this.failAttemptStatus(status.refusal);
+      return;
+    }
     if (!status) {
       this.failAttemptStatus(`ripr could not read the selected repair attempt ${resolution.attemptId}.`);
       return;
@@ -2789,13 +2805,13 @@ export class RiprClientController {
   private async readAttemptInventory(
     command: string,
     root: string
-  ): Promise<AttemptInventoryRow[] | undefined> {
+  ): Promise<AttemptInventoryRow[] | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(command, ['agent', 'status', '--root', root, '--json'], root);
     } catch (error) {
       this.output.appendLine(`ripr agent status inventory failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAttemptInventory);
   }
@@ -2804,7 +2820,7 @@ export class RiprClientController {
     command: string,
     root: string,
     attemptId: string
-  ): Promise<AgentAttemptStatus | undefined> {
+  ): Promise<AgentAttemptStatus | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(
@@ -2814,7 +2830,7 @@ export class RiprClientController {
       );
     } catch (error) {
       this.output.appendLine(`ripr agent status --attempt failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAgentAttemptStatus);
   }
@@ -5884,6 +5900,15 @@ async function writeTestClipboardCapture(text: string): Promise<void> {
   }
 }
 
+/**
+ * A command line the extension refused to hand to cmd.exe (#17823). Callers
+ * that would otherwise turn a failed CLI read into a schema or availability
+ * message show this message instead, since it names the remedy.
+ */
+export class BatchShimRefusal extends Error {}
+
+type AttemptReadRefusal = { readonly refusal: string };
+
 function execRiprProcess(
   command: string,
   args: string[],
@@ -5919,7 +5944,7 @@ function execRiprProcess(
     if (isWindowsBatchShim(command)) {
       const shim = windowsBatchShimCommandLine(command, args);
       if ('refusal' in shim) {
-        reject(new Error(shim.refusal));
+        reject(new BatchShimRefusal(shim.refusal));
         return;
       }
       cp.exec(shim.commandLine, { cwd, maxBuffer: 1024 * 1024 }, settle);

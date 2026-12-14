@@ -211,6 +211,7 @@ and on stderr.
 /// exhaustive reference stays in [`CHECK_HELP`], reachable with `--help --all`;
 /// flag mining for typo suggestions and the help tests read the full text.
 pub(super) const CHECK_HELP_SHORT: &str = r#"Analyze the current diff and name the changed behavior your tests may not catch.
+Default build: Rust, with Python, TypeScript and JavaScript in preview.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
@@ -242,9 +243,11 @@ Examples:
   ripr check --base origin/main --json --quiet
                             --json on a pipe is already quiet; --quiet also
                             silences a terminal.
-More: `ripr check --help --all` lists every option, format and env variable.
-"#;
+  ripr capabilities         Language support and limits for this build.
+More: `ripr check --help --all` lists every option, format and env variable."#;
 pub(super) const CHECK_HELP: &str = r#"Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
+The default build checks Rust, with Python, TypeScript and JavaScript in preview.
+Run `ripr capabilities` for this build's language support and limits.
 
 Usage: ripr check [OPTIONS] [PATH...]
 

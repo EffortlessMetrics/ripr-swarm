@@ -11033,6 +11033,7 @@ fn classify_resolved_owner_once(
             | TypeScriptMethodKind::FieldShadowed
             | TypeScriptMethodKind::ReplacedInConstructor
             | TypeScriptMethodKind::ReplacedByAssignment
+            | TypeScriptMethodKind::PrototypeWritten
     );
     let alias_gap: Option<TsAliasGapDisclosure> = if unreachable_method {
         None
@@ -11455,24 +11456,28 @@ fn classify_resolved_owner_once(
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
     // new `return` evaluate differently is the witness instead.
+    let exact_return_observer = if strong_oracle_present
+        && probe_shape.specific
+        && probe_shape.family == ProbeFamily::Predicate
+        && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
+        && lookup_change.is_none()
+    {
+        ts_changed_return_observer_index(
+            line,
+            line_text,
+            old_line_text,
+            context.single_line_replacement,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
-        || (probe_shape.specific
-            && probe_shape.family == ProbeFamily::Predicate
-            && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
-            && lookup_change.is_none()
-            && !ts_changed_return_separating_pins(
-                &probe_shape.family,
-                line,
-                line_text,
-                old_line_text,
-                context.single_line_replacement,
-                owner,
-                related_candidates,
-                alias_map,
-                workspace_root,
-            )
-            .is_empty());
+        || exact_return_observer.is_some();
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -12762,14 +12767,16 @@ fn classify_resolved_owner_once(
     );
 
     let mut evidence = vec![format!("owner: {}", owner.name)];
-    // The activation already pairs a live assertion and the boundary input in
-    // this test. An assertion-site reference alone has no such implication.
+    // Both the boundary activation and the exact-return witness pair a live
+    // assertion with its input. Their indices follow the same candidate order
+    // as the public rows. An assertion-site reference alone cannot do this.
     if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
         && let Some(index) = predicate_activations
             .iter()
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+            .or(exact_return_observer)
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
@@ -16589,6 +16596,12 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
             owner.name
         );
     }
+    if owner.method_kind == TypeScriptMethodKind::PrototypeWritten {
+        return format!(
+            "This file writes to a prototype in a form ripr does not follow to one member (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an alias of a prototype), so a call of `{}` may run a written value, not the changed code.",
+            owner.name
+        );
+    }
     if owner.method_kind == TypeScriptMethodKind::FieldShadowed {
         return format!(
             "A field of the same class is also named `{}` and shadows this body, so a call of `{}` runs the field's value, not the changed code (RIPR-SPEC-0243 rule 28).",
@@ -16690,6 +16703,14 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
         };
         return format!(
             "TypeScript preview advisory: an assignment to `{0}` in this file replaces the method, so a test calling `{0}` runs the assigned value, not the changed body. Remove the assignment, {keep}, or make the change in the assigned function, then rerun `ripr check`.",
+            owner.name
+        );
+    }
+    if owner.method_kind == TypeScriptMethodKind::PrototypeWritten {
+        // #19460: ripr cannot tell which body a direct receiver call runs,
+        // so the usual "add a direct call" advice would not settle it.
+        return format!(
+            "TypeScript preview advisory: this file writes to a prototype in a form ripr does not follow to one member, so it cannot tell whether a test calling `{0}` runs the changed body. Keep the member's one definition in the class body, or make the change in the value the file writes, then rerun `ripr check`.",
             owner.name
         );
     }

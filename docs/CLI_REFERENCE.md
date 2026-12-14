@@ -1500,6 +1500,7 @@ Examples:
 
 ```text
 Analyze the current diff and name the changed behavior your tests may not catch.
+Default build: Rust, with Python, TypeScript and JavaScript in preview.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
@@ -1531,6 +1532,7 @@ Examples:
   ripr check --base origin/main --json --quiet
                             --json on a pipe is already quiet; --quiet also
                             silences a terminal.
+  ripr capabilities         Language support and limits for this build.
 More: `ripr check --help --all` lists every option, format and env variable.
 ```
 
@@ -1538,6 +1540,8 @@ Every option: `ripr help check --all`
 
 ```text
 Analyze a diff or workspace and emit findings in human, JSON, SARIF, or badge form.
+The default build checks Rust, with Python, TypeScript and JavaScript in preview.
+Run `ripr capabilities` for this build's language support and limits.
 
 Usage: ripr check [OPTIONS] [PATH...]
 
