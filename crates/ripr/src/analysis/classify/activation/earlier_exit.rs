@@ -30,18 +30,22 @@
 //! comparison. For such an owner a row is withdrawn only when the same
 //! reading also shows the call skipping every place in the body that could
 //! re-enter: each mention of the owner, a path call or name of a same-file
-//! function that may reach it, and every call this file cannot resolve (a
-//! method call, another module, a macro, a closure, an imported name). When
-//! the file implements a trait a plain expression calls (an operator,
-//! `Index`, `Deref`, `Drop`, `?`, `for`), no row of such an owner is
-//! withdrawn. So `fee(18, 0)` leaves by `if depth == 0 { return 0; }` and is
-//! withdrawn even though the comparison's own `else` recurses, while a guard,
-//! an exit, a statement before the exit or a fall-through path that can
-//! re-enter keeps the row. Recorded limits, both keeping the row: a site in
-//! a guard that short-circuit skips still counts, and a call back that the
-//! helper never takes for these inputs still counts. An owner whose body
-//! never names itself reads as before, even when it re-enters only through
-//! another function.
+//! function that may reach it, every call this file cannot resolve (a method
+//! call, another module, a macro, a closure, an imported name), and every
+//! expression that can run code without naming it (an operator or deref
+//! that is not over integer and bool parameters and literals, an index, a
+//! `?`, a `for`, an `.await`, a struct literal of a type declared elsewhere,
+//! a path into another module, a static or const whose initializer runs
+//! code). When the file implements a trait it does not declare, or calls a
+//! macro at item level, no row of such an owner is withdrawn. So
+//! `fee(18, 0)` leaves by `if depth == 0 { return 0; }` and is withdrawn even
+//! though the comparison's own `else` recurses, while a guard, an exit, a
+//! statement before the exit or a fall-through path that can re-enter keeps
+//! the row. Recorded limits, both keeping the row: a site in a guard that
+//! short-circuit skips still counts, and a call back that a helper never
+//! takes for these inputs still counts. An owner whose body never names
+//! itself reads as before, even when it re-enters only through another
+//! function.
 
 use super::ParameterValue;
 use crate::analysis::facts::FunctionSummary;
@@ -201,12 +205,15 @@ impl<'a> EarlierExit<'a> {
             if mentions.is_empty() {
                 return Vec::new();
             }
-            // Without the file, the owner's own text stands in, so no other
-            // function resolves and every call it makes counts as unresolved.
-            let file = self
+            // Without the whole file nothing else in it can be read, so the
+            // whole body stands as one site and no row is withdrawn.
+            let Some(file) = self
                 .file_source
                 .and_then(parse_clean_source_file_memoized)
-                .map_or_else(|| self.file.clone(), |parsed| parsed.tree());
+                .map(|parsed| parsed.tree())
+            else {
+                return vec![self.body.syntax().clone()];
+            };
             reentry_sites(&self.name, &self.body, mentions, &FileCalls::read(&file))
         })
     }
@@ -528,54 +535,6 @@ fn always_returns(block: &ast::BlockExpr) -> bool {
         })
 }
 
-/// Traits whose methods an expression can call without naming them: an
-/// operator, an index, a deref, a `?`, a `for` loop or a drop. A file that
-/// implements one of them can re-enter the owner from a plain expression.
-const IMPLICIT_CALL_TRAITS: &[&str] = &[
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "Neg",
-    "Not",
-    "BitAnd",
-    "BitOr",
-    "BitXor",
-    "Shl",
-    "Shr",
-    "AddAssign",
-    "SubAssign",
-    "MulAssign",
-    "DivAssign",
-    "RemAssign",
-    "BitAndAssign",
-    "BitOrAssign",
-    "BitXorAssign",
-    "ShlAssign",
-    "ShrAssign",
-    "Index",
-    "IndexMut",
-    "Deref",
-    "DerefMut",
-    "Drop",
-    "PartialEq",
-    "PartialOrd",
-    "Eq",
-    "Ord",
-    "From",
-    "Into",
-    "TryFrom",
-    "TryInto",
-    "Try",
-    "FromResidual",
-    "IntoIterator",
-    "Iterator",
-    "Fn",
-    "FnMut",
-    "FnOnce",
-];
-
 /// The free and associated functions one file declares, by name, to resolve
 /// a path call to a same-file function. Same-named functions share one
 /// entry, so each name stands for all of them.
@@ -585,11 +544,20 @@ struct FileCalls {
     calls: BTreeMap<String, (bool, BTreeSet<String>)>,
     /// Struct, enum, union and trait names, for `Type::function` paths.
     types: BTreeSet<String>,
+    /// `(type, function)` for each function an `impl` block in this file
+    /// declares, so `Type::function` resolves only to one declared here.
+    impl_fns: BTreeSet<(String, String)>,
+    /// Statics and consts whose initializer runs code (a call, a method
+    /// call, a macro or a closure), which reading them can run.
+    computed_items: BTreeSet<String>,
     /// Names a `use` item brings in, which may shadow a same-file name.
     imported: BTreeSet<String>,
     /// A glob `use` other than `super::*` or `self::*` can bring in any name.
     glob: bool,
-    /// The file implements a trait an expression calls implicitly.
+    /// The file implements a trait it does not declare (an operator,
+    /// `Index`, `Deref`, `Drop`, `From`, `Iterator` and the like, however
+    /// spelled or aliased), or calls a macro at item level, which can
+    /// generate such an impl. A plain expression may then call code here.
     implicit: bool,
 }
 
@@ -605,14 +573,29 @@ enum Callee {
 impl FileCalls {
     fn read(file: &SourceFile) -> Self {
         let mut types = BTreeSet::new();
+        let mut traits = BTreeSet::new();
         let mut imported = BTreeSet::new();
+        let mut impl_fns = BTreeSet::new();
+        let mut computed_items = BTreeSet::new();
+        let mut implemented: Vec<Option<String>> = Vec::new();
         let mut glob = false;
         let mut implicit = false;
-        let mut functions: Vec<(String, ast::BlockExpr)> = Vec::new();
+        let mut functions: Vec<(String, ast::Fn, ast::BlockExpr)> = Vec::new();
+        let runs_code = |node: &SyntaxNode| {
+            node.descendants().any(|inner| {
+                matches!(
+                    inner.kind(),
+                    SyntaxKind::CALL_EXPR
+                        | SyntaxKind::METHOD_CALL_EXPR
+                        | SyntaxKind::MACRO_CALL
+                        | SyntaxKind::CLOSURE_EXPR
+                )
+            })
+        };
         for node in file.syntax().descendants() {
             if let Some(function) = ast::Fn::cast(node.clone()) {
                 if let (Some(name), Some(body)) = (function.name(), function.body()) {
-                    functions.push((name.text().to_string(), body));
+                    functions.push((name.text().to_string(), function, body));
                 }
             } else if let Some(item) = ast::Use::cast(node.clone()) {
                 for tree in item.syntax().descendants().filter_map(ast::UseTree::cast) {
@@ -632,22 +615,47 @@ impl FileCalls {
                         .map(|token| token.text().to_string()),
                 );
             } else if let Some(item) = ast::Impl::cast(node.clone()) {
-                // A trait spelled other than as a plain path is not read and
-                // counts as one an expression may call.
-                implicit |= item.trait_().is_some_and(|ty| {
-                    let ast::Type::PathType(path) = ty else {
-                        return true;
-                    };
-                    path.path()
-                        .and_then(|path| path.segment())
-                        .and_then(|segment| segment.name_ref())
-                        .is_none_or(|name| IMPLICIT_CALL_TRAITS.contains(&name.text().as_ref()))
+                if let Some(ty) = item.trait_() {
+                    implemented.push(last_segment(&ty));
+                }
+                if let (Some(self_ty), Some(items)) = (
+                    item.self_ty().and_then(|ty| last_segment(&ty)),
+                    item.assoc_item_list(),
+                ) {
+                    for function in items.assoc_items().filter_map(|assoc| match assoc {
+                        ast::AssocItem::Fn(function) => function.name(),
+                        _ => None,
+                    }) {
+                        impl_fns.insert((self_ty.clone(), function.text().to_string()));
+                    }
+                }
+            } else if node.kind() == SyntaxKind::MACRO_CALL {
+                implicit |= node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS
+                    )
                 });
+            } else if let Some(item) = ast::Static::cast(node.clone()) {
+                if let Some(name) = item.name().filter(|_| runs_code(item.syntax())) {
+                    computed_items.insert(name.text().to_string());
+                }
+            } else if let Some(item) = ast::Const::cast(node.clone()) {
+                if let Some(name) = item.name().filter(|_| runs_code(item.syntax())) {
+                    computed_items.insert(name.text().to_string());
+                }
             } else if let Some(name) = type_name(&node) {
+                if node.kind() == SyntaxKind::TRAIT {
+                    traits.insert(name.clone());
+                }
                 types.insert(name);
             }
         }
-        let declared: BTreeSet<String> = functions.iter().map(|(name, _)| name.clone()).collect();
+        implicit |= implemented
+            .iter()
+            .any(|name| name.as_ref().is_none_or(|name| !traits.contains(name)));
+        let declared: BTreeSet<String> =
+            functions.iter().map(|(name, _, _)| name.clone()).collect();
         let mut calls: BTreeMap<String, (bool, BTreeSet<String>)> = declared
             .iter()
             .map(|name| (name.clone(), (false, BTreeSet::new())))
@@ -656,14 +664,18 @@ impl FileCalls {
         let mut file_calls = Self {
             calls: calls.clone(),
             types,
+            impl_fns,
+            computed_items,
             imported,
             glob,
             implicit,
         };
-        for (name, body) in &functions {
+        for (name, function, body) in &functions {
+            let primitives = primitive_parameters(function);
             let mut opaque = false;
             let mut names = BTreeSet::new();
             for node in body.syntax().descendants() {
+                opaque |= file_calls.implicit_site(&node, &primitives);
                 match file_calls.callee(&node) {
                     Some(Callee::Unresolved) => opaque = true,
                     Some(Callee::Local(callee)) => {
@@ -703,17 +715,22 @@ impl FileCalls {
         let Some(path) = path.path() else {
             return Some(Callee::Unresolved);
         };
-        let qualified_here = path.qualifier().is_none_or(|qualifier| {
-            qualifier.qualifier().is_none()
-                && qualifier.segment().is_some_and(|segment| {
-                    let text = segment.syntax().text().to_string();
-                    text == "Self" || self.types.contains(&text)
-                })
-        });
         let name = path
             .segment()
             .and_then(|segment| segment.name_ref())
             .map(|name| name.text().to_string());
+        // `helper`, `Self::helper`, or `Pricing::helper` where an `impl
+        // Pricing` in this file declares `helper`.
+        let qualified_here = path.qualifier().is_none_or(|qualifier| {
+            qualifier.qualifier().is_none()
+                && qualifier.segment().is_some_and(|segment| {
+                    let text = segment.syntax().text().to_string();
+                    text == "Self"
+                        || name
+                            .as_ref()
+                            .is_some_and(|name| self.impl_fns.contains(&(text, name.clone())))
+                })
+        });
         match name {
             Some(name)
                 if qualified_here
@@ -724,6 +741,47 @@ impl FileCalls {
                 Some(Callee::Local(name))
             }
             _ => Some(Callee::Unresolved),
+        }
+    }
+
+    /// Whether `node` can run code without naming it: an operator, a
+    /// negation or deref, an index, a `?`, a `for`, an `.await`, a struct
+    /// literal of a type this file does not declare (its `Drop` may run), a
+    /// path into another module, or a read of a static or const whose
+    /// initializer runs code. An operator over integer and bool literals and
+    /// `primitives` parameters calls nothing, and `&&`/`||` only join their
+    /// operands, which are read on their own.
+    fn implicit_site(&self, node: &SyntaxNode, primitives: &BTreeSet<String>) -> bool {
+        match node.kind() {
+            SyntaxKind::INDEX_EXPR
+            | SyntaxKind::TRY_EXPR
+            | SyntaxKind::FOR_EXPR
+            | SyntaxKind::AWAIT_EXPR => true,
+            SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node.clone()).is_some_and(|bin| {
+                !matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                    && !primitive(&ast::Expr::BinExpr(bin), primitives)
+            }),
+            SyntaxKind::PREFIX_EXPR => ast::PrefixExpr::cast(node.clone())
+                .is_some_and(|prefix| !primitive(&ast::Expr::PrefixExpr(prefix), primitives)),
+            SyntaxKind::RECORD_EXPR => ast::RecordExpr::cast(node.clone())
+                .and_then(|record| record.path())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_none_or(|name| !self.types.contains(name.text())),
+            SyntaxKind::PATH_EXPR => ast::PathExpr::cast(node.clone())
+                .and_then(|path| path.path())
+                .is_some_and(|path| {
+                    let foreign = path.qualifier().is_some_and(|qualifier| {
+                        let text = qualifier.syntax().text().to_string();
+                        text != "Self" && !self.types.contains(&text)
+                    });
+                    let computed = path
+                        .segment()
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| self.computed_items.contains(name.text()));
+                    foreign || computed
+                }),
+            _ => false,
         }
     }
 
@@ -756,6 +814,68 @@ impl FileCalls {
     }
 }
 
+/// The last path segment a type names, if it is a plain path.
+fn last_segment(ty: &ast::Type) -> Option<String> {
+    let ast::Type::PathType(path) = ty else {
+        return None;
+    };
+    path.path()
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .map(|name| name.text().to_string())
+}
+
+/// The parameters of `function` bound by a plain name and declared `bool`
+/// or a primitive integer: operators over them call no user code.
+fn primitive_parameters(function: &ast::Fn) -> BTreeSet<String> {
+    function
+        .param_list()
+        .into_iter()
+        .flat_map(|list| list.params())
+        .filter_map(|param| {
+            let Some(ast::Pat::IdentPat(ident)) = param.pat() else {
+                return None;
+            };
+            let ty = param.ty()?.syntax().text().to_string();
+            (ty == "bool" || integer_range(&ty).is_some())
+                .then(|| ident.name().map(|name| name.text().to_string()))
+                .flatten()
+        })
+        .collect()
+}
+
+/// An expression built only from integer and bool literals and `primitives`
+/// parameters, with operators: it calls no user code.
+fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
+    match expr {
+        ast::Expr::Literal(literal) => matches!(
+            literal.kind(),
+            ast::LiteralKind::IntNumber(_) | ast::LiteralKind::Bool(_)
+        ),
+        ast::Expr::PathExpr(path) => path
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| primitives.contains(&name.text().to_string())),
+        ast::Expr::ParenExpr(inner) => inner
+            .expr()
+            .is_some_and(|inner| primitive(&inner, primitives)),
+        ast::Expr::PrefixExpr(prefix) => {
+            !matches!(prefix.op_kind(), Some(ast::UnaryOp::Deref))
+                && prefix
+                    .expr()
+                    .is_some_and(|inner| primitive(&inner, primitives))
+        }
+        ast::Expr::BinExpr(bin) => {
+            !matches!(bin.op_kind(), Some(ast::BinaryOp::Assignment { .. }))
+                && bin.lhs().is_some_and(|lhs| primitive(&lhs, primitives))
+                && bin.rhs().is_some_and(|rhs| primitive(&rhs, primitives))
+        }
+        _ => false,
+    }
+}
+
 /// The name of a type item `node` declares, if it is one.
 fn type_name(node: &SyntaxNode) -> Option<String> {
     let name = if let Some(item) = ast::Struct::cast(node.clone()) {
@@ -785,10 +905,11 @@ fn mentions(name: &str, body: &ast::BlockExpr) -> Vec<SyntaxNode> {
 
 /// Every place in a self-naming owner's `body` that could make it call
 /// itself again: each mention of the owner, a call or name of a same-file
-/// function that may reach it, and every call `calls` cannot resolve. When
-/// the file implements a trait a plain expression can call (an operator,
-/// `Index`, `Deref`, `Drop`, `?`, `for`), the whole body is one site, so no
-/// row is withdrawn.
+/// function that may reach it, every call `calls` cannot resolve, and every
+/// expression that can run code without naming it
+/// ([`FileCalls::implicit_site`]). When the file implements a trait it does
+/// not declare or calls a macro at item level, the whole body is one site,
+/// so no row is withdrawn.
 fn reentry_sites(
     name: &str,
     body: &ast::BlockExpr,
@@ -798,9 +919,18 @@ fn reentry_sites(
     if calls.implicit {
         return vec![body.syntax().clone()];
     }
+    let primitives = body
+        .syntax()
+        .parent()
+        .and_then(ast::Fn::cast)
+        .map(|function| primitive_parameters(&function))
+        .unwrap_or_default();
     let may_reach = calls.may_reach(name);
     let mut sites = mentions;
     sites.extend(body.syntax().descendants().filter(|node| {
+        if calls.implicit_site(node, &primitives) {
+            return true;
+        }
         match calls.callee(node) {
             Some(Callee::Unresolved) => return true,
             Some(Callee::Local(callee)) if may_reach.contains(&callee) => return true,

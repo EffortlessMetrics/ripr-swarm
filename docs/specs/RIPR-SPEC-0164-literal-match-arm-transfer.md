@@ -91,14 +91,16 @@ related test row pins the exact label per arm.
   body names itself (#19487) is held to a stricter rule: the row is
   withdrawn only when the same reading also shows the call skipping every
   place in the body that could re-enter (a mention of the owner, a path
-  call or name of a same-file function that may reach it, and any call the
-  file cannot resolve: a method call, another module, a macro, a closure or
-  an imported name). If the file implements an operator, `Index`, `Deref`,
-  `Drop` or another trait a plain expression calls, no row of such an
-  owner is withdrawn. A self-call the call provably skips, such as the
-  comparison's own `else`, does not keep the row; one in the guard, the
-  exit, a statement before it, or code after a branch that falls through
-  does. An owner that never names itself reads as before.
+  call or name of a same-file function that may reach it, any call the
+  file cannot resolve, and any expression that can run code unnamed: an
+  operator not over integer and bool parameters and literals, an index, a
+  `?`, a `for`, a foreign struct literal or path, a computed static or
+  const). If the file implements a trait it does not declare, or calls a
+  macro at item level, no row of such an owner is withdrawn. A self-call
+  the call provably skips, such as the comparison's own `else`, does not
+  keep the row; one in the guard, the exit, a statement before it, or code
+  after a branch that falls through does. An owner that never names itself
+  reads as before.
   Corpus cases `eq-divert-*` pin it; evaluating simple
   earlier conditions on the row to recover those credits is future work.
 

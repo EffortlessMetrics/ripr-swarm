@@ -187,6 +187,9 @@ const FEE_METHOD_OTHER_MODULE: &str = "mod other {\n    pub struct B;\n    impl 
 const FEE_REENTER_OPERATOR: &str = "pub struct W {\n    pub v: u32,\n}\nimpl std::ops::Add for W {\n    type Output = u32;\n    fn add(self, other: W) -> u32 {\n        fee(self.v, 1) + other.v\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return W { v: a } + W { v: 0 };\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
 const FEE_REENTER_INDEX: &str = "pub struct T;\nimpl std::ops::Index<u32> for T {\n    type Output = u32;\n    fn index(&self, a: u32) -> &u32 {\n        if fee(a, 1) == 2 { &2 } else { &1 }\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return T[a];\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
 const FEE_CALLBACK_NOT_TAKEN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\nfn helper(a: u32) -> u32 {\n    if a > 100 {\n        fee(a, 1)\n    } else {\n        0\n    }\n}\n\n";
+const FEE_REENTER_ALIASED_OPERATOR: &str = "use std::ops::Add as Plus;\npub struct W { pub v: u32 }\nimpl Plus for W {\n    type Output = u32;\n    fn add(self, other: W) -> u32 { fee(self.v, 1) + other.v }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return W { v: a } + W { v: 0 };\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_STATIC: &str = "use std::sync::LazyLock;\nstatic CACHE: LazyLock<u32> = LazyLock::new(|| fee(18, 1));\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return *CACHE;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_QUESTION_MARK: &str = "mod other {\n    pub struct E {\n        pub v: u32,\n    }\n    impl From<E> for u32 {\n        fn from(e: E) -> u32 {\n            crate::fee(e.v, 1).unwrap_or(0)\n        }\n    }\n}\nconst R: Result<u32, other::E> = Err(other::E { v: 18 });\nconst DONE: Result<u32, u32> = Ok(0);\npub fn fee(a: u32, depth: u32) -> Result<u32, u32> {\n    if depth == 0 {\n        let _v = R?;\n        return DONE;\n    }\n    if a > 18 {\n        Ok(2)\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        Ok(1)\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -310,11 +313,25 @@ fn any_place_the_call_can_reach_that_re_enters_keeps_the_row() -> Result<(), Str
     )?;
     // An operator or index this file implements can call the owner back.
     assert_exposed(FEE_REENTER_OPERATOR, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
-    assert_exposed(FEE_REENTER_INDEX, AGE, &["assert_eq!(fee(18, 0), 2);"])
+    assert_exposed(FEE_REENTER_INDEX, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // An operator trait imported under another name.
+    assert_exposed(
+        FEE_REENTER_ALIASED_OPERATOR,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    // A static whose initializer calls the owner.
+    assert_exposed(FEE_REENTER_STATIC, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A `?` whose `From` lives in another module.
+    assert_exposed(
+        FEE_REENTER_QUESTION_MARK,
+        AGE,
+        &["assert_eq!(fee(18, 0), Err(2));"],
+    )
 }
 
 #[test]
-fn a_helper_local_that_shares_the_owner_name_is_no_re_entry() -> Result<(), String> {
+fn an_owner_that_never_names_itself_reads_as_before() -> Result<(), String> {
     // #19487 review: `let fee` in a helper is not a call back, so the owner
     // is not re-entrant and `fee(18, true)` still leaves first.
     assert_withdrawn(
