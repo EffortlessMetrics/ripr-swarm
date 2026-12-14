@@ -727,24 +727,46 @@ scanned after every direct caller, and the relation stays the weak, uncertain
 A method is related the same way through a top-level function of its module
 that calls it on an attribute of a typed receiver (#19633): `out.flags.is_(...)`
 where the parameter is annotated `out: Output` (or the function binds `out`
-once, in a statement of its own body, to `Output()`), and `Output.__init__` assigns
-`self.flags = Flags()` directly. The tests that reach that function, itself
-or through the caller walk above it, get the weak `helper_owner_call` relation
-to `Flags.is_`; it carries no graded oracle and never reaches `exposed`, and
-the same two bounds and limit apply. Every condition withholds: the parameter
-is bound nowhere else in the function (a lambda parameter or comprehension
-target of its name counts); both classes are top-level, defined once, and
-written without bases, keywords, decorators or an attribute hook (`__new__`,
-`__getattr__`, `__getattribute__`, `__setattr__`); no class of the module names
-the receiver's class as a base; nothing in the module stores an attribute of
-that name a second time, on any receiver, or stores one named like the method;
-the method is a single undecorated `def` in its class body; the call is in
-the function's own scope; and a module that names `setattr`, `delattr`,
-`vars`, `__setattr__`, `__delattr__` or `__dict__`, or whose bindings cannot be
-enumerated, yields no such edge. A method that makes the call is not taken as
-a caller, since a test's `x.method(...)` is matched on the method name alone;
-it counts as an unfollowed path for the call-variant and constant-arithmetic
-rules. Not seen: a subclass or an attribute store in another module.
+once, in a statement of its own body, to `Output(...)`), and `Output.__init__`
+assigns `self.flags = Flags()` directly. The tests that reach that function,
+itself or through the caller walk above it, get the weak `helper_owner_call`
+relation to `Flags.is_`; it carries no graded oracle and never reaches
+`exposed`. The walk above the function is the one a function owner gets,
+unchanged: the same two bounds and limit, a caller in another module read as
+`cross_module_caller_call`, and a same-module method that bare-calls the
+function matched as it is for a function owner.
+
+Every condition withholds. The receiver is a positional or keyword-only
+parameter annotated with the class's bare name, quoted or not, and bound
+nowhere else in the function; or a local with exactly one binding in the
+function, a direct statement `out = Output(...)`, where neither a parameter
+nor another binding of the function is named `Output`. A lambda parameter or
+comprehension target of the receiver's name drops it, and so does a `nonlocal`
+or `global` declaration of it anywhere in the function. In a method, an
+annotation whose name the enclosing class body binds is not read, and `self`
+is a receiver of its own class only to find the method callers named below.
+Both classes are top-level, defined once, and written without bases, keywords,
+decorators or an attribute hook (`__new__`, `__getattr__`, `__getattribute__`,
+`__setattr__`); no class of the module names the receiver's class as a base.
+`Output` has a single undecorated `__init__` that does not rebind its first
+parameter or bind the name `Flags`, and the assignment is a statement of its
+body, not one under a condition. The class body binds no `flags` of its own,
+and nothing in the module stores an attribute named `flags` a second time, on
+any receiver, or stores one named like the method. The method is a single
+undecorated `def` in its class body, and the call is in the function's own
+scope. A module that names `setattr`, `delattr`, `vars`, `__setattr__`,
+`__delattr__`, `__dict__` or `__class__`, or whose bindings cannot be
+enumerated, yields no such edge.
+
+A method that makes the call is not taken as a caller, since a test's
+`x.method(...)` is matched on the method name alone. The call site is still
+known, so it counts as an unfollowed path for the call-variant and
+constant-arithmetic rules, and a method with no related test reads
+`static_unknown` with `python_transitive_reach_unresolved`, the evidence
+naming the calling method, instead of `no_static_path`. Not seen: a subclass
+or an attribute store in another module, a base named through an alias, and a
+call inside a nested function or an `async` method, which stays a silent
+`no_static_path`.
 
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the

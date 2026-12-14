@@ -158,6 +158,7 @@ fn given_the_receivers_class_is_not_determined_then_the_gap_stays() -> Result<()
         ),
     ];
     for source in &refused {
+        assert_ne!(source, PARSER_PY, "the fixture edit must apply");
         assert_eq!(
             relations(source, LOADS_TEST_PY, "Flags.is_")?,
             Vec::<String>::new(),
@@ -198,6 +199,17 @@ fn given_a_shadowed_receiver_or_an_open_class_then_no_edge_is_made() -> Result<(
             "    out = Output()\n",
             "    out = Output()\n    object.__setattr__(out, 'flags', Data())\n",
         ),
+        // The module swaps an object's class.
+        PARSER_PY.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    out.__class__ = Data\n",
+        ),
+        // A nested function declares the receiver nonlocal and rebinds it
+        // with a walrus.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):",
+            "    def swap():\n        nonlocal out\n        (out := make())\n    swap()\n    if out.flags.is_(key):",
+        ),
     ];
     for source in &refused {
         assert_ne!(source, PARSER_PY, "the fixture edit must apply");
@@ -237,6 +249,26 @@ fn given_a_receiver_the_function_constructs_itself_then_the_edge_is_made() -> Re
         source.replace("    out = Output()\n", "    out = make(Output)\n"),
         // The class name is a parameter of the function.
         source.replace("def loads(key):", "def loads(key, Output):"),
+        // The name is the module's global, which a call may rebind.
+        source.replace(
+            "    out = Output()\n",
+            "    global out\n    out = Output()\n",
+        ),
+        // A nested function declares the local nonlocal.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    def swap():\n        nonlocal out\n        (out := make())\n    swap()\n",
+        ),
+        // A lambda parameter reuses the local's name.
+        source.replace(
+            "    return out.flags.other(key)\n",
+            "    return (lambda out: out.flags.other(key))\n",
+        ),
+        // A `with` target binds the local a second time.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    with make() as out:\n        pass\n",
+        ),
     ];
     for refused in &refused {
         assert_ne!(refused, &source, "the fixture edit must apply");
@@ -246,6 +278,50 @@ fn given_a_receiver_the_function_constructs_itself_then_the_edge_is_made() -> Re
             "{refused}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn given_a_string_or_keyword_only_annotation_then_the_edge_is_made() -> Result<(), String> {
+    for signature in [
+        "def rule(key, out: \"Output\"):",
+        "def rule(key, *, out: Output):",
+    ] {
+        let source = PARSER_PY
+            .replace("def rule(key, out: Output):", signature)
+            .replace("rule(key, out)", "rule(key, out=out)");
+        assert_ne!(source, PARSER_PY);
+        assert_eq!(
+            relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+            vec!["test_loads via loads as helper_owner_call".to_string()],
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_methods_annotation_names_a_class_of_its_own_class_scope_then_no_edge_is_made()
+-> Result<(), String> {
+    // In `Holder.rule` the annotation `Output` is `Holder.Output`, read in
+    // the class scope before the module's.
+    let method = "\n\nclass Holder:\n    def rule(self, key, out: Output):\n        return out.flags.is_(key)\n";
+    let owners = |source: &str| extract_owners(Path::new("src/parser.py"), source);
+    let callees = |owners: &[PythonOwner]| {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == "Holder.rule")
+            .map(|owner| owner.class_facts.receiver_method_callees.clone())
+    };
+    let module_scope = format!("{PARSER_PY}{method}");
+    assert_eq!(
+        callees(&owners(&module_scope)),
+        Some(vec!["Flags.is_".to_string()])
+    );
+    let class_scope = format!(
+        "{PARSER_PY}\n\nclass Holder:\n    Output = Data\n\n    def rule(self, key, out: Output):\n        return out.flags.is_(key)\n"
+    );
+    assert_eq!(callees(&owners(&class_scope)), Some(Vec::new()));
     Ok(())
 }
 
@@ -292,7 +368,19 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
         .find(|owner| owner.qualified_name == "Flags.is_")
         .ok_or_else(|| "fixture must parse `Flags.is_`".to_string())?;
     assert!(related_tests::helper_caller_walk_incomplete(owner, &owners));
-    assert!(!related_tests::helper_caller_chain_cut(owner, &owners));
+    // The parse shows that call site, so the method is not read as having no
+    // test path: the limit names the method ripr did not follow, and not the
+    // depth and width bounds, which were not reached.
+    let unread = finding(&source, tests_source)?;
+    assert_eq!(unread.class, ExposureClass::StaticUnknown, "{unread:?}");
+    assert_eq!(
+        unread.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(unread.related_tests.is_empty());
+    let missing = unread.missing.join("\n");
+    assert!(missing.contains("the method `Output.check`"), "{missing}");
+    assert!(!missing.contains("calls deep"), "{missing}");
 
     // A static method has no receiver in its first parameter: nothing is
     // recorded, so nothing is left unread.
@@ -308,6 +396,9 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
     assert!(!related_tests::helper_caller_walk_incomplete(
         owner, &owners
     ));
+    let silent = finding(&static_source, tests_source)?;
+    assert_eq!(silent.class, ExposureClass::NoStaticPath);
+    assert_eq!(silent.static_limit_kind, None);
     Ok(())
 }
 

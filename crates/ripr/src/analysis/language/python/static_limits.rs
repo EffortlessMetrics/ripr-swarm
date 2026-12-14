@@ -2248,15 +2248,36 @@ pub(super) fn cross_module_reach_limit(
 /// read as unresolved: never `no_static_path`, and never credited with reach.
 ///
 /// `chain_cut` is [`helper_caller_chain_cut`] for the owner, computed by the
-/// caller only when no test relates to it.
+/// caller only when no test relates to it. `method_caller` is
+/// `unfollowed_method_caller` for the owner, read only when `chain_cut` holds.
 ///
 /// [`helper_caller_chain_cut`]: super::related_tests::helper_caller_chain_cut
 pub(super) fn caller_chain_cut_limit(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
     chain_cut: bool,
+    method_caller: Option<&str>,
 ) -> Option<PythonStaticLimit> {
-    (related_candidates.is_empty() && chain_cut).then(|| PythonStaticLimit {
+    if !related_candidates.is_empty() || !chain_cut {
+        return None;
+    }
+    // #19633: a method of the module calls the owner through a typed
+    // receiver's attribute. The parse shows that call site and ripr does not
+    // walk a method's callers, so this is no bound and names the method.
+    if let Some(method) = method_caller {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+            evidence: format!(
+                "static_limit python_transitive_reach_unresolved: the method `{method}` calls `{}` through an attribute of a typed receiver, and ripr does not follow the callers of a method",
+                owner.name
+            ),
+            missing: format!(
+                "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but the method `{method}` of the same module calls it through an attribute of a typed receiver and ripr does not follow the callers of a method; a test may reach it through `{method}`, so ripr does not read this edit as having no test path.",
+                owner.name
+            ),
+        });
+    }
+    Some(PythonStaticLimit {
         kind: StaticLimitKind::PythonTransitiveReachUnresolved,
         evidence: format!(
             "static_limit python_transitive_reach_unresolved: the callers of `{}` go further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers)",

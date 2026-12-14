@@ -726,6 +726,7 @@ fn receiver_attribute_caller_chain<'o>(
         callers: Vec::new(),
         cut: false,
         rebound_unfollowed: false,
+        method_caller: None,
     };
     if owner.owner_kind != Some(OwnerKind::Method)
         || owner.class_path.is_empty()
@@ -751,14 +752,19 @@ fn receiver_attribute_caller_chain<'o>(
     if namesakes != 1 {
         return chain;
     }
-    // Only a top-level function is a caller here. A method that makes the
-    // call is matched by tests on its bare method name, which this relation
-    // has no receiver check for, and its own callers are not walked; it is
-    // left unfollowed, so the walk is not complete (review of #19633).
+    // Only a top-level function is a direct caller here. A method that makes
+    // the call is matched by tests on its bare method name, which this
+    // relation has no receiver check for, and its own callers are not walked;
+    // it is left unfollowed, so the walk is not complete (review of #19633).
+    // Above a direct caller the walk is the function owners' one unchanged.
     let (direct, methods): (Vec<&'o PythonOwner>, Vec<&'o PythonOwner>) = direct
         .into_iter()
         .partition(|caller| top_level_function(caller));
     chain.rebound_unfollowed = !methods.is_empty();
+    chain.method_caller = methods
+        .iter()
+        .map(|method| method.qualified_name.as_str())
+        .min();
     let mut callers: Vec<HelperCaller<'o>> = direct
         .iter()
         .map(|caller| (*caller, false, Vec::new()))
@@ -956,16 +962,34 @@ struct CallerChain<'o> {
     /// method that calls the owner through a typed receiver's attribute,
     /// which that walk does not follow (#19633).
     rebound_unfollowed: bool,
+    /// That method, when there is one: the first by qualified name. Unlike a
+    /// rebound name, the parse shows this call site, so an owner with no
+    /// related test is not read as having no test path.
+    method_caller: Option<&'o str>,
 }
 
 /// Whether the caller walk for `owner` stopped at [`MAX_HELPER_CALLER_DEPTH`]
-/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927). A test
+/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927), or found
+/// a method caller it does not follow ([`unfollowed_method_caller`]). A test
 /// may reach the owner through that caller, so an owner with no related test
 /// is not shown to have no test path.
 pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     (helper_owner_is_unique_top_level_function(owner, owners)
         && module_function_caller_chain(owner, owners).cut)
-        || receiver_attribute_caller_chain(owner, owners).cut
+        || {
+            let chain = receiver_attribute_caller_chain(owner, owners);
+            chain.cut || chain.method_caller.is_some()
+        }
+}
+
+/// The method of the owner's module that calls the method `owner` through an
+/// attribute of a typed receiver and that the caller walk does not follow
+/// (#19633), when there is one. [`helper_caller_chain_cut`] is true then.
+pub(super) fn unfollowed_method_caller<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> Option<&'o str> {
+    receiver_attribute_caller_chain(owner, owners).method_caller
 }
 
 /// Whether the caller walk for `owner` left any caller unfollowed: at a bound
@@ -1164,6 +1188,7 @@ fn module_function_caller_chain<'o>(
         callers,
         cut,
         rebound_unfollowed,
+        method_caller: None,
     }
 }
 

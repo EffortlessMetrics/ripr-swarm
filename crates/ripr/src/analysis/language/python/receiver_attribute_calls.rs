@@ -10,7 +10,9 @@
 //! Every condition withholds. The receiver is a parameter annotated with a
 //! top-level class of the module (or `self` in a method of one), bound
 //! nowhere else in the function, or a local the function binds exactly once,
-//! in a statement of its own body, to a direct construction of such a class. That class's single, undecorated `__init__`
+//! in a statement of its own body, to a direct construction of such a class.
+//! A `nonlocal` or `global` declaration of the receiver's name in the function
+//! drops it. That class's single, undecorated `__init__`
 //! assigns the attribute directly, `self.<attr> = <Class>(...)`, and nothing
 //! in the module stores an attribute of that name again, on any receiver.
 //! Both classes are written without bases, keywords, decorators or an
@@ -21,7 +23,7 @@
 //! The constructed class defines the method once, undecorated, in its own
 //! body, and nothing in the module stores an attribute of the method's name.
 //! A module whose bindings cannot be enumerated, or that names `setattr`,
-//! `delattr`, `vars`, `__setattr__`, `__delattr__` or `__dict__`, yields
+//! `delattr`, `vars`, `__setattr__`, `__delattr__`, `__dict__` or `__class__`, yields
 //! nothing.
 //!
 //! Not seen: a subclass in another module that replaces the attribute, and
@@ -80,7 +82,7 @@ pub(super) fn receiver_method_callees(
             }
             dynamic |= matches!(
                 attribute.attr.as_str(),
-                "__dict__" | "__setattr__" | "__delattr__" | "setattr" | "delattr"
+                "__dict__" | "__class__" | "__setattr__" | "__delattr__" | "setattr" | "delattr"
             );
         }
         Expr::Name(name) => {
@@ -115,7 +117,7 @@ pub(super) fn receiver_method_callees(
         let Some(receiver) = first_parameter(&init.args) else {
             continue;
         };
-        if rebinds(&init.body, receiver) {
+        if rebinds(&init.body, receiver, false) {
             continue;
         }
         for stmt in &init.body {
@@ -158,138 +160,145 @@ pub(super) fn receiver_method_callees(
             single_method(class, method).is_some() && !stores.contains_key(method)
         })
     };
-    let mut scan =
-        |qualified: String, args: &ast::Arguments, body: &[Stmt], self_class: Option<&str>| {
-            // receiver name -> its class
-            let mut receivers: Vec<(&str, &str)> = Vec::new();
-            for arg in args
-                .posonlyargs
-                .iter()
-                .chain(&args.args)
-                .chain(&args.kwonlyargs)
-            {
-                let annotated = arg.def.annotation.as_deref().and_then(|annotation| {
-                    let name = match annotation {
-                        Expr::Name(name) => name.id.as_str(),
-                        Expr::Constant(constant) => match &constant.value {
-                            Constant::Str(text) => text.as_str(),
-                            _ => return None,
-                        },
+    let mut scan = |qualified: String,
+                    args: &ast::Arguments,
+                    body: &[Stmt],
+                    self_class: Option<&ast::StmtClassDef>| {
+        // receiver name -> its class
+        let mut receivers: Vec<(&str, &str)> = Vec::new();
+        for arg in args
+            .posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+        {
+            let annotated = arg.def.annotation.as_deref().and_then(|annotation| {
+                let name = match annotation {
+                    Expr::Name(name) => name.id.as_str(),
+                    Expr::Constant(constant) => match &constant.value {
+                        Constant::Str(text) => text.as_str(),
                         _ => return None,
-                    };
-                    classes.get_key_value(name).map(|(class, _)| *class)
-                });
-                if let Some(class) = annotated {
-                    receivers.push((arg.def.arg.as_str(), class));
+                    },
+                    _ => return None,
+                };
+                // A method's annotation is read in its class's scope
+                // first, where the name may be another class.
+                if self_class.is_some_and(|class| own_scope_binds(&class.body, name)) {
+                    return None;
                 }
+                classes.get_key_value(name).map(|(class, _)| *class)
+            });
+            if let Some(class) = annotated {
+                receivers.push((arg.def.arg.as_str(), class));
             }
-            if let (Some(class), Some(receiver)) = (self_class, first_parameter(args))
-                && !receivers.iter().any(|(name, _)| *name == receiver)
+        }
+        if let (Some(class), Some(receiver)) = (self_class, first_parameter(args))
+            && !receivers.iter().any(|(name, _)| *name == receiver)
+        {
+            receivers.push((receiver, class.name.as_str()));
+        }
+        receivers.retain(|(name, _)| !rebinds(body, name, false));
+        // A local the function binds once, in a statement of its own body, to
+        // a direct construction of a class of the module (`out = Output()`).
+        for stmt in body {
+            let Stmt::Assign(assign) = stmt else {
+                continue;
+            };
+            let ([Expr::Name(local)], Expr::Call(call)) =
+                (assign.targets.as_slice(), assign.value.as_ref())
+            else {
+                continue;
+            };
+            let Expr::Name(constructed) = call.func.as_ref() else {
+                continue;
+            };
+            let local = local.id.as_str();
+            let bindings = body
+                .iter()
+                .filter(|stmt| own_scope_binds(std::slice::from_ref(*stmt), local))
+                .count();
+            if bindings == 1
+                && !binds_parameter(args, local)
+                && !rebinds(body, local, true)
+                && !binds_parameter(args, constructed.id.as_str())
+                && !own_scope_binds(body, constructed.id.as_str())
+                && let Some((class, _)) = classes.get_key_value(constructed.id.as_str())
             {
-                receivers.push((receiver, class));
+                receivers.push((local, class));
             }
-            receivers.retain(|(name, _)| !rebinds(body, name));
-            // A local the function binds once, in a statement of its own body, to
-            // a direct construction of a class of the module (`out = Output()`).
-            for stmt in body {
-                let Stmt::Assign(assign) = stmt else {
-                    continue;
-                };
-                let ([Expr::Name(local)], Expr::Call(call)) =
-                    (assign.targets.as_slice(), assign.value.as_ref())
-                else {
-                    continue;
-                };
-                let Expr::Name(constructed) = call.func.as_ref() else {
-                    continue;
-                };
-                let local = local.id.as_str();
-                let bindings = body
-                    .iter()
-                    .filter(|stmt| own_scope_binds(std::slice::from_ref(*stmt), local))
-                    .count();
-                if bindings == 1
-                    && !binds_parameter(args, local)
-                    && !nested_scope_may_bind(body, local)
-                    && !binds_parameter(args, constructed.id.as_str())
-                    && !own_scope_binds(body, constructed.id.as_str())
-                    && let Some((class, _)) = classes.get_key_value(constructed.id.as_str())
-                {
-                    receivers.push((local, class));
+        }
+        // A lambda parameter or a comprehension target of the same name is
+        // another object where it is read.
+        own_scope_expressions(body, &mut |expr| {
+            let mut shadow = |name: &str| receivers.retain(|(receiver, _)| *receiver != name);
+            match expr {
+                Expr::Lambda(lambda) => {
+                    for arg in lambda
+                        .args
+                        .posonlyargs
+                        .iter()
+                        .chain(&lambda.args.args)
+                        .chain(&lambda.args.kwonlyargs)
+                    {
+                        shadow(arg.def.arg.as_str());
+                    }
+                    for arg in lambda.args.vararg.iter().chain(lambda.args.kwarg.iter()) {
+                        shadow(arg.arg.as_str());
+                    }
                 }
+                Expr::ListComp(ast::ExprListComp { generators, .. })
+                | Expr::SetComp(ast::ExprSetComp { generators, .. })
+                | Expr::DictComp(ast::ExprDictComp { generators, .. })
+                | Expr::GeneratorExp(ast::ExprGeneratorExp { generators, .. }) => {
+                    for generator in generators {
+                        walk_expr(&generator.target, &mut |target| {
+                            if let Expr::Name(name) = target {
+                                shadow(name.id.as_str());
+                            }
+                        });
+                    }
+                }
+                _ => {}
             }
-            // A lambda parameter or a comprehension target of the same name is
-            // another object where it is read.
-            own_scope_expressions(body, &mut |expr| {
-                let mut shadow = |name: &str| receivers.retain(|(receiver, _)| *receiver != name);
-                match expr {
-                    Expr::Lambda(lambda) => {
-                        for arg in lambda
-                            .args
-                            .posonlyargs
-                            .iter()
-                            .chain(&lambda.args.args)
-                            .chain(&lambda.args.kwonlyargs)
-                        {
-                            shadow(arg.def.arg.as_str());
-                        }
-                        for arg in lambda.args.vararg.iter().chain(lambda.args.kwarg.iter()) {
-                            shadow(arg.arg.as_str());
-                        }
-                    }
-                    Expr::ListComp(ast::ExprListComp { generators, .. })
-                    | Expr::SetComp(ast::ExprSetComp { generators, .. })
-                    | Expr::DictComp(ast::ExprDictComp { generators, .. })
-                    | Expr::GeneratorExp(ast::ExprGeneratorExp { generators, .. }) => {
-                        for generator in generators {
-                            walk_expr(&generator.target, &mut |target| {
-                                if let Expr::Name(name) = target {
-                                    shadow(name.id.as_str());
-                                }
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-            });
-            if receivers.is_empty() {
+        });
+        if receivers.is_empty() {
+            return;
+        }
+        let mut callees: Vec<String> = Vec::new();
+        own_scope_expressions(body, &mut |expr| {
+            let Expr::Call(call) = expr else {
                 return;
+            };
+            let Expr::Attribute(method) = call.func.as_ref() else {
+                return;
+            };
+            let Expr::Attribute(attribute) = method.value.as_ref() else {
+                return;
+            };
+            let Expr::Name(receiver) = attribute.value.as_ref() else {
+                return;
+            };
+            let Some((_, receiver_class)) = receivers
+                .iter()
+                .find(|(name, _)| *name == receiver.id.as_str())
+            else {
+                return;
+            };
+            let Some(constructed) =
+                attribute_class.get(&(*receiver_class, attribute.attr.as_str()))
+            else {
+                return;
+            };
+            if callable_method(constructed, method.attr.as_str()) {
+                callees.push(format!("{constructed}.{}", method.attr.as_str()));
             }
-            let mut callees: Vec<String> = Vec::new();
-            own_scope_expressions(body, &mut |expr| {
-                let Expr::Call(call) = expr else {
-                    return;
-                };
-                let Expr::Attribute(method) = call.func.as_ref() else {
-                    return;
-                };
-                let Expr::Attribute(attribute) = method.value.as_ref() else {
-                    return;
-                };
-                let Expr::Name(receiver) = attribute.value.as_ref() else {
-                    return;
-                };
-                let Some((_, receiver_class)) = receivers
-                    .iter()
-                    .find(|(name, _)| *name == receiver.id.as_str())
-                else {
-                    return;
-                };
-                let Some(constructed) =
-                    attribute_class.get(&(*receiver_class, attribute.attr.as_str()))
-                else {
-                    return;
-                };
-                if callable_method(constructed, method.attr.as_str()) {
-                    callees.push(format!("{constructed}.{}", method.attr.as_str()));
-                }
-            });
-            if !callees.is_empty() {
-                callees.sort();
-                callees.dedup();
-                found.insert(qualified, callees);
-            }
-        };
+        });
+        if !callees.is_empty() {
+            callees.sort();
+            callees.dedup();
+            found.insert(qualified, callees);
+        }
+    };
     for stmt in module {
         match stmt {
             Stmt::FunctionDef(function) if bound_once(function.name.as_str()) => scan(
@@ -314,7 +323,7 @@ pub(super) fn receiver_method_callees(
                             format!("{}.{}", class.name, method.name),
                             &method.args,
                             &method.body,
-                            Some(class.name.as_str()),
+                            Some(class),
                         );
                     }
                 }
@@ -362,7 +371,20 @@ fn binds_parameter(args: &ast::Arguments, name: &str) -> bool {
 }
 
 /// Whether the function body, or a scope nested in it, may bind `name`
-/// again, so a read of it need not be the parameter.
-fn rebinds(body: &[Stmt], name: &str) -> bool {
-    own_scope_binds(body, name) || nested_scope_may_bind(body, name)
+/// again, so a read of it need not be the parameter. `local` asks about a
+/// local the body binds once itself, so only the nested scopes are read.
+///
+/// A `nonlocal` or `global` declaration of the name anywhere under the body
+/// answers yes: a nested function can then rebind it through any form,
+/// a walrus included, and a `global` one is not a local at all.
+fn rebinds(body: &[Stmt], name: &str, local: bool) -> bool {
+    let mut declared = false;
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::Nonlocal(ast::StmtNonlocal { names, .. })
+        | Stmt::Global(ast::StmtGlobal { names, .. }) => {
+            declared |= names.iter().any(|declared| declared.as_str() == name);
+        }
+        _ => {}
+    });
+    declared || (!local && own_scope_binds(body, name)) || nested_scope_may_bind(body, name)
 }
