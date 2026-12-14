@@ -778,8 +778,9 @@ is an argument of a call, and the name of a method called on a literal
 generator, and `map` and `filter` apply a lambda, only when their own result
 is an argument of another call (`list(map(...))`). A generator bound to a
 name and consumed later reads as unconsumed, and so does its eagerly
-evaluated first iterable; a generator that is starred, unpacked or the
-iterable of a `for` statement is consumed. A lambda handed to any other
+evaluated first iterable; a generator or a lazy builtin that is starred,
+unpacked or the iterable of a `for` statement or of a list, set or dict
+comprehension is consumed (`for v in map(lambda n: run(n), cases)`). A lambda handed to any other
 callee (`Thread(target=...)`, `executor.submit`) reads as not invoked. A
 name, a call result or a subscript as a method's receiver keeps the
 attribute-name reading. A test whose definition is nested or repeated keeps

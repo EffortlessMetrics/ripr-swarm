@@ -45,7 +45,9 @@ use super::owners_tests::test_imports;
 use super::related_tests::{contains_call_name, is_bare_call_site, text_binds_name};
 use super::source_utils::text_for_range;
 use super::{PythonImport, PythonTest};
-use rustpython_parser::ast::{Arguments, Expr, ExprCall, Ranged, Stmt, StmtFunctionDef};
+use rustpython_parser::ast::{
+    Arguments, Comprehension, Expr, ExprCall, Ranged, Stmt, StmtFunctionDef,
+};
 use rustpython_parser::text_size::{TextLen, TextRange, TextSize};
 use std::path::Path;
 
@@ -356,8 +358,9 @@ fn calls_self_method(body: &str, name: &str) -> bool {
 /// call. `iter`, `map`, `filter`, `zip`, `enumerate` and `reversed` are lazy:
 /// they consume a generator, and `map` and `filter` apply a lambda, only when
 /// their own result is an argument of another call (`list(map(...))`). A
-/// starred or unpacked generator and the iterable of a `for` statement are
-/// consumed too. A generator bound to a name and consumed later is read as
+/// starred or unpacked generator, the iterable of a `for` statement and the
+/// iterable of a list, set or dict comprehension are consumed too, directly
+/// or through a lazy builtin (`for v in map(lambda n: f(n), xs)`). A generator bound to a name and consumed later is read as
 /// unconsumed.
 fn deferred_ranges(statements: &[Stmt]) -> Vec<TextRange> {
     fn name_of(func: &Expr) -> Option<&str> {
@@ -402,23 +405,36 @@ fn deferred_ranges(statements: &[Stmt]) -> Vec<TextRange> {
             }
         }
     }
+    /// Mark an expression that is iterated where it stands: a generator, or
+    /// a lazy builtin over one (`for v in map(lambda n: f(n), xs)`).
+    fn consume(iterable: &Expr, reached: &mut Vec<TextRange>) {
+        match iterable {
+            Expr::GeneratorExp(_) => reached.push(iterable.range()),
+            Expr::Call(call) if is_lazy(&call.func) => {
+                let applies = matches!(name_of(&call.func), Some("map" | "filter"));
+                mark(call, applies, reached);
+            }
+            _ => {}
+        }
+    }
+    /// An eager comprehension iterates each of its iterables.
+    fn consume_iterables(generators: &[Comprehension], reached: &mut Vec<TextRange>) {
+        for generator in generators {
+            consume(&generator.iter, reached);
+        }
+    }
     let mut reached = Vec::new();
     // A `for` statement iterates its generator, and so does unpacking it.
     visit_statements(statements, &mut |stmt| match stmt {
-        Stmt::For(stmt) if matches!(stmt.iter.as_ref(), Expr::GeneratorExp(_)) => {
-            reached.push(stmt.iter.range());
-        }
-        Stmt::AsyncFor(stmt) if matches!(stmt.iter.as_ref(), Expr::GeneratorExp(_)) => {
-            reached.push(stmt.iter.range());
-        }
+        Stmt::For(stmt) => consume(&stmt.iter, &mut reached),
+        Stmt::AsyncFor(stmt) => consume(&stmt.iter, &mut reached),
         Stmt::Assign(assign)
-            if matches!(assign.value.as_ref(), Expr::GeneratorExp(_))
-                && assign
-                    .targets
-                    .iter()
-                    .any(|target| matches!(target, Expr::Tuple(_) | Expr::List(_))) =>
+            if assign
+                .targets
+                .iter()
+                .any(|target| matches!(target, Expr::Tuple(_) | Expr::List(_))) =>
         {
-            reached.push(assign.value.range());
+            consume(&assign.value, &mut reached);
         }
         _ => {}
     });
@@ -431,9 +447,10 @@ fn deferred_ranges(statements: &[Stmt]) -> Vec<TextRange> {
                 mark(call, applies_a_lambda(&call.func), &mut reached);
             }
         }
-        Expr::Starred(starred) if matches!(starred.value.as_ref(), Expr::GeneratorExp(_)) => {
-            reached.push(starred.value.range());
-        }
+        Expr::Starred(starred) => consume(&starred.value, &mut reached),
+        Expr::ListComp(comp) => consume_iterables(&comp.generators, &mut reached),
+        Expr::SetComp(comp) => consume_iterables(&comp.generators, &mut reached),
+        Expr::DictComp(comp) => consume_iterables(&comp.generators, &mut reached),
         _ => {}
     });
     let mut deferred = Vec::new();

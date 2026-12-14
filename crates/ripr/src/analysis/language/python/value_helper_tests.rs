@@ -529,6 +529,12 @@ fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_stil
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for value in (run(n) for n in [1]):\n        assert value == 11\n".to_string(),
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [*(run(n) for n in [1])] == [11]\n".to_string(),
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    first, second = (run(n) for n in [1, 1])\n    assert first == second == 11\n".to_string(),
+        // A lazy builtin the test iterates, stars or comprehends runs too.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for value in map(lambda n: run(n), [1]):\n        assert value == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for _, value in enumerate(run(n) for n in [1]):\n        assert value == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [*map(lambda n: run(n), [1])] == [11]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [v for v in map(lambda n: run(n), [1])] == [11]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(values):\n    return [v for v in (total(n) for n in values)]\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // The class helper behind a lazy wrapper an eager call consumes.
         class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return list(iter(total(n) for n in values))\n\n    def test_total(self):\n        self.assertEqual(self.run_total([1]), [11])\n"),
         // A generator group that is itself a call's argument.
