@@ -369,8 +369,8 @@ bucket:
   two are equal for the same tree. The identity is withheld, so the route stays closed and the
   refusal stays named, for a workspace member outside the root, an in-root
   `Cargo.toml` (a `path` dependency, `[patch]`/`[replace]` path, target path or
-  `package.build`) or in-root `.cargo/config*` (`paths`, a source `directory`,
-  `include`) naming a path that resolves outside the root or is absolute, or
+  `package.build`) or in-root `.cargo/config*` (`paths`, a source `directory`
+  or `local-registry`, `include`, a `file:` registry `index`/`registry` URL) naming a path that resolves outside the root or is absolute, or
   one that cannot be parsed (#19616), a symlink that
   leaves the root, an incomplete symlink listing, an unreadable in-root
   configuration file, and a root that reads a `Cargo.lock` or `[workspace]`

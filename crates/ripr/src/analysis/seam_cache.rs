@@ -5313,7 +5313,8 @@ impl PortableKeyInputs {
 /// #19616: whether an in-root Cargo manifest or in-root Cargo configuration
 /// names a path that resolves outside `root`. Such a path (a `path`
 /// dependency, a `[patch]`/`[replace]` path, a target path, `package.build`,
-/// or a configuration `paths`/`directory`/`include` value) brings sources the
+/// or a configuration `paths`/`directory`/`local-registry`/`include` value, or
+/// a `file:` registry `index`/`registry` URL) brings sources the
 /// portable identity never hashes, and at another checkout path it can name a
 /// different crate entirely, so the identity is withheld (like an
 /// out-of-root member). The check is lexical and fails closed: an absolute
@@ -5327,12 +5328,22 @@ fn names_a_path_outside_root(root: &Path) -> bool {
             return true;
         };
         let directory = relative.parent().unwrap_or_else(|| Path::new(""));
-        let build_leaves = table
-            .get("package")
-            .and_then(|package| package.get("build"))
-            .and_then(toml::Value::as_str)
-            .is_some_and(|build| relative_path_leaves_root(directory, build));
-        build_leaves || toml_paths_leave_root(&table, directory, &["path"])
+        // `package.build` (a string, or an array of scripts) and
+        // `package.workspace` (a member naming its workspace root) are paths
+        // under keys of their own.
+        let package_leaves = table.get("package").is_some_and(|package| {
+            ["build", "workspace"]
+                .iter()
+                .any(|key| match package.get(*key) {
+                    Some(toml::Value::String(path)) => relative_path_leaves_root(directory, path),
+                    Some(toml::Value::Array(paths)) => paths.iter().any(|path| {
+                        path.as_str()
+                            .is_none_or(|path| relative_path_leaves_root(directory, path))
+                    }),
+                    _ => false,
+                })
+        });
+        package_leaves || toml_paths_leave_root(&table, directory, &["path"])
     });
     if manifest_leaves {
         return true;
@@ -5349,8 +5360,16 @@ fn names_a_path_outside_root(root: &Path) -> bool {
                 .ok()
                 .and_then(|bytes| parse_toml_bytes(&bytes))
                 .is_none_or(|table| {
-                    toml_paths_leave_root(&table, Path::new(""), &["path", "paths", "directory"])
-                        || toml_paths_leave_root(&table, Path::new(".cargo"), &["include"])
+                    // `include` (strings or `{ path = .. }` tables) resolves
+                    // from `.cargo/`, so the root-relative pass leaves it out.
+                    let mut rooted = table.clone();
+                    rooted.remove("include");
+                    toml_paths_leave_root(
+                        &rooted,
+                        Path::new(""),
+                        &["path", "paths", "directory", "local-registry"],
+                    ) || toml_paths_leave_root(&table, Path::new(".cargo"), &["include"])
+                        || toml_names_a_file_url(&table, &["index", "registry"])
                 }),
         }
     })
@@ -5369,8 +5388,11 @@ fn toml_paths_leave_root(table: &toml::Table, directory: &Path, keys: &[&str]) -
             toml::Value::Array(items) => items
                 .iter()
                 .any(|item| value_leaves(item, directory, keys, keyed)),
+            // A `path` key inside a keyed value (`include = [{ path = .. }]`)
+            // is read like the keyed value itself.
             toml::Value::Table(table) => table.iter().any(|(key, value)| {
-                value_leaves(value, directory, keys, keys.contains(&key.as_str()))
+                let keyed = keys.contains(&key.as_str()) || (keyed && key == "path");
+                value_leaves(value, directory, keys, keyed)
             }),
             _ => false,
         }
@@ -5378,6 +5400,20 @@ fn toml_paths_leave_root(table: &toml::Table, directory: &Path, keys: &[&str]) -
     table
         .iter()
         .any(|(key, value)| value_leaves(value, directory, keys, keys.contains(&key.as_str())))
+}
+
+/// Any string under one of `keys`, at any depth of `table`, that is a
+/// `file:` URL (a registry index or source read from the filesystem). Its
+/// target is an absolute path, so it always counts as outside the root.
+fn toml_names_a_file_url(table: &toml::Table, keys: &[&str]) -> bool {
+    table.iter().any(|(key, value)| match value {
+        toml::Value::String(url) => {
+            keys.contains(&key.as_str())
+                && url.trim_start().to_ascii_lowercase().starts_with("file:")
+        }
+        toml::Value::Table(inner) => toml_names_a_file_url(inner, keys),
+        _ => false,
+    })
 }
 
 /// Lexically: `path`, read from root-relative `directory`, is absolute or

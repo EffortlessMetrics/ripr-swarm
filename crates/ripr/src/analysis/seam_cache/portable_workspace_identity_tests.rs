@@ -453,6 +453,60 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
             false,
         ),
         (
+            "configuration local registry outside",
+            ".cargo/config.toml",
+            "[source.local]\nlocal-registry = \"../registry\"\n".to_string(),
+            false,
+        ),
+        (
+            "configuration local registry inside",
+            ".cargo/config.toml",
+            "[source.local]\nlocal-registry = \"registry\"\n".to_string(),
+            true,
+        ),
+        (
+            "configuration file URL registry index",
+            ".cargo/config.toml",
+            "[registries.mine]\nindex = \"file:///srv/index\"\n".to_string(),
+            false,
+        ),
+        (
+            "configuration remote registry index",
+            ".cargo/config.toml",
+            "[registries.mine]\nindex = \"sparse+https://example.com/index/\"\n".to_string(),
+            true,
+        ),
+        (
+            "configuration include table inside",
+            ".cargo/config.toml",
+            "include = [{ path = \"../shared.toml\" }]\n".to_string(),
+            true,
+        ),
+        (
+            "configuration include table outside",
+            ".cargo/config.toml",
+            "include = [{ path = \"../../shared.toml\", optional = true }]\n".to_string(),
+            false,
+        ),
+        (
+            "nested member naming an outside workspace",
+            "crates/m/Cargo.toml",
+            MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nworkspace = \"../../../elsewhere\"\n",
+            ),
+            false,
+        ),
+        (
+            "build script array with one outside",
+            "Cargo.toml",
+            ROOT_MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nbuild = [\"build.rs\", \"../gen.rs\"]\n",
+            ),
+            false,
+        ),
+        (
             "configuration include outside",
             ".cargo/config.toml",
             "include = [\"../../shared.toml\"]\n".to_string(),
