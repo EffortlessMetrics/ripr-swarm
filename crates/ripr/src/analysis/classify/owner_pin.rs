@@ -7833,12 +7833,36 @@ impl OwnerReturnPin {
                 _ => return false,
             }
         } else if let Some([left, right]) = &equality {
+            // #19608: `assert!(owner(..).0 == v)` / `let r = owner(..);
+            // assert!(r.0 == v)` of a one-field integer tuple struct is the
+            // `assert_eq!` twin's `.0` projection, so it reads the operands
+            // `assert_eq!(owner(..).0, v)` is handed, through the same
+            // `projected_operands` gate. A guard twin keeps its own reading.
+            let (left, right, projection) = match (!is_guard)
+                .then(|| self.projected_operands([left.as_str(), right.as_str()], index, syntax))
+                .flatten()
+            {
+                Some([left, right]) => (left, right, ".0"),
+                None => (left.as_str(), right.as_str(), ""),
+            };
+            // #19592 review, as for the `assert_eq!` twin: a float literal's
+            // `.0` is not a projection of the owner's integer.
+            let float_operand = equality.iter().flatten().any(|operand| {
+                let operand = operand.trim();
+                let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
+                operand.ends_with(".0")
+                    && unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_digit())
+            });
+            tuple_projected = !projection.is_empty() && !float_operand;
             match (
                 self.awaited_call_shape(poll_context, left, &self.name),
                 self.awaited_call_shape(poll_context, right, &self.name),
             ) {
-                (Some(call), None) => (call, right.as_str(), Some(left.as_str())),
-                (None, Some(call)) => (call, left.as_str(), Some(right.as_str())),
+                (Some(call), None) => (call, right, Some(left)),
+                (None, Some(call)) => (call, left, Some(right)),
                 // `let v = owner(..); assert!(v == 4);` fails exactly when
                 // `assert_eq!(v, 4)` does, so the #6974 binding rules decide
                 // whether `v` is the call. A guard twin reads only its own
@@ -7854,7 +7878,7 @@ impl OwnerReturnPin {
                             test,
                             assertion,
                             operand,
-                            "",
+                            projection,
                             &self.name,
                             self.returns_scalar,
                             false,
@@ -7865,8 +7889,8 @@ impl OwnerReturnPin {
                         })
                     };
                     match (bound(left), bound(right)) {
-                        (Some((call, text)), None) => (call, right.as_str(), Some(text)),
-                        (None, Some((call, text))) => (call, left.as_str(), Some(text)),
+                        (Some((call, text)), None) => (call, right, Some(text)),
+                        (None, Some((call, text))) => (call, left, Some(text)),
                         _ => return false,
                     }
                 }

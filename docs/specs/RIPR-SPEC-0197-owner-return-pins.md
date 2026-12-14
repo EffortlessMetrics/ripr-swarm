@@ -2120,6 +2120,15 @@ change.
    computed, bound or suffixed pinned value. A float literal such as `15.0`
    is not a `.0` projection. The rule covers the owners
    rule 6 lowers.
+   The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
+   a `let r = owner(..);` binding) is read through the same gates whether it
+   is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of
+   one plain `assert!(owner(..).0 == v)` / `assert!(v == owner(..).0)` (a
+   trailing message argument is allowed; #19608). The `assert!` form hands
+   the pin evaluation the two operands its `assert_eq!` twin is handed, so
+   every refusal above applies unchanged and no new evaluator exists. `&&`,
+   `||`, `!`, `!=`, ordering comparisons, `matches!`, `debug_assert!` and an
+   Err-return guard twin keep their earlier reading.
 
 ### Bool-owner pins
 
