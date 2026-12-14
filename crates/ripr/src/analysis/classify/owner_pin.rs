@@ -640,6 +640,7 @@ struct ProjectedCollectionWorkspaceMemo {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ProjectedCollectionWorkspaceKey {
     StandardRoots,
+    IntegerVector(PathBuf, String),
     Constructor(PathBuf, String),
 }
 
@@ -11505,7 +11506,7 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
     }
     let mut fallback = None;
     for (ancestor, child) in span.enclosing() {
-        if evaluates_every_operand(&ancestor) {
+        if evaluates_every_operand(&ancestor) || receiver_always_flows(&ancestor, &child) {
             continue;
         }
         if fallback.is_none()
@@ -11518,6 +11519,37 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
         return None;
     }
     Some(fallback)
+}
+
+/// #19471: a method call evaluates its receiver first on every call. A
+/// method that is not a conditional combinator (`collect`, `to_vec`), or an
+/// element-wise `map` through a named function (`map(String::from)`),
+/// returns a value built from that receiver, so a change inside the receiver
+/// runs on every input and reaches the result. Its own arguments must hold no
+/// closure: a value that flows through a closure beside it may be dropped
+/// there (#6578 keeps `lines[..1].iter().map(|l| ..)` unread). A combinator
+/// that may return something other than the receiver's contents
+/// (`unwrap_or`, `and`, `or_else`) stays conditional, which keeps the
+/// `.unwrap_or(..)` fallback reading (#17345) its own.
+fn receiver_always_flows(ancestor: &SyntaxNode, child: &SyntaxNode) -> bool {
+    let Some(method) = ast::MethodCallExpr::cast(ancestor.clone()) else {
+        return false;
+    };
+    let receives = method
+        .receiver()
+        .is_some_and(|receiver| receiver.syntax() == child);
+    let closure_argument = method.arg_list().is_some_and(|arguments| {
+        arguments
+            .syntax()
+            .descendants()
+            .any(|node| ast::ClosureExpr::can_cast(node.kind()))
+    });
+    receives
+        && !closure_argument
+        && method.name_ref().is_some_and(|name| {
+            let name = name.text().to_string();
+            name == "map" || !CONDITIONAL_COMBINATORS.contains(&name.as_str())
+        })
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
@@ -12632,19 +12664,7 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     else {
         return false;
     };
-    if !index
-        .drop_in_manifests
-        .unbound_standard_root(&test.file, "std")
-        || !index
-            .drop_in_manifests
-            .unbound_standard_root(&test.file, "core")
-        || ProjectedCollectionWorkspaceMemo::verdict(
-            &syntax.projected_collection_workspace,
-            index,
-            ProjectedCollectionWorkspaceKey::StandardRoots,
-            || projected_standard_roots_shadowed(index),
-        )
-    {
+    if !collection_has_standard_roots(&test.file, index, syntax) {
         return false;
     }
     let scope = OwnerScope::new(&owner.name, owner.start_line, &owner.file);
@@ -12720,40 +12740,83 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     // Raw type bindings denote the same names. Give the existing lexical
     // equality authority their normalized spelling, without changing source.
     let declaring = mask_comments_and_strings(source).replace("r#", "");
-    let standard_vec = |ty: &str| {
-        let ty = collapse_whitespace(ty);
-        let (path, arguments) = ty.split_once('<')?;
-        let arguments = arguments.strip_suffix('>')?;
-        let elements = top_level_arguments(arguments);
-        let [element] = elements.as_slice() else {
-            return None;
-        };
-        (matches!(path, "Vec" | "std::vec::Vec" | "::std::vec::Vec")
-            && INTEGER_TYPES.contains(element)
-            && !index.files().values().any(|facts| {
-                let masked = mask_comments_and_strings(&facts.source).replace("r#", "");
-                ["Vec", *element].iter().any(|name| {
-                    declares_type(&masked, name)
-                        || file_aliases_type(&masked, name)
-                        || file_renames_to(&masked, name)
-                        || flattened_use_paths(&masked).iter().any(|import| {
-                            let segments: Vec<_> =
-                                import.path.trim_start_matches("::").split("::").collect();
-                            segments.first() == Some(&"alloc")
-                                && segments
-                                    .last()
-                                    .is_some_and(|last| *last == *name || *last == "*")
-                        })
-                })
-            })
-            && !declares_type(&declaring, "Vec")
-            && !type_declared_in_workspace("Vec", index)
-            && type_compares_by_value(&ty, &declaring, index, 0))
-        .then_some(collapse_whitespace(arguments))
-    };
-    standard_vec(&selected.ty)
-        .zip(standard_vec(receiver_type))
+    standard_integer_vec_element(&selected.ty, &declaring, index)
+        .zip(standard_integer_vec_element(
+            receiver_type,
+            &declaring,
+            index,
+        ))
         .is_some_and(|(field, receiver)| field == receiver)
+}
+
+/// Verify that the bare vector and its element comparison have their
+/// standard meanings, as for a vector projected from a fixture field.
+pub(in crate::analysis::classify) fn integer_vec_compares_by_value(
+    ty: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let Some(file) = index.files().get(&owner.file) else {
+        return false;
+    };
+    collection_has_standard_roots(&owner.file, index, syntax)
+        && ProjectedCollectionWorkspaceMemo::verdict(
+            &syntax.projected_collection_workspace,
+            index,
+            ProjectedCollectionWorkspaceKey::IntegerVector(owner.file.clone(), ty.to_string()),
+            || {
+                standard_integer_vec_element(
+                    ty,
+                    &mask_comments_and_strings(&file.source).replace("r#", ""),
+                    index,
+                )
+                .is_some()
+            },
+        )
+}
+
+fn collection_has_standard_roots(file: &Path, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+    index.drop_in_manifests.unbound_standard_root(file, "std")
+        && index.drop_in_manifests.unbound_standard_root(file, "core")
+        && !ProjectedCollectionWorkspaceMemo::verdict(
+            &syntax.projected_collection_workspace,
+            index,
+            ProjectedCollectionWorkspaceKey::StandardRoots,
+            || projected_standard_roots_shadowed(index),
+        )
+}
+
+fn standard_integer_vec_element(ty: &str, declaring: &str, index: &RustIndex) -> Option<String> {
+    let ty = collapse_whitespace(ty);
+    let (path, arguments) = ty.split_once('<')?;
+    let arguments = arguments.strip_suffix('>')?;
+    let elements = top_level_arguments(arguments);
+    let [element] = elements.as_slice() else {
+        return None;
+    };
+    (matches!(path, "Vec" | "std::vec::Vec" | "::std::vec::Vec")
+        && INTEGER_TYPES.contains(element)
+        && !index.files().values().any(|facts| {
+            let masked = mask_comments_and_strings(&facts.source).replace("r#", "");
+            ["Vec", *element].iter().any(|name| {
+                declares_type(&masked, name)
+                    || file_aliases_type(&masked, name)
+                    || file_renames_to(&masked, name)
+                    || flattened_use_paths(&masked).iter().any(|import| {
+                        let segments: Vec<_> =
+                            import.path.trim_start_matches("::").split("::").collect();
+                        segments.first() == Some(&"alloc")
+                            && segments
+                                .last()
+                                .is_some_and(|last| *last == *name || *last == "*")
+                    })
+            })
+        })
+        && !declares_type(declaring, "Vec")
+        && !type_declared_in_workspace("Vec", index)
+        && type_compares_by_value(&ty, declaring, index, 0))
+    .then_some(collapse_whitespace(arguments))
 }
 
 fn projected_standard_roots_shadowed(index: &RustIndex) -> bool {
@@ -19952,6 +20015,10 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
                             .unwrap_or(rest.len());
                         if end > 0 {
                             *counts.entry(rest[..end].to_string()).or_default() += 1;
+                        } else if rest.starts_with('$') {
+                            // `type $n = ..;` in a macro body: the generated
+                            // name is unknown, counted under `$` (#7666).
+                            *counts.entry("$".to_string()).or_default() += 1;
                         }
                     }
                 }

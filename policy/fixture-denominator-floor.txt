@@ -2105,6 +2105,8 @@ golden fixtures/rust_qualified_helper_effect_reach/expected human-full.txt human
 golden fixtures/rust_range_bound_agreeing_input/expected human.txt
 golden fixtures/rust_range_bound_two_ranges_one_line/expected human.txt
 golden fixtures/rust_range_bound_unpolled_async_assertion/expected human.txt
+golden fixtures/rust_relational_boundary_earlier_return/expected human-full.txt human.txt
+golden fixtures/rust_relational_boundary_guard_passed/expected human-full.txt human.txt
 golden fixtures/rust_returned_error_drop_exit/expected human-full.txt human.txt
 golden fixtures/rust_returned_error_drop_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_alias_exit/expected human-full.txt human.txt
@@ -2211,6 +2213,7 @@ golden fixtures/ts_class_getter_factory_rebound/expected human-full.txt human.tx
 golden fixtures/ts_coincident_state_update/expected human.txt
 golden fixtures/ts_cross_language_bridge_limit/expected human.txt
 golden fixtures/ts_cross_module_reach_chain/expected human-full.txt human.txt
+golden fixtures/ts_cross_module_reach_comment_mention/expected human-full.txt human.txt
 golden fixtures/ts_cross_module_reach_shadowed/expected human-full.txt human.txt
 golden fixtures/ts_cross_package_test/expected github.txt human.txt sarif.json
 golden fixtures/ts_dead_assertion_after_return/expected human-full.txt human.txt

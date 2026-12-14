@@ -254,6 +254,11 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
+    /// Whole-index facts about workspace `use`/`extern crate` bindings
+    /// (does any file bind a name, rebind a std root), keyed by fact. Each
+    /// answer masks and flattens every indexed file and depends on the
+    /// indexed sources alone, so it is read once per index.
+    workspace_import_facts: Mutex<BTreeMap<String, bool>>,
     /// Whether a bare name in one test file is an imported unit variant of
     /// one enum (#12940). The receiver check asks this for every bare
     /// receiver of every (owner, test) pair, and each answer parses the
@@ -390,6 +395,21 @@ impl CallIdentityMemos {
         let answer = compute();
         if let Ok(mut cache) = self.std_impl_sources.lock() {
             cache.insert(key, answer);
+        }
+        answer
+    }
+
+    /// The memoized whole-index import fact `key`, computed by `compute` on
+    /// first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn workspace_import_fact(&self, key: &str, compute: impl FnOnce() -> bool) -> bool {
+        if let Ok(cache) = self.workspace_import_facts.lock()
+            && let Some(found) = cache.get(key)
+        {
+            return *found;
+        }
+        let answer = compute();
+        if let Ok(mut cache) = self.workspace_import_facts.lock() {
+            cache.insert(key.to_string(), answer);
         }
         answer
     }
@@ -4847,7 +4867,7 @@ fn renamed_path_places_another_function(
 /// file directly under `tests/`, `benches/` or `examples/` that automatic
 /// target discovery alone makes a root and no sibling root mounts. A synthetic index without manifest authority keeps the path
 /// shape alone, as the other crate-identity checks do (#7097).
-fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
+pub(super) fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
     let members = &index.member_crates;
     if !members.has_manifest_root() {
         return true;

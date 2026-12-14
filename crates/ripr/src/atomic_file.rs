@@ -593,7 +593,8 @@ fn replace_failure_text(
     error_path_policy: ErrorPathPolicy,
 ) -> String {
     let subject = error_path_policy.suffix(&failure.subject);
-    let err = failure.error;
+    // #15255: the OS reason in plain words, without the `(os error N)` suffix.
+    let err = crate::bounded_input::read_failure_detail(&failure.error);
     match failure.stage {
         Stage::CreateDirectory => format!("failed to create {label} directory{subject}: {err}"),
         Stage::NoFileName => format!("atomic write path{subject} has no file name"),
