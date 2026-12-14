@@ -1492,23 +1492,7 @@ impl OwnerCallIdentity {
     }
 
     fn name_scopes(&self, test: &TestSummary, index: &RustIndex) -> Option<Arc<NameScopes>> {
-        if let Some(scopes) = index.proptest_name_scopes(test) {
-            return Some(scopes);
-        }
-        // A doc example's scopes are its own synthetic crate's, not those of
-        // the file that holds the comment (#19478).
-        if let Some(source) = index.doctest_source(test) {
-            return crate::analysis::syntax::name_scopes_for_fn(
-                source,
-                test.start_line,
-                crate::analysis::facts::DOCTEST_FUNCTION_NAME,
-            )
-            .map(Arc::new);
-        }
-        index
-            .source_syntax
-            .get(index, &test.file)?
-            .name_scopes(test)
+        test_name_scopes(index, test)
     }
 
     fn test_scope(&self, test: &TestSummary, index: &RustIndex) -> TestScope {
@@ -4446,6 +4430,138 @@ fn site_calls_owner(
         }
         Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
     }
+}
+
+/// The scopes around `test`, read once per file: where its `use` items and
+/// local names are.
+fn test_name_scopes(index: &RustIndex, test: &TestSummary) -> Option<Arc<NameScopes>> {
+    if let Some(scopes) = index.proptest_name_scopes(test) {
+        return Some(scopes);
+    }
+    // A doc example's scopes are its own synthetic crate's, not those of
+    // the file that holds the comment (#19478).
+    if let Some(source) = index.doctest_source(test) {
+        return crate::analysis::syntax::name_scopes_for_fn(
+            source,
+            test.start_line,
+            crate::analysis::facts::DOCTEST_FUNCTION_NAME,
+        )
+        .map(Arc::new);
+    }
+    index
+        .source_syntax
+        .get(index, &test.file)?
+        .name_scopes(test)
+}
+
+/// Whether every call of the owner's name in `test` is `Alias::name(..)`
+/// through a renaming import `use <path>::<Type> as Alias;` whose spelled-out
+/// call `<path>::<Type>::name(..)` settles on `owner` (#19634). Positive
+/// evidence only: it substitutes the alias by its import path and asks the
+/// reader that settles the spelled path ([`anchored_rest`] against
+/// [`module_path_of`]), so an alias is credited exactly when the spelling
+/// would be. It is read for an inherent associated function that takes no
+/// `self`. A test that also calls the name any other way (a bare call, a
+/// method call, another path) is not read: that call may be the one an
+/// assertion pins.
+///
+/// The alias must be bound once in the scopes around the test and by nothing
+/// else ([`unambiguous_type_aliases`]: a second binding, a local item,
+/// module, `let` or generic of its name, a block-scoped binding, a nested
+/// function's import, a `cfg`-gated import, a glob and a leading `::` all
+/// withhold it), its import must carry no attribute, and the path must start
+/// at a crate name no module of the test file rebinds. A test file that may
+/// splice items (a macro definition, an item-position macro, `include!`) or
+/// remaps a module with `#[path]` is not read.
+pub(in crate::analysis) fn renamed_type_call_names_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. })
+        || owner.item.has_self_param
+    {
+        return false;
+    }
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let source: &str = &facts.source;
+    if source_may_splice_items(source, true)
+        || has_path_attribute(source)
+        || package_remaps_owner_module_paths(index, owner)
+    {
+        return false;
+    }
+    let Some(owner_module) = module_path_of(owner, true) else {
+        return false;
+    };
+    // A twin impl of the same type in the same module of the owner's crate
+    // (`impl C<u8>` beside `impl C<u16>`) is not told apart by the path.
+    if index.functions().iter().any(|other| {
+        other.id != owner.id
+            && other.name == owner.name
+            // An integration-test file is a crate of its own.
+            && !under_tests_dir(&other.file)
+            && matches!(&other.impl_context,
+                FunctionImplContext::Impl { self_type: own } if own == self_type)
+            && module_path_of(other, true).is_none_or(|path| path == owner_module)
+    }) {
+        return false;
+    }
+    // Every call of the owner's name in the test must be such an alias call:
+    // a bare call, a method call or a differently spelled path may be the
+    // call an assertion pins, and the alias call would lend it the credit.
+    let sites = call_sites(&test.body, &owner.name, true);
+    if sites.is_empty() {
+        return false;
+    }
+    let Some(scopes) = test_name_scopes(index, test) else {
+        return false;
+    };
+    let settled: Vec<String> =
+        crate::analysis::syntax::renamed_import::unambiguous_type_aliases(&scopes)
+            .into_iter()
+            .filter(|alias| {
+                let Some((ty, module)) = alias.path.split_last() else {
+                    return false;
+                };
+                let Some(first) = module.first() else {
+                    return false;
+                };
+                ty == self_type
+                    // A module the test file declares under the crate's name
+                    // is the rival the spelled path would name instead.
+                    && !mentions_word(source, &format!("mod {first}"))
+                    && !use_item_with_attribute_binds(source, &alias.bound)
+                    && anchored_rest(index, owner, test, module) == Some(&owner_module[..])
+            })
+            .map(|alias| alias.bound)
+            .collect();
+    sites.iter().all(|(qualifier, is_method)| {
+        !is_method && matches!(qualifier.as_deref(), Some([alias]) if settled.contains(alias))
+    })
+}
+
+/// Whether a `use` item of `source` that carries an attribute binds `name`.
+/// Unparseable source answers `true`.
+fn use_item_with_attribute_binds(source: &str, name: &str) -> bool {
+    use ra_ap_syntax::ast::HasAttrs;
+    use ra_ap_syntax::{AstNode, ast};
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return true;
+    };
+    parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .any(|item| {
+            item.attrs().next().is_some() && mentions_word(&item.syntax().text().to_string(), name)
+        })
 }
 
 /// Like [`text_calls_owner`], but resolves bare production calls through
