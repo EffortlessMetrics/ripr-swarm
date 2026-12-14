@@ -1,0 +1,20 @@
+# Network-gate fail-open widening: triage for the broadened candidate set
+# (general .cjs/.mjs/.mts/.cts/.bash/.psm1/.bat/.cmd, case-insensitive),
+# import-anchored third-party client needles, whitespace-stripped matching,
+# and untracked-file coverage. Every row below was inspected at landing:
+# analyzer test-fixture strings that model network clients (never executed),
+# spaced-prose false positives introduced by stripped matching (named
+# verbatim), and real test-local surfaces (loopback only). No production
+# network behavior is added by any row here.
+crates/ripr/src/analysis/diff/load/tests.rs|fetch(|1|analysis/diff|Spaced-prose false positive in a comment ("default-remote fetch (a `fork/main`...)"); the file's real git fetch calls are argv arrays ("fetch"), not the fetch-paren needle. No network beyond the test git harness.
+crates/ripr/src/analysis/language/python/route_identity_tests.rs|from httpx|3|analysis/python|Analyzer test-fixture strings modeling httpx AsyncClient imports; the Python under analysis is parsed as text, never executed. No network behavior.
+crates/ripr/src/analysis/language/python/route_identity_tests.rs|http.get|6|analysis/python|Analyzer test-fixture strings modeling TestClient(app).get calls in route-identity tests; parsed as text, never executed. No network behavior.
+crates/ripr/src/analysis/language/python/transitive_reach/tests.rs|import requests|1|analysis/python|Analyzer test-fixture string modeling a requests.post call; parsed as text, never executed. No network behavior.
+crates/ripr/src/app/tests/python_test_style_matrix.rs|import httpx|1|analysis/python|Analyzer test-fixture string modeling an httpx import in the test-style matrix; parsed as text, never executed. No network behavior.
+crates/ripr/src/output/pilot/tests.rs|wget|1|output/pilot|Spaced-prose false positive in a comment ("each owner now gets one pick"); no wget invocation. No network behavior.
+crates/ripr/tests/generated_review_workflow/main.rs|fetch(|1|cli/tests|Spaced-prose false positive in a doc comment ("missing-base fetch (`selected.next_command`)"); the file's real git fetch invocations are argv arrays ("fetch"), not the fetch-paren needle. No network beyond the test git harness.
+packaging/npm/qualification/lib/journey.cjs|net.connect|1|packaging/qualification|Test-only loopback teardown check: after the isolated registry closes, the harness connects to 127.0.0.1 on the ephemeral registry port to prove the port no longer accepts connections. Localhost only, never a remote host.
+tools/repo-policy/src/workflow_tests.rs|curl|1|repo-policy/workflow-tests|Shell-syntax false positive: `esac` followed by a `url=` assignment in an embedded shell fixture collapses to the curl needle under stripped matching; no curl invocation. No network behavior.
+xtask/src/reports/fixtures/preparation/tests.rs|TcpListener|2|xtask/fixture-preparation-controls|Test-only listener binds 127.0.0.1:0 for fixture-preparation controls, same surface as the existing std::net::Tcp row; returns empty HTTP 503 for absent-pin controls. No production listener or remote client.
+crates/ripr/src/analysis/language/typescript/call_argument_field.rs|XMLHttpRequest|1|analysis/typescript|Analyzer EFFECT_GLOBALS table of global names classified as value-building effect sinks; the string is AST-classification data, not a browser/network call. No request is constructed or sent.
+crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs|wget|1|lsp/diagnostics|Spaced-prose false positive from whitespace-stripped matching in a comment ("now gets" -> "nowgets" contains "wget"); no wget invocation. No network behavior.

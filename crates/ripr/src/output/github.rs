@@ -680,7 +680,7 @@ pub(crate) fn unanalyzed_state_notes(output: &CheckOutput) -> Vec<UnanalyzedStat
         });
     }
     for advisory in &output.preview_language_advisories {
-        if advisory.analyzed(&output.language_runs) {
+        if advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages) {
             continue;
         }
         let why = advisory.unaudited_why(&output.language_runs);

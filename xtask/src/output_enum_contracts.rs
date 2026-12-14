@@ -512,7 +512,8 @@ mod profile {
         );
         assert!(
             doc.contains("diff_complete_full_repo_limited")
-                && doc.contains("diff_incomplete_full_repo_limited"),
+                && doc.contains("diff_incomplete_full_repo_limited")
+                && doc.contains("diff_unknown_full_repo_limited"),
             "Diff Report section must document run_status value sets"
         );
         let registry = std::fs::read_to_string(root.join("policy/output_contracts.txt"))

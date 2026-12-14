@@ -16,18 +16,21 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Per-invocation fixture deadline, mirroring the canonical helper.
-pub const FIXTURE_GIT_DEADLINE: Duration = Duration::from_secs(30);
+/// Per-invocation fixture deadline, mirroring the canonical helper. The value
+/// tolerates a heavily loaded swarm host (concurrent cargo builds can starve a
+/// fixture `git` for tens of seconds).
+pub const FIXTURE_GIT_DEADLINE: Duration = Duration::from_secs(120);
 
 /// Cap on stored per-stream output. Draining continues past the cap so a
 /// noisy child can never block on a full pipe; only retention stops.
 const FIXTURE_GIT_STREAM_CAP: usize = 1024 * 1024;
 
-/// Fixture git subcommands eligible for one retry after a timeout.
-/// A terminated `add` can leave `index.lock`, so return its original timeout.
-/// `commit` is reconciled against HEAD, and `checkout` is handled by
-/// `is_retryable_checkout`.
-const RETRYABLE_FIXTURE_GIT: &[&str] = &["init", "config", "update-ref", "rev-parse", "status"];
+/// Fixture git subcommands eligible for one retry after a timeout. `add` is
+/// idempotent over the same worktree; its stale `index.lock` is cleared before
+/// the retry (single-writer fixture repository). `commit` is reconciled
+/// against HEAD, and `checkout` is handled by `is_retryable_checkout`.
+const RETRYABLE_FIXTURE_GIT: &[&str] =
+    &["init", "config", "add", "update-ref", "rev-parse", "status"];
 
 /// Configuration every fixture invocation carries so a returned `git` leaves
 /// nothing running in the fixture. Since Git 2.47 a `commit` detaches
@@ -203,6 +206,15 @@ fn fixture_git_ok_budgeted(
     };
     if !retryable {
         return Err(first);
+    }
+    if subcommand == Some("add") {
+        // A terminated `add` can leave `.git/index.lock`; the fixture
+        // repository has a single writer, so clear the stale lock before the
+        // idempotent retry.
+        let lock = root.join(".git").join("index.lock");
+        if lock.exists() {
+            let _ = std::fs::remove_file(&lock);
+        }
     }
     match run_git_deadline(root, args, allowance()) {
         Ok(FixtureGitOutcome::Finished(output)) if output.status.success() => Ok(()),

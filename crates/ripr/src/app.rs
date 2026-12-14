@@ -437,6 +437,13 @@ pub struct CheckOutput {
     /// stub output, or no Rust analysis). Verbose JSON and `-v` stderr project
     /// this; default JSON omits it.
     pub(crate) file_fact_cache: Option<crate::analysis::seam_cache::FileFactCacheStats>,
+    /// Preview-language labels the sealed completeness view reports as
+    /// boundary-complete (`complete`/`complete_zero`) for this run. Positive
+    /// completion evidence for [`PreviewLanguageAdvisory::analyzed`]: an
+    /// enabled advisory reads `analyzed` only when its language completed
+    /// here, never from the mere absence of a non-success run. Never
+    /// serialized; renderers read it beside `language_runs`.
+    pub(crate) dispatched_preview_languages: Vec<String>,
 }
 
 /// Renders a previously computed [`CheckOutput`] in the requested format.

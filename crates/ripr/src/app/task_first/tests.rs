@@ -1687,6 +1687,7 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
         harness_projections: Vec::new(),
         owner_opt_outs: Vec::new(),
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         outside_root_changes: None,
         schema_version: "0.2".to_string(),
         tool: "ripr".to_string(),

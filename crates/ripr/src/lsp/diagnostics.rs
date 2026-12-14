@@ -871,17 +871,44 @@ fn delivery_omissions(
 pub(super) fn delivered_diagnostics_for_uri(
     snapshot: &AnalysisSnapshot,
     uri: &Uri,
-    omissions: &BTreeMap<String, super::diagnostic_budget::DocumentDeliveryOmission>,
+    _omissions: &BTreeMap<String, super::diagnostic_budget::DocumentDeliveryOmission>,
 ) -> Vec<Diagnostic> {
+    // The selection already served this document's own omission disclosure
+    // and applied the serialized bound to that set. Pull adds at most the
+    // unlisted-language marker to a non-empty payload plus the empty-scope
+    // marker to an empty one; add the former only when it fits, so a
+    // pull-only disclosure can never displace a selected finding (which would
+    // make the baked omission counts wrong). The empty-scope marker is served
+    // only when the payload is otherwise empty, so it cannot push a populated
+    // set over the bound.
+    let max_bytes = snapshot.delivery_selection.as_ref().map_or(
+        super::diagnostic_budget::DEFAULT_MAX_SERIALIZED_BYTES,
+        |selection| selection.budget.max_serialized_bytes,
+    );
     let mut diagnostics = snapshot.served_diagnostics_for_uri(uri);
-    if let Some((stored_uri, _)) = snapshot.diagnostics_entry_for_uri(uri)
-        && let Some(omission) = omissions.get(stored_uri.as_str())
-    {
-        diagnostics.push(delivery_omission_diagnostic(omission));
+    let already_marked = diagnostics.iter().any(|diagnostic| {
+        diagnostic.code
+            == Some(NumberOrString::String(
+                super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+            ))
+    });
+    let mut unlisted = Vec::new();
+    if !already_marked {
+        push_unlisted_language_not_analyzed(snapshot, uri, &mut unlisted);
     }
-    push_unlisted_language_not_analyzed(snapshot, uri, &mut diagnostics);
+    let mut used = diagnostics
+        .iter()
+        .map(super::diagnostic_budget::serialized_diagnostic_bytes)
+        .fold(0usize, usize::saturating_add);
+    for diagnostic in unlisted {
+        let bytes = super::diagnostic_budget::serialized_diagnostic_bytes(&diagnostic);
+        if used.saturating_add(bytes) <= max_bytes {
+            used = used.saturating_add(bytes);
+            diagnostics.push(diagnostic);
+        }
+    }
     push_empty_scope_marker(snapshot, uri, &mut diagnostics);
-    diagnostics
+    super::diagnostic_budget::bound_serialized_diagnostics(diagnostics, max_bytes)
 }
 
 /// The passive Information marker served on a document of a snapshot whose
@@ -1347,8 +1374,14 @@ fn delivery_selection_identity(snapshot: &AnalysisSnapshot) -> String {
             super::diagnostic_budget::DiagnosticDeliveryOutcome::Applied { result, .. } => {
                 result.snapshot_profile_budget_identity.clone()
             }
-            super::diagnostic_budget::DiagnosticDeliveryOutcome::Unavailable { detail, .. } => {
-                format!("delivery-unavailable:{detail}")
+            super::diagnostic_budget::DiagnosticDeliveryOutcome::Unavailable { reason, detail } => {
+                // The human detail is unbounded; bind only the stable reason
+                // plus a digest so a long serialization error cannot bloat
+                // every document result id on this snapshot.
+                stable_diagnostic_id(
+                    "delivery-unavailable",
+                    [reason.as_status_reason(), detail.as_str()],
+                )
             }
         },
         None => "delivery-selection:not-committed".to_string(),

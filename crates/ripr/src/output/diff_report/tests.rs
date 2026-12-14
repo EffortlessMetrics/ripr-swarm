@@ -122,6 +122,7 @@ fn check_output_with_finding(root: PathBuf, file: PathBuf) -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -282,7 +283,10 @@ fn changed_seams_keep_a_unix_backslash_filename_under_an_absolute_root() {
 }
 
 #[test]
-fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), String> {
+fn diff_report_missing_analysis_outcome_fails_closed() -> Result<(), String> {
+    // A report with no analysis outcome must never read complete or
+    // consumable: unknown state, unknown diff, blocked downstream, and no
+    // analysis_outcome key at all (the key is skipped when None).
     let report = build_diff_report(
         &CheckOutput {
             value_origins: Default::default(),
@@ -311,6 +315,7 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         },
@@ -327,11 +332,95 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
     );
 
     let json = render_diff_report_json(&report)?;
+    let value: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| format!("parse diff report: {error}"))?;
+    assert_eq!(
+        value["run_status"],
+        serde_json::Value::String("diff_unknown_full_repo_limited".to_string())
+    );
+    assert_eq!(
+        value["runtime_status"]["diff"]["state"],
+        serde_json::Value::String("diff_unknown".to_string())
+    );
+    assert_eq!(
+        value["runtime_status"]["diff"]["downstream_consumable"],
+        serde_json::Value::Bool(false)
+    );
+    assert_eq!(
+        value["receipt"]["outcome_hint"],
+        serde_json::Value::String("diff_unknown/full_repo_limited".to_string())
+    );
+    assert!(
+        value.get("analysis_outcome").is_none(),
+        "a missing outcome must not serialize an analysis_outcome key: {json}"
+    );
+
+    let human = render_diff_report_human(&report);
+    assert!(human.contains("RIPR diff status: diff_unknown_full_repo_limited"));
+    assert!(!human.contains("analysis outcome:"));
+    Ok(())
+}
+
+#[test]
+fn diff_report_complete_outcome_reads_complete_and_consumable() -> Result<(), String> {
+    // Positive control for the complete arm: a present complete outcome
+    // keeps the complete tokens, so the unknown arm above cannot regress
+    // into claiming everything unknown.
+    let outcome = AnalysisOutcome::new(
+        AnalysisOutcomeKind::CompleteNoFindings,
+        AnalysisIdentity {
+            input_identity: Some("sha256:fixture".to_string()),
+            ..AnalysisIdentity::default()
+        },
+        AnalysisOutcomeCounts {
+            changed_file_count: 1,
+            changed_line_count: 2,
+            candidate_line_count: 1,
+            ..AnalysisOutcomeCounts::default()
+        },
+        Vec::new(),
+    )?;
+    let report = build_diff_report(
+        &CheckOutput {
+            value_origins: Default::default(),
+            harness_projections: Vec::new(),
+            schema_version: "0.1".to_string(),
+            tool: "ripr".to_string(),
+            mode: Mode::Draft,
+            root: PathBuf::from("repo"),
+            base: None,
+            summary: Summary::default(),
+            findings: Vec::new(),
+            preview_language_advisories: Vec::new(),
+            language_runs: Vec::new(),
+            no_scope_provided: false,
+            unanalyzed_working_tree: false,
+            untracked_working_tree_source_paths: Vec::new(),
+            ignored_working_tree_source_paths: Vec::new(),
+            unlinked_python_tests: None,
+            outside_root_changes: None,
+            owner_opt_outs: Vec::new(),
+            suppression: None,
+            analysis_outcome: Some(outcome),
+            partial_scope: None,
+            file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
+
+            analyzed_revisions: None,
+        },
+        "origin/main",
+        "HEAD",
+        Vec::new(),
+        "target/ripr/receipts/test.json".to_string(),
+    );
+
+    let json = render_diff_report_json(&report)?;
     assert!(json.contains(r#""run_status": "diff_complete_full_repo_limited""#));
     assert!(json.contains(r#""state": "diff_complete""#));
-    assert!(json.contains(r#""state": "full_repo_limited""#));
     assert!(json.contains(r#""downstream_consumable": true"#));
     assert!(json.contains(r#""outcome_hint": "diff_complete/full_repo_limited""#));
+    assert!(json.contains(r#""analysis_complete": true"#));
+    assert!(json.contains(r#""kind": "complete_no_findings""#));
 
     let human = render_diff_report_human(&report);
     assert!(human.contains("RIPR diff status: diff_complete_full_repo_limited"));
@@ -396,6 +485,7 @@ fn diff_report_projects_incomplete_analysis_outcome() -> Result<(), String> {
             analysis_outcome: Some(outcome),
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         },
@@ -486,6 +576,7 @@ fn diff_report_complete_outcome_with_eol_only_disclosure_drops_the_incomplete_he
             analysis_outcome: Some(outcome),
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         },
@@ -620,6 +711,10 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            // The advisory below is enabled with routed files and no failure
+            // run: model the real pipeline's boundary-complete row so this
+            // disclosure-shape test keeps asserting the analyzed caveat.
+            dispatched_preview_languages: vec!["typescript".to_string()],
 
             analyzed_revisions: None,
         },
@@ -679,6 +774,7 @@ fn diff_report_omits_preview_languages_for_pure_rust_scope() -> Result<(), Strin
             analysis_outcome: None,
             partial_scope: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
 
             analyzed_revisions: None,
         },

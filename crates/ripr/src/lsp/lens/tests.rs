@@ -490,6 +490,57 @@ fn code_lens_response_collapses_identical_lenses_within_one_function() -> Result
 }
 
 #[test]
+fn code_lens_response_truncates_with_disclosure_beyond_file_cap() -> Result<(), String> {
+    // More qualifying findings than the per-file lens bound: the response
+    // must carry the bound plus one visible disclosure lens, never a silent
+    // truncation. Distinct owners keep each lens on its own row (same-owner
+    // lenses collapse onto the topmost row by design).
+    let mut findings = Vec::new();
+    for line in 1..=55usize {
+        let mut finding = make_finding("src/lib.rs", line, ExposureClass::Exposed, 1, None);
+        finding.probe.owner = Some(SymbolId(format!("owner::fn_{line}")));
+        finding.id = format!("probe:src/lib.rs:{line}:test_family:aabbccdd");
+        finding.probe.id = ProbeId(finding.id.clone());
+        findings.push(finding);
+    }
+    let snapshot = make_snapshot_with_findings("/workspace", findings);
+    let uri = parse_uri("file:///workspace/src/lib.rs")?;
+
+    let lenses = code_lens_response(&uri, Some(&snapshot), &ClientFeatureProfile::unsupported());
+
+    if lenses.len() != MAX_CODE_LENSES_PER_FILE + 1 {
+        return Err(format!(
+            "expected {} finding lenses plus one disclosure lens, got {}",
+            MAX_CODE_LENSES_PER_FILE,
+            lenses.len()
+        ));
+    }
+    let disclosure = lenses.last().ok_or("missing disclosure lens")?;
+    let title = disclosure
+        .command
+        .as_ref()
+        .map(|command| command.title.clone())
+        .unwrap_or_default();
+    if !title.contains("+5 more") || !title.contains("ripr/listActionableItems") {
+        return Err(format!(
+            "disclosure lens must name the omitted count and retrieval route, got {title:?}"
+        ));
+    }
+    let omitted = disclosure
+        .data
+        .as_ref()
+        .and_then(|data| data.get("omitted_count"))
+        .and_then(serde_json::Value::as_u64);
+    if omitted != Some(5) {
+        return Err(format!(
+            "disclosure lens must carry omitted_count 5, got {:?}",
+            disclosure.data
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn code_lens_response_reports_real_related_test_count() -> Result<(), String> {
     let root = "/workspace";
     let finding = make_finding("src/lib.rs", 10, ExposureClass::Exposed, 3, None);

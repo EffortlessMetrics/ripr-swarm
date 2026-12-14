@@ -105,6 +105,7 @@ fn output(
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     })
@@ -575,6 +576,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
@@ -669,6 +671,7 @@ fn session_with_varied_findings_plus(
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };

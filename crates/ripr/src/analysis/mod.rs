@@ -1090,12 +1090,37 @@ impl PreviewLanguageAdvisory {
             .find(|run| run.language == self.language && run.status != LanguageRunStatus::Ok)
     }
 
-    /// Whether the routed files were actually analyzed to adapter completion.
+    /// Whether the routed files were analyzed by a dispatched adapter.
     ///
-    /// Successful preview runs are omitted from `language_runs`; any matching
-    /// non-success entry therefore closes this readiness claim fail-closed.
-    pub(crate) fn analyzed(&self, language_runs: &[LanguageRun]) -> bool {
-        self.enabled && self.file_count > 0 && self.non_success_run(language_runs).is_none()
+    /// Positive dispatch evidence: the sealed completeness view must carry
+    /// this advisory's language with an outcome a successful adapter run
+    /// produces (`complete`, `complete_zero`, or `partial` — a partial run
+    /// still analyzed the routed files and disclosed its limitations). The
+    /// absence of a non-success run alone never reads `analyzed`: a
+    /// never-dispatched adapter leaves no run row either. A partial row is
+    /// evidence the adapter ran, not a boundary-complete claim; the advisory's
+    /// own caveat keeps the result below a Rust-grade clean. The TypeScript
+    /// adapter analyzes JavaScript-family files under the `typescript`
+    /// advisory, so a JavaScript-labeled dispatch row covers that half.
+    pub(crate) fn analyzed(
+        &self,
+        language_runs: &[LanguageRun],
+        dispatched_preview_languages: &[String],
+    ) -> bool {
+        if !(self.enabled && self.file_count > 0) {
+            return false;
+        }
+        if self.non_success_run(language_runs).is_some() {
+            return false;
+        }
+        if dispatched_preview_languages.contains(&self.language) {
+            return true;
+        }
+        self.language == "typescript"
+            && self.javascript_file_count > 0
+            && dispatched_preview_languages
+                .iter()
+                .any(|label| label == "javascript")
     }
 
     /// Recovery text for a not-enabled advisory whose adapter is not compiled
@@ -1155,9 +1180,38 @@ impl PreviewLanguageAdvisory {
                 run.status.as_str()
             );
         }
-        "preview adapter enabled but no files were routed; files not analyzed; empty result is not Rust-grade clean"
+        "preview adapter enabled but no completion evidence recorded that the routed files were analyzed; empty result is not Rust-grade clean"
             .to_string()
     }
+}
+
+/// Labels the sealed completeness view records as dispatched for this run:
+/// rows carrying an outcome a successful adapter run produces
+/// (`complete`, `complete_zero`, or `partial`). A `partial` row means the
+/// adapter ran and disclosed limitations — dispatch evidence, not a
+/// boundary-complete claim. `NoCurrentScope` is not dispatch evidence for a
+/// routed advisory, and the remaining statuses carry their own run row or
+/// typed limitation. Empty when there is no view.
+pub(crate) fn dispatched_preview_languages(
+    view: &Option<language_outcome::LanguageCompletenessView>,
+) -> Vec<String> {
+    use ripr_contract::analysis::language_outcome::LanguageOutcomeStatus;
+    view.as_ref()
+        .map(|view| {
+            view.rows
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row.status,
+                        LanguageOutcomeStatus::Complete
+                            | LanguageOutcomeStatus::CompleteZero
+                            | LanguageOutcomeStatus::Partial
+                    )
+                })
+                .map(|row| row.label.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub use ripr_contract::analysis::language_run::{LanguageRun, LanguageRunStatus};

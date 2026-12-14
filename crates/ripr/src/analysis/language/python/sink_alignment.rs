@@ -1771,6 +1771,18 @@ pub(super) fn sink_alignment_and_rows(
         }
         _ => false,
     };
+    // Construction-observed owner instance: the test builds the owner class
+    // inline and invokes or attribute-reads the result (`Formatter()({...})`
+    // for `__call__`, `Widget(...).label` for `__init__` defaults). These
+    // owners are observed without any `.method(` call, so the bound-receiver
+    // rule alone would wrongly blind them; identity still comes from the
+    // module-matched import, and a dead construction never qualifies.
+    let observes_constructed_owner = per_related_test(|unit: &AlignmentUnit<'_>| {
+        let (Some(test), Some(class)) = (unit.test, owner_class_token.as_ref()) else {
+            return false;
+        };
+        super::related_tests::owner_inline_construction_observed(test, owner, class)
+    });
     // Free-function module identity: a non-method owner's bare function-name token
     // credits `direct` only when the test holding the assertion imports it from
     // the owner's module. A same-named free function imported from a different
@@ -2141,10 +2153,18 @@ pub(super) fn sink_alignment_and_rows(
             "strong_oracle_observes_route_response",
             &route_response_observed,
         ),
-        // Gate the changed-sink-token path with the same free-function module
-        // identity as the direct/alias paths: a same-named free function from a
-        // different module must not credit `exposed` via this sibling branch
-        // either (the #1249 every-branch lesson). Method owners are unaffected.
+        // Gate the changed-sink-token path with the same identity as the
+        // direct paths: a same-named free function from a different module
+        // must not credit `exposed` via this sibling branch (the #1249
+        // every-branch lesson). A method owner credits only on owner-tied
+        // observation: the assertion binds the owner receiver, or the test
+        // invokes/reads a constructed owner instance (the `__call__` /
+        // `__init__` shapes, which name no `.method(` call) — and never when
+        // the assertion calls the method solely on a foreign receiver. A
+        // delta token observed on another class's receiver is token
+        // coincidence, not owner identity. Units without attributable test
+        // bodies retain the prior module-identity rule: receiver analysis has
+        // no evidence to read there.
         (
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
@@ -2155,7 +2175,12 @@ pub(super) fn sink_alignment_and_rows(
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
                     && gates_ok(unit)
-                    && (method_owner_identity(unit) || free_fn_module_identity(unit))
+                    && (free_fn_module_identity(unit)
+                        || (method_owner_identity(unit)
+                            && !asserts_foreign_receiver(unit)
+                            && (binds_method_receiver(unit)
+                                || observes_constructed_owner(unit)
+                                || unit.test.is_none())))
             },
         ),
         (

@@ -8413,6 +8413,43 @@
       ]
     },
     {
+      "id": "py_same_method_other_class_strip_delta",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_adversarial_same_method_other_class_strip",
+      "vector": "method_owner_changed_sink_token_foreign_receiver",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        },
+        {
+          "type": "must_not_have_receipt_command"
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "ts_broad_tothrow",
       "language": "typescript",
       "tier": "pure",

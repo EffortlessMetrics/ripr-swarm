@@ -2473,10 +2473,15 @@ Two durable points:
   `weakly_exposed` — but this is a **partial hardening, not a closure**. The
   shipped gate requires owner-*class* identity for method owners; oppositional
   review found the same token-only disease still open on sibling vectors
-  (free-function module identity, changed-sink receiver identity). The proper
-  closure — resolving *receiver* identity at the relation layer — is deferred to
-  `analysis/python-method-owner-receiver-binding-identity`, which supersedes the
-  token-guard approach. Read this family as in-progress, not done.
+  (free-function module identity, changed-sink receiver identity). The
+  changed-sink receiver-identity sibling is now closed across the relation and
+  alignment layers: a method owner credits `changed_sink_token` only on a bound receiver,
+  inline-constructed owner instance, or classmethod, and
+  `python_adversarial_same_method_other_class_strip` (corpus case
+  `py_same_method_other_class_strip_delta`) holds that path at
+  `weakly_exposed`. Free-function module identity keeps its module-import gate.
+  The other token-matching sites still need the same entity audit; read the
+  wider family as in-progress, not done.
 
 **How to apply:** before crediting `exposed` from any name/token match, ask "does
 this resolve to the *same entity*, or only the same *string*?" For a method

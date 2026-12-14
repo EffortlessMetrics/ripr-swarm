@@ -3714,10 +3714,17 @@ fn repo_pipeline_both_typescript_ids_publish_a_compat_row_per_label() -> Result<
             .find(|advisory| advisory.language == "typescript")
             .ok_or_else(|| format!("{label}: expected a typescript advisory"))?;
         assert!(advisory.enabled, "{label}");
-        assert!(!advisory.analyzed(&run.language_runs), "{label}");
+        let dispatched = crate::analysis::dispatched_preview_languages(&run.language_view);
+        assert!(
+            !advisory.analyzed(&run.language_runs, &dispatched),
+            "{label}"
+        );
         let mut js_advisory = advisory.clone();
         js_advisory.language = "javascript".to_string();
-        assert!(!js_advisory.analyzed(&run.language_runs), "{label}: js");
+        assert!(
+            !js_advisory.analyzed(&run.language_runs, &dispatched),
+            "{label}: js"
+        );
     }
     Ok(())
 }
@@ -4540,8 +4547,9 @@ fn diff_pipeline_marks_integrity_failure_as_invalid() -> Result<(), String> {
         .ok_or_else(|| "expected an enabled Perl preview advisory".to_string())?;
     assert!(advisory.enabled, "the Perl adapter remains enabled");
     assert_eq!(advisory.file_count, 1);
+    let dispatched = crate::analysis::dispatched_preview_languages(&analysis.language_view);
     assert!(
-        !advisory.analyzed(&analysis.language_runs),
+        !advisory.analyzed(&analysis.language_runs, &dispatched),
         "an invalid adapter run must not claim the routed file was analyzed"
     );
 

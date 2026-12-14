@@ -570,7 +570,10 @@ fn check_with_progress_and_origins_run(
     let suppression_policy = input.suppression_policy.clone();
     let origins = analysis.rust_diagnostic_origins.clone();
     let consumed_sources = std::mem::take(&mut analysis.rust_consumed_sources);
-    let language_view = analysis.language_view.take();
+    // Clone the view for the caller before the builder consumes `analysis`;
+    // the builder itself derives the preview dispatch evidence from the same
+    // populated view, so there is no empty-view window to restore.
+    let language_view = analysis.language_view.clone();
     let human_output = matches!(input.format, OutputFormat::Human | OutputFormat::HumanFull);
     let mut output = output_builder::check_output_from_analysis(input, analysis);
     output.file_fact_cache = consumed_sources.file_fact_cache.clone();

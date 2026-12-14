@@ -4,6 +4,13 @@
 //! It does not discover, merge, rank, or otherwise reinterpret findings. The
 //! producer supplies eligibility and evidence-owned ordering ranks; this module
 //! only applies finite delivery limits and records every omitted identity.
+//!
+//! Two independent bounds compose here. The selection count decides which
+//! eligible diagnostics to show. The serialized-byte bound is a transport
+//! guarantee: an item that would push the payload past it is omitted (a lone
+//! oversized item included), and the complete per-document emitted list is
+//! re-bounded after disclosures are appended, so no exempt or omission item
+//! can make the transport output unbounded.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -180,12 +187,10 @@ pub(crate) enum BudgetDecision {
         reason: OmittedDiagnosticReason,
         overflow: DiagnosticOverflowReason,
     },
-    /// The item is selected. `byte_overflow` is set for the lone first item
-    /// that alone exceeds the byte budget.
-    Select {
-        byte_overflow: bool,
-        inline_detail_omitted: bool,
-    },
+    /// The item is selected. An item whose payload alone would exceed the
+    /// serialized-byte budget is never selected: transport stays inside the
+    /// byte bound even for a single oversized diagnostic.
+    Select { inline_detail_omitted: bool },
 }
 
 /// Running totals of the selection walk. Holds only scalars so the budget
@@ -224,14 +229,18 @@ impl BudgetCursor {
             .selected_bytes
             .checked_add(payload_bytes)
             .is_none_or(|total| total > budget.max_serialized_bytes);
-        if byte_overflow && self.selected_len != 0 {
+        if byte_overflow {
+            // A lone oversized item is omitted too. The serialized-byte limit
+            // is a transport bound, not a "first item always goes through"
+            // selection hint: a single 5 MiB diagnostic would otherwise
+            // escape it. The omission disclosure names it and the full
+            // payload stays retrievable through the inspect route.
             return BudgetDecision::Omit {
                 reason: OmittedDiagnosticReason::SerializedByteLimit,
                 overflow: DiagnosticOverflowReason::SerializedByteLimit,
             };
         }
         BudgetDecision::Select {
-            byte_overflow,
             inline_detail_omitted: inline_detail_bytes > budget.max_inline_detail_bytes,
         }
     }
@@ -303,12 +312,8 @@ pub fn evaluate_diagnostic_budget(
                 continue;
             }
             BudgetDecision::Select {
-                byte_overflow,
                 inline_detail_omitted,
             } => {
-                if byte_overflow {
-                    overflow_reasons.insert(DiagnosticOverflowReason::SerializedByteLimit);
-                }
                 if inline_detail_omitted {
                     overflow_reasons.insert(DiagnosticOverflowReason::InlineDetailLimit);
                 }
@@ -371,8 +376,9 @@ pub(crate) enum DiagnosticDeliveryOutcome {
         /// must agree on (#1973).
         selected_ids_by_document: BTreeMap<String, Vec<String>>,
     },
-    /// The budget could not be built or evaluated. Delivery falls back to
-    /// unfiltered serving; the reason class names the failure family and the
+    /// The budget could not be built or evaluated. Delivery serves a
+    /// bounded subset (per-document item cap plus one in-band unavailable
+    /// diagnostic); the reason class names the failure family and the
     /// detail carries the human-readable cause. Consumers match on the class,
     /// never on the detail string.
     Unavailable {
@@ -433,6 +439,9 @@ pub(crate) struct DocumentDeliveryOmission {
 impl DiagnosticDeliverySelection {
     /// Project the evaluator's exact omission membership, without inferring
     /// missing items from the size of a rendered or published diagnostic list.
+    /// Empty for the unavailable case by design: that outcome carries no
+    /// per-document membership, and its disclosure is embedded in-band by
+    /// `diagnostics_for_document` so push and pull cannot diverge.
     pub(crate) fn document_omissions(&self) -> BTreeMap<String, DocumentDeliveryOmission> {
         let DiagnosticDeliveryOutcome::Applied {
             result,
@@ -491,8 +500,8 @@ impl DiagnosticDeliverySelection {
     /// produces a new selection identity without renumbering canonical
     /// evidence. Computation failure is recorded as
     /// [`DiagnosticDeliveryOutcome::Unavailable`] rather than propagated:
-    /// delivery then falls back to unfiltered serving with a disclosed
-    /// partial state.
+    /// delivery then serves a bounded subset with an in-band disclosed
+    /// partial state (see `diagnostics_for_document`).
     pub(crate) fn evaluate(
         diagnostics_by_uri: &BTreeMap<
             tower_lsp_server::ls_types::Uri,
@@ -573,11 +582,121 @@ impl DiagnosticDeliverySelection {
 
     /// The diagnostics one document serves under this selection. This is the
     /// single membership authority for both transports: an unavailable budget
-    /// serves the document unfiltered (named by the fallback disclosure); a
-    /// computed selection is applied strictly, so zero selected means zero
-    /// served. Membership is checked against the stored per-document
-    /// selected set, not a re-evaluated budget.
+    /// serves at most the per-document item cap in input order plus one
+    /// in-band unavailable diagnostic (budget-exempt disclosures are served
+    /// as in the applied case); a computed selection is applied strictly, so
+    /// zero selected means zero served. Membership is checked against the
+    /// stored per-document selected set, not a re-evaluated budget.
+    ///
+    /// The method also owns the whole served set, not only the regular
+    /// membership: it appends the document's in-band omission disclosure
+    /// (when the budget omitted anything here) and then applies the
+    /// serialized-byte transport bound to the complete list, disclosures
+    /// included. Push, pull and rollback therefore cannot diverge, double-add
+    /// the disclosure, or escape the byte budget through an exempt or
+    /// omission item.
     pub(crate) fn diagnostics_for_document(
+        &self,
+        document: &str,
+        diagnostics: &[tower_lsp_server::ls_types::Diagnostic],
+    ) -> Vec<tower_lsp_server::ls_types::Diagnostic> {
+        let omission = self.document_omissions().remove(document);
+        let base = self.unbounded_served_for_document(document, diagnostics);
+        if !matches!(self.outcome, DiagnosticDeliveryOutcome::Applied { .. }) {
+            // The unavailable fallback already carries a bounded subset and
+            // its own disclosure; the byte bound is the final backstop.
+            return bound_serialized_diagnostics(base, self.budget.max_serialized_bytes);
+        }
+        let total_eligible = omission.as_ref().map_or_else(
+            || {
+                base.iter()
+                    .filter(|diagnostic| !is_bounded_delivery_disclosure(diagnostic))
+                    .count()
+            },
+            |omission| omission.total_count,
+        );
+        // Counts are reconciled against the *served* payload: the byte bound
+        // re-measures exact wire bytes (the selection measure intentionally
+        // ignores the session-width identity member), so it can drop regular
+        // items the budget had selected. The disclosure must name what was
+        // actually served, never the pre-clamp selection.
+        let mut counts = omission.as_ref().map(|omission| omission.selected_count);
+        let mut bounded = Vec::new();
+        for _ in 0..4 {
+            let mut served = base.clone();
+            if let Some(selected) = counts {
+                let disclosure = self.omission_with_counts(
+                    omission.as_ref(),
+                    selected,
+                    total_eligible.saturating_sub(selected),
+                    total_eligible,
+                );
+                served.push(super::diagnostics::delivery_omission_diagnostic(
+                    &disclosure,
+                ));
+            }
+            bounded = bound_serialized_diagnostics(served, self.budget.max_serialized_bytes);
+            let served_regular = bounded
+                .iter()
+                .filter(|diagnostic| !is_bounded_delivery_disclosure(diagnostic))
+                .count();
+            let has_disclosure = bounded.last().is_some_and(is_omission_disclosure);
+            if served_regular == total_eligible {
+                // Everything eligible is served; a stale budget disclosure
+                // for this document would contradict the payload.
+                if has_disclosure {
+                    bounded.retain(|diagnostic| !is_omission_disclosure(diagnostic));
+                }
+                break;
+            }
+            if counts == Some(served_regular) && has_disclosure {
+                break;
+            }
+            counts = Some(served_regular);
+        }
+        bounded
+    }
+
+    fn omission_with_counts(
+        &self,
+        omission: Option<&DocumentDeliveryOmission>,
+        selected: usize,
+        omitted: usize,
+        total: usize,
+    ) -> DocumentDeliveryOmission {
+        if let Some(omission) = omission {
+            let mut rebuilt = omission.clone();
+            rebuilt.selected_count = selected;
+            rebuilt.omitted_count = omitted;
+            rebuilt.total_count = total;
+            return rebuilt;
+        }
+        let (budget_identity, evidence_identity) = match &self.outcome {
+            DiagnosticDeliveryOutcome::Applied { result, .. } => (
+                result.snapshot_profile_budget_identity.clone(),
+                result.complete_evidence_identity.clone(),
+            ),
+            DiagnosticDeliveryOutcome::Unavailable { .. } => {
+                ("unavailable".to_string(), "unavailable".to_string())
+            }
+        };
+        DocumentDeliveryOmission {
+            scope: "document",
+            selected_count: selected,
+            omitted_count: omitted,
+            total_count: total,
+            count_budget: self.budget.max_items_per_document,
+            byte_budget: self.budget.max_serialized_bytes,
+            snapshot_profile_budget_identity: budget_identity,
+            complete_evidence_identity: evidence_identity,
+            retrieval_route: "ripr/listActionableItems".to_string(),
+        }
+    }
+
+    /// Membership before the transport bound: the budgeted selection plus
+    /// every budget-exempt disclosure, or the unavailable budget's bounded
+    /// per-document subset plus its in-band disclosure.
+    fn unbounded_served_for_document(
         &self,
         document: &str,
         diagnostics: &[tower_lsp_server::ls_types::Diagnostic],
@@ -588,7 +707,30 @@ impl DiagnosticDeliverySelection {
             ..
         } = &self.outcome
         else {
-            return diagnostics.to_vec();
+            let DiagnosticDeliveryOutcome::Unavailable { reason, detail } = &self.outcome else {
+                return Vec::new();
+            };
+            let (disclosures, regular): (Vec<_>, Vec<_>) = diagnostics
+                .iter()
+                .cloned()
+                .partition(is_budget_exempt_disclosure);
+            if regular.is_empty() {
+                return disclosures;
+            }
+            let cap = self.budget.max_items_per_document;
+            let selected_count = cap.min(regular.len());
+            let omitted_count = regular.len() - selected_count;
+            let mut served: Vec<_> = regular.into_iter().take(selected_count).collect();
+            served.push(diagnostic_budget_unavailable_diagnostic(
+                *reason,
+                detail,
+                selected_count,
+                omitted_count,
+                selected_count + omitted_count,
+                cap,
+            ));
+            served.extend(disclosures);
+            return served;
         };
         // Budget-exempt disclosures (#11296) are served as-is, after the
         // budgeted diagnostics, whatever the selection did.
@@ -629,6 +771,42 @@ impl DiagnosticDeliverySelection {
     }
 }
 
+/// One in-band disclosure for an unavailable budget. It reuses the governed
+/// budget-omitted code so clients already recognize it as a delivery
+/// limitation, never a source finding; it carries no finding identity or
+/// actionability.
+pub(crate) fn diagnostic_budget_unavailable_diagnostic(
+    reason: DiagnosticDeliveryUnavailableReason,
+    detail: &str,
+    selected_count: usize,
+    omitted_count: usize,
+    total_count: usize,
+    count_budget: usize,
+) -> tower_lsp_server::ls_types::Diagnostic {
+    tower_lsp_server::ls_types::Diagnostic {
+        severity: Some(tower_lsp_server::ls_types::DiagnosticSeverity::INFORMATION),
+        code: Some(tower_lsp_server::ls_types::NumberOrString::String(
+            super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE.to_string(),
+        )),
+        source: Some("ripr".to_string()),
+        message: format!(
+            "Displayed diagnostics are a bounded subset: the diagnostic delivery budget is unavailable ({detail}); {omitted_count} of {total_count} current diagnostics were omitted. Retrieve current details through ripr/listActionableItems. This document result is incomplete."
+        ),
+        data: Some(serde_json::json!({
+            "kind": "delivery_limitation",
+            "delivery_unavailable": true,
+            "diagnostic_id": format!("ripr-delivery-unavailable:{}", reason.as_status_reason()),
+            "reason": reason.as_status_reason(),
+            "selected_count": selected_count,
+            "omitted_count": omitted_count,
+            "total_count": total_count,
+            "count_budget": count_budget,
+            "retrieval_route": "ripr/listActionableItems",
+        })),
+        ..Default::default()
+    }
+}
+
 /// The preview-withheld disclosure marker (#11296) is exempt from the
 /// delivery budget: one bounded Hint per file that carries no finding
 /// identity, repair data or actionability, so it must neither occupy a
@@ -641,6 +819,82 @@ fn is_budget_exempt_disclosure(diagnostic: &tower_lsp_server::ls_types::Diagnost
             Some(tower_lsp_server::ls_types::NumberOrString::String(code))
                 if code == super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE
         )
+}
+
+/// Codes of RIPR's own bounded delivery disclosures: the preview-withheld
+/// marker, the budget omission/unavailable disclosure, and the
+/// language-not-analyzed / empty-scope marker. This crate generates each from
+/// counts and fixed text (never producer payload), so they stay small — but
+/// they are still diagnostics on the wire and count against the serialized
+/// transport bound below.
+fn is_bounded_delivery_disclosure(diagnostic: &tower_lsp_server::ls_types::Diagnostic) -> bool {
+    diagnostic.source.as_deref() == Some("ripr")
+        && matches!(
+            diagnostic.code.as_ref(),
+            Some(tower_lsp_server::ls_types::NumberOrString::String(code))
+                if code == super::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE
+                    || code == super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE
+                    || code == super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+        )
+}
+
+/// The in-band budget omission/unavailable disclosure, which the selection
+/// itself appends (not a producer diagnostic).
+fn is_omission_disclosure(diagnostic: &tower_lsp_server::ls_types::Diagnostic) -> bool {
+    diagnostic.source.as_deref() == Some("ripr")
+        && matches!(
+            diagnostic.code.as_ref(),
+            Some(tower_lsp_server::ls_types::NumberOrString::String(code))
+                if code == super::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE
+        )
+}
+
+pub(crate) fn serialized_diagnostic_bytes(
+    diagnostic: &tower_lsp_server::ls_types::Diagnostic,
+) -> usize {
+    serde_json::to_vec(diagnostic).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// Hard serialized-byte bound for one document's served diagnostics.
+///
+/// Selection keeps every selected diagnostic inside the byte budget and never
+/// selects a lone oversized item. This is the transport half of the same
+/// contract: the complete emitted list — selected items, budget-exempt
+/// disclosures, the in-band omission/unavailable disclosure and any pull-only
+/// marker — must fit the same serialized bound. Bounded disclosures are
+/// reserved first (they carry the honesty of the result), the regular
+/// diagnostics then fill the remainder in producer order, and an item that no
+/// longer fits is dropped. It was already counted as omitted by the budget
+/// disclosure, so the served list stays consistent with the counts it reports.
+///
+/// A byte budget too small to carry even one disclosure serves nothing; the
+/// log channel still discloses the limitation.
+pub(crate) fn bound_serialized_diagnostics(
+    served: Vec<tower_lsp_server::ls_types::Diagnostic>,
+    max_bytes: usize,
+) -> Vec<tower_lsp_server::ls_types::Diagnostic> {
+    let (mut regular, disclosures): (Vec<_>, Vec<_>) = served
+        .into_iter()
+        .partition(|diagnostic| !is_bounded_delivery_disclosure(diagnostic));
+    let disclosure_bytes = disclosures
+        .iter()
+        .map(serialized_diagnostic_bytes)
+        .fold(0usize, usize::saturating_add);
+    if disclosure_bytes > max_bytes {
+        return Vec::new();
+    }
+    let mut used = disclosure_bytes;
+    let mut kept = Vec::with_capacity(regular.len());
+    for diagnostic in regular {
+        let bytes = serialized_diagnostic_bytes(&diagnostic);
+        if used.saturating_add(bytes) > max_bytes {
+            break;
+        }
+        used = used.saturating_add(bytes);
+        kept.push(diagnostic);
+    }
+    kept.extend(disclosures);
+    kept
 }
 
 /// Build [`DiagnosticBudgetItem`]s from a snapshot's diagnostics.

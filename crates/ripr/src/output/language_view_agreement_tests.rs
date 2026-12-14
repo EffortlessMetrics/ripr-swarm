@@ -284,6 +284,7 @@ pub(crate) fn check_output(
         analysis_outcome: Some(outcome),
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }
@@ -620,19 +621,22 @@ fn a_duplicate_perl_label_is_order_independent_and_never_hides_a_blocker() {
 }
 
 /// The preview advisory's `analyzed` readiness claim (used by the JSON check
-/// report and the GitHub annotations) is derived independently from
-/// `language_runs`. It must agree with the aggregate-owned view, except for
-/// the one documented divergence below. Expectations are literal.
+/// report and the GitHub annotations) is derived from the completed labels
+/// of the aggregate-owned view plus the run rows. It agrees with the view on
+/// every status: a row produced by a dispatched adapter (`complete`,
+/// `complete_zero`, `partial`) reads analyzed; rows that only report a
+/// non-dispatch state do not. Expectations are literal.
 #[test]
 fn preview_advisory_readiness_agrees_with_the_view() -> Result<(), String> {
     use crate::analysis::PreviewLanguageAdvisory;
     // (fixture, language, advisory enabled, expected `analyzed`, view status)
     let cases: [(&str, &str, bool, bool, &str); 7] = [
         ("complete", "python", true, true, "complete_zero"),
-        // Documented divergence: a diff-mode partial adapter keeps its
-        // limitation in the typed outcome and owns no `language_runs` row, so
-        // the advisory still reads `analyzed` while the view says `partial`.
-        // The incompleteness stays disclosed by the outcome's limitations.
+        // A diff-mode partial adapter keeps its limitation in the typed
+        // outcome and owns no `language_runs` row. The row proves the adapter
+        // ran over the routed files, so the advisory reads analyzed; the
+        // limitation stays disclosed by the outcome and the renderers'
+        // partial-scope notes, which never claim a boundary-complete result.
         ("partial", "python", true, true, "partial"),
         ("unavailable", "python", true, false, "unavailable"),
         ("invalid", "python", true, false, "invalid"),
@@ -641,6 +645,9 @@ fn preview_advisory_readiness_agrees_with_the_view() -> Result<(), String> {
             "repo_partial_with_not_selected",
             "python",
             true,
+            // The view row is partial, but this fixture also publishes a
+            // non-success `language_runs` row for python; the failure gate
+            // dominates dispatch evidence.
             false,
             "partial",
         ),
@@ -673,7 +680,12 @@ fn preview_advisory_readiness_agrees_with_the_view() -> Result<(), String> {
             enabled,
             nested_packages: Vec::new(),
         };
-        assert_eq!(advisory.analyzed(&view.public_runs), analyzed, "{name}");
+        let dispatched = crate::analysis::dispatched_preview_languages(&Some(view.clone()));
+        assert_eq!(
+            advisory.analyzed(&view.public_runs, &dispatched),
+            analyzed,
+            "{name}"
+        );
     }
     Ok(())
 }

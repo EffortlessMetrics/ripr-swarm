@@ -2011,6 +2011,114 @@ fn seam_next_step_for(entry: &ClassifiedSeam) -> String {
 #[cfg(test)]
 mod seam_hover_tests;
 
+/// Upper bound on one hover response's serialized JSON. Hover evidence
+/// (classified seam repairs, diagnostic data) enters the same transport as
+/// diagnostics but is not part of the diagnostic budget, so it needs its own
+/// bound: a single pathological repair card or diagnostic payload must not
+/// produce an unbounded `textDocument/hover` result.
+pub(super) const MAX_HOVER_SERIALIZED_BYTES: usize = 16 * 1024;
+
+const HOVER_TRUNCATION_DISCLOSURE: &str = "\n\n_ripr: hover detail was truncated at the LSP hover byte bound. Use `ripr explain` or the gap detail command for the complete evidence._";
+
+fn serialized_hover_bytes(hover: &Hover) -> usize {
+    serde_json::to_vec(hover).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// Bound one hover response to `max_bytes` of serialized JSON, disclosing the
+/// truncation instead of silently shortening evidence. Content under the bound
+/// is returned byte-identical.
+pub(super) fn bound_hover_response(hover: Hover, max_bytes: usize) -> Hover {
+    if serialized_hover_bytes(&hover) <= max_bytes {
+        return hover;
+    }
+    let HoverContents::Markup(markup) = &hover.contents else {
+        return minimal_hover_response(hover.range, max_bytes);
+    };
+    let overhead = serialized_hover_bytes(&Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: markup.kind.clone(),
+            value: String::new(),
+        }),
+        range: hover.range,
+    });
+    // The disclosure itself must fit, or nothing useful can be served.
+    if overhead.saturating_add(HOVER_TRUNCATION_DISCLOSURE.len()) >= max_bytes {
+        return minimal_hover_response(hover.range, max_bytes);
+    }
+    let mut limit = markup.value.len().min(max_bytes);
+    for _ in 0..8 {
+        let mut value = String::with_capacity(limit);
+        for (index, character) in markup.value.char_indices() {
+            if index >= limit {
+                break;
+            }
+            value.push(character);
+        }
+        value.push_str(HOVER_TRUNCATION_DISCLOSURE);
+        let candidate = Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: markup.kind.clone(),
+                value,
+            }),
+            range: hover.range,
+        };
+        let bytes = serialized_hover_bytes(&candidate);
+        if bytes <= max_bytes {
+            return candidate;
+        }
+        // Serialization escaping can make the payload longer than the raw
+        // text. Shrink by the measured excess rather than one character so a
+        // large payload converges in a few iterations, not thousands.
+        let excess = bytes - max_bytes;
+        if limit <= excess {
+            return minimal_hover_response(hover.range, max_bytes);
+        }
+        limit -= excess.max(1);
+    }
+    minimal_hover_response(hover.range, max_bytes)
+}
+
+/// The smallest honest hover: the truncation marker when it fits, otherwise
+/// an empty Markdown body. A configured bound below the minimal Hover JSON
+/// envelope cannot be represented as a Hover at all; the production constant
+/// is many times that floor.
+fn minimal_hover_response(range: Option<Range>, max_bytes: usize) -> Hover {
+    let marker = Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: "_ripr: hover detail omitted — it exceeds the LSP hover byte bound._"
+                .to_string(),
+        }),
+        range,
+    };
+    if serialized_hover_bytes(&marker) <= max_bytes {
+        return marker;
+    }
+    let empty = Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: String::new(),
+        }),
+        range,
+    };
+    if serialized_hover_bytes(&empty) <= max_bytes {
+        return empty;
+    }
+    // The range is the last optional member a Hover can drop. A bound below
+    // the empty-body envelope itself cannot be represented as a Hover; the
+    // production constant is far above that floor.
+    Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: String::new(),
+        }),
+        range: None,
+    }
+}
+
+#[cfg(test)]
+mod hover_byte_bound_tests;
+
 #[cfg(all(test, not(windows)))]
 mod root_identity_tests;
 

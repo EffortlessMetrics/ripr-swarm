@@ -2072,7 +2072,14 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
             let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
                 return line.to_string();
             };
-            let Some(selector) = selector.strip_suffix(") (high)") else {
+            // The Bash action carries the producer's verify confidence; the
+            // Windows manual-guidance form carries none. Accept every
+            // confidence label the producer emits, not only `high`.
+            let selector = selector
+                .strip_suffix(") (high)")
+                .or_else(|| selector.strip_suffix(") (medium)"))
+                .or_else(|| selector.strip_suffix(") (low)"));
+            let Some(selector) = selector else {
                 return line.to_string();
             };
             if declared_root != root

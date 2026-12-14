@@ -19,9 +19,8 @@ use super::config::{
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
     WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    delivered_diagnostics_for_uri, empty_scope_marker_payload, is_empty_scope_marker,
+    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -6802,11 +6801,16 @@ impl LanguageServer for Backend {
             self.verbose_params_bytes(&params),
         )
         .await;
-        let result = Ok(self.hover_for_position(&params).or_else(|| {
-            self.informative_hover_without_evidence(
-                &params.text_document_position_params.text_document.uri,
-            )
-        }));
+        let result = Ok(self
+            .hover_for_position(&params)
+            .or_else(|| {
+                self.informative_hover_without_evidence(
+                    &params.text_document_position_params.text_document.uri,
+                )
+            })
+            .map(|hover| {
+                super::hover::bound_hover_response(hover, super::hover::MAX_HOVER_SERIALIZED_BYTES)
+            }));
         self.trace_response("textDocument/hover", &result).await;
         result
     }
@@ -8435,20 +8439,18 @@ fn rollback_push_diagnostics(
     uri: &Uri,
     raw: &[Diagnostic],
     selection: Option<&crate::lsp::diagnostic_budget::DiagnosticDeliverySelection>,
-    omission: Option<&crate::lsp::diagnostic_budget::DocumentDeliveryOmission>,
     quarantined: bool,
 ) -> Vec<Diagnostic> {
     if quarantined || raw.is_empty() {
         return Vec::new();
     }
-    let mut served = selection.map_or_else(
+    // The selection's per-document projection already carries the omission
+    // disclosure and the serialized-byte bound, exactly as the interrupted
+    // refresh would have published.
+    selection.map_or_else(
         || raw.to_vec(),
         |selection| selection.diagnostics_for_document(uri.as_str(), raw),
-    );
-    if let Some(omission) = omission {
-        served.push(delivery_omission_diagnostic(omission));
-    }
-    served
+    )
 }
 
 /// Disclosure for the budget-error fallback: every diagnostic is published
@@ -8465,7 +8467,7 @@ fn push_budget_zero_selection_log_message(
 
 fn push_budget_unavailable_log_message(detail: &str) -> String {
     format!(
-        "ripr push diagnostic delivery budget unavailable ({detail}); published all diagnostics unfiltered: budget enforcement was not applied, delivery completeness is unknown"
+        "ripr push diagnostic delivery budget unavailable ({detail}); published a bounded subset (per-document item limit plus an in-band unavailable diagnostic): budget enforcement was not applied, delivery completeness is unknown"
     )
 }
 
