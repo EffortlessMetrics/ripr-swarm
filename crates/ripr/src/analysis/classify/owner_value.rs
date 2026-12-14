@@ -762,6 +762,8 @@ impl ClosedOwner {
             guards,
             tail: Ret::Opaque,
             returns,
+            // A `&str` owner has no integer parameter type to be pointer-sized.
+            pointer_sized: false,
             strings: true,
         })
     }
@@ -827,6 +829,9 @@ impl ClosedOwner {
         arguments: &[i128],
     ) -> Result<bool, Option<ArithmeticPanic>> {
         Ok(match cond {
+            // The `&str` reading's conditions hold no arithmetic.
+            Cond::Empty(position) => *arguments.get(*position).ok_or(None)? == 0,
+            Cond::Not(inner) => !self.strict_holds(inner, arguments)?,
             Cond::Compare(left, operator, right) => {
                 let (left, right) = (
                     self.strict(left, arguments)?,
@@ -867,7 +872,8 @@ impl ClosedOwner {
             Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) => {
                 self.strict(expr, arguments).err().flatten()
             }
-            Ret::Err | Ret::None => None,
+            // A literal cannot panic and the opaque tail is never evaluated.
+            Ret::Err | Ret::None | Ret::Lit(_) | Ret::Opaque => None,
         };
         for (cond, ret) in &self.guards {
             match self.strict_holds(cond, arguments) {
