@@ -37,11 +37,11 @@ use std::collections::BTreeMap;
 /// The owner and its `before`/`after` texts with every module integer const
 /// the owner body names replaced by its literal, or `None` when the body
 /// names no such const or any refusal above applies.
-pub(super) fn inline_module_integer_constants(
+pub(super) fn inline_module_integer_constants<'s>(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
-    file_source: &str,
+    file_source: impl FnOnce() -> Option<&'s str>,
     changed_new_lines: &[usize],
 ) -> Option<(FunctionSummary, String, String)> {
     let body = owner.body.as_str();
@@ -50,6 +50,9 @@ pub(super) fn inline_module_integer_constants(
     if named.is_empty() {
         return None;
     }
+    // The owner file is read only once its body names a candidate const: the
+    // index read is traced and budgeted per probe (check_work_budget).
+    let file_source = file_source()?;
     let file = parse_clean_source_file_memoized(file_source)?;
     let file = file.tree();
     let constants = top_level_integer_constants(&file, file_source);

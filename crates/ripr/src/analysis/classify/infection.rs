@@ -717,14 +717,31 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
-    /// #17347: the source of the file holding the owner, read only for the
-    /// module integer consts its body names, with the new-side lines the
+    /// #17347: where the file holding the owner is indexed, read only for
+    /// the module integer consts its body names, with the new-side lines the
     /// diff adds or removes in it. `None` when either is not at hand.
-    pub(in crate::analysis) owner_file_source: Option<(&'a str, &'a [usize])>,
+    pub(in crate::analysis) owner_file_source: Option<OwnerFileSource<'a>>,
     /// #17347: the declared discriminants of the owner's fieldless self
     /// enum, when the owner casts its receiver and they are established.
     pub(in crate::analysis) receiver_discriminants:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
+}
+
+/// #17347: the owner's indexed file, read lazily. The index read is traced
+/// and budgeted per probe (`check_work_budget`), so the module-const reading
+/// fetches the source only once the owner body names a candidate const.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OwnerFileSource<'a> {
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    pub(in crate::analysis) path: &'a std::path::Path,
+    pub(in crate::analysis) changed_lines: &'a [usize],
+}
+
+impl<'a> OwnerFileSource<'a> {
+    fn source(self) -> Option<&'a str> {
+        let file = self.index.files().get(self.path)?;
+        Some(&*file.data().source)
+    }
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -1363,14 +1380,14 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     .or_else(|| {
                         // #17347: the same reading once the module integer
                         // consts the owner names are read as their literals.
-                        let (source, changed_lines) = owner_file_source?;
+                        let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
                             before,
                             &probe.expression,
                             related_tests,
-                            source,
-                            changed_lines,
+                            || file.source(),
+                            file.changed_lines,
                         )
                     })
                 })

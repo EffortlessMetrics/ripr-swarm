@@ -445,12 +445,12 @@ impl PointerReturnChange {
 /// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
 /// diff adds or removes in the owner's file. `None` when the owner names none
 /// or any refusal there applies.
-pub(in crate::analysis) fn change_is_invisible_with_module_constants(
+pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
     tests: &[&TestSummary],
-    file_source: &str,
+    file_source: impl FnOnce() -> Option<&'s str>,
     changed_new_lines: &[usize],
 ) -> Option<InvisibilityReason> {
     let (inlined, before, after) = module_const_inline::inline_module_integer_constants(

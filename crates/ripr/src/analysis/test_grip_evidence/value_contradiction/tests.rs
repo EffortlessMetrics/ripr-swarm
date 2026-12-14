@@ -1624,7 +1624,7 @@ fn invisible_with_constants_changing(
         before,
         after,
         &tests,
-        &source,
+        || Some(source.as_str()),
         changed_new_lines,
     ))
 }
