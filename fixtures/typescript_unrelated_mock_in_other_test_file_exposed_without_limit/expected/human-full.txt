@@ -45,12 +45,12 @@ Preview actionability
 
 Static exposure
   exposed (info, confidence 0.60)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+  Why capped: syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 2 related test(s) found for owner `isBulk`
-  - infection unknown: TypeScript preview adapter does not yet model infection
-  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - infection yes: On the literal input in `isBulk(10)`, the comparison returns false before the edit and true after it
+  - propagation yes: The assertion at tests/gate.test.ts:5 compares the whole return value of `isBulk(10)` with true
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
   - related test tests/gate.test.ts:4 ten is bulk uses strong exact value oracle: expect(...).toBe(...)

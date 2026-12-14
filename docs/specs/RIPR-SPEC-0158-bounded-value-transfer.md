@@ -93,7 +93,17 @@ exercised boundary from a missing one.
   `for` table, where a whole string literal cell is an exact input
   for this guard alone; any other string-valued column stays unread.
   Rows on one side only, a literal other than `0`, a compound condition and
-  a loop that can leave a row early keep the unknown reading. Integer owner
+  a loop that can leave a row early keep the unknown reading. A remainder
+  guard (#12771), the single comparison `text.len() % K == R` or `!= R` with
+  a plain decimal modulus of 2 or more and a plain decimal remainder below
+  it, credits on the same terms: some row's remainder is `R` and some row's
+  is not. The credit covers the guard's negation and constant `true`/`false`
+  mutants; another modulus or remainder is a neighbour the rows do not
+  separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
+  method chain before `.len()` and rows on one side only stay unknown. For
+  both guards, only the owner call's own argument list is checked for a call
+  that would hide the input: text after its closing parenthesis, such as the
+  `Err(1)` an `assert_eq!` expects, is not an argument. Integer owner
   parameters must be 32 bits or wider (`u32`, `i32`, `u64`, `i64`,
   `u128`, `i128`, `usize`, `isize`); `u8`/`i8`/`u16`/`i16` stay unknown.
   A computed or call-result argument, a generic or slice receiver and a
@@ -417,6 +427,29 @@ provenance on the assertion's own line. A receiver the reader cannot evaluate (a
 binding, a field, a chained call) refuses the whole line, and an owner with any
 statement besides the comparison reads nothing
 (`analysis/classify/activation/receiver_boundary.rs`).
+
+The comparison may also be relational, and its other operand may be a constant
+(#9637). `self.0 >= KIB` with `pub const KIB: u64 = 1_024;` reads the boundary
+`1024` through the shared named-constant lookup: the owner's own file declares
+the constant exactly once with a plain integer value. A computed or suffixed
+initializer, an offset (`KIB - 1`), a second declaration, and a constant from
+another file give no boundary. A receiver that stores the boundary separates
+two versions of the comparison only when exactly one of them holds at equality
+(`>` against `>=`, `<` against `<=`, `==` against `!=`). So a relational
+comparison is read only when the pre-edit text is the same two operands under
+an operator that answers differently at equality; `>` to `<`, `>=` to `<=`, a
+moved constant and a new line record nothing. An equality whose known old form
+also held at equality (`>=` to `==`) records nothing either. Receivers beside
+the boundary (`b(1023)`, `b(2048)`) never credit it.
+
+The receiver may be written in another file of the workspace, such as an
+integration test under `tests/` (#19131). The receiver-value reader treats any
+`use` of the type's name as a possible second meaning and declines. At a direct
+owner call the owner-pin receiver reader has already established, in that test's
+file, that the receiver's type is the workspace declaration: it refuses a
+foreign import, a rename, an alias and a same-named item in the test's module
+chain. So that one file's own import does not decline the read. An import in any
+other file, and a second declaration of the name anywhere, still do.
 
 ## Required Evidence
 

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::guidance::{repair_intent, repair_prompt, repair_text};
 use super::markdown::{push_analysis_scope_summary, push_markdown_items};
 use super::publish_plan::reason_for;

@@ -35,6 +35,8 @@ use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREF
 mod value_contradiction;
 mod whole_body_match;
 
+pub(in crate::analysis) use value_contradiction::fold_integer_payload;
+
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
 use local_operand_alias::boundary_local_operand_parameter_index;
@@ -59,6 +61,8 @@ use related_tests::{
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
+
+pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -1407,6 +1411,14 @@ fn evidence_for_seam_with_context<'a>(
     );
     let before_arm = BeforeArmActivation::snapshot(&activate, &missing_discriminators);
     weaken_seam_in_unselected_arm(
+        seam,
+        &related,
+        owner_fn,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
+    weaken_seam_in_unentered_if(
         seam,
         &related,
         owner_fn,
@@ -3177,6 +3189,14 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unentered_if(
+        seam,
+        &every_related,
+        owner_fn,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     if activate.state == StageState::Yes {
         // #11870: the weak-read start is asked over every test that runs the
         // owner, not the rank-limited slice.
@@ -3906,6 +3926,60 @@ fn weaken_seam_in_unselected_arm(
     );
 }
 
+/// #18636: the `if` twin of [`weaken_seam_in_unselected_arm`]. A seam on a
+/// line inside an `if` block runs only when the owner's condition selects
+/// that block, so it takes the block's entry reading instead of the owner
+/// call's activation. When every related test that names the owner passes,
+/// in every call, a literal that leaves the block unentered
+/// ([`super::classify::repo_seam_enclosing_if_unentered`]), activation reads
+/// unknown, with no missing value named: a value read from a call that skips
+/// the block is no repair for this seam. Any input the reading cannot
+/// resolve, or one call that enters the block, keeps the activation as it
+/// was. Both the full and compact paths call this after the enclosing-arm
+/// reading, so the pairing guard's [`BeforeArmActivation`] snapshot covers
+/// both downgrades.
+fn weaken_seam_in_unentered_if(
+    seam: &RepoSeam,
+    related: &[&TestSummary],
+    owner_fn: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+    activate: &mut StageEvidence,
+    missing: &mut Vec<MissingDiscriminatorFact>,
+) {
+    if activate.state != StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner_fn else {
+        return;
+    };
+    let Some(unentered) = super::classify::repo_seam_enclosing_if_unentered(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        context.index,
+    ) else {
+        return;
+    };
+    missing.clear();
+    *activate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {}",
+            unentered.block,
+            owner.name,
+            unentered.parameter,
+            unentered
+                .inputs
+                .iter()
+                .map(|input| format!("`{input}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
+}
+
 /// Activation as it stood before the enclosing-arm downgrade, which the
 /// same-test boundary pairing guard reads. The full and compact paths share
 /// this one rule (#16907).
@@ -3944,6 +4018,10 @@ impl BeforeArmActivation {
 /// Opens the activation reason of a seam inside a `match` arm that no
 /// related test input is read as selecting (#15401).
 pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a match arm";
+
+/// Opens the activation reason of a seam inside an `if` block that every
+/// related test's owner call input leaves unentered (#18636).
+pub(crate) const ENCLOSING_IF_UNENTERED_REASON_PREFIX: &str = "Seam sits inside an if branch";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).
@@ -6115,7 +6193,7 @@ fn effective_oracle_strength(
             evaluated,
         } => (
             OracleStrength::Weak,
-            Some(contradiction_summary(&expected, evaluated)),
+            Some(contradiction_summary(&expected, &evaluated)),
         ),
         _ if boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax)) => {
             (OracleStrength::Strong, None)
@@ -6290,7 +6368,16 @@ fn oracle_discriminates_seam_in_test(
                 );
         return direct_read
             || assertion_observes_collection_argument(
-                receiver, owner, index, test, oracle, pin_syntax,
+                receiver,
+                owner,
+                index,
+                test,
+                oracle,
+                pin_syntax,
+                Some(&crate::analysis::classify::VectorPushComparison::inventory(
+                    seam.display_line(),
+                    count_reads,
+                )),
             )
             || (count_reads
                 && assertion_pins_pushed_collection_count(
