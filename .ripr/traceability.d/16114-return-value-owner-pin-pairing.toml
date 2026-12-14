@@ -6,10 +6,13 @@ tests = [
   "crates/ripr/tests/returned_comparison_boundary.rs::a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed",
   "crates/ripr/tests/returned_comparison_boundary.rs::a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return",
   "crates/ripr/tests/returned_comparison_boundary.rs::an_intermediate_input_separates_a_multi_value_tail_threshold_move",
+  "crates/ripr/tests/record_literal_argument_field_inputs.rs::an_owner_that_overwrites_the_read_field_is_no_boundary_input",
 ]
 fixtures = [
   "fixtures/split_test_boundary_oracle",
   "fixtures/boundary_pairing_sibling_owner",
   "fixtures/boundary_pairing_sibling_element",
   "fixtures/returned_comparison_same_test_boundary_pin",
+  "fixtures/rust_record_literal_argument_boundary_on_read_field_control",
+  "fixtures/rust_record_literal_argument_field_overwritten_by_owner",
 ]

@@ -323,6 +323,22 @@ pub(in crate::analysis) fn record_field_argument(
 /// matched, borrowed whole, a shorthand `W { p }` field, named inside a
 /// macro's tokens) or no field read at all gives `None`, and the argument keeps all
 /// its values.
+/// Whether `field` is the target of an assignment or compound assignment,
+/// or is borrowed `&mut`.
+fn field_is_written(field: &ra_ap_syntax::ast::FieldExpr) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let Some(parent) = field.syntax().parent() else {
+        return false;
+    };
+    if let Some(binary) = ast::BinExpr::cast(parent.clone()) {
+        return binary
+            .lhs()
+            .is_some_and(|lhs| lhs.syntax() == field.syntax())
+            && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }));
+    }
+    ast::RefExpr::cast(parent).is_some_and(|reference| reference.mut_token().is_some())
+}
+
 fn parameter_fields_read(
     owner: &FunctionSummary,
     parameter: &str,
@@ -361,7 +377,7 @@ fn parameter_fields_read(
         {
             continue;
         }
-        let field = path
+        let field_expr = path
             .syntax()
             .parent()
             .and_then(ast::FieldExpr::cast)
@@ -369,8 +385,14 @@ fn parameter_fields_read(
                 field
                     .expr()
                     .is_some_and(|expr| expr.syntax() == path.syntax())
-            })
-            .and_then(|field| field.name_ref())?;
+            })?;
+        // #16114 review: a field the owner writes (`p.age = 30;`,
+        // `p.age += 1`) or lends mutably (`&mut p.age`) no longer carries the
+        // argument's value, so the argument's initializer is not its input.
+        if field_is_written(&field_expr) {
+            return None;
+        }
+        let field = field_expr.name_ref()?;
         fields.insert(field.text().trim_start_matches("r#").to_string());
     }
     // No field read seen (a destructured or unused parameter) says nothing

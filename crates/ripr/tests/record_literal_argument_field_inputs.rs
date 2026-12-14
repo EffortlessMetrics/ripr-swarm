@@ -212,3 +212,52 @@ fn an_owner_with_no_field_read_keeps_the_whole_argument() -> Result<(), String> 
         class => Err(format!("W {{ p }} owner read {class}: {finding}")),
     }
 }
+
+/// #16114 review: an owner that overwrites the compared field before the
+/// comparison never sees the literal's value, so `age: 18` is no boundary
+/// input and the whole-return pin is no discriminator: both versions return
+/// `true`. The test sits in `tests/`, where the pin is read as the owner's.
+#[test]
+fn an_owner_that_overwrites_the_read_field_is_no_boundary_input() -> Result<(), String> {
+    let scratch = Scratch::create()?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())
+    };
+    std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n",
+    )?;
+    write(
+        "src/lib.rs",
+        "pub struct P { pub age: u32, pub score: u32 }\npub fn adult(p: &mut P) -> bool { p.age = 30; p.age >= 18 }\n",
+    )?;
+    write(
+        "tests/t.rs",
+        "use t::*;\n#[test] fn a(){ assert!(adult(&mut P{age:18,score:7})); }\n",
+    )?;
+    write(
+        "change.diff",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-pub fn adult(p: &mut P) -> bool { p.age = 30; p.age > 18 }\n+pub fn adult(p: &mut P) -> bool { p.age = 30; p.age >= 18 }\n",
+    )?;
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("change.diff")),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let findings = json["findings"].as_array().ok_or("missing findings")?;
+    if findings.is_empty() {
+        return Err(format!("no findings: {json}"));
+    }
+    for finding in findings {
+        let class = classification(finding);
+        if class == "exposed" {
+            return Err(format!("expected no exposed, found {class}: {finding}"));
+        }
+    }
+    Ok(())
+}

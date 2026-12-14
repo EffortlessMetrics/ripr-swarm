@@ -6,3 +6,8 @@
   `return_value` finding now pairs like its `predicate` twin and reads
   `weakly_exposed`; a test that asserts both sides of the edge stays
   `exposed` (#16114).
+- Rust: same-test boundary pairing reads a record literal argument's own
+  field (`adult(&P { age: 18, score: 7 })` for `p.age >= 18`) when the owner
+  reads that parameter only through named fields, so such a test keeps
+  `exposed` on both findings. A field the owner overwrites (`p.age = 30;`)
+  or lends `&mut` no longer counts as an input from the literal (#16114).

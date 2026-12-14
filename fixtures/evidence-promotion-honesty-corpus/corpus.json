@@ -25168,6 +25168,34 @@
       ]
     },
     {
+      "id": "rust_predicate_record_literal_field_overwritten_by_owner_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_record_literal_argument_field_overwritten_by_owner",
+      "vector": "record_literal_field_the_owner_overwrites_before_comparing",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_record_literal_field_overwritten_by_owner_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_record_literal_argument_field_overwritten_by_owner",
+      "vector": "record_literal_field_the_owner_overwrites_before_comparing",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
       "id": "rust_field_construction_short_field_name_method_call",
       "language": "rust",
       "tier": "pure",
