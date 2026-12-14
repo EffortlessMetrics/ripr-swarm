@@ -41,6 +41,8 @@ Linked issues:
 - #7266 (`ManifestInventory` skips a `[[test]]` whose `required-features`
   are unmet under cargo defaults; the same target stays live when those
   features are default-enabled)
+- #18800 (an assertion in the one `match` arm through which a test can finish
+  is on the eager path; rule 1)
 - #11810 (field assertions refuse a selected local literal macro export
   imported through `#[macro_use]`, preserving existing benign imports)
 
@@ -436,6 +438,26 @@ wrong credits.
    call in the binding's same live statement block. Both the binding and call
    must have an ordinary statement path to the test. Aliases, mutation, rebinding,
    conditional calls, deferred calls and nested closure chains are unknown.
+   A `match` arm body is on the path only when the test cannot finish through
+   any other arm (#18800). A `match` is exhaustive, so some arm runs; when
+   every other arm's whole body is `panic!`, `todo!`, `unimplemented!` or
+   `unreachable!` (alone, or alone in a plain block, with no `return`,
+   `break`, `continue` or `?` in its arguments), a test that passes took this
+   arm, as the first iteration of a `loop` body runs. The assertion then
+   reads as a top-level one and keeps its full strength; a weaker class would
+   misstate a check that provably ran. Every other arm shape stays refused
+   as "a `match` arm" (`None => {}`, `return`, an unlisted call, a
+   conditional panic), like an `if` branch or a `for` loop that may run zero
+   times. The arm that holds the assertion must also have no guard, no
+   attribute and a head that binds no name: `Some(amount)`, `(Some(amount),
+   _)`, `ref amount`, `amount @ ..` or a record shorthand introduces a new
+   binding that shadows an owner result of the same name, so its body
+   observes a different value. An uppercase-initial identifier with no
+   sub-pattern reads as a unit variant or constant. Nested `match` arms
+   apply the rule at each level, and each arm on the path must pass it.
+   Limit: a panicking sibling arm makes the test fail for a different reason
+   than a wrong owner value; the pass that reaches the assertion is what the
+   rule reads.
    A spawned thread's closure counts only where its panic reaches the test
    thread (#6966): the plain closure is the only argument of
    `std::thread::spawn(..)` chained directly into `.join().unwrap()` or
@@ -900,6 +922,38 @@ provably: unequal `bool`, `char`, byte or string values, integers both in
 element. Equal folds (`false` → `!true`) refuse. The sink carries the raw
 tail text. Whether a related test pins the returned value stays the owner
 pin's decision, so a bare call reads `reachable_unrevealed`.
+Unit variant tail (#15274). A whole tail spelled `Enum::Variant` (two plain
+segments, no `Self`, `self`, `super` or `crate` qualifier, no generic
+argument or attribute) folds only as a whole tail, never inside another
+constant. It is admitted as a replaced constant only when both sides are
+such tails of the same `Enum` with different variants, and the owner's file
+declares exactly one `enum Enum` with both as unit variants and nothing else
+that could give the name another meaning (another item of the name, a
+rename, a non-local import or glob, or an item-position macro naming it,
+the shared `test_stub::match_inputs::unit_variants` reading). No `const`,
+`static` or `fn` in the file may be spelled like either variant, so an
+associated item cannot stand behind the path. The enum must also carry a
+plain `#[derive(..)]` naming both `PartialEq` and `Debug` (bare or as a
+`std`/`core` path), with no `use` in the file importing either name: a
+derived `PartialEq` compares variants and excludes any hand-written
+`impl PartialEq for Enum`, whose `eq` could answer `true` for every pair
+(the RIPR-SPEC-0228 hazard). A variant replaced by a literal or by another
+enum's variant, a tuple variant, an enum declared in another file, a
+hand-written or `cfg_attr`-gated equality, and `Self::Variant` refuse.
+An `assert_eq!(owner(..), Enum::Z)` against such an owner whose whole body
+is `Enum::Y`, with `Z` another unit variant passing the same reading, is a
+contradicted exact-value assertion (the test fails on the current owner), as
+an integer literal the owner does not fold to is: a pin on a third variant
+withholds credit (`infection_unknown`) instead of reading `exposed`.
+In every other assertion shape (a let-bound result, reversed operands, a
+qualified call or path), a return-value probe whose old and new text are two
+variants `Enum::Old` and `Enum::New` is confirmed only by an assertion whose
+compared operands name one of them (a message or its format arguments pin
+nothing); sharing the enum name alone (`Level::Off`) leaves observation
+unverified, so the finding stays `weakly_exposed`. That textual rule also
+leaves a correct pin unconfirmed when the operand reaches the variant
+through a binding (`let want = Level::Debug`), a glob import (`Debug`), a
+type alias or a `{:?}` string: a known under-credit, not a false promotion.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`
@@ -1739,6 +1793,11 @@ expression and finds the smallest node covering the differing text.
    comparison or bitwise; not `&&`, `||` or an assignment), a parenthesis,
    prefix operator, cast or argument list, or a call to a named function or
    method that is not a skipping combinator and holds no closure anywhere.
+   A method call whose receiver holds the change also passes when its own
+   arguments hold no closure and it is not a skipping combinator, or is
+   `map`: a method evaluates its receiver on every call, so
+   `list.split(';').map(String::from).collect()` with only the separator
+   changed is read like `list.split(';').collect()` (#19471).
    A closure beside the change in a call can discard or transform it
    (`items.iter().map(|l| ..)` with `items` changed, `fold(51, |acc, l| ..)`),
    a skipping combinator may never run it (`x.map_or(51, |v| v)`), and a
@@ -4526,6 +4585,10 @@ unmet condition keeps today's reading:
    under the current and the baseline body (`backoff_ms(3, 100) >
    backoff_ms(1, 100)` is true for `2^n` and `3^n`; `backoff_ms(3, 100) >
    1000` is not, so that test keeps the credit).
+   The owner's name inside a comment or a string of the test (an assertion
+   message, a `println!` format string) is prose, not a call: mentions are
+   counted with comment and string contents erased, so prose neither makes a
+   test name the owner nor counts as a call the fold did not see (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -4570,6 +4633,18 @@ two unsuffixed literal endpoints default to `i32`. A cast of the count
 constrains the result alone. An out-of-range literal leaves the fold unread
 even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
 checked before conversion to a half-open interval.
+
+A verified one-line return edit between two otherwise identical literal
+counts can establish equality without computing either count (#18534).
+Both endpoints must convert to the same values in the same fixed-width
+element type, and at least one written literal must overflow that type.
+The direct assertion then gives weak infection evidence because the range
+is identical for every call. A changed bound, inclusivity or result cast,
+a named or computed endpoint, and an alternate prelude on the function's
+module chain do not establish this equality. Comments, strings and sibling
+module attributes do not affect the range comparison. The ordinary
+input-dependent agreement still requires a
+separating input elsewhere.
 
 #### Through one forwarding wrapper (#15034)
 

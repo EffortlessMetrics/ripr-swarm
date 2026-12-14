@@ -86,6 +86,9 @@ pub(in crate::analysis::language::python) struct PythonRowSinkAlignment {
     pub(in crate::analysis::language::python) category: Option<&'static str>,
     pub(in crate::analysis::language::python) reason: &'static str,
     pub(in crate::analysis::language::python) credited: Option<CreditedAssertion>,
+    /// A tied exact assertion that passes the row's gates when the
+    /// family selector's later-line choice does not (#6910).
+    pub(super) exact_tie_winner: Option<String>,
 }
 
 impl SinkAlignment {
@@ -251,6 +254,72 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || trimmed.starts_with("except* ")
         || trimmed.starts_with("finally:")
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
+}
+
+/// Names the Python `builtins` module binds that a changed line spells as an
+/// annotation or a call (#19068). They identify no changed sink, so the
+/// changed-sink-token credit never matches on them.
+const PYTHON_BUILTIN_NAMES: &[&str] = &[
+    "abs",
+    "all",
+    "any",
+    "ascii",
+    "bin",
+    "bool",
+    "bytearray",
+    "bytes",
+    "callable",
+    "chr",
+    "classmethod",
+    "complex",
+    "dict",
+    "dir",
+    "divmod",
+    "enumerate",
+    "filter",
+    "float",
+    "format",
+    "frozenset",
+    "getattr",
+    "hasattr",
+    "hash",
+    "hex",
+    "int",
+    "isinstance",
+    "issubclass",
+    "iter",
+    "len",
+    "list",
+    "map",
+    "max",
+    "min",
+    "next",
+    "object",
+    "oct",
+    "ord",
+    "pow",
+    "print",
+    "property",
+    "range",
+    "repr",
+    "reversed",
+    "round",
+    "set",
+    "setattr",
+    "slice",
+    "sorted",
+    "staticmethod",
+    "str",
+    "sum",
+    "super",
+    "tuple",
+    "type",
+    "vars",
+    "zip",
+];
+
+fn is_python_builtin_name(token: &str) -> bool {
+    PYTHON_BUILTIN_NAMES.contains(&token)
 }
 
 /// The plain name a function or method owner's changed line assigns
@@ -955,6 +1024,7 @@ fn not_applicable_row_sink_alignment() -> PythonRowSinkAlignment {
         category: None,
         reason: "no_strong_oracle",
         credited: None,
+        exact_tie_winner: None,
     }
 }
 
@@ -1052,6 +1122,47 @@ fn row_sink_alignment_affirms_other<'a>(
         .any(|unit| !field_construction_credit_ok(unit) || !fstring_credit_ok(unit))
 }
 
+/// Refine only the source-line tie among inline exact assertions (#6910
+/// item 5). The finding reports the first observer. Its row keeps the
+/// family selector's later-line preference among observers. Reuse the
+/// complete gates, including failure-message exclusion and alias identity.
+fn exact_tie_winner<'a>(
+    row: &RelatedTest,
+    credit: &AlignmentUnit<'a>,
+    units: &[&AlignmentUnit<'a>],
+    branches: &[CreditBranch<'_, 'a>],
+) -> Option<String> {
+    let text = row.oracle.as_deref()?;
+    if text == credit.reported
+        || row.oracle_strength != OracleStrength::Strong
+        || row.oracle_kind != OracleKind::ExactValue
+        || !credit.inline_exact
+    {
+        return None;
+    }
+    let mut matching = units.iter().filter(|unit| unit.reported == text);
+    let selected = matching.next()?;
+    let observes = |unit: &AlignmentUnit<'a>| branches.iter().any(|(_, _, credits)| credits(unit));
+    if !selected.inline_exact || matching.next().is_some() || observes(selected) {
+        return None;
+    }
+    let aggregate = oracle_is_pure_len_aggregate(text, "");
+    units
+        .iter()
+        .filter(|unit| {
+            unit.inline_exact
+                && unit.reported != text
+                && oracle_is_pure_len_aggregate(&unit.reported, "") == aggregate
+                && (std::ptr::eq(**unit, credit) || observes(unit))
+        })
+        .max_by(|left, right| {
+            left.line
+                .cmp(&right.line)
+                .then_with(|| right.reported.cmp(&left.reported))
+        })
+        .map(|unit| unit.reported.clone())
+}
+
 fn evaluate_row_sink_alignment<'a>(
     owner: &PythonOwner,
     related: &'a RelatedTest,
@@ -1077,6 +1188,7 @@ fn evaluate_row_sink_alignment<'a>(
     {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::ConfirmedChangedSink,
+            exact_tie_winner: exact_tie_winner(related, unit, &units_for_row, branches),
             observed_sink: Some(unit.reported.clone()),
             category: Some(category),
             reason,
@@ -1092,6 +1204,7 @@ fn evaluate_row_sink_alignment<'a>(
     if row_sink_alignment_unresolved(&units_for_row) {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::Unresolved,
+            exact_tie_winner: None,
             observed_sink,
             category: None,
             reason: "sink_alignment_unresolved",
@@ -1101,6 +1214,7 @@ fn evaluate_row_sink_alignment<'a>(
     if units_for_row.is_empty() && related.oracle_strength.rank() >= OracleStrength::Strong.rank() {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::AffirmativelyOtherSink,
+            exact_tie_winner: None,
             observed_sink,
             category: Some("orthogonal"),
             reason: "strong_oracle_observes_different_sink",
@@ -1117,6 +1231,7 @@ fn evaluate_row_sink_alignment<'a>(
     ) {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::AffirmativelyOtherSink,
+            exact_tie_winner: None,
             observed_sink,
             category: Some("orthogonal"),
             reason: "strong_oracle_observes_different_sink",
@@ -1128,6 +1243,7 @@ fn evaluate_row_sink_alignment<'a>(
     {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::Unresolved,
+            exact_tie_winner: None,
             observed_sink,
             category: None,
             reason: "sink_alignment_unresolved",
@@ -1352,6 +1468,11 @@ pub(super) fn sink_alignment_and_rows(
     let method_name_token = method_name_token.filter(|token| token.len() >= 2);
     alias_tokens.retain(|token| token.len() >= 2);
     change_only.retain(|token| token.len() >= 2);
+    // A Python builtin name (`str`, `int`, `len`, `isinstance`, ...) on the
+    // changed line is an annotation or a call of the language, not the
+    // changed sink: an assertion that also spells `str` observes nothing the
+    // edit changed (#19068, schema `self._flags_names: str = ...`).
+    change_only.retain(|token| !is_python_builtin_name(token));
     // Delta tokens: the changed-sink-token credit must reflect what actually
     // CHANGED on the line, not every operand on it. A token that is unchanged
     // between the old and new line (e.g. `valid_tokens` in `token in valid_tokens`
@@ -2022,6 +2143,8 @@ struct AlignmentUnit<'a> {
     source_range: Option<rustpython_parser::text_size::TextRange>,
     observed_operands: Vec<(String, rustpython_parser::text_size::TextRange)>,
     kind: OracleKind,
+    /// Source-backed, inline exact value checks can break a family tie.
+    inline_exact: bool,
     /// A mock assertion admitted only to observe a changed call's arguments.
     effect_only: bool,
     /// Origin of the actual assertion, independent of its graded strength.
@@ -2064,6 +2187,9 @@ fn alignment_units<'a>(
                     source_range: assertion.source_range,
                     observed_operands: assertion.observed_operands.clone(),
                     kind: assertion.oracle_kind.clone(),
+                    inline_exact: assertion.oracle_kind == OracleKind::ExactValue
+                        && assertion.oracle_shape == super::PythonOracleShape::ExactAssertion
+                        && !assertion.helper_origin.is_helper(),
                     effect_only: !strong || assertion.helper_origin.effect_only(),
                     helper_origin: assertion.helper_origin,
                 })
@@ -2087,6 +2213,7 @@ fn alignment_units<'a>(
                 source_range: None,
                 observed_operands: Vec::new(),
                 kind: related.oracle_kind.clone(),
+                inline_exact: false,
                 effect_only: helper_origin.effect_only(),
                 helper_origin,
             });
@@ -2382,6 +2509,9 @@ fn dedent_python(source: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[cfg(test)]
+mod builtin_token_tests;
 
 #[cfg(test)]
 mod helper_origin_tests;

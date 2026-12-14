@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- JavaScript/TypeScript: legacy `assert.equal` / `assert.deepEqual` against a literal no longer reads `exposed` for a change that may alter the value's type (a dropped `parseInt`, a value wrapped in `String(...)`), because `"8080" == 8080` passes either way; it still does for a change that differs only inside string literals, in number literals or in one arithmetic or comparison operator, or when the owner declares the literal's type as its return type, and `strictEqual` is not affected (#17991).

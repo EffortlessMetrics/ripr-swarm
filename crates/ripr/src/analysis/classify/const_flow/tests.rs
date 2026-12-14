@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::const_flow"))]
 use super::expr::{
     Expr, Machine, Reader, Ty, Value, evaluate_initializer, parse_assertion,
     parse_assertion_extended, parse_const_decl, parse_expression, parse_expression_extended,

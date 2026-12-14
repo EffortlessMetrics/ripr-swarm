@@ -254,6 +254,11 @@ pub(crate) struct CallIdentityMemos {
     /// sources, so the per-(seam, test) enum-variant check reads it once
     /// instead of masking every file that mentions the name each time.
     sole_type_declarers: Mutex<BTreeMap<String, Option<std::path::PathBuf>>>,
+    /// Whole-index facts about workspace `use`/`extern crate` bindings
+    /// (does any file bind a name, rebind a std root), keyed by fact. Each
+    /// answer masks and flattens every indexed file and depends on the
+    /// indexed sources alone, so it is read once per index.
+    workspace_import_facts: Mutex<BTreeMap<String, bool>>,
     /// Whether a bare name in one test file is an imported unit variant of
     /// one enum (#12940). The receiver check asks this for every bare
     /// receiver of every (owner, test) pair, and each answer parses the
@@ -390,6 +395,21 @@ impl CallIdentityMemos {
         let answer = compute();
         if let Ok(mut cache) = self.std_impl_sources.lock() {
             cache.insert(key, answer);
+        }
+        answer
+    }
+
+    /// The memoized whole-index import fact `key`, computed by `compute` on
+    /// first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn workspace_import_fact(&self, key: &str, compute: impl FnOnce() -> bool) -> bool {
+        if let Ok(cache) = self.workspace_import_facts.lock()
+            && let Some(found) = cache.get(key)
+        {
+            return *found;
+        }
+        let answer = compute();
+        if let Ok(mut cache) = self.workspace_import_facts.lock() {
+            cache.insert(key.to_string(), answer);
         }
         answer
     }
@@ -866,6 +886,79 @@ fn shared_solo_owner_call_identity(
     built
 }
 
+/// #14558: decides whether a spelled function path settles on one indexed
+/// function, for the fact pass that writes a renaming import's calls as the
+/// path they stand for. One identity per free function of a name, built on
+/// first ask and owned by the caller. The pass asks while the index is still
+/// being built, and the identities fill the index's shared memos as they
+/// read (crate shapes, member re-exports), so the pass clears those memos
+/// when it is done.
+#[derive(Default)]
+pub(in crate::analysis) struct SpelledPathIdentities {
+    by_name: BTreeMap<String, Vec<OwnerCallIdentity>>,
+}
+
+impl SpelledPathIdentities {
+    /// Whether the call `module::name(..)`, spelled in `test`, settles on
+    /// one indexed free function: the path names that function's module
+    /// from the function's own crate, and no same-named definition ripr
+    /// could not place competes for it. A path that reaches no placed
+    /// definition (a re-export module, a dependency, a module ripr does not
+    /// index, a crate layout it cannot classify) does not settle.
+    ///
+    /// Only a function whose identity tells apart every same-named free
+    /// function of its package is offered: a same-named function in the
+    /// package's other crate target (a `main.rs` twin of a library
+    /// function) has no rival identity of its own to refuse the written
+    /// call, so it would take the call by name.
+    pub(in crate::analysis) fn settles(
+        &mut self,
+        index: &RustIndex,
+        test: &TestSummary,
+        module: &[String],
+        name: &str,
+    ) -> bool {
+        let identities = self.by_name.entry(name.to_string()).or_insert_with(|| {
+            let functions = index.functions();
+            let same_named: Vec<&FunctionSummary> = functions
+                .iter()
+                .filter(|function| function.name == name)
+                .collect();
+            same_named
+                .iter()
+                .filter(|function| {
+                    function.item.container == FunctionContainer::Free && function.item.has_body
+                })
+                .filter_map(|function| {
+                    let identity = OwnerCallIdentity::new_with(
+                        function,
+                        same_named.iter().copied(),
+                        index,
+                        true,
+                    )?;
+                    same_named
+                        .iter()
+                        .filter(|other| {
+                            other.item.container == FunctionContainer::Free
+                                && package_key_in(index, &other.file) == identity.owner_package
+                                && !(other.file == function.file
+                                    && other.start_line == function.start_line)
+                        })
+                        .all(|other| identity.settles(index, other))
+                        .then_some(identity)
+                })
+                .collect()
+        });
+        identities
+            .iter()
+            .any(|identity| identity.resolve_call(test, index, module) == CallTarget::Owner)
+    }
+
+    pub(in crate::analysis) fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+}
+
 /// The owner and its same-named, same-package module-level rivals.
 pub(in crate::analysis) struct OwnerCallIdentity {
     name: String,
@@ -1254,7 +1347,12 @@ impl OwnerCallIdentity {
     /// name: the owner passed as a value (`.map(crate::a::render)`, `let f =
     /// render;`) or called through a renaming import (`use crate::a::render
     /// as fast;`). Such a test is unsettled, never `Other`, so it keeps the
-    /// name-only behavior; it never becomes `Owner` either.
+    /// name-only behavior; it never becomes `Owner` here. A call through a
+    /// renaming import whose path settles on one indexed function is
+    /// already written as its path-qualified call when the index is built
+    /// (#14558, `facts/renamed_import_calls.rs`, [`SpelledPathIdentities`]),
+    /// so it resolves above like the spelled path; only an alias that pass
+    /// could not settle reaches this rule.
     fn reached_without_a_call(&self, body: &str, test: &TestScope) -> bool {
         let reaches = |matches: Matches| self.target_of(&matches) != CallTarget::Other;
         if value_mentions(body, &self.name)
@@ -1392,7 +1490,7 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
-            if scope.block_binds(name) {
+            if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
             let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
@@ -4380,6 +4478,33 @@ pub(super) fn test_calls_only_name_other_crates(
     })
 }
 
+/// Whether an item-position macro invocation in a scope a bare `name` can
+/// see may emit or import an item of that name (#14087 shape C): the
+/// function body, then the first module, then each module a `use super::*;`
+/// reaches. The macro's expansion is not read, so the call may run the
+/// macro's item and not the owner even with no other definition indexed; the
+/// name-only admission of an unsettled call does not apply.
+fn macro_may_bind_bare_name(scopes: &[Arc<NameScope>], name: &str) -> bool {
+    let name = name.trim_start_matches("r#");
+    for scope in scopes {
+        if scope.macro_may_bind(name) {
+            return true;
+        }
+        if scope.defines.contains(name) {
+            return false;
+        }
+        if !scope.fn_body
+            && !scope
+                .globs
+                .iter()
+                .any(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
+        {
+            return false;
+        }
+    }
+    false
+}
+
 /// Whether a bare call of the owner's name may supply a boundary input.
 /// With same-named rivals the call must settle on the owner; without rivals
 /// only a settled-away (`Other`) reading declines, while an unsettled
@@ -4403,11 +4528,16 @@ fn bare_owner_call_names_owner(
     }
     if let Some(identity) = shared_solo_owner_call_identity(index, owner) {
         let scope = identity.test_scope(test, index);
+        let scope_chain: &[Arc<NameScope>] = scope
+            .scopes
+            .as_deref()
+            .map_or(&[], |scopes| scopes.scopes.as_slice());
         match identity.target_of(&identity.resolve_spelled(&[], &scope)) {
             CallTarget::Owner => true,
             CallTarget::Other => false,
             CallTarget::Unsettled => {
-                !name_bound_outside_owner_crate(index, owner, test)
+                !macro_may_bind_bare_name(scope_chain, &owner.name)
+                    && !name_bound_outside_owner_crate(index, owner, test)
                     && !bare_name_renames_another_function(index, owner, test)
                     && !bare_name_renamed_in_nested_blocks(index, owner, test)
                     && !super::helper_transfer::test_body_shadows_name(
@@ -4737,7 +4867,7 @@ fn renamed_path_places_another_function(
 /// file directly under `tests/`, `benches/` or `examples/` that automatic
 /// target discovery alone makes a root and no sibling root mounts. A synthetic index without manifest authority keeps the path
 /// shape alone, as the other crate-identity checks do (#7097).
-fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
+pub(super) fn manifest_confirms_crate_root(index: &RustIndex, root: &Path) -> bool {
     let members = &index.member_crates;
     if !members.has_manifest_root() {
         return true;

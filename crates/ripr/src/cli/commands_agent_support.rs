@@ -229,8 +229,9 @@ pub(super) fn validate_agent_verify_snapshot_path(
         // here, so it gets the shared producer shape without a fabricated
         // command (mirrors the #4307 receipt anchoring).
         let failure = format!(
-            "failed to read agent verify {flag} snapshot {}: {err}",
-            path.display()
+            "failed to read agent verify {flag} snapshot {}: {}",
+            path.display(),
+            crate::bounded_input::read_failure_detail(&err)
         );
         let workflow_artifact = if flag == "--before" {
             crate::agent::loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT

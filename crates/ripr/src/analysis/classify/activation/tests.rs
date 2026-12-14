@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::activation"))]
 /// #14726: `x == A` to `x == A || x == B` reads the added `x == B`; every
 /// other two-comparison shape keeps no boundary reading (RIPR-SPEC-0158).
 #[test]
