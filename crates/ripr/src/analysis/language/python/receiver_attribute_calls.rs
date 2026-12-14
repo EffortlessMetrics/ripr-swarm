@@ -1,0 +1,279 @@
+//! Method calls a function makes through an attribute of a typed receiver
+//! (`out.flags.is_(...)` with `out: Output` and `self.flags = Flags()` in
+//! `Output.__init__`), read from one module's parse (#19633).
+//!
+//! The result names, per function or method of the module, the methods of
+//! the module's own classes it calls that way (`Flags.is_`). It feeds the
+//! reach-only helper relation and nothing else: a test that reaches the
+//! caller may run the method, and no oracle is read through the edge.
+//!
+//! Every condition withholds. The receiver is a parameter annotated with a
+//! top-level class of the module (or `self` in a method of one), bound
+//! nowhere else in the function. That class's single, undecorated `__init__`
+//! assigns the attribute directly, `self.<attr> = <Class>(...)`, and nothing
+//! in the module stores an attribute of that name again, on any receiver.
+//! The constructed class defines the method once, undecorated, in its own
+//! body, and nothing in the module stores an attribute of the method's name.
+//! A module whose bindings cannot be enumerated, or that names `setattr`,
+//! `delattr` or `__dict__`, yields nothing.
+//!
+//! Not seen: a subclass in another module that replaces the attribute, and
+//! an attribute store another module makes.
+
+use std::collections::HashMap;
+
+use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
+
+use super::module_callees::{own_scope_binds, own_scope_expressions};
+use super::module_constants::{nested_scope_may_bind, visit_exprs_in_statements};
+
+/// For each function (`name`) or method (`Class.name`) of the module, the
+/// `Class.method` names it calls through an attribute of a typed receiver.
+/// Sorted and without duplicates; a function with none is absent.
+pub(super) fn receiver_method_callees(
+    module: &[Stmt],
+    module_rebound_names: &[String],
+) -> HashMap<String, Vec<String>> {
+    let mut found = HashMap::new();
+    if module_rebound_names.iter().any(|name| name == "*") {
+        return found;
+    }
+    let bound_once = |name: &str| !module_rebound_names.iter().any(|rebound| rebound == name);
+    let classes: HashMap<&str, &ast::StmtClassDef> = module
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::ClassDef(class)
+                if class.decorator_list.is_empty() && bound_once(class.name.as_str()) =>
+            {
+                Some((class.name.as_str(), class))
+            }
+            _ => None,
+        })
+        .collect();
+    if classes.is_empty() {
+        return found;
+    }
+
+    // Attribute stores by attribute name, on any receiver, anywhere in the
+    // module; and whether the module can write attributes by another route.
+    let mut stores: HashMap<String, usize> = HashMap::new();
+    let mut dynamic = false;
+    visit_exprs_in_statements(module, &mut |expr| match expr {
+        Expr::Attribute(attribute) => {
+            if attribute.ctx != ExprContext::Load {
+                *stores.entry(attribute.attr.to_string()).or_default() += 1;
+            }
+            dynamic |= attribute.attr.as_str() == "__dict__";
+        }
+        Expr::Name(name) => {
+            dynamic |= matches!(name.id.as_str(), "setattr" | "delattr" | "vars");
+        }
+        _ => {}
+    });
+    if dynamic {
+        return found;
+    }
+
+    // (class, attribute) -> the class its `__init__` constructs there.
+    let mut attribute_class: HashMap<(&str, &str), &str> = HashMap::new();
+    for (class_name, class) in &classes {
+        let Some(init) = single_method(class, "__init__") else {
+            continue;
+        };
+        let Some(receiver) = first_parameter(&init.args) else {
+            continue;
+        };
+        if rebinds(&init.body, receiver) {
+            continue;
+        }
+        for stmt in &init.body {
+            let Stmt::Assign(assign) = stmt else {
+                continue;
+            };
+            let ([Expr::Attribute(target)], Expr::Call(call)) =
+                (assign.targets.as_slice(), assign.value.as_ref())
+            else {
+                continue;
+            };
+            let (Expr::Name(target_receiver), Expr::Name(constructed)) =
+                (target.value.as_ref(), call.func.as_ref())
+            else {
+                continue;
+            };
+            let attribute = target.attr.as_str();
+            if target_receiver.id.as_str() == receiver
+                && stores.get(attribute) == Some(&1)
+                && classes.contains_key(constructed.id.as_str())
+                && !own_scope_binds(&class.body, attribute)
+                // A parameter of `__init__` named like the class would be
+                // the callee instead.
+                && !binds_parameter(&init.args, constructed.id.as_str())
+                && !own_scope_binds(&init.body, constructed.id.as_str())
+            {
+                if let Some((constructed, _)) = classes.get_key_value(constructed.id.as_str()) {
+                    attribute_class.insert((class_name, attribute), constructed);
+                }
+            }
+        }
+    }
+    if attribute_class.is_empty() {
+        return found;
+    }
+
+    let callable_method = |class: &str, method: &str| {
+        classes.get(class).is_some_and(|class| {
+            single_method(class, method).is_some()
+                && !stores.contains_key(method)
+                && single_method(class, "__getattribute__").is_none()
+                && !class_body_defines(class, "__getattribute__")
+        })
+    };
+    let mut scan =
+        |qualified: String, args: &ast::Arguments, body: &[Stmt], self_class: Option<&str>| {
+            // receiver name -> its class
+            let mut receivers: Vec<(&str, &str)> = Vec::new();
+            for arg in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+            {
+                let annotated = arg.def.annotation.as_deref().and_then(|annotation| {
+                    let name = match annotation {
+                        Expr::Name(name) => name.id.as_str(),
+                        Expr::Constant(constant) => match &constant.value {
+                            Constant::Str(text) => text.as_str(),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    classes.get_key_value(name).map(|(class, _)| *class)
+                });
+                if let Some(class) = annotated {
+                    receivers.push((arg.def.arg.as_str(), class));
+                }
+            }
+            if let (Some(class), Some(receiver)) = (self_class, first_parameter(args))
+                && !receivers.iter().any(|(name, _)| *name == receiver)
+            {
+                receivers.push((receiver, class));
+            }
+            receivers.retain(|(name, _)| !rebinds(body, name));
+            if receivers.is_empty() {
+                return;
+            }
+            let mut callees: Vec<String> = Vec::new();
+            own_scope_expressions(body, &mut |expr| {
+                let Expr::Call(call) = expr else {
+                    return;
+                };
+                let Expr::Attribute(method) = call.func.as_ref() else {
+                    return;
+                };
+                let Expr::Attribute(attribute) = method.value.as_ref() else {
+                    return;
+                };
+                let Expr::Name(receiver) = attribute.value.as_ref() else {
+                    return;
+                };
+                let Some((_, receiver_class)) = receivers
+                    .iter()
+                    .find(|(name, _)| *name == receiver.id.as_str())
+                else {
+                    return;
+                };
+                let Some(constructed) =
+                    attribute_class.get(&(*receiver_class, attribute.attr.as_str()))
+                else {
+                    return;
+                };
+                if callable_method(constructed, method.attr.as_str()) {
+                    callees.push(format!("{constructed}.{}", method.attr.as_str()));
+                }
+            });
+            if !callees.is_empty() {
+                callees.sort();
+                callees.dedup();
+                found.insert(qualified, callees);
+            }
+        };
+    for stmt in module {
+        match stmt {
+            Stmt::FunctionDef(function) if bound_once(function.name.as_str()) => scan(
+                function.name.to_string(),
+                &function.args,
+                &function.body,
+                None,
+            ),
+            Stmt::AsyncFunctionDef(function) if bound_once(function.name.as_str()) => scan(
+                function.name.to_string(),
+                &function.args,
+                &function.body,
+                None,
+            ),
+            Stmt::ClassDef(class) if classes.contains_key(class.name.as_str()) => {
+                for member in &class.body {
+                    let Stmt::FunctionDef(method) = member else {
+                        continue;
+                    };
+                    if single_method(class, method.name.as_str()).is_some() {
+                        scan(
+                            format!("{}.{}", class.name, method.name),
+                            &method.args,
+                            &method.body,
+                            Some(class.name.as_str()),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The class's one undecorated `def <name>` written directly in its body,
+/// when nothing else in that body binds the name.
+fn single_method<'a>(class: &'a ast::StmtClassDef, name: &str) -> Option<&'a ast::StmtFunctionDef> {
+    let mut methods = class.body.iter().filter_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == name => Some(function),
+        _ => None,
+    });
+    let method = methods.next()?;
+    let mut bindings = 0usize;
+    for stmt in &class.body {
+        if own_scope_binds(std::slice::from_ref(stmt), name) {
+            bindings += 1;
+        }
+    }
+    (methods.next().is_none() && bindings == 1 && method.decorator_list.is_empty())
+        .then_some(method)
+}
+
+fn class_body_defines(class: &ast::StmtClassDef, name: &str) -> bool {
+    own_scope_binds(&class.body, name)
+}
+
+fn first_parameter(args: &ast::Arguments) -> Option<&str> {
+    args.posonlyargs
+        .first()
+        .or_else(|| args.args.first())
+        .map(|arg| arg.def.arg.as_str())
+}
+
+fn binds_parameter(args: &ast::Arguments, name: &str) -> bool {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .map(|arg| arg.def.arg.as_str())
+        .chain(args.vararg.iter().map(|arg| arg.arg.as_str()))
+        .chain(args.kwarg.iter().map(|arg| arg.arg.as_str()))
+        .any(|parameter| parameter == name)
+}
+
+/// Whether the function body, or a scope nested in it, may bind `name`
+/// again, so a read of it need not be the parameter.
+fn rebinds(body: &[Stmt], name: &str) -> bool {
+    own_scope_binds(body, name) || nested_scope_may_bind(body, name)
+}

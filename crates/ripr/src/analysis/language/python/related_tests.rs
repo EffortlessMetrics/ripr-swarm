@@ -691,6 +691,112 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found = class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    // A method a function of its module calls through an attribute of a
+    // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
+    // that function, for a test no other caller already related.
+    let chain = receiver_attribute_caller_chain(owner, owners);
+    if !chain.callers.is_empty() {
+        let mut scan = CallerScan::default();
+        scan.seen.extend(found.iter().map(|helper| {
+            (
+                helper.candidate.test.file.as_path(),
+                helper.candidate.test.qualified_name.as_str(),
+            )
+        }));
+        let reached =
+            push_candidates_from_callers(owner, chain.callers, all_tests, false, owners, scan)
+                .found;
+        found.extend(reached);
+        sort_candidates(&mut found);
+    }
+    found
+}
+
+/// The functions of the owner's module that call the method `owner` through
+/// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
+/// the callers the helper walk finds above each that is a top-level function
+/// (`loads` for `create_dict_rule`). Reach only. The owner is a plain method
+/// of a top-level class, the only owner of its qualified name in its file.
+fn receiver_attribute_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
+    let mut chain = CallerChain {
+        callers: Vec::new(),
+        cut: false,
+        rebound_unfollowed: false,
+    };
+    if owner.owner_kind != Some(OwnerKind::Method)
+        || owner.class_path.is_empty()
+        || owner.class_path.contains('.')
+        || owner.qualified_name != format!("{}.{}", owner.class_path, owner.name)
+    {
+        return chain;
+    }
+    let mut namesakes = 0usize;
+    let mut direct: Vec<&'o PythonOwner> = Vec::new();
+    for candidate in owners.iter().filter(|other| other.file == owner.file) {
+        if candidate.qualified_name == owner.qualified_name {
+            namesakes += 1;
+        } else if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| callee == &owner.qualified_name)
+        {
+            direct.push(candidate);
+        }
+    }
+    if namesakes != 1 {
+        return chain;
+    }
+    let mut callers: Vec<HelperCaller<'o>> = direct
+        .iter()
+        .map(|caller| (*caller, false, Vec::new()))
+        .collect();
+    for caller in direct {
+        if !top_level_function(caller) {
+            continue;
+        }
+        if !helper_owner_is_unique_top_level_function(caller, owners) {
+            // Which binding of the name a caller further up runs is not read.
+            chain.rebound_unfollowed = true;
+            continue;
+        }
+        let above = module_function_caller_chain(caller, owners);
+        chain.cut |= above.cut;
+        chain.rebound_unfollowed |= above.rebound_unfollowed;
+        for (further, crossed, via) in above.callers {
+            if std::ptr::eq(further, owner)
+                || callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, further))
+            {
+                continue;
+            }
+            let through = via
+                .into_iter()
+                .chain(std::iter::once(caller.name.clone()))
+                .collect();
+            callers.push((further, crossed, through));
+        }
+    }
+    if callers.len() > MAX_HELPER_CALLERS {
+        callers.truncate(MAX_HELPER_CALLERS);
+        chain.cut = true;
+    }
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
+    chain.callers = callers;
+    chain
+}
+
+fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
     // A method owner relates through the same-class methods that call it
     // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
     let same_class = same_class_callers::same_class_method_callers(owner, owners);
@@ -850,8 +956,9 @@ struct CallerChain<'o> {
 /// may reach the owner through that caller, so an owner with no related test
 /// is not shown to have no test path.
 pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
-    helper_owner_is_unique_top_level_function(owner, owners)
-        && module_function_caller_chain(owner, owners).cut
+    (helper_owner_is_unique_top_level_function(owner, owners)
+        && module_function_caller_chain(owner, owners).cut)
+        || receiver_attribute_caller_chain(owner, owners).cut
 }
 
 /// Whether the caller walk for `owner` left any caller unfollowed: at a bound
@@ -862,7 +969,8 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
 /// complete (review of #19080).
 pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     if !helper_owner_is_unique_top_level_function(owner, owners) {
-        return false;
+        let chain = receiver_attribute_caller_chain(owner, owners);
+        return chain.cut || chain.rebound_unfollowed;
     }
     let chain = module_function_caller_chain(owner, owners);
     chain.cut || chain.rebound_unfollowed

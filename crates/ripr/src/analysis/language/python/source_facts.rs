@@ -786,6 +786,37 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
     }
+    // Calls through an attribute of a typed receiver (#19633), for the owners
+    // whose qualified name is theirs alone in this file.
+    let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(
+        &module.body,
+        &module_rebound_names,
+    );
+    if !receiver_callees.is_empty() {
+        let mut names: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for owner in &snapshot.owners {
+            *names.entry(owner.qualified_name.as_str()).or_default() += 1;
+        }
+        let unique: Vec<bool> = snapshot
+            .owners
+            .iter()
+            .map(|owner| names.get(owner.qualified_name.as_str()) == Some(&1))
+            .collect();
+        for (owner, unique) in snapshot.owners.iter_mut().zip(unique) {
+            let expected = if owner.class_path.is_empty() {
+                owner.name.clone()
+            } else {
+                format!("{}.{}", owner.class_path, owner.name)
+            };
+            if unique
+                && owner.owner_kind.is_some()
+                && owner.qualified_name == expected
+                && let Some(callees) = receiver_callees.get(&owner.qualified_name)
+            {
+                owner.class_facts.receiver_method_callees = callees.clone();
+            }
+        }
+    }
     super::blueprint_prefix::apply_blueprint_prefixes(
         &module.body,
         &module_rebound_names,
