@@ -662,9 +662,20 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
-    let read: Vec<CallIdentityFileReading> = if super::owner_pin::nested_parallelism_allowed() {
+    let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
-        files.into_par_iter().map(read_file).collect()
+        // A reading asks the member-crate authority for the file's package,
+        // which reads manifests through the committed-source overlay. The
+        // overlay is per thread, so each pool worker installs the caller's
+        // (#19525): without it a worker would read the working-tree manifest
+        // in a committed-history check.
+        let overlay = crate::analysis::committed_source::current_overlay();
+        files
+            .into_par_iter()
+            .map(|file| {
+                crate::analysis::committed_source::with_overlay(overlay.clone(), || read_file(file))
+            })
+            .collect()
     } else {
         files.into_iter().map(read_file).collect()
     };
@@ -776,6 +787,25 @@ impl CallIdentityMemos {
 /// Workspace `const`/`static` items by name: file, masked initializer, and
 /// the declared `T` of `: T` when the item states one (#8112).
 pub(crate) type ConstantTable = BTreeMap<String, Vec<(std::path::PathBuf, String, Option<String>)>>;
+
+/// #19525: pay the whole-index call-identity scan once, before the
+/// classify workers start. The first probe to ask otherwise runs it in line
+/// on one worker (a scan reached from classification must not fan out,
+/// #8756) while every sibling that asks sleeps on the cell until each
+/// `#[path]` and `include!` candidate is parsed. Call it on a classify-pool
+/// thread before any probe is queued, as
+/// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] is. The
+/// cell holds what the first consumer would have produced (the per-file
+/// readings are independent and folded in index order either way), so no
+/// output changes.
+pub(in crate::analysis) fn prime_call_identity_shapes(index: &RustIndex) {
+    super::owner_pin::with_primed_scan_fan_out(|| {
+        index
+            .call_identity_memos
+            .shapes
+            .get_or_init(|| scan_call_identity_shapes(index));
+    });
+}
 
 /// The memoized (or freshly scanned) whole-index answers for `package`.
 fn call_identity_shape(
