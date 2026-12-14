@@ -2406,28 +2406,33 @@ fn check_inner(
         }
     }
     // #16956: an empty diff at a nested root hides edits made elsewhere in the
-    // same repository. Computed once here; the human render formats it in its
-    // next action, other formats get the same fact as one stderr note. Only a
-    // default-scope run gets it: the suggested `ripr check --root <top>` keeps
-    // the default source and base, so after an explicit --base, --worktree,
-    // --committed or --path it would analyze a different file set.
-    if output.findings.is_empty()
-        && !scope_explicitly_provided
+    // same repository. #17537: a root with findings still leaves those edits
+    // out of the result, so it gets the same fact worded as a partial scope.
+    // Computed once here; the human render formats it (next action when the
+    // root is unchanged, scope note otherwise), other formats get the same fact
+    // as one stderr note. Only a default-scope run gets it: the suggested
+    // `ripr check --root <top> --base <base>` keeps the default source and this
+    // run's base, so after an explicit --base, --worktree, --committed or
+    // --path it would analyze a different file set.
+    if !scope_explicitly_provided
         && !committed_explicitly_provided
         && !file_scope_provided
-        && !analyzed_changed_files
         && !input_diff_file_is_some
         && candidate_tree.is_none()
         && !format.is_repo_scope()
     {
+        let root_has_changes = !output.findings.is_empty() || analyzed_changed_files;
         output.outside_root_changes = crate::git::outside_root_changes(
             &limited_check_input.root,
             output.base.as_deref(),
             limited_check_input.git_timeout,
-        );
-        if !matches!(format, OutputFormat::Human)
-            && let Some(changes) = output.outside_root_changes.as_ref()
-        {
+        )
+        .map(|changes| changes.with_root_changes(root_has_changes));
+        // The human render prints the unchanged-root case in its next action;
+        // both human renders print the partial-scope case as a scope note.
+        let rendered_on_stdout = matches!(format, OutputFormat::Human)
+            || (root_has_changes && matches!(format, OutputFormat::HumanFull));
+        if !rendered_on_stdout && let Some(changes) = output.outside_root_changes.as_ref() {
             eprintln!("{}", terminal_safe(changes.note()));
         }
     }
