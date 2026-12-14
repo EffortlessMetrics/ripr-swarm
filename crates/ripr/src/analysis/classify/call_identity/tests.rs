@@ -75,17 +75,38 @@ fn a_name_inside_a_longer_non_ascii_identifier_is_not_a_call_of_it() {
 }
 
 #[test]
-fn decomposed_and_raw_identifiers_never_read_as_a_bare_call() {
+fn decomposed_identifiers_never_read_as_a_bare_call() {
     assert!(call_qualifiers("fn t() { assert_eq!(mo\u{301}dulo(), 2); }", "dulo").is_empty());
     assert!(call_qualifiers("fn t() { assert_eq!(x\u{203F}dulo(), 2); }", "dulo").is_empty());
+}
+
+/// A raw identifier names the plain one (#14087): `r#render(..)` is a bare
+/// call of `render`, and raw path segments read as their plain names.
+#[test]
+fn raw_identifier_calls_read_as_their_plain_names() {
+    let crate_b = || Some(vec!["crate".to_string(), "b".to_string()]);
     assert_eq!(
         call_qualifiers("fn t() { assert_eq!(crate::b::r#render(2), 4); }", "render"),
-        vec![None]
+        vec![crate_b()]
     );
     assert_eq!(
         call_qualifiers("fn t() { assert_eq!(crate::r#b::render(2), 4); }", "render"),
-        vec![None]
+        vec![crate_b()]
     );
+    assert_eq!(
+        call_qualifiers("fn t() { assert_eq!(r#render(2), 4); }", "render"),
+        vec![Some(Vec::new())]
+    );
+    // A raw owner name matches the plain spelling too.
+    assert_eq!(
+        call_qualifiers("fn t() { assert_eq!(render(2), 4); }", "r#render"),
+        vec![Some(Vec::new())]
+    );
+    // The definition and a method call are still no calls.
+    assert!(call_qualifiers("fn r#render(x: i32) -> i32 { x }", "render").is_empty());
+    assert!(call_qualifiers("fn t() { x.r#render(2); }", "render").is_empty());
+    // A raw identifier that only ends in the name is another identifier.
+    assert!(call_qualifiers("fn t() { r#prerender(2); }", "render").is_empty());
 }
 
 #[test]
@@ -3170,6 +3191,24 @@ fn a_bare_call_bound_by_a_local_value_item_never_names_the_owner() {
             "    use super::*;",
             format!("const render: fn(i32) -> i32 = other; {BARE}"),
         ),
+        (
+            "const in a nested block that holds every call (#14087)",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
+            "static in a block nested twice around the call",
+            "    use super::*;",
+            format!("{{ static render: fn(i32) -> i32 = other; {{ {BARE} }} }}"),
+        ),
+        (
+            "a const in each block that calls the name",
+            "    use super::*;",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; {BARE} }} \
+                 {{ const render: fn(i32) -> i32 = other; {BARE} }}"
+            ),
+        ),
     ];
     for (label, items, body) in cases {
         let source = value_item_lib(items, &body);
@@ -3211,6 +3250,50 @@ fn a_local_value_item_withholds_only_the_bare_calls_it_binds() {
             "a const inside a nested block binds only there",
             "    use super::*;",
             format!("{{ const render: fn(i32) -> i32 = other; let _ = render; }} {BARE}"),
+        ),
+        (
+            "an inner block's import of the owner beats the outer block's const",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::render; {BARE} }} }}"),
+        ),
+        (
+            "a macro in the const's block may emit the name",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; mk!(render); {BARE} }}"),
+        ),
+        (
+            "a call in a struct field initializer outside the block",
+            "    use super::*;\n    struct S { f: i32 }",
+            "{ const render: fn(i32) -> i32 = other; let _ = render(1); } \
+             let s = S { f: render(2) }; assert_eq!(s.f, 3);"
+                .to_string(),
+        ),
+        (
+            "an associated const of the name is not in lexical scope",
+            "    use super::*;\n    struct S;",
+            format!("{{ impl S {{ const render: i32 = 1; }} {BARE} }}"),
+        ),
+        (
+            "a trait's associated const of the name is not in lexical scope",
+            "    use super::*;",
+            format!("{{ trait T {{ const render: i32; }} {BARE} }}"),
+        ),
+        (
+            "an inner block's glob may supply the owner",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::*; {BARE} }} }}"),
+        ),
+        (
+            "a cfg-gated const may be compiled out",
+            "    use super::*;",
+            format!("{{ #[cfg(feature = \"x\")] const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
+            "a local binding of the name is not read",
+            "    use super::*;",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; let render = super::render; {BARE} }}"
+            ),
         ),
     ];
     for (label, items, body) in cases {
