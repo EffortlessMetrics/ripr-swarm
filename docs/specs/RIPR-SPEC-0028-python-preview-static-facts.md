@@ -724,6 +724,27 @@ calls `_cmp`; #17472). Whether a test exercises such a dunder follows the
 module-helper dunder rule (RIPR-SPEC-0201 example 7), these callers are
 scanned after every direct caller, and the relation stays the weak, uncertain
 `helper_owner_call` with no oracle.
+A method is related the same way through a top-level function of its module
+that calls it on an attribute of a typed receiver (#19633): `out.flags.is_(...)`
+where the parameter is annotated `out: Output`, and `Output.__init__` assigns
+`self.flags = Flags()` directly. The tests that reach that function, itself
+or through the caller walk above it, get the weak `helper_owner_call` relation
+to `Flags.is_`; it carries no graded oracle and never reaches `exposed`, and
+the same two bounds and limit apply. Every condition withholds: the parameter
+is bound nowhere else in the function (a lambda parameter or comprehension
+target of its name counts); both classes are top-level, defined once, and
+written without bases, keywords, decorators or an attribute hook (`__new__`,
+`__getattr__`, `__getattribute__`, `__setattr__`); no class of the module names
+the receiver's class as a base; nothing in the module stores an attribute of
+that name a second time, on any receiver, or stores one named like the method;
+the method is a single undecorated `def` in its class body; the call is in
+the function's own scope; and a module that names `setattr`, `delattr`,
+`vars`, `__setattr__`, `__delattr__` or `__dict__`, or whose bindings cannot be
+enumerated, yields no such edge. A method that makes the call is not taken as
+a caller, since a test's `x.method(...)` is matched on the method name alone;
+it counts as an unfollowed path for the call-variant and constant-arithmetic
+rules. Not seen: a subclass or an attribute store in another module.
+
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
 direct-call rules, read with the helper's module imports, where a
