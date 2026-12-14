@@ -13477,6 +13477,34 @@
       ]
     },
     {
+      "id": "rust_empty_guard_same_expected_value_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_empty_guard_same_expected",
+      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_one_value_never_promoted",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "infection_unknown"}
+      ]
+    },
+    {
+      "id": "rust_empty_guard_differing_expected_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_empty_guard_differing_expected",
+      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_different_values",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "rust_trait_qualified_associated_call",
       "language": "rust",
       "tier": "pure",
@@ -26874,34 +26902,6 @@
       "source_fixture": "fixtures/rust_cfg_attr_no_std_constant_tail",
       "vector": "replaced_constant_tail_in_a_file_with_a_lint_or_no_std_only_cfg_attr",
       "probe_family": "return_value",
-      "assertions": [
-        {"type": "must_not_report_clean"},
-        {"type": "expected_finding_count", "count": 1},
-        {"type": "must_promote"},
-        {"type": "expected_class", "class": "exposed"}
-      ]
-    },
-    {
-      "id": "rust_empty_guard_same_expected_value_not_promoted",
-      "language": "rust",
-      "tier": "pure",
-      "source_fixture": "fixtures/rust_empty_guard_same_expected",
-      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_one_value_never_promoted",
-      "probe_family": "predicate",
-      "assertions": [
-        {"type": "must_not_report_clean"},
-        {"type": "expected_finding_count", "count": 1},
-        {"type": "must_not_promote"},
-        {"type": "expected_class", "class": "infection_unknown"}
-      ]
-    },
-    {
-      "id": "rust_empty_guard_differing_expected_value_promotes",
-      "language": "rust",
-      "tier": "pure",
-      "source_fixture": "fixtures/rust_empty_guard_differing_expected",
-      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_different_values",
-      "probe_family": "predicate",
       "assertions": [
         {"type": "must_not_report_clean"},
         {"type": "expected_finding_count", "count": 1},
