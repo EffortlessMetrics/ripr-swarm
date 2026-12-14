@@ -5,14 +5,14 @@
 //! A cast that wraps or truncates (`-1i64 as u32`, `300u16 as u8`) or one
 //! ripr cannot read (a variable, a float, a chained cast) is not resolved.
 
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast};
 
 /// Whether `argument` is `<integer literal> as <integer type>` (the literal
 /// optionally negated or parenthesized) and the literal's value fits the type.
 pub(super) fn is_exact_literal_cast(argument: &str) -> bool {
     let wrapped = format!("fn ripr_literal_cast() {{ let _ = {argument}\n; }}");
-    let Some(parse) = parse_clean_source_file(&wrapped) else {
+    let Some(parse) = parse_clean_source_file_memoized(&wrapped) else {
         return false;
     };
     let Some(ast::Expr::CastExpr(cast)) = parse

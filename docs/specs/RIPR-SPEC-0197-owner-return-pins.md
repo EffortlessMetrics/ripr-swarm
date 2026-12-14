@@ -3995,29 +3995,16 @@ assertions. This repair shares the existing callback without that larger migrati
     not withhold
     `exposed`, while a helper in the parent module reached by `use super::*`
     that exits at its top level does.
-    Residual limits that remain, each a missed refusal rather than a
-    downgrade: after a root `panic!`, `unreachable!`, `Err(..)?` or process
-    exit, or a call of an exiting helper, the predicate family refuses a pin
-    that never runs but the return-value family still credits its boundary
-    literal; `let r: Result<(), &str> = Err("x"); r?;` (a `?` on a bound
-    always-`Err` value) is not read as a leaving statement; a zero spelled as
-    a named constant (`* ZERO`) is not read as a discarding operand; and a
-    function-pointer alias of an exiting helper (`let g = finish; g(0);`) or
-    a helper reached only through a function of another scope is not
-    followed. A local closure named like an exiting helper over-refuses.
-    Further missed refusals of the folded-oracle and exiting-helper readers,
-    each a missed refusal: a qualified owner call in a
-    folded oracle (`crate::over(q) as u32 * 0`); a chain of three or more
-    `let` hops from the owner call to the folded value (one hop, `let r =
-    over(q); let z = r as u32 * 0;`, is read); a zero written `* -0.0`; a
-    remainder of a float by `1.0` (read as keeping a fraction, although a
-    value cast from an integer or `bool` leaves none); an exit inside a tuple,
-    array, struct, cast or non-short-circuit operand of a helper; a helper
-    passed as a value (`Some(1).map(finish)`); an associated function helper
-    (`H::finish()`); a helper in a module declared inside the tests module
-    (`m::finish()`); and a helper re-exported into the parent by
-    `use super::h::finish`. A `?` or `return` inside a macro argument of a
-    helper is not read as a leaving statement.
+    Residual limits, tracked in #19595, are missed refusals unless noted:
+    after an early exit the return-value family still credits the boundary
+    literal of a pin that never runs; a `?` on a bound always-`Err` value, a
+    zero spelled `* ZERO` or `* -0.0`, a float `% 1.0` of an integer-derived
+    value, a qualified owner call or three `let` hops in a folded oracle, an
+    exit inside a compound operand of a helper, and exiting helpers reached
+    as values, aliases, associated functions, nested or re-exported modules or
+    through another scope are not read. A local closure named like an exiting
+    helper, and a `?` or `return` inside a macro argument of a helper,
+    over-refuse.
 
 ## Test Mapping
 

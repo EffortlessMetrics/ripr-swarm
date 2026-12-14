@@ -11,7 +11,7 @@
 //! (`let r = over(q);`) reads as that call. A zero spelled as a named
 //! constant is not read.
 
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::HasName;
 use ra_ap_syntax::{AstNode, ast};
 
@@ -27,11 +27,12 @@ pub(super) struct Bindings {
 }
 
 pub(super) fn result_bindings(body: &str, owner: &str) -> Bindings {
-    if !body.contains(owner) {
+    // Every discarding step is spelled with one of these.
+    if !body.contains(owner) || !body.contains(['*', '&', '%', '|']) {
         return Bindings::default();
     }
     let wrapped = format!("fn ripr_folded_body() {{ {body}\n}}");
-    let Some(parse) = parse_clean_source_file(&wrapped) else {
+    let Some(parse) = parse_clean_source_file_memoized(&wrapped) else {
         return Bindings::default();
     };
     let tree = parse.tree();
@@ -87,12 +88,14 @@ pub(super) fn result_bindings(body: &str, owner: &str) -> Bindings {
 /// discards it, or the operand is a name bound to such a folded value.
 pub(super) fn collapses_owner_call(operand: &str, owner: &str, bound: &Bindings) -> bool {
     let named = |name: &String| operand.contains(name.as_str());
-    if !operand.contains(owner) && !bound.call.iter().any(named) && !bound.folded.iter().any(named)
+    if !bound.folded.iter().any(named)
+        && (!operand.contains(['*', '&', '%', '|'])
+            || !operand.contains(owner) && !bound.call.iter().any(named))
     {
         return false;
     }
     let wrapped = format!("fn ripr_folded_operand() {{ let _ = {operand}\n; }}");
-    let Some(parse) = parse_clean_source_file(&wrapped) else {
+    let Some(parse) = parse_clean_source_file_memoized(&wrapped) else {
         return false;
     };
     let Some(root) = parse
