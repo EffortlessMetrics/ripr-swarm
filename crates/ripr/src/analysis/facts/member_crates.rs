@@ -567,7 +567,9 @@ impl MemberCrates {
     /// test target Cargo builds and runs through libtest in every
     /// configuration, by discovery alone (#19210): the manifest leaves
     /// `autotests` on ([`Self::auto_discovers_target_root`]) and declares no
-    /// `[[test]]` table named `<name>` or placing a `path` on the file. An
+    /// `[[test]]` table named `<name>` or placing a `path` on the file. In
+    /// edition 2015 (or an edition not read here) any `[[test]]` table stops
+    /// discovery unless `autotests = true`. An
     /// explicit table of the name replaces the discovered target whatever its
     /// path (`harness = false`, `test = false`, `required-features` and a
     /// moved `path` all do), so any table of the name, and any table
@@ -604,6 +606,22 @@ impl MemberCrates {
         let Some(tests) = tests.as_array() else {
             return false;
         };
+        // Edition 2015 turns discovery off once any `[[test]]` table exists,
+        // unless `autotests = true` says otherwise; an edition this cannot
+        // read (omitted reads as 2015, an inherited one is not resolved here)
+        // answers no.
+        let package_table = package.manifest.get("package");
+        let modern_edition = package_table
+            .and_then(|table| table.get("edition"))
+            .and_then(toml::Value::as_str)
+            .is_some_and(|edition| edition != "2015");
+        let autotests_on = package_table
+            .and_then(|table| table.get("autotests"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        if !tests.is_empty() && !modern_edition && !autotests_on {
+            return false;
+        }
         tests.iter().all(|target| {
             let name = target.get("name").and_then(toml::Value::as_str);
             let path = target.get("path").and_then(toml::Value::as_str);

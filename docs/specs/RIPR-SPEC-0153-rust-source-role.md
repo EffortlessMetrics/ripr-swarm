@@ -209,12 +209,17 @@ reads above its `mod`-declared twin. The same proof covers a plain
 is the file's only parent and an item-level `mod name;` or one literal
 `#[path = ".."]` (no `..` segment, not absolute; a `.` segment or doubled
 separator is refused too), at most four edges deep, with no `cfg` or `cfg_attr`
-on it, directly in the loader's file, outside any inline module, function body
+on it (an attribute that holds a comment counts as one), directly in the loader's file, outside any inline module, function body
 or macro; no file of the chain is a symbolic link or carries an inner
 `#![cfg(..)]`; and the root is a `tests/<name>.rs` target Cargo discovers
 (`autotests` on, no target `path` in the package or `tests/` directory) that no
 `[[test]]` table of that name replaces (`harness = false`, `test = false`,
-`required-features` and a moved `path` all do). The package must also have no
+`required-features` and a moved `path` all do), and in edition 2015, or an
+edition not read from the package's own manifest, no `[[test]]` table at all
+unless `autotests = true`. A default `mod name;` vouches for the child only when
+no `#[path]` of the same parent, gated or not, lands on that child, and only
+calls that stay inside the file (bare, `self::` or a path into the file's own
+inline modules, never `super::` or `crate::`) take the same-file identity. The package must also have no
 include limitation, lexical-fallback file, unresolved `#[path]` or item-position
 macro that could add an unmodeled load. A loader no target builds (a
 subdirectory of `tests/` nothing loads, `autotests = false`, an explicit list
@@ -583,7 +588,9 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   unloaded, `autotests = false`, explicit-list, shadowed `[[test]]`,
   `harness = false`, `cfg`-gated loader or file, `cfg_attr` path, computed
   path, inline-module, function-body, macro-written, doubled, `..`, bench-only,
-  missing-file, comment-only, multi-file-root, symlink and `include!` controls
+  missing-file, comment-only, multi-file-root, symlink, same-stem `mod`
+  beside a gated `#[path]`, commented `cfg`, edition-2015 `[[test]]`,
+  `super::`-qualified call and `include!` controls
   each keep the class main gives them.
 
 - The repo production contract carries over exactly: `xtask/`, files

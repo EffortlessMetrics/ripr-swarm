@@ -52,3 +52,20 @@ fn an_inner_cfg_gates_the_whole_file() {
 fn a_parse_error_answers_none() {
     assert_eq!(loads("mod a; fn {"), None);
 }
+
+#[test]
+fn a_comment_inside_an_attribute_reads_as_conditional() {
+    // Rust reads a comment as whitespace, so `#[/* .. */ cfg(..)]` is a cfg.
+    assert_eq!(
+        loads("#[/* gate */ cfg(feature = \"x\")]\n#[path = \"g.rs\"]\nmod g;\n"),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        loads("#[ // gate\n cfg_attr(unix, path = \"u.rs\")]\nmod u;\n"),
+        Some(Vec::new())
+    );
+    let gated = rust_unconditional_top_level_loads("#![/* gate */ cfg(feature = \"x\")]\nmod a;\n");
+    assert!(gated.is_some_and(|found| found.file_gated));
+    let raw = rust_unconditional_top_level_loads("#![r#cfg(feature = \"x\")]\nmod a;\n");
+    assert!(raw.is_some_and(|found| found.file_gated));
+}

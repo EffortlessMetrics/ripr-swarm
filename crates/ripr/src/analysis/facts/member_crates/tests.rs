@@ -398,9 +398,39 @@ fn plainly_built_test_roots_refuse_every_explicit_table_of_the_name() -> Result<
             false,
         ),
         (
-            format!("{PRICING}[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"),
+            format!(
+                "{PRICING}edition = \"2021\"\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
             "tests/it.rs",
             true,
+        ),
+        // Edition 2015 (an omitted edition reads as 2015) stops discovery
+        // once any `[[test]]` table exists, unless `autotests = true`.
+        (
+            format!("{PRICING}[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}edition = \"2015\"\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            false,
+        ),
+        (
+            format!(
+                "{PRICING}autotests = true\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            true,
+        ),
+        (
+            format!(
+                "{PRICING}edition.workspace = true\n[[test]]\nname = \"other\"\npath = \"suite/other.rs\"\n"
+            ),
+            "tests/it.rs",
+            false,
         ),
         (
             format!("{PRICING}[[test]]\nname = \"it\"\npath = \"suite/it.rs\"\n"),
@@ -419,7 +449,7 @@ fn plainly_built_test_roots_refuse_every_explicit_table_of_the_name() -> Result<
         ),
         (
             format!(
-                "{PRICING}[[test]]\nname = \"other\"\nrequired-features = [\"x\"]\npath = \"suite/other.rs\"\n"
+                "{PRICING}edition = \"2021\"\n[[test]]\nname = \"other\"\nrequired-features = [\"x\"]\npath = \"suite/other.rs\"\n"
             ),
             "tests/it.rs",
             true,

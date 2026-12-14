@@ -24,7 +24,7 @@
 //! never counts: the scan reads the parse tree, not lines.
 
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxKind,
     ast::{self, HasAttrs, HasModuleItem, HasName},
 };
 use std::path::PathBuf;
@@ -51,23 +51,37 @@ pub(crate) struct UnconditionalLoads {
     pub(crate) file_gated: bool,
 }
 
-/// Whether `attr` is a `cfg` or `cfg_attr` attribute. Read from the attribute
-/// text: a `cfg` predicate has no `Attr::path` in the parse tree.
+/// Whether `attr` is a `cfg` or `cfg_attr` attribute, or may be one. Read
+/// from the attribute's head token: a `cfg` predicate has no `Attr::path` in
+/// the parse tree. An attribute that carries a comment, or whose head is not
+/// an identifier or one of those keywords, counts as conditional (fail
+/// closed).
 fn is_conditional(attr: &ast::Attr) -> bool {
-    let text = attr.syntax().text().to_string();
-    let body = text
-        .trim_start()
-        .trim_start_matches('#')
-        .trim_start()
-        .trim_start_matches('!')
-        .trim_start()
-        .trim_start_matches('[')
-        .trim_start();
-    let head: String = body
-        .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '#'))
+    let tokens: Vec<_> = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
         .collect();
-    matches!(rust_ident_name(&head), "cfg" | "cfg_attr")
+    if tokens
+        .iter()
+        .any(|token| token.kind() == SyntaxKind::COMMENT)
+    {
+        return true;
+    }
+    // The head is the first token after `#`, `!` and `[`: the parser lexes
+    // `cfg` and `cfg_attr` there as contextual keywords; any other
+    // non-identifier head is not read.
+    let head = tokens.iter().find(|token| {
+        !matches!(
+            token.kind(),
+            SyntaxKind::POUND | SyntaxKind::BANG | SyntaxKind::L_BRACK | SyntaxKind::WHITESPACE
+        )
+    });
+    head.is_none_or(|head| match head.kind() {
+        SyntaxKind::CFG_KW | SyntaxKind::CFG_ATTR_KW => true,
+        SyntaxKind::IDENT => matches!(rust_ident_name(head.text()), "cfg" | "cfg_attr"),
+        _ => true,
+    })
 }
 
 /// The structurally unconditional item-level loads of `text`, or `None` when

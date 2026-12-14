@@ -142,8 +142,9 @@ fn parent_edge(index: &RustIndex, file: &Path) -> ParentEdge {
 
 /// Whether `parent`'s source declares `child` at item level with no `cfg`,
 /// and exactly one such declaration names it: a `mod name;` whose name is the
-/// child's file stem (`name/mod.rs` reads as its directory), or a literal
-/// `#[path]` that resolves below the parent's directory to the child.
+/// child's file stem (`name/mod.rs` reads as its directory) when no `#[path]`
+/// of the parent, gated or not, lands on the child, or a literal `#[path]`
+/// that resolves below the parent's directory to the child.
 fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) -> bool {
     let Some(parent_facts) = index.files().get(parent) else {
         return false;
@@ -165,11 +166,25 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
     } else {
         stem
     };
+    // A `#[path]` declaration of the parent that lands on the child, gated
+    // or not, is where the child's edge may come from; a same-named default
+    // `mod` then loads another file and vouches for nothing.
+    let path_declares_child =
+        parent_facts
+            .module_declarations
+            .iter()
+            .any(|declaration| match &declaration.path_target {
+                ModulePathTarget::Literal(literal) => {
+                    super::super::related_tests::normalize_path(&directory.join(literal))
+                        == child_text
+                }
+                ModulePathTarget::Default | ModulePathTarget::Unknown => false,
+            });
     let named = loads
         .loads
         .iter()
         .filter(|load| match &load.path {
-            None => Some(load.name.as_str()) == child_module_name,
+            None => !path_declares_child && Some(load.name.as_str()) == child_module_name,
             Some(literal) => {
                 !literal.is_absolute()
                     && literal
@@ -246,6 +261,15 @@ pub(in crate::analysis) fn loaded_test_helper_call_resolves(
             let Some(segments) = qualifier else {
                 return false;
             };
+            // `super` and `crate` name modules by the loader's module tree,
+            // which the file's physical location does not show; only paths
+            // that stay inside the file are read here.
+            if segments
+                .iter()
+                .any(|segment| matches!(segment.as_str(), "super" | "crate"))
+            {
+                return false;
+            }
             let prefix = (!segments.is_empty()).then(|| segments.join("::"));
             super::super::owner_pin::same_file_free_helper_call_reaches_owner(
                 test,

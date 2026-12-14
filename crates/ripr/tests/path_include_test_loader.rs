@@ -315,6 +315,106 @@ fn a_conditional_loader_or_file_stays_uncredited() -> Result<(), String> {
     )
 }
 
+/// A manifest with no `edition` key (Cargo reads it as 2015) and `extra`.
+fn manifest_2015(extra: &str) -> String {
+    format!(
+        "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\n{extra}\n[features]\nf = []\n\n[workspace]\n"
+    )
+}
+
+const UNRELATED_TEST_TABLE: &str =
+    "\n[[test]]\nname = \"unrelated\"\npath = \"other_tests/unrelated.rs\"\n";
+
+#[test]
+fn a_same_stem_mod_does_not_vouch_for_a_gated_path_load() -> Result<(), String> {
+    // `mod gate;` loads `tests/gate.rs`; the only load of `tests/sub/gate.rs`
+    // is the `cfg`-gated `#[path]`, so the same module name is no proof.
+    control(
+        "same-stem mod beside a gated path load",
+        &manifest(""),
+        &[
+            (
+                "tests/other.rs",
+                "mod gate;\n#[cfg(feature = \"f\")]\n#[path = \"sub/gate.rs\"]\nmod g;\n",
+            ),
+            ("tests/gate.rs", "#[test]\nfn t() {}\n"),
+            ("tests/sub/gate.rs", CHECK),
+        ],
+        ExposureClass::InfectionUnknown,
+    )
+}
+
+#[test]
+fn an_edition_2015_explicit_test_table_stops_discovery() -> Result<(), String> {
+    // In edition 2015 any `[[test]]` table turns test discovery off unless
+    // `autotests = true`, so `tests/other.rs` is not built.
+    for (name, edition) in [
+        ("edition omitted", ""),
+        ("edition 2015", "edition = \"2015\"\n"),
+    ] {
+        control(
+            name,
+            &manifest_2015(&format!("{edition}{UNRELATED_TEST_TABLE}")),
+            &[
+                ("tests/other.rs", PATH_LOADER),
+                ("tests/sub/gate.rs", CHECK),
+                ("other_tests/unrelated.rs", "#[test]\nfn t() {}\n"),
+            ],
+            ExposureClass::NoStaticPath,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_commented_cfg_attribute_still_gates() -> Result<(), String> {
+    control(
+        "commented cfg on the loader",
+        &manifest(""),
+        &[
+            (
+                "tests/other.rs",
+                "#[/* gate */ cfg(feature = \"f\")]\n#[path = \"sub/gate.rs\"]\nmod g;\n",
+            ),
+            ("tests/sub/gate.rs", CHECK),
+        ],
+        ExposureClass::InfectionUnknown,
+    )?;
+    control(
+        "commented inner cfg on the file",
+        &manifest(""),
+        &[
+            ("tests/other.rs", PATH_LOADER),
+            (
+                "tests/sub/gate.rs",
+                &format!("#![/* gate */ cfg(feature = \"f\")]\n{CHECK}"),
+            ),
+        ],
+        ExposureClass::InfectionUnknown,
+    )
+}
+
+#[test]
+fn a_super_path_out_of_the_loaded_file_is_not_the_local_helper() -> Result<(), String> {
+    // `super::gate::check` names the root's inline `mod gate`, not the
+    // loaded file's own `check`, whatever the file's physical location.
+    control(
+        "super path escaping the loaded file",
+        &manifest(""),
+        &[
+            (
+                "tests/other.rs",
+                "#[path = \"sub/gate.rs\"]\nmod g;\nmod gate {\n    pub fn check(_i: u32, _w: bool) {}\n}\n",
+            ),
+            (
+                "tests/sub/gate.rs",
+                "use pkg::gate;\n#[allow(dead_code)]\nfn check(i: u32, w: bool) {\n    assert_eq!(gate(i), w);\n}\n#[test]\nfn boundary() {\n    super::gate::check(10, true);\n    super::gate::check(9, false);\n}\n",
+            ),
+        ],
+        ExposureClass::NoStaticPath,
+    )
+}
+
 #[test]
 fn an_unmodeled_or_doubled_loader_stays_uncredited() -> Result<(), String> {
     control(
