@@ -479,10 +479,14 @@ const FILTER_FREE_LS_FILES_OPTIONS: [&str; 9] = [
     "--full-name",
 ];
 
+/// `cat-file` modes that read objects by name and print them as stored.
+const FILTER_FREE_CAT_FILE_OPTIONS: [&str; 2] = ["--batch", "--batch-check"];
+
 /// Whether `args` names a git call that cannot run a filter driver (#14242).
 ///
-/// Unknown subcommands, and `ls-files` with any option outside
-/// [`FILTER_FREE_LS_FILES_OPTIONS`], answer `false` and keep the listing.
+/// Unknown subcommands, `ls-files` with any option outside
+/// [`FILTER_FREE_LS_FILES_OPTIONS`], and `cat-file` with anything outside
+/// [`FILTER_FREE_CAT_FILE_OPTIONS`] answer `false` and keep the listing.
 fn runs_no_filter_driver(args: &[&str]) -> bool {
     let index = subcommand_index(args);
     let Some(subcommand) = args.get(index) else {
@@ -490,6 +494,16 @@ fn runs_no_filter_driver(args: &[&str]) -> bool {
     };
     if FILTER_FREE_SUBCOMMANDS.contains(subcommand) {
         return true;
+    }
+    if *subcommand == "cat-file" {
+        // The batch forms print stored object bytes. Only `--filters` and
+        // `--textconv` pass content through a driver, and any option outside
+        // the two batch modes keeps the listing (#15251).
+        let options = args.get(index + 1..).unwrap_or_default();
+        return !options.is_empty()
+            && options
+                .iter()
+                .all(|arg| FILTER_FREE_CAT_FILE_OPTIONS.contains(arg));
     }
     if *subcommand != "ls-files" {
         return false;
@@ -780,7 +794,8 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
 }
 
 /// `git_command` for a caller with a deadline: the filter listing runs inside
-/// that deadline, and the returned budget is what is left for the call. A
+/// that deadline, and the returned budget is what is left for the call (the
+/// whole deadline when the call starts no listing). A
 /// zero budget starts no listing, so the caller's collector reports the
 /// timeout without spawning git. A listing that used the whole budget must
 /// not turn the caller's deadline into a zero one: the call still reports the
@@ -792,7 +807,14 @@ fn git_command_within(
 ) -> (Command, Option<Duration>) {
     let started = std::time::Instant::now();
     let pins = repository_filter_pins(root, args, budget);
+    // A call that starts no listing has spent none of its budget on one, so
+    // it keeps the whole deadline and a timeout names the configured value
+    // (`5000ms`), not what a clock read a moment later left of it (#15251).
+    let listing_free = runs_no_filter_driver(args);
     let remaining = budget.map(|budget| {
+        if listing_free {
+            return budget;
+        }
         let remaining = budget.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             budget
@@ -1152,6 +1174,9 @@ pub(crate) enum WorkTreeRootProbe {
     Unverified,
 }
 
+/// Total wait for one root probe, any filter listing included (#15251).
+const ROOT_PROBE_DEADLINE: Duration = Duration::from_secs(5);
+
 /// Verify a candidate root using the shared bounded process authority.
 ///
 /// An empty prefix identifies the work-tree root without decoding or trimming
@@ -1160,7 +1185,9 @@ pub(crate) enum WorkTreeRootProbe {
 /// missing Git remain unverified barriers: neither may widen root discovery.
 pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, String> {
     let args = ["rev-parse", "--is-inside-work-tree", "--show-prefix"];
-    let mut command = git_command(root, &args);
+    // #15251: built inside the probe's own deadline, so a filter listing
+    // (none for this call today) could never add its own wait on top.
+    let (mut command, remaining) = git_command_within(root, &args, Some(ROOT_PROBE_DEADLINE));
     // A hook or wrapper's repository selectors do not certify this directory.
     command
         .env_remove("GIT_DIR")
@@ -1169,7 +1196,7 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
     let describe = format!("git root probe in {}", root.display());
     let output = match collect_output_with_deadline_and_limit(
         command,
-        Duration::from_secs(5),
+        remaining.unwrap_or(ROOT_PROBE_DEADLINE),
         8 * 1024,
         &describe,
     ) {
@@ -1205,7 +1232,8 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
     let args = ["ls-files", "-z", "--", "."];
-    let mut command = git_command(dir, &args);
+    // #15251: as in `probe_work_tree_root`, one deadline bounds the whole wait.
+    let (mut command, remaining) = git_command_within(dir, &args, Some(ROOT_PROBE_DEADLINE));
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -1216,7 +1244,7 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
     // tracks a large cache tree, which is itself the refusal.
     let output = match collect_output_with_deadline_and_limit(
         command,
-        Duration::from_secs(5),
+        remaining.unwrap_or(ROOT_PROBE_DEADLINE),
         4 * 1024,
         &describe,
     ) {
@@ -1726,8 +1754,10 @@ impl CatFileBatch {
     pub(crate) fn spawn(root: &Path, budget: Duration) -> Result<Self, CoreError> {
         let describe = format!("git -C {} cat-file --batch", root.display());
         let args = ["cat-file", "--batch"];
-        // The session enforces its budget itself, including a zero one, so
-        // only a non-zero budget is shared with the filter listing.
+        // `cat-file --batch` cannot run a filter driver, so no listing is
+        // started for it: a zero-budget session starts none either (#15251).
+        // The session enforces its own budget, including a zero one, so a
+        // zero budget is not handed to the builder, which would refuse it.
         let (mut command, budget) = if budget.is_zero() {
             (git_command(root, &args), budget)
         } else {
@@ -1739,9 +1769,8 @@ impl CatFileBatch {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // #15148: as in the output collectors, a cancelled analysis starts no
-        // session. The check follows the filter listing, so a deadline that
-        // expires during the listing cannot start a session whose refused
-        // filter-pin call would read as the session's own failure.
+        // session. The check sits right before the spawn, so a deadline that
+        // expires while the command is being built starts nothing.
         if let Err(cancelled) = crate::analysis::cancellation::checkpoint_typed() {
             return Err(cancelled.into());
         }
