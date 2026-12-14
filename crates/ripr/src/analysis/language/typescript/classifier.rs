@@ -12178,6 +12178,7 @@ fn classify_resolved_owner_once(
         // infection `no`, whatever shape the edit has.
         let untaken = if weak && !is_predicate {
             ts_unentered_guard(&post_ladder_context)
+                .or_else(|| ts_unrendered_jsx_arm(&post_ladder_context))
         } else {
             None
         };
@@ -13300,7 +13301,7 @@ fn ts_apply_post_ladder_rules(
     }
     // #8569: a changed line under an `if` arm no related test call enters.
     if !matches!(context.probe_shape.family, ProbeFamily::Predicate)
-        && let Some(guard) = ts_unentered_guard(context)
+        && let Some(guard) = ts_unentered_guard(context).or_else(|| ts_unrendered_jsx_arm(context))
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
@@ -13771,12 +13772,20 @@ struct TsUnenteredGuard {
     observed: String,
     /// Some needed condition is an early exit before the line (#17978).
     past_early_exit: bool,
+    /// The line is a JSX ternary arm the renders leave untaken (#18263):
+    /// the line itself runs, its changed arm does not.
+    jsx_arm: bool,
 }
 
 impl TsUnenteredGuard {
     /// The finding line: what keeps the changed line from running.
     fn missing(&self, owner_name: &str) -> String {
-        if self.past_early_exit {
+        if self.jsx_arm {
+            format!(
+                "The change to `{owner_name}` sits in the arm rendered only when `{}` holds, and no related test renders it that way: {}. The changed arm never renders under the tests, so no assertion can observe it. Add a test that renders `{owner_name}` with that prop.",
+                self.condition, self.observed
+            )
+        } else if self.past_early_exit {
             format!(
                 "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.",
                 self.condition, self.observed
@@ -13999,6 +14008,7 @@ fn ts_excluded_guard_inputs(
     observed.dedup();
     Some(TsUnenteredGuard {
         past_early_exit: conditions.iter().any(|condition| condition.early_exit),
+        jsx_arm: false,
         condition: conditions
             .iter()
             .map(|condition| condition.display())
@@ -14013,6 +14023,154 @@ fn ts_excluded_guard_inputs(
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    })
+}
+
+/// #18263: `Some` when the changed line edits one arm of a JSX ternary over
+/// a destructured prop (`{loading ? 'wait' : 'go'}`) and every related test
+/// renders the owner only as JSX elements whose literal attributes leave
+/// that arm untaken (`<Btn />` makes `loading` `undefined`). Read like the
+/// #8569 `if`-arm rule with the element as the call. Each related test must
+/// relate by a direct, aliased or re-export-chain import of the owner, load
+/// nothing but the owner, the test runner and `@testing-library/*`, and name
+/// the owner nowhere outside its test bodies; anything else keeps the verdict.
+fn ts_unrendered_jsx_arm(context: &TsPostLadderContext<'_>) -> Option<TsUnenteredGuard> {
+    use super::guard_entry_guard::jsx_prop_arm::{
+        changed_prop_arm, jsx_source_type, renders_leaving_arm_untaken,
+    };
+    let owner = context.owner;
+    if !context.single_line_replacement || context.candidates.is_empty() {
+        return None;
+    }
+    let arm = changed_prop_arm(
+        owner.source_text.as_deref()?,
+        context.line_text,
+        context.old_line_text?,
+        jsx_source_type(&owner.file)?,
+    )?;
+    let root = context.workspace_root?;
+    // A second mention of the owner in its module (a recursive render, a
+    // `defaultProps` assignment, a re-export) can feed it other props.
+    if !owner_module_names_owner_once(owner, root) {
+        return None;
+    }
+    let mut observed: Vec<String> = Vec::new();
+    for candidate in context.candidates {
+        let chain = candidate.relation == TypeScriptRelationKind::ReExportChainFollowed;
+        if !chain
+            && !matches!(
+                candidate.relation,
+                TypeScriptRelationKind::DirectOwnerCall
+                    | TypeScriptRelationKind::ImportAliasOwnerCall
+                    | TypeScriptRelationKind::ImportedOwnerCall
+            )
+        {
+            return None;
+        }
+        let test = candidate.test;
+        let source_type = jsx_source_type(&test.file)?;
+        // Every local an owner import binds, so a second binding
+        // (`import { Btn, Btn as LoadingBtn }`) cannot render unread
+        // (Devin on #18310).
+        let mut owner_locals: Vec<&str> = Vec::new();
+        for import in &test.imports_in_file {
+            let names_owner = import.imported.as_deref() == Some(owner.name.as_str())
+                || import.local == owner.name;
+            if names_owner && !import.namespace {
+                owner_locals.push(import.local.as_str());
+            }
+            let readable = if import.namespace {
+                is_test_framework_source(&import.source)
+            } else if names_owner {
+                // The re-export-chain relation already resolved the barrel
+                // import of the owner's own name.
+                (chain && import.imported.as_deref() == Some(owner.name.as_str()))
+                    || import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        context.alias_map,
+                        context.workspace_root,
+                    )
+            } else {
+                is_test_framework_source(&import.source)
+                    || import.source.starts_with("@testing-library/")
+            };
+            if !readable {
+                return None;
+            }
+        }
+        let names =
+            ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+        if owner_locals
+            .iter()
+            .any(|local| !names.iter().any(|name| name == local))
+        {
+            return None;
+        }
+        if !test_file_names_owner_only_beside_inert_constants(test, context.all_tests, &names, root)
+        {
+            return None;
+        }
+        // An escaped identifier (`undef\u0069ned`) binds a name the
+        // byte-matching checks below cannot see (CodeRabbit on #18310).
+        if test.body_text.contains("\\u") {
+            return None;
+        }
+        if names
+            .iter()
+            .chain([&"undefined"])
+            .any(|name| local_identifier_declared_in_test_body(&test.body_text, name))
+            // An imported `undefined` makes an explicit `undefined` attribute
+            // something else (CodeRabbit on #18310).
+            || test
+                .imports_in_file
+                .iter()
+                .any(|import| import.local == "undefined")
+        {
+            return None;
+        }
+        // Testing Library's `render`, by its local names; an element is read
+        // only as the whole argument of one of them (CodeRabbit on #18310).
+        let render_names: Vec<&str> = test
+            .imports_in_file
+            .iter()
+            .filter(|import| {
+                !import.namespace
+                    && import.source.starts_with("@testing-library/")
+                    && import.imported.as_deref() == Some("render")
+            })
+            .map(|import| import.local.as_str())
+            .collect();
+        if render_names
+            .iter()
+            .any(|name| local_identifier_declared_in_test_body(&test.body_text, name))
+        {
+            return None;
+        }
+        let renders =
+            renders_leaving_arm_untaken(&test.body_text, &names, &render_names, &arm, source_type)?;
+        if renders.is_empty() {
+            return None;
+        }
+        observed.extend(renders);
+    }
+    observed.sort();
+    observed.dedup();
+    Some(TsUnenteredGuard {
+        condition: arm.display(),
+        observed: format!(
+            "observed `{}` renders: {}",
+            owner.name,
+            observed
+                .iter()
+                .map(|render| format!("`{render}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        // An untaken ternary arm is a branch, never an early exit (#17978).
+        past_early_exit: false,
+        jsx_arm: true,
     })
 }
 

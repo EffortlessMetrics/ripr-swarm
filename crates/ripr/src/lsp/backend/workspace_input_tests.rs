@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::config::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 use std::collections::BTreeSet;
