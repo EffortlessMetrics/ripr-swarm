@@ -2068,7 +2068,8 @@ change.
    derived `PartialEq` (one declaration, no hand-written impl). A bare
    integer compared with the whole struct, not its `.0`, runs through a
    `PartialEq<integer>` impl and keeps its current result, as does a
-   computed, bound or suffixed pinned value. The rule covers the owners
+   computed, bound or suffixed pinned value. A float literal such as `15.0`
+   is not a `.0` projection. The rule covers the owners
    rule 6 lowers.
 
 ### Bool-owner pins

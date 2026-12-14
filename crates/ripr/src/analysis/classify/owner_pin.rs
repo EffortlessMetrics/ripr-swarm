@@ -6771,7 +6771,14 @@ impl OwnerReturnPin {
                 .trim()
                 .strip_suffix(".0")
                 .map(str::trim_end)
-                .filter(|base| !base.is_empty())
+                // #19592 review: `15.0` is a float literal, not a projection.
+                .filter(|base| {
+                    let unsigned = base.strip_prefix('-').unwrap_or(base).trim_start();
+                    unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| !first.is_ascii_digit())
+                })
         };
         let stripped = match (strip(operands[0]), strip(operands[1])) {
             (Some(base), None) => [base, operands[1]],

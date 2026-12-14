@@ -296,6 +296,46 @@ fn a_bare_integer_pin_without_the_projection_keeps_the_pin() -> Result<(), Strin
     Ok(())
 }
 
+/// #19592 review: the neither-version check reads a let-bound projection and
+/// either operand order; a float literal ending in `.0` is not a projection,
+/// so a hand-written `PartialEq<f64>` keeps its reading.
+#[test]
+fn a_bound_or_reversed_projection_and_a_float_literal() -> Result<(), String> {
+    let std_add = "use std::ops::Add;\n";
+    for (label, lib, body, expected) in [
+        (
+            "let-bound projection",
+            ADD_LIB.to_string(),
+            "    let r = Money(2).add(Money(3));\n    assert_eq!(r.0, 99);",
+            0,
+        ),
+        (
+            "let-bound projection of the new value",
+            ADD_LIB.to_string(),
+            "    let r = Money(2).add(Money(3));\n    assert_eq!(r.0, 5);",
+            1,
+        ),
+        (
+            "reversed operands",
+            ADD_LIB.to_string(),
+            "    assert_eq!(99, Money(2).add(Money(3)).0);",
+            0,
+        ),
+        (
+            "float literal",
+            ADD_LIB.to_string()
+                + "\nimpl PartialEq<f64> for Money {\n    fn eq(&self, other: &f64) -> bool {\n        (self.0 % 10) as f64 == *other % 10.0\n    }\n}\n",
+            "    assert_eq!(Money(2).add(Money(3)), 15.0);",
+            1,
+        ),
+    ] {
+        let tests = test_file(std_add, body);
+        let admitted = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
     let std_add = "use std::ops::Add;\n";
