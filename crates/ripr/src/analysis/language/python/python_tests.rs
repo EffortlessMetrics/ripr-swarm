@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::owners_tests::{extract_owners, extract_tests};
 use super::source_facts::{PythonSourceFactKind, PythonSourceFacts};
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
@@ -1384,6 +1385,7 @@ fn body_calls_owner_filters_comments_and_string_mentions() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
 
     let comment_only = "    # apply_discount(100)\n    other()\n";
@@ -2084,6 +2086,7 @@ fn imported_module_matches_owner_compares_last_segment_to_owner_stem() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let dotted = PythonImport {
         imported: "src.pricing".to_string(),
@@ -2162,6 +2165,7 @@ fn shared_src_layout_module_name_identifies_owner_only_from_its_project() -> Res
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let sources = [
         PathBuf::from("a/src/shared/calc.py"),
@@ -2262,6 +2266,7 @@ fn nested_src_layout_rival_claims_tests_under_its_own_root() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let sources = [
         PathBuf::from("src/shared/calc.py"),
@@ -2332,6 +2337,7 @@ fn reexport_package_name_with_a_same_project_plain_module_identifies_neither() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let import = PythonImport {
         imported: "price".to_string(),
@@ -2406,6 +2412,7 @@ fn reexport_package_receiver_spelling_is_withheld_when_the_package_is_shadowed()
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let mut test = align_importing_test("core", "");
     test.file = PathBuf::from("svc/a/tests/test_core.py");
@@ -2471,6 +2478,7 @@ fn src_short_name_with_a_same_project_plain_module_identifies_neither() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let import = |module: &str| PythonImport {
         imported: "price".to_string(),
@@ -2596,6 +2604,7 @@ fn same_stem_related_handles_missing_stems() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let test = PythonTest {
         setup_receivers: Vec::new(),
@@ -5233,6 +5242,7 @@ fn strong_oracle_observes_owner_distinguishes_aligned_from_orthogonal() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let line = "return retry_state.attempt_number > self.max_attempt_number";
     let strong = |oracle: &str| RelatedTest {
@@ -5328,6 +5338,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let line = "return amount + 2";
     let related = [RelatedTest {
@@ -5429,6 +5440,7 @@ fn align_owner(name: &str, qualified: &str) -> PythonOwner {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -6257,6 +6269,7 @@ fn test_local_module_shadows_a_bare_owner_import_for_tests_it_precedes() {
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     let identifies = |files: &[&str], module: &str, test: &str| {
         let files = files.iter().map(PathBuf::from).collect::<Vec<_>>();
@@ -6371,6 +6384,7 @@ fn test_local_module_shadow_covers_project_names_import_forms_and_conftest_dirs(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     };
     // All forms of `core` imported by `test`; true when the owner at
     // `owner_file` stays the owner.

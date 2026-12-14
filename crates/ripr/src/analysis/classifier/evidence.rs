@@ -311,6 +311,27 @@ impl ClassifiedProbeEvidence {
                     ),
                 )
             }
+            // The same holds one hop up (#18342, heck): `transform`
+            // runs only inside `impl Display for AsKebabCase { fn fmt }`,
+            // which `"x".to_kebab_case()` reaches through `.to_string()`.
+            // The helper chain stops at `fmt`, which nothing names, so a
+            // chain caller that is such a trait method leaves reach
+            // undecided rather than ruled out.
+            Some(owner) if reach.state == StageState::No && context.related_tests.is_empty() => {
+                match context.helper_chain.as_ref().and_then(|chain| {
+                    crate::analysis::classify::chain_language_dispatch_caller(chain, context.index)
+                }) {
+                    Some(caller) => StageEvidence::new(
+                        StageState::Weak,
+                        Confidence::Low,
+                        format!(
+                            "No test is seen calling {}, which calls {}; a trait method can run through formatting, operators or generic code",
+                            caller, owner.name
+                        ),
+                    ),
+                    None => reach,
+                }
+            }
             _ => reach,
         };
         let reach = if context.const_readers.is_empty() {
@@ -746,14 +767,52 @@ impl ClassifiedProbeEvidence {
             }
             _ => infect,
         };
+        // Pure additions and deletions retain their independent push-presence
+        // witness. A paired replacement needs both old and new payloads. An
+        // unplaced old side keeps the new contents endorsement unavailable.
+        let old_push = context.owner_sole_change.as_deref();
+        let paired_push = context.probe.family == ProbeFamily::SideEffect
+            && context.probe.after.is_some()
+            && (old_push.is_some()
+                || context.probe.before.is_some()
+                || context.owner_removes_unpaired);
+        // A literal comparison can observe the whole vector yet receive the
+        // same pushed value from both versions at every tested input (#17496).
+        let infect = if infect.state == StageState::Yes
+            && paired_push
+            && context.workspace_complete
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && crate::analysis::classify::pushed_payload_lacks_separating_input(
+                old_push,
+                &context.probe.expression,
+                owner,
+                context.index,
+                &test_summaries,
+                pin_syntax,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "No related call establishes a difference between the pushed payload and its baseline",
+            )
+        } else {
+            infect
+        };
         // #15272: a credited infection does not survive related tests that
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
-        let infect = match (context.owner_fn, context.owner_baseline.as_deref()) {
+        let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
             (Some(owner), Some(baseline))
                 if matches!(infect.state, StageState::Yes)
-                    && !assertion_rebinding.after_module_resolution =>
+                    && (!assertion_rebinding.after_module_resolution
+                        || matches!(
+                            baseline,
+                            crate::analysis::classify::OwnerBaseline::EquivalentRangeCount
+                        )) =>
             {
+                // An identical range is independent of how a related test
+                // spells its assertion. Input-based agreement still reads it.
                 crate::analysis::classify::agreeing_inputs_infection(
                     owner,
                     baseline,
@@ -1047,6 +1106,7 @@ impl ClassifiedProbeEvidence {
                         chain,
                         &context.related_tests,
                         effect_family,
+                        context.index,
                     )
                     && if effect_family {
                         !chain_passes_effect_target_to_observed_hops(
@@ -1753,6 +1813,9 @@ impl ClassifiedProbeEvidence {
                             owner,
                         )
                     }),
+                owner_is_free_function: context.owner_fn.is_some_and(|owner| {
+                    owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
+                }),
                 owner_return_pin: &owner_return_pin_admits,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required,
@@ -1853,6 +1916,13 @@ impl ClassifiedProbeEvidence {
                                 && reach.only_other_tests_use_owner(test))
                     })
                 },
+                proximity_calls_owner_reaching: &|test| {
+                    context.owner_fn.is_none_or(|owner| {
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .test_calls_owner_reaching(test)
+                    })
+                },
                 assertion_pins_other_function: &|test, assertion| {
                     context.owner_fn.is_some_and(|owner| {
                         // #12056: a local the assertion reads is the function
@@ -1915,6 +1985,20 @@ impl ClassifiedProbeEvidence {
                     direct_collection_mutation_receiver(&context.probe.expression)
                         .zip(context.owner_fn)
                         .is_some_and(|(receiver, owner)| {
+                            // The call that separates the two payloads must itself
+                            // feed the contents assertion.
+                            if paired_push
+                                && crate::analysis::classify::pushed_payload_lacks_separating_input(
+                                    old_push,
+                                    &context.probe.expression,
+                                    owner,
+                                    context.index,
+                                    &[test],
+                                    pin_syntax,
+                                )
+                            {
+                                return false;
+                            }
                             assertion_observes_collection_argument(
                                 receiver,
                                 owner,
@@ -1922,6 +2006,7 @@ impl ClassifiedProbeEvidence {
                                 test,
                                 assertion,
                                 pin_syntax,
+                                Some(&crate::analysis::classify::VectorPushComparison::diff(context.probe, old_push, context.owner_removes_unpaired)),
                             )
                             // #11402: a count read that pins the single push
                             // into the passed local notices the deleted push,
@@ -2019,6 +2104,27 @@ impl ClassifiedProbeEvidence {
                 },
                 getter_reads_field: &|impl_type, getter, field| {
                     getter_plainly_reads(context.index, impl_type, getter, field)
+                },
+                callee_bodies: &|name| {
+                    // `Type::name` selects that type's associated function.
+                    let (impl_type, name) = match name.rsplit_once("::") {
+                        Some((ty, name)) => (Some(ty), name),
+                        None => (None, name),
+                    };
+                    context
+                        .index
+                        .functions()
+                        .iter()
+                        .filter(|function| function.name == name)
+                        .filter(|function| {
+                            impl_type.is_none_or(|ty| {
+                                crate::analysis::classify::impl_self_type_name(&function.id.0)
+                                    .as_deref()
+                                    == Some(ty)
+                            })
+                        })
+                        .map(|function| function.body.as_str().to_string())
+                        .collect()
                 },
                 getter_reads_key: &|impl_type, getter, field| {
                     getter_plainly_reads_key(context.index, impl_type, getter, field)
@@ -3208,6 +3314,8 @@ impl ClassifiedProbeEvidence {
                 detail.binding,
                 if detail.tuple_element {
                     " as a tuple element"
+                } else if detail.struct_field {
+                    " as a struct field"
                 } else {
                     ""
                 },

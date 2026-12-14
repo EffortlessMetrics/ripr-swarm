@@ -57,6 +57,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// A changed returned closure or unsafe Display format edit needs its
     /// admitted owner pin; token coincidence cannot confirm discrimination.
     pub(in crate::analysis) returned_closure_pin_required: bool,
+    /// #17998: the changed owner is a module-level free function, which
+    /// receiver-call syntax (`other.owner(..)`) can never reach. Binding an
+    /// asserted value to the owner then requires a bare or module-qualified
+    /// call.
+    pub(in crate::analysis) owner_is_free_function: bool,
     pub(in crate::analysis) owner_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #9766: this exact assertion passed the fixture-receiver owner gate
     /// itself, not merely some other owner-pin route (chain entry, display,
@@ -88,6 +93,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (#6297). One that cannot, by any name path, does not confirm a match
     /// arm while another related test reaches the owner.
     pub(in crate::analysis) proximity_may_reach_owner: &'a dyn Fn(&TestSummary) -> bool,
+    /// #18943: whether a test related only by file or module calls the
+    /// owner or an indexed function with a name path to it (a same-file
+    /// helper or wrapper). Narrower than `proximity_may_reach_owner`: an
+    /// unindexed lower-case call (`units.len()`) and a blind name walk do
+    /// not count. Such a test keeps its constant-token confirmation.
+    pub(in crate::analysis) proximity_calls_owner_reaching: &'a dyn Fn(&TestSummary) -> bool,
     /// #11552: whether the assertion's own calls tie it to a different indexed
     /// function (`tb.reduce(2500)` for a changed arm of `consume`) and to no
     /// function that can reach the owner. A shared enum variant named in such
@@ -173,6 +184,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (`builder_override::getter_plainly_reads`). Only a verified getter
     /// lets a read through a method confirm a field-path collection write.
     pub(in crate::analysis) getter_reads_field: &'a dyn Fn(&str, &str, &str) -> bool,
+    /// #18003: every same-crate function body (free or associated) with the
+    /// given name (`Type::name` limits it to that type's associated
+    /// functions); empty when the crate declares none.
+    pub(in crate::analysis) callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
     /// RIPR-SPEC-0228 keyed getter credit: whether the owner type's method
     /// `(type, getter, field)` looks its one argument up in that field path
     /// (`builder_override::getter_plainly_reads_key`).
@@ -239,6 +254,7 @@ fn reveal_evidence_closed_constant(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -247,6 +263,7 @@ fn reveal_evidence_closed_constant(
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call,
@@ -261,6 +278,7 @@ fn reveal_evidence_closed_constant(
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -295,6 +313,7 @@ fn reveal_evidence_with_exit(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -302,6 +321,7 @@ fn reveal_evidence_with_exit(
             assertion_admitted: &|_, _| true,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner: &|_| false,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
@@ -316,6 +336,7 @@ fn reveal_evidence_with_exit(
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -369,6 +390,7 @@ fn reveal_evidence_proximity_reach_pinning(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -377,6 +399,7 @@ fn reveal_evidence_proximity_reach_pinning(
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
             proximity_may_reach_owner,
+            proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
@@ -390,6 +413,7 @@ fn reveal_evidence_proximity_reach_pinning(
             pushed_literal_observed: &|_, _| false,
             assigned_field_observed: &|_, _| false,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -571,6 +595,12 @@ pub(in crate::analysis) fn reveal_outcome(
                 PROXIMITY_VARIANT_CONFIRMATION_WITHHELD
             },
         )
+    } else if analysis.observation_unverified && analysis.proximity_token_withheld {
+        StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            PROXIMITY_TOKEN_CONFIRMATION_WITHHELD,
+        )
     } else if analysis.strongest_owner_value_masked {
         StageEvidence::new(StageState::Weak, Confidence::Medium, OWNER_VALUE_MASKED)
     } else {
@@ -608,6 +638,11 @@ const PROXIMITY_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no ass
 /// function but its compared value does not carry the call's result.
 const OWNER_VALUE_MASKED: &str = "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)";
 
+/// #18943: the wording when a same-file test's assertion shares a name (a
+/// crate constant) with the changed return expression but calls nothing that
+/// reaches the function.
+const PROXIMITY_TOKEN_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: the only assertion naming the changed expression's items is in a test that only shares this function's file or module and calls nothing that reaches it; a shared constant name does not show the assertion observes the function's result (observation_unverified)";
+
 const PROXIMITY_VARIANT_CONFIRMATION_WITHHELD: &str = "Discriminator unconfirmed: no assertion in a test that calls or otherwise reaches this function names the changed error variant; a test that only shares its file or module pins that variant on another function's result (observation_unverified)";
 
 struct RevealAssertionAnalysis {
@@ -634,6 +669,10 @@ struct RevealAssertionAnalysis {
     /// but could not confirm a match arm, because another related test reaches
     /// the owner (#6297).
     proximity_confirmation_withheld: bool,
+    /// #18943: a test related only by file or module matched an assertion but
+    /// its shared token could not confirm a return value, because another
+    /// related test reaches the owner by a call.
+    proximity_token_withheld: bool,
     /// #14206: the selected oracle is an assertion that calls the owner and
     /// discards or masks the call's value before comparing.
     strongest_owner_value_masked: bool,
@@ -763,6 +802,7 @@ fn field_collection_observer_confirms(
     test: &TestSummary,
     assertion: &OracleFact,
     getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
 ) -> bool {
     let Some(owner) = owner else {
         return false;
@@ -811,6 +851,53 @@ fn field_collection_observer_confirms(
     });
     if !owner_fed.is_empty() && chain_built {
         return false;
+    }
+    // #18003: a compared side built through a helper, builder, alias,
+    // reassignment or any other construction ripr cannot show is independent
+    // of the owner may have run the owner out of sight, so the comparison
+    // cannot be credited.
+    if !owner_fed.is_empty() {
+        let independence = TwinIndependence {
+            test,
+            owner: owner.name(),
+            path,
+            read_line: assertion.line,
+            callee_bodies,
+            owner_fed: &owner_fed,
+            body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            visiting: std::cell::RefCell::new(Vec::new()),
+        };
+        if let Some([left, right]) = assertion_comparison_operands(&assertion.text) {
+            let owner_side = |side: &str| {
+                super::propagation_witness::whole_collection_read(side, path).is_some_and(|read| {
+                    owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
+                })
+            };
+            // A plain field read of another binding (`d.items`) is judged
+            // below by that binding's own history, which sees a rewrite after
+            // the owner (`d.items.clear(); d.items.push(20)`); only an inline
+            // or bare-local operand needs the expression check.
+            let binding_read = |side: &str| {
+                super::propagation_witness::whole_collection_read(side, path)
+                    .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
+            };
+            let other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some(right),
+                (false, true) => Some(left),
+                _ => None,
+            }
+            .filter(|operand| !binding_read(operand));
+            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
+                return false;
+            }
+        }
+        if reads
+            .iter()
+            .filter(|read| !owner_fed.contains_key(read.binding.as_str()))
+            .any(|read| !independence.binding_independent(read.binding.as_str(), 0))
+        {
+            return false;
+        }
     }
     if owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line) {
         return false;
@@ -1072,6 +1159,937 @@ fn binding_built_through_owner(
         })
         .last()
         .unwrap_or(false)
+}
+
+/// #18003: how ripr judges whether a compared side is independent of the owner.
+struct TwinIndependence<'a> {
+    test: &'a TestSummary,
+    owner: &'a str,
+    /// The compared field path (`items` in `d.items`).
+    path: &'a str,
+    read_line: usize,
+    /// Every same-crate function body with the given name (free or associated).
+    callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
+    owner_fed: &'a std::collections::BTreeMap<&'a str, Option<&'a str>>,
+    /// Memoized `callee_bodies` lookups by name.
+    body_cache: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<Vec<String>>>>,
+    /// Bindings whose independence is being judged further up the stack.
+    visiting: std::cell::RefCell<Vec<String>>,
+}
+
+/// Std types whose associated functions (`Vec::new`) are never a crate body.
+fn twin_std_type(word: &str) -> bool {
+    matches!(
+        word,
+        "Vec"
+            | "String"
+            | "HashMap"
+            | "HashSet"
+            | "BTreeMap"
+            | "BTreeSet"
+            | "VecDeque"
+            | "Box"
+            | "Rc"
+            | "Arc"
+            | "Option"
+            | "Result"
+    )
+}
+
+/// The type a call's path names (`Bag` in `Bag::new(`, also through a
+/// turbofish `Vec::<u32>::new(`) when the identifier at `from` is
+/// path-qualified by a capitalized segment; module qualifiers and method
+/// receivers give `None` and resolve by name.
+fn twin_path_qualifier(text: &str, from: usize) -> Option<&str> {
+    let mut head = text[..from].trim_end().strip_suffix("::")?.trim_end();
+    if head.ends_with('>') {
+        let mut depth = 0usize;
+        let mut cut = None;
+        for (pos, ch) in head.char_indices().rev() {
+            match ch {
+                '>' => depth += 1,
+                '<' if depth == 1 => {
+                    cut = Some(pos);
+                    break;
+                }
+                '<' => depth -= 1,
+                _ => {}
+            }
+        }
+        head = head[..cut?]
+            .trim_end()
+            .strip_suffix("::")
+            .unwrap_or(&head[..cut?]);
+    }
+    let start = head
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| twin_ident(c))
+        .last()
+        .map_or(head.len(), |(pos, _)| pos);
+    let segment = &head[start..];
+    segment
+        .chars()
+        .next()
+        .is_some_and(char::is_uppercase)
+        .then_some(segment)
+}
+
+/// Names with no declaration in the crate that are known not to run the
+/// owner: std constructors, conversions and collection mutators. Any other
+/// name without a resolvable body is unresolved.
+fn twin_std_name(word: &str) -> bool {
+    matches!(
+        word,
+        "new"
+            | "default"
+            | "from"
+            | "with_capacity"
+            | "from_iter"
+            | "Some"
+            | "Ok"
+            | "Err"
+            | "to_string"
+            | "to_owned"
+            | "into"
+            | "to_vec"
+            | "clone"
+            | "push"
+            | "push_str"
+            | "insert"
+            | "extend"
+            | "collect"
+            | "iter"
+            | "into_iter"
+            | "unwrap"
+            | "len"
+            | "expect"
+            | "unwrap_or"
+            | "unwrap_or_default"
+            | "cloned"
+            | "copied"
+            | "rev"
+            | "as_slice"
+            | "as_ref"
+            | "parse"
+            | "try_into"
+            | "clear"
+            | "truncate"
+            | "pop"
+            | "sort"
+            | "dedup"
+            | "reverse"
+    )
+}
+
+/// #18003: whether `text` (from the twin's declaration; the field rewrite at
+/// `rewrite_at`) carries a value derived from `binding` before the rewrite
+/// into a statement after it that touches `binding`. Every identifier in a
+/// statement that mentions `binding` before the rewrite, or that mentions an
+/// already derived name anywhere, is derived (an over-approximation that only
+/// withholds credit).
+fn twin_snapshot_restored(text: &str, rewrite_at: usize, binding: &str) -> bool {
+    let mut derived: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut at = 0usize;
+    let statements: Vec<(usize, &str)> = text
+        .split(';')
+        .map(|stmt| {
+            // A statement starts at its first token, so the rewrite
+            // statement itself (`d.items = e.items`) counts as after it.
+            let start = at + (stmt.len() - stmt.trim_start().len());
+            at += stmt.len() + 1;
+            (start, stmt)
+        })
+        .collect();
+    // Propagate to a fixed point: a later statement can feed an earlier
+    // derived name only through a loop, which the text order cannot show,
+    // so iterate until no new name appears.
+    loop {
+        let before = derived.len();
+        for &(start, stmt) in &statements {
+            let tokens: Vec<&str> = twin_tokens(stmt)
+                .into_iter()
+                .filter(|&(from, to)| {
+                    let after = stmt[to..].trim_start();
+                    !twin_path_step(stmt[..from].trim_end())
+                        && !after.starts_with(['(', '!'])
+                        && !after.starts_with("::")
+                        && !matches!(
+                            &stmt[from..to],
+                            "let"
+                                | "mut"
+                                | "ref"
+                                | "move"
+                                | "if"
+                                | "else"
+                                | "match"
+                                | "for"
+                                | "in"
+                                | "while"
+                                | "loop"
+                                | "return"
+                                | "true"
+                                | "false"
+                                | "as"
+                                | "self"
+                                | "std"
+                                | "core"
+                                | "alloc"
+                                | "crate"
+                                | "super"
+                        )
+                })
+                .map(|(from, to)| &stmt[from..to])
+                .collect();
+            let touches_binding = tokens.contains(&binding);
+            let pre_rewrite = start < rewrite_at;
+            if (touches_binding && pre_rewrite) || tokens.iter().any(|t| derived.contains(t)) {
+                for token in tokens {
+                    if token != binding && !token.starts_with(|ch: char| ch.is_ascii_digit()) {
+                        derived.insert(token);
+                    }
+                }
+            }
+        }
+        if derived.len() == before {
+            break;
+        }
+    }
+    statements.iter().any(|&(start, stmt)| {
+        start >= rewrite_at && {
+            let tokens: Vec<&str> = twin_tokens(stmt)
+                .into_iter()
+                .map(|(from, to)| &stmt[from..to])
+                .collect();
+            tokens.contains(&binding) && tokens.iter().any(|t| derived.contains(t))
+        }
+    })
+}
+
+/// Std methods that dispatch to a crate trait impl under another name
+/// (`collect` runs `FromIterator::from_iter`, `into` runs `From::from`).
+/// A crate body under that name must also be owner-free.
+fn twin_dispatched_names(word: &str) -> &'static [&'static str] {
+    match word {
+        "collect" => &["from_iter"],
+        "into" => &["from"],
+        "try_into" => &["try_from"],
+        "parse" => &["from_str"],
+        "to_string" => &["fmt"],
+        "to_owned" | "cloned" | "to_vec" => &["clone"],
+        "copied" => &["clone"],
+        "unwrap_or_default" => &["default"],
+        "sort" => &["cmp"],
+        "dedup" => &["eq"],
+        _ => &[],
+    }
+}
+
+/// Std macros whose expansion never runs a crate function by itself.
+fn twin_std_macro(word: &str) -> bool {
+    matches!(
+        word,
+        "vec"
+            | "format"
+            | "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "println"
+            | "print"
+            | "eprintln"
+            | "eprint"
+            | "write"
+            | "writeln"
+            | "matches"
+            | "panic"
+            | "unreachable"
+            | "todo"
+            | "unimplemented"
+            | "concat"
+            | "stringify"
+    )
+}
+
+/// Whether the identifier `word` is called by the text `after` it: `(` or,
+/// for a function or method name, a turbofish `::<..>(`.
+fn twin_call_follows(word: &str, after: &str) -> bool {
+    let after = after.trim_start();
+    after.starts_with('(')
+        || (after.starts_with("::<") && word.starts_with(|ch: char| ch.is_lowercase() || ch == '_'))
+}
+
+/// `text` up to the first `;` outside brackets (`vec![20; n]` keeps its
+/// repeat count).
+fn twin_statement(text: &str) -> &str {
+    let mut depth = 0i64;
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ';' if depth <= 0 => return &text[..at],
+            _ => {}
+        }
+    }
+    text
+}
+
+/// A numeric literal with an optional fraction and type suffix (`20`,
+/// `1_000u64`, `1.5f32`), and nothing else.
+fn twin_numeric_literal(text: &str) -> bool {
+    let (int, rest) = text.split_at(
+        text.find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+            .unwrap_or(text.len()),
+    );
+    if !int.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return false;
+    }
+    let suffix = match rest.strip_prefix('.') {
+        Some(fraction) => {
+            let digits = fraction
+                .find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+                .unwrap_or(fraction.len());
+            if !fraction.starts_with(|ch: char| ch.is_ascii_digit()) {
+                return false;
+            }
+            &fraction[digits..]
+        }
+        None => rest,
+    };
+    suffix.is_empty()
+        || matches!(
+            suffix,
+            "u8" | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "f32"
+                | "f64"
+        )
+}
+
+/// Whether the identifier ending at `to` is a macro invocation (`name!`, not
+/// `name != x`).
+fn twin_macro_call(text: &str, to: usize) -> bool {
+    let after = text[to..].trim_start();
+    after.starts_with('!') && !after.starts_with("!=")
+}
+
+/// The operator-trait methods an expression's operators may dispatch to
+/// (`d += x` runs `AddAssign::add_assign`, `b << x` runs `Shl::shl`). Over-
+/// approximates: a reference `&` also asks for `bitand`, which only matters
+/// when the crate declares such a body that reaches the owner.
+fn twin_operator_methods(text: &str) -> Vec<&'static str> {
+    const COMPOUND: [(&str, &str); 10] = [
+        ("<<=", "shl_assign"),
+        (">>=", "shr_assign"),
+        ("+=", "add_assign"),
+        ("-=", "sub_assign"),
+        ("*=", "mul_assign"),
+        ("/=", "div_assign"),
+        ("%=", "rem_assign"),
+        ("^=", "bitxor_assign"),
+        ("&=", "bitand_assign"),
+        ("|=", "bitor_assign"),
+    ];
+    const BINARY: [(&str, &[&str]); 11] = [
+        ("<<", &["shl"]),
+        (">>", &["shr"]),
+        ("+", &["add"]),
+        ("-", &["sub", "neg"]),
+        ("*", &["mul", "deref", "deref_mut"]),
+        ("/", &["div"]),
+        ("%", &["rem"]),
+        ("^", &["bitxor"]),
+        ("&", &["bitand"]),
+        ("|", &["bitor"]),
+        ("[", &["index", "index_mut"]),
+    ];
+    let mut methods = Vec::new();
+    for (op, method) in COMPOUND {
+        if text.contains(op) {
+            methods.push(method);
+        }
+    }
+    for (op, names) in BINARY {
+        if text.contains(op) {
+            methods.extend_from_slice(names);
+        }
+    }
+    if text.replace("!=", "").contains('!') {
+        methods.push("not");
+    }
+    methods
+}
+
+/// A `.` or `::` path or field step before a token, but not a `..` range or
+/// struct-update marker.
+fn twin_path_step(before: &str) -> bool {
+    (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("::")
+}
+
+fn twin_ident(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Identifier tokens of `text` with their byte ranges.
+fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
+    let mut tokens = Vec::new();
+    let mut start = None;
+    for (at, ch) in text.char_indices() {
+        match (twin_ident(ch), start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                tokens.push((from, at));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        tokens.push((from, text.len()));
+    }
+    tokens
+}
+
+/// The start of each let pattern, independent of whitespace after the keyword.
+fn twin_let_patterns(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.match_indices("let").filter_map(move |(at, word)| {
+        let before = &text[..at];
+        let after = &text[at + word.len()..];
+        (!before.chars().next_back().is_some_and(twin_ident)
+            && !before.ends_with("r#")
+            && !after.starts_with(twin_ident))
+        .then(|| (at, after.trim_start()))
+    })
+}
+
+fn twin_declares(text: &str, name: &str) -> bool {
+    twin_let_patterns(text).any(|(_, rest)| {
+        let pattern = rest.split(['=', ';']).next().unwrap_or_default();
+        twin_tokens(pattern)
+            .into_iter()
+            .any(|(start, end)| &pattern[start..end] == name)
+    })
+}
+
+impl TwinIndependence<'_> {
+    /// Whole-field equality can hide the owner in a helper result or a local
+    /// initialized from it. Keep literal-only comparisons (including slices)
+    /// on the existing path; judge calls and their local arguments transitively.
+    fn compared_operand_independent(&self, operand: &str) -> bool {
+        let masked = mask_comments_and_strings(operand);
+        let needs_resolution = twin_tokens(&masked).into_iter().any(|(from, to)| {
+            let name = &masked[from..to];
+            twin_call_follows(name, &masked[to..])
+                || (twin_macro_call(&masked, to) && !twin_std_macro(name))
+                || (!twin_path_step(masked[..from].trim_end()) && self.is_local(name))
+        });
+        let value = masked.trim();
+        let value = value.strip_prefix('&').unwrap_or(value).trim();
+        !needs_resolution || self.rhs_independent(value, 0, usize::MAX)
+    }
+
+    /// Whether `binding`, as declared and rewritten before the read, is built
+    /// only from values ripr can show are independent of the owner. A pattern
+    /// binding, a `&mut` escape to an unresolved call, an owner call on the
+    /// binding, a helper whose body (one level deep) calls the owner and an
+    /// ambiguous callee all fail closed.
+    fn binding_independent(&self, binding: &str, depth: usize) -> bool {
+        self.binding_independent_at(binding, depth, usize::MAX)
+    }
+
+    fn binding_independent_at(&self, binding: &str, depth: usize, before_use: usize) -> bool {
+        if depth > 3 || self.owner_fed.contains_key(binding) {
+            return false;
+        }
+        // A binding already being judged further up is decided by that
+        // frame: its result is part of the same conjunction.
+        if self.visiting.borrow().iter().any(|seen| seen == binding) {
+            return true;
+        }
+        self.visiting.borrow_mut().push(binding.to_string());
+        let independent = self.binding_independent_inner(binding, depth, before_use);
+        self.visiting.borrow_mut().pop();
+        independent
+    }
+
+    fn binding_independent_inner(&self, binding: &str, depth: usize, before_use: usize) -> bool {
+        let masked = mask_comments_and_strings(&self.test.body);
+        let end = read_window_end(&masked, self.test.start_line, self.read_line).min(before_use);
+        let window = masked.get(..end).unwrap_or_default();
+        // (position, right-hand side; None = unresolved)
+        let mut events: Vec<(usize, Option<String>)> = Vec::new();
+        // `let` followed by any whitespace (`let\n d = ..`) starts a pattern.
+        for (at, rest) in twin_let_patterns(window) {
+            let pattern = rest.split(['=', ';']).next().unwrap_or_default();
+            let simple = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start);
+            if let Some(after) = simple.strip_prefix(binding)
+                && !after.starts_with(twin_ident)
+            {
+                let stmt = twin_statement(after);
+                events.push((at, stmt.split_once('=').map(|(_, rhs)| rhs.to_string())));
+            } else if twin_tokens(pattern)
+                .iter()
+                .any(|&(from, to)| &pattern[from..to] == binding)
+            {
+                events.push((at, None));
+            }
+        }
+        // A plain reassignment `binding = rhs;`. An assignment anywhere else
+        // (a match arm `k => d = make_bag(20),`, a closure body
+        // `|| d = make_bag(20)`) cannot be traced, so it is unresolved.
+        for (from, to) in twin_tokens(window) {
+            if &window[from..to] != binding {
+                continue;
+            }
+            let before = window[..from].trim_end();
+            let after = window[to..].trim_start();
+            // `let d = ..` and `let mut d = ..` are read by the `let` scan.
+            let keyword = before
+                .rsplit(|ch: char| !twin_ident(ch))
+                .next()
+                .unwrap_or_default();
+            if twin_path_step(before) || matches!(keyword, "let" | "mut") {
+                continue;
+            }
+            let at_statement = before.is_empty() || before.ends_with([';', '{', '}']);
+            if let Some(rhs) = after.strip_prefix('=')
+                && !rhs.starts_with(['=', '>'])
+            {
+                events.push((from, at_statement.then(|| twin_statement(rhs).to_string())));
+            }
+        }
+        // A definition inside a nested block (`if flag() { d = Bag::new(); }`,
+        // an inner-block shadow, a loop body) may not run or may not reach
+        // the read, so the textually last one is not necessarily live. Mixed
+        // depths leave the live definition unresolved: fail closed, as
+        // `field_rewrite` ignores a nested rewrite.
+        let block_depth = |at: usize| {
+            window[..at].chars().fold(0i64, |depth, ch| match ch {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            })
+        };
+        // An alias or argument (judged below the twin) with several
+        // definitions may be read at an earlier one than the last (`let e =
+        // make_bag(20); let d = e; let e = Bag::new();`): unresolved.
+        if depth > 0 && events.len() > 1 {
+            return false;
+        }
+        let mut depths = events.iter().map(|(at, _)| block_depth(*at));
+        if let Some(first) = depths.next()
+            && depths.any(|other| other != first)
+        {
+            return false;
+        }
+        let Some((live_at, rhs)) = events.into_iter().max_by_key(|(at, _)| *at) else {
+            // No declaration in the test (a parameter, a loop variable).
+            return true;
+        };
+        let Some(rhs) = rhs else {
+            return false;
+        };
+        // A later top-level `d.items.clear()` or `d.items = rhs` replaces the
+        // whole compared field, so only what follows it (and that `rhs`)
+        // decides: `d.add(20); d.items.clear(); d.items.push(20)` is
+        // independent of the owner.
+        let (live_at, rhs) = match (depth == 0)
+            .then(|| self.field_rewrite(window, live_at, binding))
+            .flatten()
+        {
+            Some((at, field_rhs)) => {
+                // A value taken from the twin before the rewrite
+                // (`let snap = d.items.clone(); d.items.clear();
+                // d.items.extend(snap)`) may carry the owner's effect back.
+                if twin_snapshot_restored(&window[live_at..], at - live_at, binding) {
+                    return false;
+                }
+                (at, field_rhs.unwrap_or_else(|| "Vec::new()".to_string()))
+            }
+            None => (live_at, rhs),
+        };
+        let after_decl = &window[live_at..];
+        let owner_call = format!("{binding}.{}(", self.owner);
+        if after_decl.replace(' ', "").contains(&owner_call) {
+            return false;
+        }
+        // Any later statement that mentions the binding together with the
+        // owner (a function pointer, a path call) or with an owner-fed
+        // binding (a swap, a replace, an extend, an assignment) may carry the
+        // owner's effect into it.
+        let mentions =
+            |stmt: &str, word: &str| twin_tokens(stmt).iter().any(|&(f, t)| &stmt[f..t] == word);
+        if after_decl.split(';').any(|stmt| {
+            mentions(stmt, binding)
+                && (mentions(stmt, self.owner)
+                    || self.owner_fed.keys().any(|fed| mentions(stmt, fed)))
+        }) {
+            return false;
+        }
+        if !self.escapes_independent(after_decl, binding) {
+            return false;
+        }
+        // A method called in a statement that touches the binding may run the
+        // owner (`d.extend(x)` with `fn extend(&mut self, x) { self.add(x) }`).
+        // So may an operator overload (`d += x`, `d << x`) or a crate macro
+        // (`fill!(d, x)`) whose expansion ripr cannot read.
+        let method_free = after_decl.split(';').all(|stmt| {
+            !mentions(stmt, binding)
+                || (twin_tokens(stmt).into_iter().all(|(from, to)| {
+                    let word = &stmt[from..to];
+                    if twin_macro_call(stmt, to) {
+                        return twin_std_macro(word);
+                    }
+                    let before = stmt[..from].trim_end();
+                    let after = stmt[to..].trim_start();
+                    let method = before.ends_with('.') && after.starts_with('(');
+                    if method {
+                        return self.callee_owner_free(word, None, 0);
+                    }
+                    // Any other binding the statement feeds into the twin
+                    // (`d.items.extend(e.items)`) must be independent too.
+                    word == binding
+                        || matches!(
+                            word,
+                            "let"
+                                | "mut"
+                                | "ref"
+                                | "move"
+                                | "if"
+                                | "else"
+                                | "match"
+                                | "for"
+                                | "in"
+                                | "while"
+                                | "loop"
+                                | "return"
+                                | "true"
+                                | "false"
+                                | "as"
+                                | "self"
+                                | "crate"
+                                | "super"
+                                | "std"
+                                | "core"
+                        )
+                        || twin_path_step(before)
+                        || after.starts_with(['(', '!'])
+                        || after.starts_with("::")
+                        || !word.starts_with(|c: char| c.is_lowercase() || c == '_')
+                        || !self.is_local(word)
+                        || self.binding_independent(word, depth + 1)
+                }) && self.operators_owner_free(stmt))
+        });
+        if !method_free {
+            return false;
+        }
+        self.rhs_independent(&rhs, depth, live_at)
+    }
+
+    /// The last statement after `live_at`, at the declaration's own block
+    /// depth, that replaces the whole compared field: `binding.path.clear()`
+    /// (no right-hand side) or `binding.path = rhs`. A rewrite inside a
+    /// nested block (`if`, a loop, a closure) may not run, so it is ignored.
+    fn field_rewrite(
+        &self,
+        window: &str,
+        live_at: usize,
+        binding: &str,
+    ) -> Option<(usize, Option<String>)> {
+        let depth_at = |at: usize| {
+            window[..at].chars().fold(0i64, |depth, ch| match ch {
+                '{' => depth + 1,
+                '}' => depth - 1,
+                _ => depth,
+            })
+        };
+        let decl_depth = depth_at(live_at);
+        let place = format!("{binding}.{}", self.path);
+        let mut found = None;
+        for (at, _) in window.match_indices(&place) {
+            if at <= live_at {
+                continue;
+            }
+            let before = window[..at].trim_end();
+            let after = &window[at + place.len()..];
+            if window[..at].chars().next_back().is_some_and(twin_ident)
+                || after.starts_with(twin_ident)
+                || !(before.is_empty() || before.ends_with([';', '{', '}']))
+                || depth_at(at) != decl_depth
+            {
+                continue;
+            }
+            let after = after.trim_start();
+            if let Some(rest) = after.strip_prefix(".clear()")
+                && rest.trim_start().starts_with(';')
+            {
+                found = Some((at, None));
+            } else if let Some(rhs) = after.strip_prefix('=')
+                && !rhs.starts_with(['=', '>'])
+            {
+                found = Some((
+                    at,
+                    Some(rhs.split(';').next().unwrap_or_default().to_string()),
+                ));
+            }
+        }
+        found
+    }
+
+    /// Every `&mut binding` in `text` must be an argument of a call to a
+    /// function that never reaches the owner.
+    fn escapes_independent(&self, text: &str, binding: &str) -> bool {
+        let needle = "&mut ";
+        text.match_indices(needle).all(|(at, _)| {
+            let rest = &text[at + needle.len()..];
+            let Some(after) = rest.trim_start().strip_prefix(binding) else {
+                return true;
+            };
+            if after.starts_with(twin_ident) {
+                return true;
+            }
+            // The innermost unclosed `(` before the borrow names the callee.
+            let mut open = 0usize;
+            let mut at_paren = None;
+            for (pos, ch) in text[..at].char_indices().rev() {
+                match ch {
+                    ')' => open += 1,
+                    '(' if open > 0 => open -= 1,
+                    '(' => {
+                        at_paren = Some(pos);
+                        break;
+                    }
+                    ';' | '{' | '}' => break,
+                    _ => {}
+                }
+            }
+            let Some(paren) = at_paren else {
+                return false;
+            };
+            let name: String = text[..paren]
+                .chars()
+                .rev()
+                .take_while(|c| twin_ident(*c))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            !name.is_empty()
+                && !self.is_local(&name)
+                && self.callee_owner_free(&name, twin_path_qualifier(text, paren - name.len()), 0)
+        })
+    }
+
+    /// Whether the test declares `name` as a local (a closure or a function
+    /// pointer), which hides the callee's body.
+    fn is_local(&self, name: &str) -> bool {
+        let masked = mask_comments_and_strings(&self.test.body);
+        twin_declares(&masked, name)
+    }
+
+    fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
+        if let Some(found) = self.body_cache.borrow().get(name) {
+            return std::rc::Rc::clone(found);
+        }
+        let found = std::rc::Rc::new((self.callee_bodies)(name));
+        self.body_cache
+            .borrow_mut()
+            .insert(name.to_string(), std::rc::Rc::clone(&found));
+        found
+    }
+
+    /// Whether every same-crate function a call to `name` can reach is free
+    /// of an owner call, itself and (two levels deeper) through the
+    /// functions it calls. `qualifier` is the type named in the call's path
+    /// (`Bag` in `Bag::new()`): a std type's function never maps to a crate
+    /// body, and a crate type resolves to its own associated functions
+    /// (falling back to every same-named function when none is declared on
+    /// it, as for a trait path). A name with no resolvable body (an import
+    /// alias, an external or trait-provided function) is unresolved unless it
+    /// is a std name. The owner named as a bare path (a function pointer)
+    /// counts as a call.
+    fn callee_owner_free(&self, name: &str, qualifier: Option<&str>, depth: usize) -> bool {
+        self.callee_owner_free_on(name, qualifier, depth, &mut Vec::new())
+    }
+
+    fn callee_owner_free_on(
+        &self,
+        name: &str,
+        qualifier: Option<&str>,
+        depth: usize,
+        stack: &mut Vec<String>,
+    ) -> bool {
+        if name == self.owner {
+            return false;
+        }
+        let key = match qualifier {
+            Some(ty) => format!("{ty}::{name}"),
+            None => name.to_string(),
+        };
+        // A std type's function never maps to a crate body, unless the crate
+        // declares a type of that name with that function (`crate::Vec::new`).
+        if qualifier.is_some_and(twin_std_type) && self.bodies(&key).is_empty() {
+            return true;
+        }
+        // A call already being judged adds nothing new.
+        if stack.contains(&key) {
+            return true;
+        }
+        let mut bodies = self.bodies(&key);
+        if bodies.is_empty() && qualifier.is_some() {
+            bodies = self.bodies(name);
+        }
+        if bodies.is_empty() {
+            // A std method may still run a crate trait impl under another
+            // name (`collect` runs `from_iter`).
+            return twin_std_name(name)
+                && twin_dispatched_names(name)
+                    .iter()
+                    .all(|dispatched| self.named_bodies_owner_free(dispatched, depth, stack));
+        }
+        if depth >= 2 {
+            return false;
+        }
+        stack.push(key);
+        let free = self.bodies_owner_free(&bodies, depth, stack);
+        stack.pop();
+        free
+    }
+
+    /// Whether every crate body named `name` (an operator or a dispatched
+    /// trait method) is free of the owner; no such body is free.
+    fn named_bodies_owner_free(&self, name: &str, depth: usize, stack: &mut Vec<String>) -> bool {
+        if stack.iter().any(|key| key == name) {
+            return true;
+        }
+        let bodies = self.bodies(name);
+        if bodies.is_empty() {
+            return true;
+        }
+        if depth >= 2 {
+            return false;
+        }
+        stack.push(name.to_string());
+        let free = self.bodies_owner_free(&bodies, depth, stack);
+        stack.pop();
+        free
+    }
+
+    /// Whether `bodies` never name the owner, call only owner-free functions,
+    /// invoke only std macros and use only owner-free operator overloads.
+    fn bodies_owner_free(&self, bodies: &[String], depth: usize, stack: &mut Vec<String>) -> bool {
+        bodies.iter().all(|body| {
+            let masked = mask_comments_and_strings(body);
+            let calls_free = twin_tokens(&masked).into_iter().all(|(from, to)| {
+                let word = &masked[from..to];
+                if masked[..from].trim_end().ends_with("fn") {
+                    return true;
+                }
+                if word == self.owner {
+                    return false;
+                }
+                if twin_macro_call(&masked, to) {
+                    return twin_std_macro(word);
+                }
+                let called = twin_call_follows(word, &masked[to..]);
+                !called
+                    || self.callee_owner_free_on(
+                        word,
+                        twin_path_qualifier(&masked, from),
+                        depth + 1,
+                        stack,
+                    )
+            });
+            calls_free
+                && twin_operator_methods(&masked)
+                    .into_iter()
+                    .all(|method| self.named_bodies_owner_free(method, depth + 1, stack))
+        })
+    }
+
+    /// Whether every operator overload `text` may dispatch to is owner-free.
+    fn operators_owner_free(&self, text: &str) -> bool {
+        let mut stack = Vec::new();
+        twin_operator_methods(text)
+            .into_iter()
+            .all(|method| self.named_bodies_owner_free(method, 0, &mut stack))
+    }
+
+    /// Whether a right-hand side is a struct literal, `vec![..]` or a call
+    /// whose callees never reach the owner, every call argument and receiver
+    /// binding of which is itself independent.
+    fn rhs_independent(&self, rhs: &str, depth: usize, before_use: usize) -> bool {
+        let rhs = super::match_transfer::strip_outer_parens(rhs);
+        // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
+        // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
+        if twin_numeric_literal(rhs) {
+            return true;
+        }
+        let first = rhs.chars().next();
+        if rhs.is_empty()
+            || !first.is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '['))
+            || rhs.contains('|')
+            || !self.operators_owner_free(rhs)
+            || twin_tokens(rhs).iter().any(|&(from, to)| {
+                matches!(
+                    &rhs[from..to],
+                    "if" | "match" | "loop" | "while" | "unsafe" | "move" | "for" | "let"
+                )
+            })
+        {
+            return false;
+        }
+        let masked = mask_comments_and_strings(&self.test.body);
+        twin_tokens(rhs).into_iter().all(|(from, to)| {
+            let word = &rhs[from..to];
+            let before = rhs[..from].trim_end();
+            let after = rhs[to..].trim_start();
+            if twin_macro_call(rhs, to) {
+                return twin_std_macro(word);
+            }
+            if word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
+            if twin_call_follows(word, after) {
+                let method = before.ends_with('.');
+                let qualified = before.ends_with("::");
+                // A call through a local (a closure) hides its body.
+                let local_callee = !method && !qualified && self.is_local(word);
+                return !local_callee
+                    && self.callee_owner_free(word, twin_path_qualifier(rhs, from), 0);
+            }
+            // The owner named without a call is a function pointer.
+            if word == self.owner {
+                return false;
+            }
+            // A plain binding (alias, argument or receiver) is judged
+            // transitively; fields, paths and constants are not bindings.
+            if !twin_path_step(before) && self.owner_fed.contains_key(word) {
+                return false;
+            }
+            let declared = !twin_path_step(before)
+                && word
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_lowercase() || c == '_')
+                && twin_declares(&masked, word);
+            !declared || self.binding_independent_at(word, depth + 1, before_use)
+        })
+    }
 }
 
 /// #8204: whether the test may already hold, in `binding.path`, the key an
@@ -2581,6 +3599,7 @@ fn analyze_related_assertions(
         arm_lent_selected: false,
         owner_scoped_tokens: &owner_scoped_tokens,
         owner_shadowed: false,
+        proximity_token_withheld: false,
         sibling_excluded: false,
         owner_pin_required,
         removed_variant_arm: removed_variant
@@ -2672,6 +3691,10 @@ fn analyze_related_assertions(
         }
     }
     let override_owner = override_owner.map(|owner| owner.with_setters(&override_setters));
+    // #18866: the operand positions a changed tuple-struct constructor of
+    // the owner's own type moved (`Size(n * 1024, n + 1)` moves `1` only).
+    let tuple_operands = override_owner
+        .and_then(|owner| tuple_operand_read::changed_tuple_operands(probe, owner.impl_type()));
     // RIPR-SPEC-0228: a field-path collection write (`self.log.push(..)`) is
     // observed by a read of that field, never by a shared name alone.
     let field_write = field_collection_write_path(&probe.expression);
@@ -2699,6 +3722,9 @@ fn analyze_related_assertions(
     // match arm (#6297), so the unconfirmed summary can say why rather than
     // claim no assertion names the arm.
     let mut proximity_confirmation_withheld = false;
+    // #18943: a proximity-only test's shared token was refused as a
+    // return-value confirmation, so the summary can say why.
+    let mut proximity_token_named_expression = false;
     // #14206: the selected oracle calls the owner but cannot observe the
     // call's value, so the summary can say that.
     let mut strongest_owner_value_masked = false;
@@ -2766,6 +3792,25 @@ fn analyze_related_assertions(
             && !invokes_opaque_macro(&test.body)
             && !(return_admission.proximity_may_reach_owner)(test);
         let credits_oracle = credits(*reason) && !unrelated_proximity;
+        // #18943: `proximity_may_reach_owner` stays true for any unindexed
+        // lowercase call (`units.len()`), so a same-file test calling no
+        // indexed function still credits strength above. Its shared token
+        // (a crate constant the owner uses) must not also confirm that its
+        // assertion observes the owner's result, while another related test
+        // reaches the owner by a call. Only constant-like tokens are refused,
+        // so the established same-file credit through other names stays
+        // (#4486, #9167). Share the opaque-macro allowances of
+        // `unrelated_proximity`; shared-variant probes keep their own gate.
+        let proximity_token_withheld = matches!(probe.family, ProbeFamily::ReturnValue)
+            && owner_reaching_related
+            && !names_shared_variant
+            && is_proximity_only(*reason)
+            && !reaching_test_has_opaque_macro
+            && !invokes_opaque_macro(&test.body)
+            // A same-file helper or wrapper with a name path to the owner
+            // runs it: `assert_eq!(helper(&Size(MIB)), true)` keeps its
+            // confirmation (#18943 review).
+            && !(return_admission.proximity_calls_owner_reaching)(test);
         // #6297: a match arm's variant (`Unit::Fortnight`) names an enum value
         // that every function handling the enum shares, so unlike a
         // return-value token it does not tie an assertion to the owner (the
@@ -2923,6 +3968,7 @@ fn analyze_related_assertions(
             owner_shadowed: match_context
                 .owner_callee
                 .is_some_and(|owner| test_body_shadows_owner(test, owner)),
+            proximity_token_withheld,
             ..match_context
         };
         // Refusing credit must not manufacture the singleton-test fallback
@@ -2940,6 +3986,7 @@ fn analyze_related_assertions(
                     &test.body,
                     assertion,
                     match_context.owner_callee,
+                    return_admission.owner_is_free_function,
                 ) {
                 full_assertion_count.saturating_sub(literal_only)
             } else {
@@ -3065,6 +4112,7 @@ fn analyze_related_assertions(
                     &assertion.text,
                     &test.body,
                     match_context.owner_callee,
+                    return_admission.owner_is_free_function,
                 );
             let assertion_context = RevealMatchContext {
                 arm_pattern_pinned: match_context
@@ -3108,6 +4156,27 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #18943: name the refusal only when the shared token is what the
+            // proximity-only test lost; an assertion that never named the
+            // changed expression keeps the generic unconfirmed wording.
+            if proximity_token_withheld && !has_token_match && !owner_bound {
+                let (_, unwithheld) = assertion_matches_probe_detail_with_literals(
+                    &RevealMatchContext {
+                        proximity_token_withheld: false,
+                        ..assertion_context
+                    },
+                    assertion,
+                    assertion_count,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                    owner_pinned,
+                    owner_bound,
+                );
+                // #17875: a shared name read off another type's method is
+                // refused below for that reason, not for the token.
+                proximity_token_named_expression |= unwithheld
+                    && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
+            }
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the
             // shared name neither matches nor confirms.
@@ -3129,6 +4198,7 @@ fn analyze_related_assertions(
                     test,
                     assertion,
                     return_admission.getter_reads_field,
+                    return_admission.callee_bodies,
                 )
             });
             // A keyed getter read (`inv.on_hand("A")`) of a map entry the
@@ -3374,6 +4444,25 @@ fn analyze_related_assertions(
                     )
                     .1;
             }
+            // #18866: an assertion that reaches the owner's tuple-struct
+            // result only through reads of operands the diff left alone
+            // (`Size::kb(2).0` beside a changed operand `1`) compares a value
+            // both versions share. A token it shares with the changed line
+            // (the type name in `Size::kb`) confirms nothing.
+            if has_token_match
+                && tuple_operands
+                    .as_ref()
+                    .zip(match_context.owner_callee)
+                    .is_some_and(|(operands, owner)| {
+                        tuple_operand_read::reads_only_unchanged_operands(
+                            &assertion.text,
+                            owner,
+                            operands,
+                        )
+                    })
+            {
+                has_token_match = false;
+            }
             // #17327: in a test that calls the owner itself, a shared name
             // confirms a value probe only in an assertion that names a call
             // of the owner or a local that may hold its value there
@@ -3393,6 +4482,25 @@ fn analyze_related_assertions(
                 )
             {
                 has_token_match = false;
+            }
+            // #15274: a return value swapped from one `Enum::Variant` to a
+            // sibling (`Level::Trace` -> `Level::Debug`) shares only its
+            // enum name with an assertion on a third variant
+            // (`assert_eq!(x, Level::Off)`), which fails on both versions.
+            // Only an assertion naming the old or new variant confirms.
+            if has_token_match
+                && probe.family == ProbeFamily::ReturnValue
+                && let Some(swapped) = unit_variant_swap_paths(probe)
+            {
+                // Only the compared operands count: a message or its format
+                // arguments (`"{:?}", Level::Debug`) pin nothing.
+                let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
+                    .map(|text| mask_comments_and_strings(&text))
+                    .unwrap_or_default();
+                let suffixes = swapped.clone().map(|variant| format!("::{variant}"));
+                has_token_match = super::enum_variant_values(&operands).iter().any(|path| {
+                    swapped.contains(path) || suffixes.iter().any(|suffix| path.ends_with(suffix))
+                });
             }
             // RIPR-SPEC-0035 / #5830: an equality whose expected side is
             // computed through the changed owner moves with it, so it
@@ -3734,6 +4842,7 @@ fn analyze_related_assertions(
         refused_context,
         observation_unverified,
         proximity_confirmation_withheld,
+        proximity_token_withheld: proximity_token_named_expression,
         strongest_owner_value_masked,
         override_defeated,
     }
@@ -4018,6 +5127,13 @@ struct RevealMatchContext<'a> {
     /// owner's bare name, so a bare call to it may not reach the owner
     /// (RIPR-SPEC-0231 sibling exclusion).
     owner_shadowed: bool,
+    /// #18943: the current test is related to the owner only by proximity
+    /// (same file or module) while another related test reaches the owner by
+    /// a call. A shared constant name (`MIB`, an upper-case token) in such a
+    /// test's assertion names an item the owner merely uses; the assertion
+    /// never observes the owner's result, so the token does not confirm a
+    /// value probe. Other shared tokens and owner-call pins keep their gates.
+    proximity_token_withheld: bool,
     /// Whether the current assertion is an admitted RIPR-SPEC-0231
     /// sibling exclusion on the owner call (`excludes_only_sibling_variant`
     /// under standard macro bindings), decided once per assertion.
@@ -4225,6 +5341,8 @@ mod owner_selected_expected;
 
 #[cfg(kani)]
 mod kani_proofs;
+
+mod tuple_operand_read;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
@@ -5181,6 +6299,7 @@ fn assertion_matches_probe_detail_with_literals(
         arm_result_remapped,
         owner_scoped_tokens,
         owner_shadowed,
+        proximity_token_withheld,
         sibling_excluded,
         owner_pin_required,
         removed_variant_arm: _,
@@ -5226,7 +6345,8 @@ fn assertion_matches_probe_detail_with_literals(
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
     let confirming_token_match = probe_tokens.iter().any(|token| {
-        contains_as_whole_word(confirmation_text, token)
+        !(proximity_token_withheld && super::argument_fold::is_const_like(token))
+            && contains_as_whole_word(confirmation_text, token)
             && (owner_bound || !owner_scoped_tokens.contains(token))
     });
     let effect_literal_match = !effect_literals.is_empty()
@@ -5496,6 +6616,7 @@ fn assertion_matches_probe_detail(
             arm_result_remapped: false,
             owner_scoped_tokens: &[],
             owner_shadowed: false,
+            proximity_token_withheld: false,
             sibling_excluded: false,
             owner_pin_required: false,
             removed_variant_arm: None,
@@ -6644,6 +7765,23 @@ pub(in crate::analysis) fn oracle_crediting_relations(
         reason != RelationReason::WeakTokenSubstring
             && !(reach_bearing_related && is_name_only_relation(reason))
     }
+}
+
+/// #15274: `[Enum::New, Enum::Old]` when the probe's changed expression and
+/// its old text are each one whole `Enum::Variant` path (two plain
+/// identifier segments, no `Self`, `self`, `super` or `crate` qualifier) of
+/// the same `Enum` with different variants.
+fn unit_variant_swap_paths(probe: &Probe) -> Option<[String; 2]> {
+    use super::text::plain_enum_variant_path;
+    let (new_enum, new_variant) =
+        plain_enum_variant_path(probe.after.as_deref().unwrap_or(&probe.expression))?;
+    let (old_enum, old_variant) = plain_enum_variant_path(probe.before.as_deref()?)?;
+    (new_enum == old_enum && new_variant != old_variant).then(|| {
+        [
+            format!("{new_enum}::{new_variant}"),
+            format!("{old_enum}::{old_variant}"),
+        ]
+    })
 }
 
 /// A relation made only by the test's name or path (a changed token, the

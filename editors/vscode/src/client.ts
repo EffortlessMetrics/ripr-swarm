@@ -20,8 +20,10 @@ import {
   ResolveFailure,
   ResolveFailureKind,
   ResolvedServer,
+  isWindowsBatchShim,
   resolutionFailureRecovery,
-  serverLaunchCommand
+  serverLaunchCommand,
+  windowsBatchShimCommandLine
 } from './serverResolver';
 import { windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
@@ -1721,6 +1723,10 @@ export class RiprClientController {
     if (generation !== this.startGeneration) {
       return true;
     }
+    if (inventory !== undefined && 'refusal' in inventory) {
+      this.runtime.showErrorMessage(inventory.refusal);
+      return true;
+    }
     if (!inventory) {
       this.runtime.showInformationMessage(
         'ripr could not read the repair attempt inventory; Start Current Repair is unavailable until agent status is readable.'
@@ -1832,6 +1838,10 @@ export class RiprClientController {
     const generation = this.startGeneration;
     const rows = await this.readAttemptInventory(server.command, root);
     if (generation !== this.startGeneration) {
+      return;
+    }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.runtime.showErrorMessage(rows.refusal);
       return;
     }
     if (rows === undefined) {
@@ -2701,6 +2711,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the inventory read.');
       return;
     }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.failAttemptStatus(rows.refusal);
+      return;
+    }
     if (rows === undefined) {
       this.failAttemptStatus(
         'ripr repair-attempt status is unavailable: the CLI schema is unrecognized or older than RIPR-SPEC-0217.'
@@ -2760,6 +2774,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the selected read.');
       return;
     }
+    if (status !== undefined && 'refusal' in status) {
+      this.failAttemptStatus(status.refusal);
+      return;
+    }
     if (!status) {
       this.failAttemptStatus(`ripr could not read the selected repair attempt ${resolution.attemptId}.`);
       return;
@@ -2787,13 +2805,13 @@ export class RiprClientController {
   private async readAttemptInventory(
     command: string,
     root: string
-  ): Promise<AttemptInventoryRow[] | undefined> {
+  ): Promise<AttemptInventoryRow[] | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(command, ['agent', 'status', '--root', root, '--json'], root);
     } catch (error) {
       this.output.appendLine(`ripr agent status inventory failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAttemptInventory);
   }
@@ -2802,7 +2820,7 @@ export class RiprClientController {
     command: string,
     root: string,
     attemptId: string
-  ): Promise<AgentAttemptStatus | undefined> {
+  ): Promise<AgentAttemptStatus | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(
@@ -2812,7 +2830,7 @@ export class RiprClientController {
       );
     } catch (error) {
       this.output.appendLine(`ripr agent status --attempt failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAgentAttemptStatus);
   }
@@ -3641,6 +3659,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisReady':
     case 'analysisFiltered':
     case 'analysisLimited':
+    case 'analysisDeferred':
     case 'languageNotEnabled':
     case 'gapActionable':
     case 'gapNoAction':
@@ -3677,6 +3696,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
       return 'stale; save or refresh before acting';
     case 'analysisLimited':
       return 'limited; run ripr: Refresh Full Analysis for full evidence';
+    case 'analysisDeferred':
+      return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
     case 'analysisQueued':
     case 'analysisRunning':
     case 'starting':
@@ -3763,7 +3784,7 @@ function repairFirstStatusLines(
     lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
     lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
-    lines.push('Next safe command: run ripr: Start Current Repair, or ripr: Copy Current Repair Packet.');
+    lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
     lines.push('Top repair item: not_available');
     lines.push('Related test or target: not_available');
@@ -4504,9 +4525,11 @@ function capitalizeFirst(value: string): string {
  *   explicit line that the published findings are not trustworthy evidence
  *   for this snapshot. Run statuses without component detail keep the canned
  *   presentations unchanged;
- * - `'seams_deferred'` additionally gets its own disclosure: interactive saves
- *   defer the seam inventory, so the summary says seam/gap evidence is deferred
- *   and the recovery is the full refresh;
+ * - `'seams_deferred'` gets its own `analysisDeferred` kind instead: interactive
+ *   saves defer the seam inventory on every save, so this is the normal
+ *   after-save state and renders in the default colour with its own
+ *   `$(history)` icon (#17414 finding 7). The summary still says seam/gap
+ *   evidence is deferred and the recovery is the full refresh;
  * - `'full'`, a missing run_status, and any unknown value keep today's healthy
  *   `analysisReady` presentation.
  */
@@ -4572,7 +4595,7 @@ function presentRunStatus(
   }
   if (runStatus === 'seams_deferred') {
     return {
-      kind: 'analysisLimited',
+      kind: 'analysisDeferred',
       summary: 'ripr analysis completed; spot and gap evidence is deferred.',
       detail: [
         input.detail,
@@ -4712,7 +4735,7 @@ function statusForUnavailableLanguages(
     : 'Add the language to ripr.toml [languages] enabled, then run ripr: Restart Server.';
   // A degraded base (incomplete input with component recoveries) keeps its
   // own detail and next step after the language disclosure.
-  const degradedBase = base.kind === 'analysisLimited';
+  const degradedBase = base.kind === 'analysisLimited' || base.kind === 'analysisDeferred';
   return {
     kind: 'languageNotEnabled',
     summary: `ripr did not analyze changed ${described.join(', ')}: the language adapter is not enabled.`,
@@ -5877,13 +5900,22 @@ async function writeTestClipboardCapture(text: string): Promise<void> {
   }
 }
 
+/**
+ * A command line the extension refused to hand to cmd.exe (#17823). Callers
+ * that would otherwise turn a failed CLI read into a schema or availability
+ * message show this message instead, since it names the remedy.
+ */
+export class BatchShimRefusal extends Error {}
+
+type AttemptReadRefusal = { readonly refusal: string };
+
 function execRiprProcess(
   command: string,
   args: string[],
   cwd: string
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    cp.execFile(command, args, { cwd, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    const settle = (error: cp.ExecFileException | null, stdout: string, stderr: string): void => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         reject(error);
         return;
@@ -5906,7 +5938,19 @@ function execRiprProcess(
         stdout: typeof stdout === 'string' ? stdout : String(stdout),
         stderr: typeof stderr === 'string' ? stderr : String(stderr),
       });
-    });
+    };
+    // Node refuses a shell-less spawn of a .bat/.cmd shim, so a PATH or
+    // configured shim runs through cmd.exe with the launch's quoting (#17823).
+    if (isWindowsBatchShim(command)) {
+      const shim = windowsBatchShimCommandLine(command, args);
+      if ('refusal' in shim) {
+        reject(new BatchShimRefusal(shim.refusal));
+        return;
+      }
+      cp.exec(shim.commandLine, { cwd, maxBuffer: 1024 * 1024 }, settle);
+      return;
+    }
+    cp.execFile(command, args, { cwd, maxBuffer: 1024 * 1024 }, settle);
   });
 }
 

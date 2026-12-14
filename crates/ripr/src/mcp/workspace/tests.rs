@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcomeCounts, AnalysisRecovery,
@@ -117,6 +118,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -334,6 +336,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         in_flight: false,
         last_good: Some(Arc::new(limited_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -581,6 +584,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -674,6 +678,7 @@ fn session_with_varied_findings_plus(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3106,6 +3111,41 @@ fn refresh_document_reports_failure_without_dropping_last_known_good() -> Result
     Ok(())
 }
 
+/// #17007: a failed later attempt must not present the retained snapshot as
+/// the answer to the failed request; the stale marker sits on the fields an
+/// agent reads first, on both the refresh and the status session surfaces.
+#[test]
+fn failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status() -> Result<(), String> {
+    let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
+    let healthy = refresh_document(&session);
+    if healthy.pointer("/snapshot/stale").is_some() || healthy.pointer("/scope/stale").is_some() {
+        return Err(format!(
+            "a healthy refresh must carry no stale marker: {healthy}"
+        ));
+    }
+    session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
+    session.last_failure_base = Some("no-such-base".to_string());
+    let document = refresh_document(&session);
+    for pointer in ["/snapshot", "/scope"] {
+        let value = document.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base"))
+        {
+            return Err(format!("{pointer} lost its stale marker: {document}"));
+        }
+    }
+    let status = session.session_document(&SessionProfile::built_in());
+    if status.pointer("/last_completed_snapshot/stale") != Some(&json!(true)) {
+        return Err(format!("status lost its stale marker: {status}"));
+    }
+    Ok(())
+}
+
 /// #5995: the refresh analyzes only the committed default-branch diff.
 /// On a dirty tracked file it reports `no_scope` with zero findings
 /// while `ripr check --worktree` and an LSP session both report the
@@ -3133,6 +3173,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3217,6 +3258,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(untracked_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3619,6 +3661,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             in_flight: false,
             last_good: Some(Arc::new(snapshot)),
             last_failure: None,
+            last_failure_base: None,
             workspace_failure: None,
             repairs: std::collections::BTreeMap::new(),
             superseded_attempts: std::collections::BTreeMap::new(),
@@ -4620,31 +4663,49 @@ fn worktree_custody_fails_closed_on_missing_findings_or_unobserved_head() -> Res
     use crate::domain::LanguageId::Rust;
     // Agreeing digests and an observed matching head establish a commitment.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
-    let commitment = worktree_custody(&out, &findings, &inventory)?;
+    let commitment = worktree_custody(&out, &findings, &inventory).map_err(|miss| miss.reason)?;
     assert!(!commitment.is_empty());
     // No findings: nothing was bound, so no commitment is claimed.
     let (mut none, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"a")?;
     none.findings.clear();
-    let Err(reason) = worktree_custody(&none, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&none, &findings, &inventory) else {
         return Err("an empty refresh must not claim custody".to_string());
     };
-    assert!(reason.contains("no findings"), "{reason}");
-    // Unlike the committed path, an unobserved producer head is a refusal.
+    assert!(miss.reason.contains("no findings"), "{}", miss.reason);
+    assert!(
+        !miss.source_moved,
+        "an empty refresh is not a move (#17764)"
+    );
+    // Unlike the committed path, an unobserved producer head is a refusal,
+    // but a missing fact, not a move.
     let (out, findings, inventory) = refusal_inputs(Rust, None, b"a", b"a")?;
-    let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("an unobserved head must not establish custody".to_string());
     };
-    assert!(reason.contains("or was not observed"), "{reason}");
+    assert!(
+        miss.reason.contains("or was not observed"),
+        "{}",
+        miss.reason
+    );
+    assert!(
+        !miss.source_moved,
+        "an unobserved head is not a move (#17764)"
+    );
     // A moved head refuses even though the source digests agree.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-b"), b"a", b"a")?;
-    if worktree_custody(&out, &findings, &inventory).is_ok() {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("a moved head must not establish custody".to_string());
-    }
+    };
+    assert!(
+        miss.source_moved,
+        "an observed head that differs moved (#17764)"
+    );
     // Moved source bytes refuse and name the owner's path.
     let (out, findings, inventory) = refusal_inputs(Rust, Some("head-a"), b"a", b"b")?;
-    let Err(reason) = worktree_custody(&out, &findings, &inventory) else {
+    let Err(miss) = worktree_custody(&out, &findings, &inventory) else {
         return Err("moved source must not establish custody".to_string());
     };
-    assert!(reason.contains("src/lib.rs"), "{reason}");
+    assert!(miss.reason.contains("src/lib.rs"), "{}", miss.reason);
+    assert!(miss.source_moved, "moved source bytes are a move (#17764)");
     Ok(())
 }
