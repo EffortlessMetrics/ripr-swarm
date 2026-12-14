@@ -1107,6 +1107,15 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &scope.hook_calls,
             &mut untrusted_hook_entries,
         );
+        // A namespace pick declares a name in this scope. Resolve it
+        // alongside ordinary declarations so other writes and shadows win.
+        if let Some(members) = scope.implementation_tables.declaration_members(stmt) {
+            for (name, value, _) in &mut level[start..] {
+                if let Some(namespaces) = members.get(name) {
+                    *value = ScopeValue::NamespaceMember(namespaces.clone());
+                }
+            }
+        }
         // After a possible early `return`, a binding may never run.
         if returned {
             level[start..]
@@ -1438,6 +1447,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &functions,
             Some(resolved),
         ) {
+            let mut alias_guard = None;
             if let Some(call) = statement_call(stmt) {
                 if let Some(original) = source.original {
                     wrapped_callee::restore_registration(
@@ -1448,6 +1458,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     );
                 }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
+                alias_guard = scope
+                    .admission
+                    .conditional_alias_guard(call)
+                    .map(str::to_owned);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
@@ -1487,10 +1501,20 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
-            if !scope.guards.is_empty() {
+            if !scope.guards.is_empty() || alias_guard.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
-                test.conditional_registration = Some(scope.guards.join(" && "));
+                // A conditional runner alias (`cond ? test.skip : test`) is
+                // one more guard (#18016 review).
+                test.conditional_registration = Some(
+                    scope
+                        .guards
+                        .iter()
+                        .map(String::as_str)
+                        .chain(alias_guard.as_deref())
+                        .collect::<Vec<_>>()
+                        .join(" && "),
+                );
                 test.assertions.clear();
                 test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
             }
@@ -1697,8 +1721,7 @@ enum ScopeValue {
     Constructed(String),
     /// Anything else, including a shadowing function, class or parameter.
     Other,
-    /// A loop header's `{ name }` destructured from each entry of a table of
-    /// namespace imports: the same-named member of each listed namespace.
+    /// A same-named member destructured from one or more namespace imports.
     NamespaceMember(Vec<String>),
 }
 
@@ -1772,7 +1795,7 @@ impl TestScope {
                             .cloned()
                     }
                 };
-                // Only a loop header binds a namespace member, once.
+                // Only a single, unambiguous declaration can supply a namespace member.
                 let namespace_member_of = match writes.as_slice() {
                     [(ScopeValue::NamespaceMember(namespaces), Phase::Declaration)] => {
                         namespaces.clone()

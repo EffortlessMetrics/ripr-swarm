@@ -205,8 +205,9 @@ fn uncompiled_preview_file_counts(
     counts
 }
 
-/// Changed files routed to each language in `configured` (languages an
-/// inherited config enables that this binary lacks), in diff order.
+/// Changed files routed to each language in `configured` (languages this
+/// binary lacks that an inherited config lists, or that project detection
+/// found under a list-less config), in diff order.
 fn uncompiled_configured_paths(
     files: &[diff::ChangedFile],
     configured: &[LanguageId],
@@ -3725,7 +3726,8 @@ fn is_excluded_from_preview_analysis(
                     &language_config.python.excluded_file_patterns,
                     path,
                 )
-                || (crate::config::is_detectable_excluded_python_path(path)
+                || ((crate::config::is_detectable_excluded_python_path(path)
+                    || crate::config::is_python_non_product_path(path))
                     && !crate::config::is_declared_handwritten_python_path(
                         &language_config.python.handwritten_files,
                         path,
@@ -3737,13 +3739,18 @@ fn is_excluded_from_preview_analysis(
 
 /// What the excluded-path limitation says an adapter skips. The TypeScript/JS
 /// adapter also refuses docs sites and tool configuration scripts (#13088,
-/// #15947); the Python adapter applies neither rule, so its sentence must not
-/// name them.
+/// #15947); the Python adapter refuses its own non-product files (#17404),
+/// so each sentence names only what that adapter skips.
 fn excluded_path_skip_kinds(language: LanguageId) -> &'static str {
     match language {
         LanguageId::TypeScript => {
             "generated files, vendored, dependency, build-output and cache directories, \
              docs sites and tool configuration scripts"
+        }
+        LanguageId::Python => {
+            "generated files, vendored, dependency, build-output and cache directories, \
+             Sphinx `docs/conf.py`, type-check examples (`typing_tests/`) and root build scripts \
+             (`setup.py`, `noxfile.py`)"
         }
         _ => "generated files and vendored, dependency, build-output and cache directories",
     }

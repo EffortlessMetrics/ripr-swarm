@@ -80,6 +80,10 @@ pub(super) struct PythonSourceFacts {
     /// #14144/#14145). Default for a test file or one that does not parse.
     #[serde(default)]
     pub(super) route_apps: super::route_apps::RouteAppFacts,
+    /// Module-level `Name = Machine.TestCase` registrations of Hypothesis
+    /// state machines in a test file (#10761).
+    #[serde(default)]
+    pub(super) generated_machines: Vec<super::generated_machine::PythonGeneratedMachine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -598,7 +602,7 @@ fn is_top_level_module_import_line(line: &str, module: &str) -> bool {
 
 /// Whether an INI-style file exists and contains the given section header.
 fn ini_section_present(path: &Path, section: &str) -> bool {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .map(|text| text.lines().any(|line| line.trim() == section))
         .unwrap_or(false)
 }
@@ -686,6 +690,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_attribute_writes: Vec::new(),
         derived_bindings: None,
         route_apps: super::route_apps::RouteAppFacts::default(),
+        generated_machines: Vec::new(),
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -771,12 +776,21 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     );
     let module_objects = module_object_bindings(source, &module.body);
     let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    let import_time_called =
+        super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.import_time_called =
+            owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
     }
+    super::blueprint_prefix::apply_blueprint_prefixes(
+        &module.body,
+        &module_rebound_names,
+        &mut snapshot.owners,
+    );
     if !is_test_file(file) {
         let route_receivers: Vec<&str> = snapshot
             .owners
@@ -825,6 +839,10 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         },
         &mut snapshot.tests,
     );
+    if is_test_file(file) {
+        snapshot.generated_machines =
+            super::generated_machine::collect_generated_machines(source, &module.body, &imports);
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);

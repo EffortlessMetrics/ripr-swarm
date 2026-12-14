@@ -43,9 +43,11 @@ Linked issues:
 - #16353 (getter read straight off `new Class(...)`)
 - #16306 (class method shadowed by a same-key field; rule 28)
 - #16314 (class method replaced by an assignment; rule 29)
+- #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
+- #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
@@ -581,7 +583,19 @@ ragged rows keep `typescript_table_case_unresolved`.
 Each assertion expression is tried in this order; the first match wins:
 
 1. chai BDD `expect(...).<chain>.<terminal>`, only when the file binds
-   chai `expect` or the chai module;
+   chai `expect` or the chai module, or imports `expect` from `vitest`
+   (Vitest's `expect` is built on chai and answers both APIs, #19166; the
+   `@jest/globals` one does not, and a chain on it stays unread; a file
+   that spells `<binding>.extend` on its Vitest `expect` keeps only step 2,
+   since an added matcher can replace a chai terminal; other spellings of
+   the call (a bracket member, a copy of the binding) and a matcher added in
+   a setup file are not seen, as chai plugins are not for chai's own
+   `expect`; `v.expect`, `.resolves`/`.rejects` ahead of a chai chain and
+   Vitest globals with no import stay unread). A chai equality terminal
+   takes the step 2 caps on `toBe`: a self-comparing dynamic expected
+   (rule 9), a top-level asymmetric matcher, and an equality on a derived
+   property (`typeof f(x)`, `[f(x)].length`) read `relational_check` / weak
+   on either library's `expect`;
 2. Jest/Vitest `expect(...)[.resolves|.rejects][.not].<matcher>(...)`;
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported
@@ -1091,7 +1105,10 @@ Candidates come from the first non-empty tier:
    - static method: `ClassMethodCall` through the class name or an import;
    - function, arrow or component, in order: an owner-module mock or a
      spy fabrication blocks every relation; then `DirectOwnerCall` (a
-     call boundary, not shadowed, with a declaration anchor);
+     call boundary, not shadowed, with a declaration anchor; a body-local
+     `const { owner } = await import("<owner module>")` anchors like a
+     `require` of it when the owner is a plain named top-level export, since
+     #6940, and any other dynamic-import shape stays unknown);
      `ImportAliasOwnerCall` (`import { owner as local }` and `local(`);
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or
@@ -1828,6 +1845,26 @@ relation; a spy on `other` leaves `first` credited. A read-only
 `Object.prototype` method borrowed through `.call` or `.apply`
 (`Object.prototype.hasOwnProperty.call(X.prototype, 'm')`) reads its argument
 and withholds nothing (#18840).
+
+A prototype write in another module the test file loads withholds the
+relation for that file's tests only (#18873). A module that imports a class
+and writes a member on its prototype (`Cart.prototype.first = ...`, a
+compound assignment, a string-literal bracket key, a literal key of
+`Object.assign(Cart.prototype, { ... })` or of
+`Object.defineProperty(Cart.prototype, 'first', ...)`, at any depth, on a
+receiver chain that starts at a name the module imports, including a
+`require` binding declared inside a function) replaces the method
+for every test file that loads it. The loads followed are relative static
+imports, re-exports and literal `require(...)` / `import(...)` calls at any
+depth, four hops and 256 files from the test file, and only into sources
+this analysis read: nothing is resolved or read from disk, so an untracked
+file cannot change a committed-history result. The member name joins the
+test file's replacement names, so the method-replacement guard refuses the
+relation as it does for a write in the test file itself; the method keeps
+its relations to tests of files that do not load the writer. A patch that
+still calls the original withholds too. Not read: a static write
+(`Cart.total = ...`) from another module, a computed key, a bare, aliased or
+computed specifier, and a writer only a runner setup file loads.
 
 ### Observation guard
 
@@ -2620,6 +2657,24 @@ deeper member record nothing. A namespace whose members the file may replace
 reading a member or destructuring it, such as `Object.assign(lib, stubs)`,
 `const alias = lib` or `{ lib }`) no longer holds the module's export
 there, so members read off it record nothing.
+
+A file-level `let { digest } = cryptoJS` or `const` equivalent also
+binds the same-named export of `import * as cryptoJS` (#18985). The first
+statement of a file-level `for (let type of ['js', 'node'])` loop may
+instead select `type === 'js' ? cryptoJS : cryptoNode`. Both arms must
+run over the literal string list and both must name ES namespace imports.
+The selected export must resolve to the called declaration. A private
+function with the same name as a renamed or forwarded export gets no
+call credit. Writes to the picked name, shadowing, opaque
+code, computed keys, defaults, rest and renamed bindings withhold this
+reading. A tagged loop also refuses a reassigned selector, a body that
+can skip iterations, or a test callback that reads the selector or uses
+one selected member to guard another. A loop test on a selected member
+can skip a later call when its body exits the callback. A counted loop
+over a selected value's length alone does not do so. A guarded sibling registration
+supplies no member credit. A bare use of a selected
+module value, including one forwarded through a bounded re-export chain,
+relates as `ModuleValueUse` without oracle credit.
 
 A loop that runs one suite over a table of namespace imports calls each
 module's export (#13592, unjs/ohash `test/crypto.test.ts`). With
@@ -3825,6 +3880,13 @@ keys); do not take the next number.
   same-named package symbol keeps the field guidance. Each test body asserts
   the runtime value (the field's for a shadowed case, the method's for a
   control).
+- #18873 (rule 29, prototype write in a loaded module):
+  `crates/ripr/tests/typescript_loaded_module_prototype_write.rs` runs
+  `ripr check` on a class whose method a plugin module patches, loaded by a
+  side-effect import, a `require` or `import()` in the test body, a helper and
+  an index re-export, in each literal write form, with controls that stay
+  `exposed` (another member, a plugin the test file does not load, a class
+  the module declares itself).
 - #16314 (rule 29, replaced class method):
   `crates/ripr/src/analysis/language/typescript/tests/replaced_method_tests.rs`
   runs `analyze_diff` on a method replaced by a constructor `this.total = ...`

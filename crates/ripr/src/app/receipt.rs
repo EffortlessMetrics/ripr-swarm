@@ -17,7 +17,7 @@
 //!   read as "the receipt is valid/fresh" (fail-closed honesty rule). A
 //!   named `--ledger` that cannot be read or parsed is an error (#4727).
 //! - All error paths are fail-closed: on any validation failure nothing is
-//!   written and a non-zero exit is triggered via `Err(String)`.
+//!   written and the CLI exits non-zero.
 
 use crate::agent::loop_commands::shell_arg;
 use crate::output::gap_decision_ledger::parse_gap_records_json;
@@ -196,8 +196,26 @@ pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String
 pub(crate) fn check_receipt(
     opts: &ReceiptCheckOptions,
 ) -> Result<(String, ReceiptCrossRefResult), String> {
-    let report = check_receipt_report(opts)?;
+    let report = check_receipt_report(opts).map_err(|error| error.message)?;
     Ok((report.message, report.cross_ref))
+}
+
+/// Diagnostic for a refused canonical receipt check. A known foreign family
+/// can supply its own review route without becoming a valid gap receipt
+/// (#16329).
+#[derive(Debug)]
+pub(crate) struct ReceiptCheckError {
+    pub(crate) message: String,
+    pub(crate) next_command: Option<&'static str>,
+}
+
+impl From<String> for ReceiptCheckError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            next_command: None,
+        }
+    }
 }
 
 /// A `receipt check` verdict plus the ids it compared, so a failed
@@ -259,7 +277,7 @@ impl ReceiptCheckReport {
 /// [`check_receipt`] with the ids it compared (#16511).
 pub(crate) fn check_receipt_report(
     opts: &ReceiptCheckOptions,
-) -> Result<ReceiptCheckReport, String> {
+) -> Result<ReceiptCheckReport, ReceiptCheckError> {
     let path = resolve_check_path(opts)?;
     // The path as ripr opens it. `display_path` is a stable identity encoding
     // that escapes `%` again, and a default receipt file name already contains
@@ -290,7 +308,29 @@ pub(crate) fn check_receipt_report(
         )
     })?;
 
-    validate_receipt_structure(&value, &path)?;
+    if let Err(message) = validate_receipt_structure(&value, &path) {
+        if crate::output::agent_receipt::is_agent_workflow_receipt(&value) {
+            let next = "ripr agent review-summary";
+            let default = crate::agent::loop_commands::WORKFLOW_AGENT_RECEIPT_ARTIFACT;
+            // `review-summary` reads only the default workflow receipt, so a
+            // receipt checked from another path gets the step that puts it
+            // there instead of a runnable route that would review a
+            // different (or missing) file.
+            if path.ends_with(Path::new(default)) {
+                return Err(ReceiptCheckError {
+                    message: format!(
+                        "receipt at {displayed} is an agent workflow receipt; run `{next}` in the workflow root to review {default}"
+                    ),
+                    next_command: Some(next),
+                });
+            }
+            return Err(format!(
+                "receipt at {displayed} is an agent workflow receipt; `{next}` reviews only {default} in the workflow root, so copy this file to that path before running it"
+            )
+            .into());
+        }
+        return Err(message.into());
+    }
 
     // Extract the canonical_gap_id from the validated receipt.
     let canonical_gap_id = value["canonical_gap_id"].as_str().unwrap_or("").to_string();
@@ -303,7 +343,8 @@ pub(crate) fn check_receipt_report(
         return Err(format!(
             "receipt at {} is for canonical_gap_id `{canonical_gap_id}`, not the requested --gap `{gap}`",
             path.display()
-        ));
+        )
+        .into());
     }
 
     // Cross-reference against the ledger when provided.

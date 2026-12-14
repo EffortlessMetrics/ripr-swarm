@@ -10742,6 +10742,24 @@ fn classify_resolved_owner_once(
     let related_candidates = object_member_gate
         .as_ref()
         .map_or(related_candidates, |gate| &gate.kept);
+    // RIPR-SPEC-0247 rule 2 (#17991): a loose `==` literal pin reads weak
+    // for a change that may alter the value's type.
+    let loose_demoted = ts_loose_literal_demotions(
+        owner,
+        related_candidates,
+        line_text,
+        old_line_text,
+        context.single_line_replacement,
+        alias_map,
+        workspace_root,
+    );
+    let loose_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if loose_demoted.is_empty() {
+        related_candidates
+    } else {
+        loose_rebound = ts_rebind_loose_literal_demotions(related_candidates, &loose_demoted);
+        &loose_rebound
+    };
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
     // `ts_oracle_kind_matches_seam` filter that `strongest_family_matching_oracle`
@@ -11619,6 +11637,26 @@ fn classify_resolved_owner_once(
                 missing
             },
         )
+    } else if related.is_empty()
+        && let Some((loader, spelling)) = super::module_load_reach::test_loading_owner_module(
+            owner,
+            all_tests,
+            alias_map,
+            workspace_root,
+        )
+    {
+        // #17558: a test loads the module of this module-scope value for its
+        // side effect, which runs the changed initializer; that run is not
+        // traced, so the empty relation set is not a confident negative.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            vec![super::module_load_reach::module_load_missing(
+                owner, loader, &spelling,
+            )],
+        )
     } else if related.is_empty() {
         (
             ExposureClass::NoStaticPath,
@@ -12190,6 +12228,9 @@ fn classify_resolved_owner_once(
         .collect();
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
+    }
+    if !matches!(class, ExposureClass::Exposed) {
+        missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
     }
 
     // #17779: a strictness flip whose guarded branch returns a compared
@@ -13085,6 +13126,23 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #18457: a changed line inside a closure the owner only hands to a call
+    // that need not invoke it runs only if that callee calls it, which ripr
+    // does not establish.
+    if let Some(passed) = ts_passed_closure(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![format!(
+            "The change to `{}` sits inside {} that `{}` hands to `{}`, and ripr did not establish that `{}` calls it under the related tests. The assertion can pass without the changed line running. Add a test in which `{}` runs it, and assert on what it produces.",
+            context.owner.name,
+            passed.closure,
+            context.owner.name,
+            passed.callee,
+            passed.callee,
+            passed.callee
+        )];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
@@ -13343,6 +13401,26 @@ fn ts_apply_post_ladder_rules(
         "The change to `{}` only adds or drops the additive term `{term}`, which {reason}. Add a case whose input makes `{term}` non-zero.",
         context.owner.name
     )];
+}
+
+/// #18457: the closure the changed line sits in when the owner only passes
+/// it to a call that need not invoke it (`passed_closure_guard`).
+fn ts_passed_closure(
+    context: &TsPostLadderContext<'_>,
+) -> Option<super::passed_closure_guard::PassedClosure> {
+    let root = context.workspace_root?;
+    if context.candidates.is_empty() {
+        return None;
+    }
+    let owner = context.owner;
+    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    super::passed_closure_guard::changed_line_in_passed_closure(
+        &owner.file,
+        &source,
+        (owner.start_line, owner.end_line),
+        context.line,
+        context.line_text,
+    )
 }
 
 /// RIPR-SPEC-0246 rule 6: `true` only when the changed line is located in a
@@ -16692,14 +16770,30 @@ fn module_entry_reach_summary(
     } else {
         "same-module"
     };
+    // #17562: a call chain longer than the plain-call bound is disclosed.
+    let deep_called = called_entries
+        .iter()
+        .filter(|entry| entry.beyond_call_bound())
+        .count();
+    let max_hops = super::module_entries::MODULE_ENTRY_MAX_HOPS;
+    let (callers, entries) = if deep_called > 0 && deep_called == called_entries.len() {
+        (format!("callers more than {max_hops} calls away"), entries)
+    } else if deep_called > 0 {
+        (
+            "callers".to_string(),
+            format!("{entries}; some more than {max_hops} calls away"),
+        )
+    } else {
+        ("callers".to_string(), entries)
+    };
     if discriminator_unknown {
         return format!(
-            "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.",
+            "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.",
             owner.name, entries
         );
     }
     format!(
-        "Related tests reach `{}` only through {scope} callers ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
+        "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
         owner.name, entries, owner.name
     )
 }

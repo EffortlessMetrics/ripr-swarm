@@ -3272,9 +3272,9 @@ pub(crate) fn related_test_candidates<'a>(
             .iter()
             .filter(in_owner_package)
             .filter_map(|test| {
-                heuristic_relation(test, owner, alias_map, workspace_root).map(|relation| {
-                    related_candidate(test, relation, owner, alias_map, workspace_root)
-                })
+                heuristic_relation(test, owner, reexport_index, alias_map, workspace_root).map(
+                    |relation| related_candidate(test, relation, owner, alias_map, workspace_root),
+                )
             })
             .collect()
     };
@@ -3542,6 +3542,16 @@ pub(crate) fn owner_call_relation(
     if !import_alias_owner_locals(test, owner, alias_map, workspace_root).is_empty() {
         return Some(TypeScriptRelationKind::ImportAliasOwnerCall);
     }
+    let calls_owner = |import: &TypeScriptImport| {
+        import_references_owner_call(
+            import,
+            test,
+            owner,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        )
+    };
     // Named (or namespace) import of the owner from the owner's module with a
     // call through the import's local binding. The same identity guards as the
     // direct-call arm apply: a body-local declaration of the import's local
@@ -3566,14 +3576,14 @@ pub(crate) fn owner_call_relation(
         if default_object_second_binding(import, test, owner, alias_map, workspace_root) {
             return false;
         }
-        import_references_owner_call(import, test, owner)
+        calls_owner(import)
     }) {
         // A namespace import synthesized from `export * as ns from` reached
         // the owner through a re-export, so it discloses as one.
         let through_namespace_reexport = test.imports_in_file.iter().any(|import| {
             import.imported.as_deref() == Some(NAMESPACE_REEXPORT_IMPORTED)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
-                && import_references_owner_call(import, test, owner)
+                && calls_owner(import)
         });
         return Some(if through_namespace_reexport {
             TypeScriptRelationKind::ReExportChainFollowed
@@ -4071,6 +4081,7 @@ pub(crate) fn module_initializer_observer_relation(
 fn module_value_use_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
@@ -4082,16 +4093,32 @@ fn module_value_use_relation(
     let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
     let body = masked.as_str();
     test.imports_in_file.iter().any(|import| {
-        if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
-            return false;
-        }
-        if enclosing_scope_shadows(test, &import.local) {
+        let direct =
+            import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
+        if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
             return false;
         }
         if import.namespace {
-            return !owner.commonjs_whole_function
-                && contains_member_reference(body, &import.local, &owner.name)
-                && !local_identifier_declared_in_test_body(body, &import.local);
+            if owner.commonjs_whole_function {
+                return false;
+            }
+            if direct && contains_member_reference(body, &import.local, &owner.name) {
+                return !local_identifier_declared_in_test_body(body, &import.local);
+            }
+            // nanoid forwards urlAlphabet through both namespace entry points.
+            // A bare read of the selected value supplies no call or oracle.
+            return destructured_namespace_binding(import, test, owner)
+                && contains_identifier_reference(body, &owner.name)
+                && !local_identifier_declared_in_test_body(body, &import.local)
+                && (direct
+                    || reexport_index.resolve_to_owner(
+                        test,
+                        &import.source,
+                        &owner.name,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ));
         }
         import.imported.as_deref().is_some_and(|imported| {
             (imported == owner.name && !owner.commonjs_whole_function)
@@ -6219,14 +6246,38 @@ fn owner_name_destructure_binding_mismatch(
                     workspace_root,
                 ));
             }
-            // A dynamic `import(...)` source is never parsed, so where it
-            // points stays unknown: a shadow for the legacy answer (the
-            // assertion stays unread), but not an affirmative mismatch. The
-            // extractor is line-based, so an initializer that continues on
-            // the next line (`= await` / `=` then `import(...)`) leaves an
-            // empty remainder here: its source is unseen, hence unknown too.
+            // `await import("<path>")` (#6940): resolved like `require`.
+            // Destructuring the module namespace binds the owner only when
+            // the owner is a plain named export, so an owner-module source
+            // for any other owner shape stays unknown.
+            if let Some(source) = awaited_dynamic_import_source(init) {
+                return match import_source_resolution(
+                    &test.file,
+                    &source,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    ImportSourceResolution::OwnerModule
+                        if !dynamic_import_destructure_binds_owner(owner) =>
+                    {
+                        Some(OwnerBindingMismatch::Unresolved)
+                    }
+                    resolution => from_resolution(resolution),
+                };
+            }
+            // Any other dynamic `import(...)` shape (not awaited, a computed
+            // or template specifier, a trailing `.then`/member/cast) stays
+            // unknown: a shadow for the legacy answer (the assertion stays
+            // unread), but not an affirmative mismatch. The extractor is
+            // line-based, so an initializer that continues on the next line
+            // (`= await` / `=` then `import(...)`) leaves an empty remainder
+            // here: its source is unseen, hence unknown too.
             let after_await = init.trim_start_matches("await").trim_start();
-            if after_await.is_empty() || after_await.starts_with("import(") {
+            let dynamic_import_keyword = after_await
+                .strip_prefix("import")
+                .is_some_and(|rest| !rest.starts_with(is_javascript_identifier_char));
+            if after_await.is_empty() || dynamic_import_keyword {
                 return Some(OwnerBindingMismatch::Unresolved);
             }
             // `<namespace>` where the namespace import binds the owner's
@@ -6287,6 +6338,17 @@ fn owner_name_destructured_from_owner_source(
                     workspace_root,
                 ) == ImportSourceResolution::OwnerModule;
             }
+            // `await import("<path>")` of the owner's module (#6940).
+            if let Some(source) = awaited_dynamic_import_source(init) {
+                return dynamic_import_destructure_binds_owner(owner)
+                    && normalized_relative_import_module(
+                        &test.file,
+                        &source,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .is_some_and(|module| module == normalized_module_path(&owner.file));
+            }
             let init_ident: String = init
                 .chars()
                 .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$')
@@ -6303,6 +6365,51 @@ fn owner_name_destructured_from_owner_source(
                     )
             })
         })
+}
+
+/// The specifier of an initializer that is exactly
+/// `await import("<path>")` (single or double quotes, or a backtick literal
+/// with no substitution). Anything else returns `None`: an unawaited import
+/// binds a promise, and a trailing `.then(...)`, member access or cast means
+/// the destructure no longer reads the module namespace (#6940).
+pub(crate) fn awaited_dynamic_import_source(init: &str) -> Option<String> {
+    let after_await = init.strip_prefix("await")?;
+    if !after_await.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = after_await
+        .trim_start()
+        .strip_prefix("import(")?
+        .trim_start();
+    let quote = rest.chars().next()?;
+    if !matches!(quote, '"' | '\'' | '`') {
+        return None;
+    }
+    let body = rest.strip_prefix(quote)?;
+    let end = body.find(quote)?;
+    let specifier = &body[..end];
+    if quote == '`' && specifier.contains("${") {
+        return None;
+    }
+    let tail = body[end + quote.len_utf8()..]
+        .trim_start()
+        .strip_prefix(')')?;
+    // `init` arrives with one trailing `;` trimmed; a trailing line comment
+    // (`await import('x'); // note`) still leaves the namespace read whole.
+    let tail = tail.trim_start();
+    let tail = tail.strip_prefix(';').unwrap_or(tail).trim_start();
+    (tail.is_empty() || tail.starts_with("//")).then(|| specifier.to_string())
+}
+
+/// Whether `const { <owner> } = await import(<owner module>)` binds the
+/// owner: only a plain named export of a top-level function does. A default
+/// export, a CommonJS whole-function or default export, or a class member is
+/// not a property of the module namespace under the owner's name.
+pub(crate) fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
+    !owner.exported_as_default
+        && !owner.commonjs_default_export
+        && !owner.commonjs_whole_function
+        && owner.class_name.is_none()
 }
 
 /// Extract the string-literal path from a `require("...")` call in `init`
@@ -6613,14 +6720,15 @@ pub(crate) fn awaited_import_binding_before(body: &str, at: usize) -> Option<Str
 fn heuristic_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<TypeScriptRelationKind> {
     if let Some(view) = test.reach_view() {
-        return heuristic_relation(&view, owner, alias_map, workspace_root);
+        return heuristic_relation(&view, owner, reexport_index, alias_map, workspace_root);
     }
     if owner.owner_kind == OwnerKind::ModuleFunction {
-        return module_value_use_relation(test, owner, alias_map, workspace_root)
+        return module_value_use_relation(test, owner, reexport_index, alias_map, workspace_root)
             .then_some(TypeScriptRelationKind::ModuleValueUse);
     }
     if !heuristic_owner_supported(owner) {
@@ -7543,29 +7651,33 @@ pub(crate) fn commonjs_default_binding(import: &TypeScriptImport, owner: &TypeSc
         && owner.class_name.is_none()
 }
 
-/// `digest(...)` where the test's loop header bound `digest` to the same-named
+/// The test's loop header bound `digest` to the same-named
 /// member of each namespace import in a file-level table that lists `import`
 /// (#13592, unjs/ohash): one iteration runs `import.local.digest(...)`, so the
 /// call is the namespace member call written once for every implementation.
-/// The binding is the loop's own `const`, so nothing in the body can rebind
-/// it except a body-local declaration, which the guard below refuses.
-fn loop_namespace_member_call(
+/// A direct namespace pick or a literal tag selecting both implementations
+/// supplies the same fact (#18985). A shadow in the callback invalidates it.
+fn destructured_namespace_binding(
     import: &TypeScriptImport,
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
 ) -> bool {
     !owner.exported_as_default
+        && test.conditional_registration.is_none()
         && test.scope_bindings.iter().any(|binding| {
             binding.name == owner.name && binding.namespace_member_of.contains(&import.local)
         })
-        && contains_call_name(&test.body_text, &owner.name)
         && !local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        && !local_destructured_in_test_body(&test.body_text, &owner.name)
 }
 
 fn import_references_owner_call(
     import: &TypeScriptImport,
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> bool {
     let body_text = test.body_text.as_str();
     // RIPR-SPEC-0243 rule 19: `require()` of a CommonJS `module.exports =
@@ -7579,7 +7691,13 @@ fn import_references_owner_call(
     if import.namespace {
         return !owner.commonjs_whole_function
             && (contains_member_call_name(body_text, &import.local, &owner.name)
-                || loop_namespace_member_call(import, test, owner));
+                || (destructured_namespace_binding(import, test, owner)
+                    && contains_call_name(body_text, &owner.name)
+                    // A private digest can share its name with the public
+                    // `export { replacement as digest }` picked by the test.
+                    && reexport_index.direct_named_callable_export(
+                        owner, test, alias_map, workspace_root,
+                    )));
     }
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export
     // default { name }` object holds the owner reaches it as
@@ -8894,46 +9012,30 @@ fn body_has_catch_binding(masked: &str, identifier: &str) -> bool {
     false
 }
 
+/// A bare arrow parameter shadows a namespace pick even when a formatter
+/// omits the space before the arrow. Both shadow scans use the same token
+/// boundaries and exclude type positions such as `(): typeof price => x`.
+pub(super) fn bare_arrow_parameters(masked: &str) -> impl Iterator<Item = &str> {
+    masked.match_indices("=>").filter_map(|(at, _)| {
+        let head = masked[..at].trim_end();
+        let before = head.trim_end_matches(is_javascript_identifier_char);
+        let name = &head[before.len()..];
+        if name.is_empty() || before.ends_with('.') {
+            return None;
+        }
+        let prefix = before.trim_end();
+        let word = &prefix[prefix.trim_end_matches(is_javascript_identifier_char).len()..];
+        (!prefix.ends_with(':') && !matches!(word, "typeof" | "keyof")).then_some(name)
+    })
+}
+
 /// Arrow or function parameters that bind the name: `(cost) =>`,
 /// `(a, cost) =>`, `cost =>`, `function f(cost)`, `function (cost)`.
 /// Only a parameter list directly feeding `=>` (or a `function` keyword
 /// parameter list) counts, so a call argument `(cost)` never matches.
 fn body_has_arrow_or_function_param_binding(masked: &str, identifier: &str) -> bool {
-    // Bare single-parameter arrow: `cost => ...`.
-    {
-        let needle = format!("{identifier} =>");
-        let mut from = 0usize;
-        while let Some(rel) = masked[from..].find(needle.as_str()) {
-            let at = from + rel;
-            let head = &masked[..at];
-            let before_ok = head
-                .chars()
-                .next_back()
-                .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.');
-            if before_ok {
-                // `: typeof price => x` spells a type-space use (a `typeof`
-                // type query or a type-annotation colon), not a bare
-                // parameter binding (PR #7651 review).
-                let run: String = head
-                    .chars()
-                    .rev()
-                    .skip_while(|ch: &char| ch.is_whitespace())
-                    .take_while(|ch: &char| is_javascript_identifier_char(*ch))
-                    .collect();
-                let word: String = run.chars().rev().collect();
-                if matches!(word.as_str(), "typeof" | "keyof") {
-                    from = at + needle.len();
-                    continue;
-                }
-                let precedes = head.chars().rev().find(|ch: &char| !ch.is_whitespace());
-                if precedes == Some(':') {
-                    from = at + needle.len();
-                    continue;
-                }
-                return true;
-            }
-            from = at + needle.len();
-        }
+    if bare_arrow_parameters(masked).any(|name| name == identifier) {
+        return true;
     }
     // Parenthesized parameter list directly feeding `=>`.
     {

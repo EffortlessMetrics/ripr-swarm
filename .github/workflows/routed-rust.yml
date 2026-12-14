@@ -195,6 +195,8 @@ jobs:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           EVENT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
@@ -206,11 +208,33 @@ jobs:
               parents="$(git rev-list --parents -n 1 "$EVENT_SHA")"
               read -r _self p1 p2 extra <<<"$parents"
               [ -n "${p1:-}" ] && [ -n "${p2:-}" ] && [ -z "${extra:-}" ] || { echo "::error::trusted admission source is not a two-parent merge commit: $EVENT_SHA"; exit 1; }
-              if [[ ! "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ || ! "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ||
-                    "$p1" != "$EXPECTED_BASE" || "$p2" != "$EXPECTED_HEAD" ]]; then
-                echo "::error::PR preview parents do not match the destination pinned at admission start and the requested head"
+              [[ "$EXPECTED_HEAD" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::requested head $EXPECTED_HEAD is not a commit sha"; exit 1; }
+              # The second parent is the pull request head the preview names.
+              # It must be the requested head.
+              if [ "$p2" != "$EXPECTED_HEAD" ]; then
+                echo "::error::PR preview names head $p2, not the requested head $EXPECTED_HEAD; push the branch again so GitHub mints a preview for the requested head, then request qualification again"
                 exit 1
               fi
+              # The first parent is the base the preview was minted against.
+              # GitHub does not re-mint that preview when the base branch
+              # moves, so for every pull request whose head predates the
+              # newest landing it names a former tip of the base branch.
+              # The preview is therefore compared as a commit ON the base
+              # branch, not as the live base tip: a preview minted against a
+              # former tip is still the merge this pull request names.
+              [[ "$EXPECTED_BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::base branch tip $EXPECTED_BASE is not a commit sha"; exit 1; }
+              base_status="$(gh api --method GET "repos/$REPOSITORY/compare/$p1...$EXPECTED_BASE" --jq '.status // empty' 2>/dev/null || true)"
+              if [ -z "$base_status" ]; then
+                echo "::error::PR preview base $p1 could not be compared with base branch tip $EXPECTED_BASE; the base comparison is unavailable, so this preview is not admitted; request qualification again"
+                exit 1
+              fi
+              case "$base_status" in
+                ahead|identical) ;;
+                *)
+                  echo "::error::PR preview base $p1 is not a commit on the base branch (compare status: $base_status); push the branch again so GitHub mints a preview against the current base branch, then request qualification again"
+                  exit 1
+                  ;;
+              esac
               sha="$p1"
               ;;
             merge_group) sha="$GROUP_BASE_SHA" ;;
