@@ -6,6 +6,7 @@ use crate::domain::{Probe, RelationReason};
 
 pub(in crate::analysis) struct ProbeContext<'a> {
     pub propagation_origin: Option<&'a crate::analysis::diff::ChangedLine>,
+    pub whole_function_arm: Option<crate::analysis::probes::WholeFunctionArm>,
     pub probe: &'a Probe,
     pub owner_fn: Option<&'a FunctionSummary>,
     /// Related tests paired with their relation reason so `reveal_evidence`
@@ -98,12 +99,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// predicate's infection by folding both versions; `None` keeps the
     /// ordinary reading.
     pub literal_condition: Option<super::LiteralConditionChange>,
-    /// #15272: the base-side text of an owner whose only changed line is the
-    /// probe's, as the diff establishes it, when the related tests assert
-    /// the owner only where both versions return the same value. Lets the
-    /// infection stage withhold their credit; `None` keeps the ordinary
-    /// reading.
-    pub owner_baseline: Option<String>,
+    /// The verified one-line baseline when all asserted inputs agree (#15272)
+    /// or the two literal count ranges themselves are equal (#18534).
+    pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
@@ -139,6 +137,7 @@ impl<'a> ProbeContext<'a> {
     ) -> Self {
         Self {
             propagation_origin: None,
+            whole_function_arm: None,
             probe,
             owner_fn,
             related_tests,

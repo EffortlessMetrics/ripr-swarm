@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 
@@ -77,7 +78,7 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "5_000".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     Ok(())
@@ -97,7 +98,7 @@ fn wrongval_assertion_through_a_turbofish_call_is_contradicted() -> Result<(), S
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "5_000".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     let consistent = verdict_for_owner(
@@ -235,7 +236,7 @@ fn wrong_assert_ne_is_contradicted_and_correct_ne_is_consistent() -> Result<(), 
         wrong?,
         ExactValueVerdict::Contradicted {
             expected: "3_500".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     let correct = verdict_for_owner(
@@ -248,7 +249,7 @@ fn wrong_assert_ne_is_contradicted_and_correct_ne_is_consistent() -> Result<(), 
 
 #[test]
 fn contradiction_summary_names_both_values() {
-    let summary = contradiction_summary("5_000", 3_500);
+    let summary = contradiction_summary("5_000", "3500");
     assert!(
         summary.contains("5_000") && summary.contains("3500"),
         "{summary}"
@@ -280,7 +281,7 @@ pub fn discounted_total(amount_cents: u64, discount_threshold_cents: u64) -> u64
         contradicted?,
         ExactValueVerdict::Contradicted {
             expected: "3_000".to_string(),
-            evaluated: 2_700,
+            evaluated: "2700".to_string(),
         }
     );
     let consistent =
@@ -308,7 +309,7 @@ pub fn discounted_total(amount_cents: i64, discount_threshold_cents: i64) -> i64
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "-40".to_string(),
-            evaluated: 40,
+            evaluated: "40".to_string(),
         }
     );
     Ok(())
@@ -348,6 +349,46 @@ fn debug_equality_macros_folds_like_plain_equality() -> Result<(), String> {
     )?;
     assert!(matches!(wrong_ne, ExactValueVerdict::Contradicted { .. }));
     Ok(())
+}
+
+#[test]
+fn only_identical_literal_count_ranges_with_a_wrapped_endpoint_agree() {
+    let source = |expression| format!("fn f(x: u8) -> u64 {{ {expression} }}");
+    for (before, after, agrees) in [
+        ("(0..44u8).count()", "(0..300u8).count()", true),
+        (
+            "(0..2).count() as u64",
+            "(0..4294967298).count() as u64",
+            true,
+        ),
+        ("(0u8..44).count()", "(0u8..0x12c).count()", true),
+        ("(44u8..=45).count()", "(300u8..=45).count()", true),
+        ("(0..128i8).count()", "(0..384i8).count()", true),
+        ("(0..44u8).count()", "(0..45u8).count()", false),
+        ("(0..44u8).count()", "(0..301u8).count()", false),
+        ("(0..44u16).count()", "(0..300u8).count()", false),
+        ("(0..44u8).count()", "(0..=300u8).count()", false),
+        (
+            "(0..44u8).count() as u8",
+            "(0..300u8).count() as u16",
+            false,
+        ),
+        ("(0..44u8).count()", "(x..300u8).count()", false),
+        ("(0..44u8).count()", "(0..300u8).sum()", false),
+        (
+            "(0..44u8).count()",
+            "{ side_effect(); (0..300u8).count() }",
+            false,
+        ),
+        ("(0..44usize).count()", "(0..300usize).count()", false),
+        ("(0..44i8).count()", "(0..-212i8).count()", false),
+    ] {
+        assert_eq!(
+            same_wrapped_literal_count(&source(after), &source(before)),
+            agrees,
+            "{before} -> {after}"
+        );
+    }
 }
 
 #[test]
@@ -800,7 +841,7 @@ fn an_rstest_case_row_is_folded_with_its_own_literals() -> Result<(), String> {
         verdict("    #[case(4, 12)]\n    #[case::five(5, 14)]")?,
         ExactValueVerdict::Contradicted {
             expected: "14".to_string(),
-            evaluated: 15,
+            evaluated: "15".to_string(),
         }
     );
     // A row value the fold cannot read leaves the table not evaluable.
