@@ -63,7 +63,15 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
     // `--root` is kept) and write the default and relative `--out` under it.
     // Supplied input paths are read as typed from the current directory.
     super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
-    options.out = output::path::anchor_under_root(&options.root, &options.out);
+    // The typed spelling and typed root are kept for the rerun hint: a retry
+    // from the same directory must reach the same destination.
+    let typed_out = options.out.clone();
+    let typed_root = options.root_explicit.then(|| options.root.clone());
+    options.out = if options.dry_run {
+        output::path::anchor_under_root(&options.root, &options.out)
+    } else {
+        super::anchor_contained_output(&options.root, &options.out)?
+    };
     // `--dry-run` prints the baseline and never writes `--out`. Compared as
     // anchored: the typed spelling is not the file the command writes.
     if !options.dry_run {
@@ -113,6 +121,8 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
             &options.from,
             options.from_check,
             &options.out,
+            &typed_out,
+            typed_root.as_deref(),
             cfg!(windows),
         ));
     }
@@ -136,22 +146,37 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The retry command repeats the typed `--from` and `--out` spellings (inputs
+/// are read from, and a relative `--out` is anchored by, the directory and root
+/// the retry runs against) and a typed `--root`; a discovered root is found
+/// again by the retry.
 fn baseline_create_overwrite_error(
     from: &Path,
     from_check: bool,
     out: &Path,
+    typed_out: &Path,
+    typed_root: Option<&Path>,
     windows: bool,
 ) -> String {
     let from_flag = if from_check { "--from-check" } else { "--from" };
     let quoted_from = crate::agent::loop_commands::shell_arg_for(&from.to_string_lossy(), windows);
-    let quoted_out = crate::agent::loop_commands::shell_arg_for(&out.to_string_lossy(), windows);
+    let quoted_out =
+        crate::agent::loop_commands::shell_arg_for(&typed_out.to_string_lossy(), windows);
+    let root_arg = typed_root
+        .map(|root| {
+            format!(
+                " --root {}",
+                crate::agent::loop_commands::shell_arg_for(&root.to_string_lossy(), windows)
+            )
+        })
+        .unwrap_or_default();
     let shell_hint = if windows {
         ". On Windows, use Git Bash (not WSL) if a path contains $, backticks or %, or this command uses printf escape fragments. Command Prompt does not support those forms."
     } else {
         ""
     };
     format!(
-        "{} already exists; rerun `ripr baseline create {from_flag} {quoted_from} --out {quoted_out} --force` to overwrite it{shell_hint}",
+        "{} already exists; rerun `ripr baseline create{root_arg} {from_flag} {quoted_from} --out {quoted_out} --force` to overwrite it{shell_hint}",
         out.display()
     )
 }
@@ -160,8 +185,8 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
     let mut options = parse_baseline_diff_options(args)?;
     // #18180: same root resolution as `baseline create`.
     super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
-    options.out = output::path::anchor_under_root(&options.root, &options.out);
-    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    options.out = super::anchor_contained_output(&options.root, &options.out)?;
+    options.out_md = super::anchor_contained_output(&options.root, &options.out_md)?;
     super::refuse_output_naming_input(
         "baseline diff",
         &[("--out", &options.out), ("--out-md", &options.out_md)],
@@ -212,7 +237,8 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
     options.out = options
         .out
         .as_ref()
-        .map(|out| output::path::anchor_under_root(&options.root, out));
+        .map(|out| super::anchor_contained_output(&options.root, out))
+        .transpose()?;
     // `--out` naming `--baseline` is the documented in-place update (the
     // default when `--out` is omitted); only `--current` is protected, and
     // it is checked against the effective destination either way.

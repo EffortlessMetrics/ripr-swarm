@@ -38,8 +38,9 @@ skipped every `indeterminate` receipt kept nothing `ripr plus` itself wrote.
 - `ripr plus` takes `--root` and, without it, resolves the workspace root the
   way `ripr check` does (#18180). The receipt, its last-good copy and the git
   HEAD it records all use that root, not the invocation directory, and the
-  regeneration hints in its messages name that root. The artifact paths are read
-  as typed.
+  regeneration hints in its messages name that root. A committed `target` link
+  under a root other than `.` is refused before anything is written. The
+  artifact paths are read as typed.
 - "Last good" means the last receipt a run actually composed.
 - Before a read or compose failure overwrites `ripr-plus.json`, the receipt
   there is copied to `ripr-plus.last-good.json` when its `status` is not

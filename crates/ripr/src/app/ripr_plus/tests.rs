@@ -1018,10 +1018,55 @@ fn git_head_forwards_its_deadline_to_git() -> Result<(), String> {
 #[test]
 fn regeneration_hint_names_the_selected_root_not_the_current_directory() {
     let command = bound_check_command(Path::new("repo with space"));
+    // The quoting is the host's shell rule (single quotes on Unix, double on
+    // Windows), so the expectation is built from the same helper.
+    let expected = format!(
+        "ripr check --root {}",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            "repo with space"
+        ))
+    );
+    assert_eq!(command, expected);
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     assert!(
-        command.starts_with("ripr check --root '") && command.ends_with("repo with space'"),
+        command.starts_with(&format!("ripr check --root {quote}"))
+            && command.ends_with(&format!("repo with space{quote}")),
         "{command}"
     );
     assert!(!command.contains("--root ."), "{command}");
     assert_eq!(bound_check_command(Path::new(".")), "ripr check --root .");
+}
+
+#[test]
+fn refused_summary_hint_uses_the_root_bound_check_command() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-plus-refused-hint-{}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    let summary = dir.join("summary.json");
+    let result = (|| {
+        fs::write(&summary, r#"{"run_status":"refused","basis":"x"}"#)
+            .map_err(|err| format!("write summary: {err}"))?;
+        let bound = bound_check_command(Path::new("repo with space"));
+        let err = read_repo_exposure_summary_artifact(&summary, &bound)
+            .err()
+            .ok_or_else(|| "a refused summary must be refused".to_string())?;
+        if !err.contains(&format!(
+            "rerun `{bound} --format repo-exposure-summary-json`"
+        )) {
+            return Err(format!("hint must carry the bound command: {err}"));
+        }
+        if err.contains("--root .") {
+            return Err(format!("hint must not print the dot root: {err}"));
+        }
+        // Control: the dot root keeps the portable spelling.
+        let dot =
+            read_repo_exposure_summary_artifact(&summary, &bound_check_command(Path::new(".")))
+                .err()
+                .ok_or_else(|| "a refused summary must be refused".to_string())?;
+        if !dot.contains("rerun `ripr check --root . --format repo-exposure-summary-json`") {
+            return Err(format!("dot-root control: {dot}"));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    result
 }

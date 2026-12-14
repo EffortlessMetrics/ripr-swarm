@@ -36,6 +36,20 @@ impl Fixture {
         let root = base.join("repo");
         let subdir = root.join("docs/notes");
         let foreign = base.join("elsewhere");
+        // Own the cleanup before any fallible setup step runs, so a failed
+        // step drops the fixture and removes the temp tree.
+        let fixture = Self {
+            base,
+            root,
+            subdir,
+            foreign,
+        };
+        fixture.populate()?;
+        Ok(fixture)
+    }
+
+    fn populate(&self) -> Result<(), String> {
+        let (root, subdir, foreign) = (&self.root, &self.subdir, &self.foreign);
         write(
             &root.join("Cargo.toml"),
             "[workspace]\nmembers = [\"crates/core\"]\nresolver = \"2\"\n",
@@ -53,21 +67,16 @@ impl Fixture {
         write(&root.join("inputs/gate.json"), GATE)?;
         write(&root.join("inputs/summary.json"), SUMMARY)?;
         write(&subdir.join("README.md"), "notes\n")?;
-        std::fs::create_dir_all(&foreign)
+        std::fs::create_dir_all(foreign)
             .map_err(|error| format!("create {}: {error}", foreign.display()))?;
-        run_git(&root, &["init", "-q", "-b", "main"])?;
-        run_git(&root, &["config", "core.autocrlf", "false"])?;
-        run_git(&root, &["config", "commit.gpgsign", "false"])?;
-        run_git(&root, &["config", "user.name", "fixture"])?;
-        run_git(&root, &["config", "user.email", "fixture@example.invalid"])?;
-        run_git(&root, &["add", "-A"])?;
-        run_git(&root, &["commit", "-q", "-m", "base"])?;
-        Ok(Self {
-            base,
-            root,
-            subdir,
-            foreign,
-        })
+        run_git(root, &["init", "-q", "-b", "main"])?;
+        run_git(root, &["config", "core.autocrlf", "false"])?;
+        run_git(root, &["config", "commit.gpgsign", "false"])?;
+        run_git(root, &["config", "user.name", "fixture"])?;
+        run_git(root, &["config", "user.email", "fixture@example.invalid"])?;
+        run_git(root, &["add", "-A"])?;
+        run_git(root, &["commit", "-q", "-m", "base"])?;
+        Ok(())
     }
 
     fn run(&self, cwd: &Path, args: &[&str]) -> Result<Output, String> {
@@ -130,6 +139,25 @@ impl Fixture {
         } else {
             Err(format!("expected {} under the root", path.display()))
         }
+    }
+
+    /// The fixture's current commit, read from `.git` (a fresh commit on a
+    /// named branch is a loose ref) so no further process is spawned.
+    fn head_commit(&self) -> Result<String, String> {
+        let git = self.root.join(".git");
+        let head = std::fs::read_to_string(git.join("HEAD"))
+            .map_err(|error| format!("read HEAD: {error}"))?;
+        let reference = head
+            .trim()
+            .strip_prefix("ref: ")
+            .ok_or_else(|| format!("HEAD is not a branch ref: {head}"))?;
+        let commit = std::fs::read_to_string(git.join(reference))
+            .map_err(|error| format!("read {reference}: {error}"))?;
+        let commit = commit.trim().to_string();
+        if commit.len() < 40 {
+            return Err(format!("not a commit id: {commit}"));
+        }
+        Ok(commit)
     }
 
     fn clear_target(&self) -> Result<(), String> {
@@ -447,9 +475,10 @@ fn plus_anchors_the_receipt_to_the_resolved_root() -> Result<(), String> {
     fixture.assert_untouched(&fixture.foreign, "plus --root from a foreign cwd")?;
     let text = std::fs::read_to_string(fixture.root.join(receipt))
         .map_err(|error| format!("read receipt: {error}"))?;
+    let head = fixture.head_commit()?;
     assert!(
-        !text.contains("\"observed_repository_head\": \"unknown\""),
-        "the receipt binds the git HEAD at the root, not the foreign cwd: {text}"
+        text.contains(&format!("\"observed_repository_head\": \"{head}\"")),
+        "the receipt binds the git HEAD {head} at the root, not the foreign cwd: {text}"
     );
 
     fixture.clear_target()?;
@@ -630,4 +659,232 @@ fn an_anchored_output_that_lands_on_an_input_is_refused() -> Result<(), String> 
     }
     ignore_remove_dir_all(&fixture.base);
     Ok(())
+}
+
+/// F3: `--out-jsonl` is compared with the reports after anchoring, so an
+/// absolute `--out` in another directory and a relative `--out-jsonl` that
+/// shares its file name are different files under `--root`, while identical
+/// destinations are still refused.
+#[test]
+fn pr_ledger_jsonl_collision_is_judged_on_the_anchored_destinations() -> Result<(), String> {
+    let fixture = Fixture::new("root-jsonl-collision")?;
+    let root = fixture.root_text()?;
+    let gate = fixture.input("gate.json")?;
+    let foreign_out = fixture.foreign.join("ledger.json");
+    write(&foreign_out, "{}")?;
+    let foreign_text = foreign_out
+        .to_str()
+        .ok_or_else(|| "foreign path is not UTF-8".to_string())?;
+    let record = [
+        "pr-ledger",
+        "record",
+        "--pr-number",
+        "1",
+        "--base",
+        "a",
+        "--head",
+        "b",
+    ];
+
+    let mut args = record.to_vec();
+    args.extend([
+        "--root",
+        root,
+        "--gate",
+        &gate,
+        "--out",
+        foreign_text,
+        "--out-jsonl",
+        "ledger.json",
+    ]);
+    fixture.run_ok(&fixture.foreign, &args)?;
+    fixture.assert_file("ledger.json")?;
+
+    // Identical destinations: `--root .` keeps the typed spellings.
+    let mut args = record.to_vec();
+    args.extend([
+        "--root",
+        ".",
+        "--gate",
+        &gate,
+        "--out",
+        "same.json",
+        "--out-jsonl",
+        "same.json",
+    ]);
+    let output = fixture.run(&fixture.subdir, &args)?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success()
+        || !stderr.contains("--out-jsonl must not be the same path as --out, --out-md")
+        || fixture.subdir.join("same.json").exists()
+    {
+        return Err(format!("identical destinations must be refused: {stderr}"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+mod linked_output_trees {
+    use super::*;
+
+    fn link(target: &Path, at: &Path) -> Result<(), String> {
+        std::os::unix::fs::symlink(target, at)
+            .map_err(|error| format!("link {}: {error}", at.display()))
+    }
+
+    fn outside_is_empty(outside: &Path) -> Result<(), String> {
+        let entries: Vec<_> = std::fs::read_dir(outside)
+            .map_err(|error| format!("read {}: {error}", outside.display()))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        if entries.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("wrote through the link: {entries:?}"))
+        }
+    }
+
+    fn refused(fixture: &Fixture, cwd: &Path, args: &[&str]) -> Result<(), String> {
+        let output = fixture.run(cwd, args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.success() || !stderr.contains("refusing to write") {
+            return Err(format!(
+                "{args:?}: a linked output tree must be refused: {stderr}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn baseline_create_refuses_a_linked_ripr_tree_under_the_root() -> Result<(), String> {
+        let fixture = Fixture::new("root-linked-ripr")?;
+        let gate = fixture.input("gate.json")?;
+        let outside = fixture.base.join("outside");
+        std::fs::create_dir_all(&outside).map_err(|error| format!("mkdir: {error}"))?;
+        link(&outside, &fixture.root.join(".ripr"))?;
+
+        // Discovered root, default output.
+        refused(
+            &fixture,
+            &fixture.subdir,
+            &["baseline", "create", "--from", &gate],
+        )?;
+        // A typed relative root and a typed relative output.
+        refused(
+            &fixture,
+            &fixture.subdir,
+            &["baseline", "create", "--root", "../..", "--from", &gate],
+        )?;
+        refused(
+            &fixture,
+            &fixture.subdir,
+            &[
+                "baseline",
+                "create",
+                "--from",
+                &gate,
+                "--out",
+                ".ripr/b.json",
+            ],
+        )?;
+        outside_is_empty(&outside)?;
+
+        // An explicit absolute `--out` is the caller's choice.
+        let explicit = outside.join("chosen.json");
+        let explicit_text = explicit
+            .to_str()
+            .ok_or_else(|| "outside path is not UTF-8".to_string())?;
+        fixture.run_ok(
+            &fixture.subdir,
+            &[
+                "baseline",
+                "create",
+                "--from",
+                &gate,
+                "--out",
+                explicit_text,
+            ],
+        )?;
+        if !explicit.is_file() {
+            return Err("an explicit absolute --out must be written".to_string());
+        }
+
+        // Control: a normal directory is written under the root.
+        std::fs::remove_file(fixture.root.join(".ripr"))
+            .map_err(|error| format!("unlink: {error}"))?;
+        fixture.run_ok(&fixture.subdir, &["baseline", "create", "--from", &gate])?;
+        fixture.assert_file(".ripr/gate-baseline.json")?;
+        fixture.assert_untouched(&fixture.subdir, "baseline create control")
+    }
+
+    #[test]
+    fn reports_refuse_a_linked_target_tree_under_the_root() -> Result<(), String> {
+        let fixture = Fixture::new("root-linked-target")?;
+        let gate = fixture.input("gate.json")?;
+        // `zero status` requires a delta; any readable file satisfies the
+        // refusal path, which runs before the input is read.
+        let delta = fixture.input("baseline.json")?;
+        let outside = fixture.base.join("outside");
+        std::fs::create_dir_all(&outside).map_err(|error| format!("mkdir: {error}"))?;
+        link(&outside, &fixture.root.join("target"))?;
+
+        let ledger = [
+            "pr-ledger",
+            "record",
+            "--pr-number",
+            "1",
+            "--base",
+            "a",
+            "--head",
+            "b",
+            "--gate",
+            &gate,
+        ];
+        refused(
+            &fixture,
+            &fixture.subdir,
+            &["zero", "status", "--delta", &delta, "--gate", &gate],
+        )?;
+        refused(&fixture, &fixture.subdir, &ledger)?;
+        let mut typed_root = ledger.to_vec();
+        typed_root.extend(["--root", "../.."]);
+        refused(&fixture, &fixture.subdir, &typed_root)?;
+        refused(
+            &fixture,
+            &fixture.subdir,
+            &[
+                "zero", "status", "--root", "../..", "--delta", &delta, "--gate", &gate,
+            ],
+        )?;
+        outside_is_empty(&outside)?;
+
+        // The command-root guard also covers `target` for any output path, so
+        // even an absolute `--out` is refused while `target` is a link; the
+        // explicit-absolute-`--out` allowance is pinned by the `.ripr` test.
+        // Control: a normal `target` directory is written under the root.
+        std::fs::remove_file(fixture.root.join("target"))
+            .map_err(|error| format!("unlink: {error}"))?;
+        fixture.run_ok(
+            &fixture.subdir,
+            &["zero", "status", "--delta", &delta, "--gate", &gate],
+        )?;
+        fixture.assert_file("target/ripr/reports/ripr-zero-status.json")?;
+        fixture.assert_untouched(&fixture.subdir, "zero status control")
+    }
+
+    #[test]
+    fn plus_refuses_a_linked_target_tree_under_the_root() -> Result<(), String> {
+        let fixture = Fixture::new("root-linked-plus")?;
+        let summary = fixture.input("summary.json")?;
+        let outside = fixture.base.join("outside");
+        std::fs::create_dir_all(&outside).map_err(|error| format!("mkdir: {error}"))?;
+        link(&outside, &fixture.root.join("target"))?;
+        refused(
+            &fixture,
+            &fixture.subdir,
+            &["plus", "--repo-exposure-summary", &summary],
+        )?;
+        outside_is_empty(&outside)
+    }
 }

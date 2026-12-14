@@ -1863,12 +1863,44 @@ fn pr_evidence_ledger_requires_identity_and_evidence() {
             "ledger.json",
             "--out-jsonl",
             "ledger.json",
-        ])),
+        ]))
+        .map(|options| options.out_jsonl),
+        // Parsing keeps the typed spellings; the collision is judged on the
+        // anchored destinations (`refuse_pr_ledger_output_naming_input`).
+        Ok(Some(PathBuf::from("ledger.json")))
+    );
+    let parsed = parse_pr_evidence_ledger_options(&args(&[
+        "--pr-number",
+        "123",
+        "--base",
+        "base",
+        "--head",
+        "head",
+        "--gap-ledger",
+        "gap-ledger.json",
+        "--out",
+        "ledger.json",
+        "--out-jsonl",
+        "ledger.json",
+    ]));
+    assert_eq!(parsed.as_ref().err(), None);
+    let Some(identical) = parsed.ok() else {
+        return;
+    };
+    assert_eq!(
+        refuse_pr_ledger_output_naming_input(&identical),
         Err(
             "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                 .to_string()
         )
     );
+    // A different anchored destination is not a collision.
+    let moved = PrEvidenceLedgerOptions {
+        out: PathBuf::from("/foreign/ledger.json"),
+        out_jsonl: Some(PathBuf::from("/repo/ledger.json")),
+        ..identical
+    };
+    assert_eq!(refuse_pr_ledger_output_naming_input(&moved), Ok(()));
     assert_eq!(
         parse_pr_evidence_ledger_options(&args(&[
             "--pr-number",
@@ -1883,7 +1915,8 @@ fn pr_evidence_ledger_requires_identity_and_evidence() {
             "./ledger.json",
             "--out-jsonl",
             "ledger.json",
-        ])),
+        ]))
+        .and_then(|options| refuse_pr_ledger_output_naming_input(&options)),
         Err(
             "pr-ledger record --out-jsonl must not be the same path as --out, --out-md, or an evidence input"
                 .to_string()
