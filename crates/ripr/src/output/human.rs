@@ -367,9 +367,13 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     if output.analyzed_revisions.is_none() || no_source_examined(output) {
         return String::new();
     }
+    // #18054: the range deleted files, so it does carry a change; a hint to
+    // move the base earlier would point at the wrong cause.
     // #18038: the evidence-only disclosure's recovery already names this
     // base route, with the files that triggered it.
-    if evidence_only_change(output) {
+    if crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some()
+        || evidence_only_change(output)
+    {
         return String::new();
     }
     let applies = output.analysis_outcome.as_ref().is_some_and(|outcome| {
@@ -417,6 +421,15 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
         _ if no_source_examined(output) => Cow::Borrowed(
             "Nothing to check: no changed source file in a language ripr analyzes was available, so ripr examined no behavior.\n",
         ),
+        // #18054: a deletion beside other changes is still a change; the
+        // all-clear covers only the files that remain, so name the deletion.
+        _ if let Some(deleted) =
+            crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()) =>
+        {
+            Cow::Owned(format!(
+                "No findings: ripr checked no changed behavior in the remaining changed files; {deleted}, so their removed behavior was not checked.\n"
+            ))
+        }
         // #18038, #18053, #18055: every changed source file is test code;
         // name that instead of a bare "checked no changed behavior".
         _ if evidence_only_change(output) => Cow::Borrowed(

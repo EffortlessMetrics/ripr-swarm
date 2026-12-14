@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! #17787: a JavaScript-only tree reads as JavaScript in doctor and
 //! first-pr, and `init` enables it even without a `package.json`.
 

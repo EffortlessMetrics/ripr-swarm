@@ -70,7 +70,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr agent brief`](#agent-brief) | Write a bounded coding-agent brief over the current diff or change. | advanced |
 | [`ripr agent card`](#agent-card) | Hand off one seam as the compact default repair card. | advanced |
 | [`ripr agent packet`](#agent-packet) | Write the bounded repair packet for one seam or gap. | advanced |
-| [`ripr agent receipt`](#agent-receipt) | Legacy alias for receipt write over an agent verify result. | advanced |
+| [`ripr agent receipt`](#agent-receipt) | Write a workflow receipt for one seam from a saved agent verify result. | advanced |
 | [`ripr agent repair`](#agent-repair) | Run the before/edit/after repair transaction for one named seam. | advanced |
 | [`ripr agent review-summary`](#agent-review-summary) | Summarize the local repair loop for review handoff. | advanced |
 | [`ripr agent start`](#agent-start) | Write a source-edit-free workflow packet for one seam. | advanced |
@@ -142,7 +142,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr pr-review front-panel`](#pr-review) | Compose the first-screen PR review summary from existing artifacts. | public |
 | [`ripr pr-summary`](#pr-summary) | Write the PR evidence summary from existing artifacts. | public |
 | [`ripr receipt`](#receipt) | Show the receipt surface. | public |
-| [`ripr receipt check`](#receipt-check) | Validate a receipt JSON against structure and the live gap set. | public |
+| [`ripr receipt check`](#receipt-check) | Check a canonical gap receipt, optionally against a gap ledger. | public |
 | [`ripr receipt write`](#receipt-write) | Author the canonical repair receipt for one completed attempt. | public |
 | [`ripr repair`](#repair) | Pick one Rust gap to close with a focused test edit and start tracking it. | public |
 | [`ripr reports`](#reports) | Show the reports surface. | public |
@@ -220,7 +220,7 @@ Examples:
   ripr agent card --root . --seam-id ID
   ripr agent packet --root . --seam-id ID --json
   ripr agent repair --root . --seam-id ID --phase before
-  ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json
+  ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json --out target/ripr/reports/agent-receipt.json
   ripr agent review-summary --root .
   ripr agent start --root . --seam-id ID
   ripr agent status --root .
@@ -377,9 +377,10 @@ Options:
   --json              Required until a human receipt surface exists.
   --test NAME         Optional focused test added or changed by the agent.
   --command CMD       Optional verification command that was run. Repeatable.
-  --out PATH          Write the JSON receipt to a file instead of stdout. A
-                      relative path resolves against the resolved root, not
-                      the current directory.
+  --out PATH          Write the workflow receipt to a file instead of stdout.
+                      Relative paths resolve against --root. To include it in
+                      `ripr agent review-summary`, use
+                      --out target/ripr/reports/agent-receipt.json.
 
 The receipt command narrows a saved agent verify artifact to one seam and adds
 handoff metadata for review. The verify JSON path and the before/after snapshot
@@ -391,7 +392,7 @@ static; it does not run analysis, mutation testing, generate tests, edit files,
 change cache behavior, or touch LSP/MCP surfaces.
 
 Examples:
-  ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json
+  ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json --out target/ripr/reports/agent-receipt.json
 ```
 
 ### agent-repair
@@ -1558,6 +1559,11 @@ Options:
                            first run). They are shown on the first run in a
                            build tree; later runs keep one pointer line. No
                            effect on other formats.
+  --color WHEN             When to style the human report: auto (only on a
+                           terminal), always, or never. The flag wins over
+                           the RIPR_COLOR environment variable; NO_COLOR
+                           turns styling off under every choice. Machine
+                           formats are never styled. See ADR 0029.
   --mode MODE              How much of the workspace is indexed: instant
                            (changed files only, cheapest), draft (packages the
                            diff touches; the default), fast (same as draft for
@@ -2193,6 +2199,9 @@ Environment variables:
                   cache to a faster or larger volume. Unset or empty keeps
                   the default. Example:
                   RIPR_CACHE_DIR=/var/cache/ripr ripr check
+  RIPR_COLOR      Style the status marks: auto (only on a terminal; the
+                  default), always, or never. NO_COLOR turns styling off
+                  under every choice. JSON output is never styled.
 
 Default human output fits one 80x24 screen: failures first, each with a Fix
 line, then compact passing groups. `-v`/`--verbose` prints binary identity,
@@ -3996,9 +4005,9 @@ Subcommands:
                --current-head <SHA>  Optional asserted HEAD; must match the actual repository HEAD.
   check    Structurally validate a receipt JSON file.
 
-The `ripr receipt write` command is the canonical receipt command.
-New emitters must use `ripr receipt write`; `ripr agent receipt` remains
-a legacy alias during the transition.
+Use `ripr receipt check` on a canonical gap receipt from `ripr receipt write`.
+For the workflow receipt at target/ripr/reports/agent-receipt.json from
+`ripr continue` or `ripr agent receipt`, use `ripr agent review-summary`.
 
 Run `ripr receipt write --help` or `ripr receipt check --help` for details.
 
@@ -4012,7 +4021,7 @@ Examples:
 `ripr help receipt check`
 
 ```text
-Validate a receipt JSON file against structure and optionally the live gap set.
+Validate a canonical gap receipt from `ripr receipt write` against its structure and optionally the live gap set.
 
 Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
                           [--ledger <gap-decision-ledger.json>] [--json]
@@ -4105,8 +4114,8 @@ Fail-closed:
   Missing --gap or --verify-command or --status -> error, no receipt written.
   Invalid --status value -> error listing valid values, no receipt written.
 
-This command is the canonical receipt writer.
-The legacy alias `ripr agent receipt` continues to work during the transition.
+Check the saved gap receipt with `ripr receipt check --gap <canonical_gap_id>`
+or, for a custom --out path, `ripr receipt check --path <path>`.
 
 Examples:
   ripr receipt write --gap <canonical_gap_id> --verify-command "cargo test" --status passed

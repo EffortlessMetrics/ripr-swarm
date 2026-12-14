@@ -115,6 +115,7 @@ mod dropped_term_guard;
 mod effect_owner_result;
 mod enum_member_guard;
 mod error_payload_guard;
+mod exact_actual_guard;
 mod export_equals;
 mod export_value_alias;
 mod extraction_cache;
@@ -124,6 +125,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod passed_closure_guard;
 mod push_argument_guard;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -175,6 +177,7 @@ mod local_constant_tests;
 mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
+mod loose_literal_guard;
 mod match_object_guard;
 #[cfg(test)]
 mod method_receiver_witness_tests;
@@ -187,6 +190,7 @@ mod module_load_reach;
 mod module_value_reads;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
+mod nest_testing_module;
 mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
@@ -345,6 +349,7 @@ pub(crate) use literal_arm_return_guard::*;
 pub(crate) use literal_matcher_guard::*;
 pub(crate) use lookup_table_guard::*;
 pub(crate) use loop_bound_guard::*;
+pub(crate) use loose_literal_guard::*;
 pub(crate) use match_object_guard::*;
 pub(crate) use mock_payload_guard::*;
 pub(crate) use module_entries::*;
@@ -2431,7 +2436,7 @@ fn test_extraction_partial_summary(
 ) -> Result<Option<AnalysisLimitation>, String> {
     let recovery = || {
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::InspectUnindexedTests,
             TEST_EXTRACTION_PARTIAL_RECOVERY,
         )
     };

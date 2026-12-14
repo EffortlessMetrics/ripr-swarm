@@ -2647,12 +2647,12 @@ fn full_use_path(tree: &ast::UseTree) -> String {
 
 fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
-        SeamKind::PredicateBoundary => "boundary_discriminator",
+        SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_discriminator",
-        SeamKind::FieldConstruction => "field_discriminator",
+        SeamKind::ReturnValue => "return_value_test",
+        SeamKind::FieldConstruction => "field_test",
         SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_discriminator",
+        SeamKind::MatchArm => "match_arm_test",
         SeamKind::CallPresence => "call_presence_observer",
     }
 }
@@ -2740,6 +2740,7 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

@@ -2105,6 +2105,8 @@ golden fixtures/rust_qualified_helper_effect_reach/expected human-full.txt human
 golden fixtures/rust_range_bound_agreeing_input/expected human.txt
 golden fixtures/rust_range_bound_two_ranges_one_line/expected human.txt
 golden fixtures/rust_range_bound_unpolled_async_assertion/expected human.txt
+golden fixtures/rust_relational_boundary_earlier_return/expected human-full.txt human.txt
+golden fixtures/rust_relational_boundary_guard_passed/expected human-full.txt human.txt
 golden fixtures/rust_returned_error_drop_exit/expected human-full.txt human.txt
 golden fixtures/rust_returned_error_drop_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_alias_exit/expected human-full.txt human.txt
@@ -2116,6 +2118,7 @@ golden fixtures/rust_returned_type_drop_macro_exit/expected human-full.txt human
 golden fixtures/rust_returned_type_drop_macro_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_plain/expected human-full.txt human.txt
 golden fixtures/rust_returned_type_drop_wrapped_ok/expected human-full.txt human.txt
+golden fixtures/rust_reversed_operand_contradicted_pin/expected human-full.txt human.txt
 golden fixtures/rust_same_method_owner_type_positive/expected human-full.txt human.txt
 golden fixtures/rust_same_test_disconnected_effect_oracle/expected human-full.txt human.txt
 golden fixtures/rust_sibling_effect_oracle/expected human-full.txt human.txt
@@ -2149,6 +2152,7 @@ golden fixtures/rust_transitive_reach_negative/expected human.txt
 golden fixtures/rust_transitive_reach_positive/expected human-full.txt human.txt
 golden fixtures/rust_transitive_reach_same_name_other_type/expected human-full.txt human.txt
 golden fixtures/rust_transitive_reach_test_helper_chain/expected human-full.txt human.txt
+golden fixtures/rust_tuple_guard_literal_first/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_unrelated_neighbour/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
@@ -2211,6 +2215,7 @@ golden fixtures/ts_class_getter_factory_rebound/expected human-full.txt human.tx
 golden fixtures/ts_coincident_state_update/expected human.txt
 golden fixtures/ts_cross_language_bridge_limit/expected human.txt
 golden fixtures/ts_cross_module_reach_chain/expected human-full.txt human.txt
+golden fixtures/ts_cross_module_reach_comment_mention/expected human-full.txt human.txt
 golden fixtures/ts_cross_module_reach_shadowed/expected human-full.txt human.txt
 golden fixtures/ts_cross_package_test/expected github.txt human.txt sarif.json
 golden fixtures/ts_dead_assertion_after_return/expected human-full.txt human.txt
@@ -2285,6 +2290,8 @@ golden fixtures/typescript_adversarial_owner_module_mock/expected human-full.txt
 golden fixtures/typescript_adversarial_render_unobserved_sink/expected human-full.txt human.txt
 golden fixtures/typescript_adversarial_same_method_other_class/expected human-full.txt human.txt
 golden fixtures/typescript_adversarial_token_substring/expected human-full.txt human.txt
+golden fixtures/typescript_and_to_or_agreeing_rows/expected human-full.txt human.txt
+golden fixtures/typescript_and_to_or_split_row/expected human-full.txt human.txt
 golden fixtures/typescript_awaited_promise_reject/expected human.txt
 golden fixtures/typescript_body_local_class_shadow/expected human-full.txt human.txt
 golden fixtures/typescript_body_local_class_shadow_control/expected human-full.txt human.txt
@@ -2304,6 +2311,8 @@ golden fixtures/typescript_call_removal_absent_method/expected human-full.txt hu
 golden fixtures/typescript_call_removal_multiple_calls/expected human-full.txt human.txt
 golden fixtures/typescript_call_removal_throwing_method/expected human-full.txt human.txt
 golden fixtures/typescript_call_removal_unbound_argument/expected human-full.txt human.txt
+golden fixtures/typescript_case_call_dropped_changed_input/expected human-full.txt human.txt
+golden fixtures/typescript_case_call_dropped_fixed_point/expected human-full.txt human.txt
 golden fixtures/typescript_caught_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_changed_boundary_dead_expected/expected human-full.txt human.txt
 golden fixtures/typescript_commonjs_require/expected human.txt

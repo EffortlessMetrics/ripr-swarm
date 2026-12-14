@@ -4770,6 +4770,20 @@
       ]
     },
     {
+      "id": "rust_return_value_match_arm_binding_shadowing_owner_result_stays_unrevealed",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/return_value_match_arm_shadow_control",
+      "vector": "match_arm_head_binding_shadows_the_owner_result_name",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "reachable_unrevealed"}
+      ]
+    },
+    {
       "id": "rust_wildcard_oracle_exact_original",
       "language": "rust",
       "tier": "pure",
@@ -7771,6 +7785,35 @@
           "kind": "unknown",
           "strength": "unknown"
         }
+      ]
+    },
+    {
+      "id": "rust_equal_value_at_the_asserted_input_owner_named_in_prose_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/invisible_change_owner_named_in_prose",
+      "vector": "owner_name_in_a_test_comment_or_message_beside_a_non_separating_input",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_separating_input_beside_owner_named_in_prose_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/invisible_change_owner_named_in_prose_control",
+      "vector": "owner_name_in_a_test_comment_or_message_beside_a_separating_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -24933,6 +24976,35 @@
       ]
     },
     {
+      "id": "rust_return_value_record_literal_boundary_on_unread_field_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_record_literal_argument_boundary_on_unread_field",
+      "vector": "record_literal_argument_boundary_on_a_field_the_owner_does_not_read",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_record_literal_boundary_on_read_field_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_record_literal_argument_boundary_on_read_field_control",
+      "vector": "record_literal_argument_boundary_on_the_read_field",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "rust_field_construction_short_field_name_method_call",
       "language": "rust",
       "tier": "pure",
@@ -25242,6 +25314,35 @@
           "type": "expected_class",
           "class": "weakly_exposed"
         }
+      ]
+    },
+    {
+      "id": "rust_return_value_owner_binding_rewritten_by_index_write_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_result_rebound_index_write",
+      "vector": "owner_bound_name_rewritten_before_the_assertion",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_plain_owner_binding_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_result_plain_binding_control",
+      "vector": "owner_bound_name_asserted_without_rewrite",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
