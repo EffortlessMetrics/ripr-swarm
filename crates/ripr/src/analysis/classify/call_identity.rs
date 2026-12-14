@@ -92,7 +92,9 @@ pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u6
 
 mod local_macro_items;
 mod rename_spellings;
+mod test_file_type;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
+pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
 
 /// `(bare name, enum name, test file)`.
 type EnumVariantValueKey = (String, String, std::path::PathBuf, String);

@@ -797,6 +797,17 @@ wrong credits.
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
      holding a root-level owner, which is the production scope. A
+     qualified call `Type::name(..)` whose type the test's own file
+     declares (a `struct`, `enum`, `union`, `trait` or a `type` alias that
+     reads to one) and brings into the call's scope by a declaration in the
+     same module or block, an explicit `use`, or a glob of an inline module
+     of that file, runs the test-file type, so it keeps a name-only relation
+     rather than `direct_owner_call` (#19619). The reading withholds only:
+     an explicit import or declaration beats a glob, a longer path or
+     method call keeps the credit, and a path that leaves the file, a
+     `use ... as` rename, an out-of-line module, a cfg or other rewriting
+     attribute on a binding item, a macro definition or item-position
+     macro in the file, or a `#[path]` leaves the credit as before. A
      root-level `use ... as <name>` rebinds the name to a different type
      and shadows too; a plain root-level `use` may re-export production,
      so only renames refuse. An unresolved chain, an `include!` edge, or
