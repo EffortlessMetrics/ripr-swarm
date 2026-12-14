@@ -343,11 +343,7 @@ fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String
         .map_err(|error| format!("first write must succeed: {error:?}"))?;
     let written =
         std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
-    if written
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count()
-        != 1
-    {
+    if written.matches("fn clamp_to_boundary_test(").count() != 1 {
         let _ = std::fs::remove_dir_all(&root);
         return Err(format!(
             "first write must add exactly one base-named stub:\n{written}"
@@ -379,12 +375,7 @@ fn second_write_for_the_same_seam_reports_already_written() -> Result<(), String
         already_present,
         "the byte-identical recompute must be detected as already present"
     );
-    if rewritten
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count()
-        != 1
-        || rewritten.contains("_2(")
-    {
+    if rewritten.matches("fn clamp_to_boundary_test(").count() != 1 || rewritten.contains("_2(") {
         return Err(format!(
             "second write must not append a `_2` duplicate:\n{rewritten}"
         ));
@@ -414,7 +405,7 @@ fn second_write_keeps_copied_inputs_when_the_owner_is_named_actual() -> Result<(
             "fixture: the first write must copy `amount` and bind `actual`:\n{first}"
         ));
     }
-    if first.matches("fn actual_boundary_discriminator").count() != 1 {
+    if first.matches("fn actual_boundary_test").count() != 1 {
         return Err(format!("first write must add exactly one stub:\n{first}"));
     }
     if rewritten != first {
@@ -486,11 +477,7 @@ fn already_present_write_revalidates_the_placement_file() -> Result<(), String> 
     let rewritten =
         std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string())?;
     let _ = std::fs::remove_dir_all(&root);
-    if rewritten
-        .matches("fn clamp_to_boundary_discriminator(")
-        .count()
-        != 1
-    {
+    if rewritten.matches("fn clamp_to_boundary_test(").count() != 1 {
         return Err(format!(
             "the rewritten stub must be back in the file:\n{rewritten}"
         ));

@@ -617,6 +617,7 @@ fn owner_from_function(
     let same_class_callees = super::same_class_callees::same_class_callees_from_body(
         body,
         super::same_class_callees::method_receiver_name(&parameters, &decorators),
+        super::same_class_callees::receiver_is_instance(&decorators),
     );
     // A handler whose every decorator is a static route decorator is called
     // by the framework when its route is requested, so a helper it calls is
@@ -709,6 +710,7 @@ fn owner_from_function(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -848,6 +850,7 @@ fn owner_from_class(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -898,6 +901,7 @@ pub(super) fn module_owner(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 

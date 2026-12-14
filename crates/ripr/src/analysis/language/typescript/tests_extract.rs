@@ -314,7 +314,8 @@ fn extract_tests_expanding_suite_factories(
                 &imports,
             )
             .with_strict_matchers(strict_equality_matchers(&ret.program.body, source))
-            .with_registers_matchers(file_may_register_matchers(source)),
+            .with_registers_matchers(file_may_register_matchers(source))
+            .with_unused_callbacks(&ret.program, source),
             admission,
             hook_calls,
             tap_arguments: super::tap::RegistrationArguments::of_program(&ret.program),
@@ -1452,6 +1453,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &functions,
             Some(resolved),
         ) {
+            let mut alias_guard = None;
             if let Some(call) = statement_call(stmt) {
                 if let Some(original) = source.original {
                     wrapped_callee::restore_registration(
@@ -1462,6 +1464,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     );
                 }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
+                alias_guard = scope
+                    .admission
+                    .conditional_alias_guard(call)
+                    .map(str::to_owned);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
@@ -1501,10 +1507,20 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
-            if !scope.guards.is_empty() {
+            if !scope.guards.is_empty() || alias_guard.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
-                test.conditional_registration = Some(scope.guards.join(" && "));
+                // A conditional runner alias (`cond ? test.skip : test`) is
+                // one more guard (#18016 review).
+                test.conditional_registration = Some(
+                    scope
+                        .guards
+                        .iter()
+                        .map(String::as_str)
+                        .chain(alias_guard.as_deref())
+                        .collect::<Vec<_>>()
+                        .join(" && "),
+                );
                 test.assertions.clear();
                 test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
             }
@@ -1920,12 +1936,26 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
+                // NestJS testing modules this callback compiles (#18085). The
+                // file-wide import scan runs only for a callback that compiles
+                // one, so a file with many hooks is not rescanned per hook.
+                let mut modules = super::nest_testing_module::testing_modules(body);
+                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
+                {
+                    modules.clear();
+                }
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
                     let mut callback_sites = Vec::new();
                     let start = writes.len();
-                    collect_hook_assignment(inner, source, &mut writes, &mut callback_sites);
+                    collect_hook_assignment(
+                        inner,
+                        source,
+                        &mut writes,
+                        &mut callback_sites,
+                        &modules,
+                    );
                     if phase != Phase::Interleaved {
                         sites.extend(callback_sites);
                     }
@@ -1983,6 +2013,7 @@ fn collect_hook_assignment(
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
     sites: &mut Vec<usize>,
+    modules: &[super::nest_testing_module::TestingModule],
 ) {
     match stmt {
         Statement::BlockStatement(block) => {
@@ -1992,7 +2023,7 @@ fn collect_hook_assignment(
             collect_registration_scope_names(&block.body, &mut locals, true);
             let mut writes = Vec::new();
             for inner in &block.body {
-                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new());
+                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
             }
             out.extend(
                 writes
@@ -2028,10 +2059,14 @@ fn collect_hook_assignment(
                     &assignment.left
             {
                 sites.push(target.span.start as usize);
-                out.push((
-                    target.name.to_string(),
-                    constructed_value(&assignment.right),
-                ));
+                // A NestJS testing module's `get(X)` hands back its `X`
+                // instance, like `new X()` (#18085).
+                let value =
+                    match super::nest_testing_module::resolved_class(&assignment.right, modules) {
+                        Some(class) => ScopeValue::Constructed(class),
+                        None => constructed_value(&assignment.right),
+                    };
+                out.push((target.name.to_string(), value));
                 return;
             }
         }
@@ -3898,7 +3933,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
 ) -> Option<TypeScriptTest> {
     let call = statement_call(stmt)?;
     let referenced = referenced_callback_function(call, functions, source);
-    let (name, assertions) = test_name_and_assertions_from_registration(
+    let (name, mut assertions) = test_name_and_assertions_from_registration(
         call,
         referenced,
         source,
@@ -3926,6 +3961,8 @@ pub(crate) fn test_from_statement<'s, 'a>(
             referenced,
             source,
             source_type_for(file),
+            bindings,
+            &mut assertions,
         ),
         assertions,
         // Populated by `extract_tests` (the only public extractor) once
@@ -4001,13 +4038,15 @@ fn preserve_mask_byte_width(source: &str, masked: &str) -> Option<String> {
 
 /// A reach-only view; the original test source remains the evidence surface.
 /// Creating a function value does not execute its body. Refuse only plain
-/// const-bound function values with no reference outside their declaration;
-/// called, aliased, returned or passed values retain the existing relation rules.
+/// const-bound function values with no reference outside their declaration
+/// and inline functions received by known synchronous value matchers.
 fn unused_function_reach_body(
     call: &oxc_ast::ast::CallExpression<'_>,
     referenced: Option<&oxc_ast::ast::Function<'_>>,
     source: &SourceText<'_>,
     source_type: SourceType,
+    bindings: &TypeScriptAssertionBindings,
+    assertions: &mut Vec<TypeScriptAssertion>,
 ) -> Option<String> {
     let call_text = &source[call.span.start as usize..call.span.end as usize];
     let (start, body, statements) = if let Some(function) = referenced {
@@ -4043,6 +4082,7 @@ fn unused_function_reach_body(
     }
     let mut ranges = Vec::new();
     collect_unused_function_ranges(statements, &code, start, &mut ranges);
+    bindings.mask_unused_callbacks(assertions, start..start + body.len(), &mut ranges);
     if ranges.is_empty() {
         return None;
     }

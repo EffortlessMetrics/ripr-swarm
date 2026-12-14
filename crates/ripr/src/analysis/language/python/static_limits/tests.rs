@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::domain::StaticLimitKind;
 use std::path::PathBuf;
@@ -63,6 +64,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 

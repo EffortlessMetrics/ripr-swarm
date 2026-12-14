@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 
 /// A per-test temp root removed on drop.
@@ -533,7 +534,11 @@ fn django_route_needs_static_settings_for_its_runner() -> std::io::Result<()> {
             true,
         ),
     ];
-    for &(tag, command, files, capped) in cases.iter().chain(DJANGO_17837_CASES) {
+    for &(tag, command, files, capped) in cases
+        .iter()
+        .chain(DJANGO_17837_CASES)
+        .chain(DJANGO_18643_CASES)
+    {
         let root = TempRoot::new(&format!("django-{tag}"))?;
         for (file, text) in files {
             let path = root.path().join(file);
@@ -581,6 +586,230 @@ type DjangoCase = (
     &'static [(&'static str, &'static str)],
     bool,
 );
+
+/// #18643: only code that loading the module runs configures Django. Every
+/// settings row except `init-called-under-guard` and the parenthesized
+/// guard was run under Django 6.1.4 on the pre-#17837 route: `true` rows
+/// stop with `ImproperlyConfigured`, `false` rows pass.
+const DJANGO_18643_CASES: &[DjangoCase] = {
+    const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
+    const PYTEST: &str = "suggested_verify_command: python -m pytest tests/test_w.py::T::test_x";
+    const SETUP: &str = "import django\ndjango.setup()\nfrom django.test import TestCase\n";
+    const PYTEST_DJANGO: &str = "from django.test import TestCase\n";
+    &[
+        // The settings write: the test module calls `django.setup()` at module
+        // level, so only the write's position varies.
+        (
+            "init-uncalled-function",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\n\ndef configure():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "init-called-function",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\n\ndef configure():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\nconfigure()\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "init-main-guard",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nif __name__ == \"__main__\":\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "init-parenthesized-main-guard",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nif (__name__ == \"__main__\"):\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "init-main-guard-else",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nif __name__ == \"__main__\":\n    pass\nelse:\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "init-class-body",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nclass Holder:\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "init-call-chain",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\n\ndef a():\n    b()\n\ndef b():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\na()\n",
+                ),
+            ],
+            false,
+        ),
+        // A bare call reaches the module function, not the same-named method.
+        (
+            "init-method-not-called",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\nclass Holder:\n    def configure(self):\n        os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\ndef configure():\n    pass\n\nconfigure()\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "init-one-line-function",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\ndef configure(): os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
+        // A function called only under the guard does not run on import.
+        (
+            "init-called-under-guard",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", SETUP),
+                (
+                    "tests/__init__.py",
+                    "import os\n\ndef configure():\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\nif \"__main__\" == __name__:\n    configure()\n",
+                ),
+            ],
+            true,
+        ),
+        // `django.setup()`: the package writes settings at module level, so only
+        // the call's position varies.
+        (
+            "init-setup-uncalled-function",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/__init__.py",
+                    "import os\nimport django\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\ndef boot():\n    django.setup()\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "init-setup-called-function",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/__init__.py",
+                    "import os\nimport django\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n\ndef boot():\n    django.setup()\n\nboot()\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "init-setup-main-guard",
+            UNITTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/__init__.py",
+                    "import os\nimport django\nos.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\nif __name__ == \"__main__\":\n    django.setup()\n",
+                ),
+            ],
+            true,
+        ),
+        // pytest calls a conftest's module-level hook functions.
+        (
+            "conftest-hook",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/conftest.py",
+                    "from django.conf import settings\n\ndef pytest_configure():\n    settings.configure(SECRET_KEY=\"x\")\n",
+                ),
+            ],
+            false,
+        ),
+        (
+            "conftest-uncalled-function",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/conftest.py",
+                    "from django.conf import settings\n\ndef helper():\n    settings.configure(SECRET_KEY=\"x\")\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "conftest-main-guard",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/conftest.py",
+                    "import os\nif __name__ == \"__main__\":\n    os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"tests.settings\")\n",
+                ),
+            ],
+            true,
+        ),
+        (
+            "conftest-hook-in-class",
+            PYTEST,
+            &[
+                ("tests/test_w.py", PYTEST_DJANGO),
+                (
+                    "tests/conftest.py",
+                    "from django.conf import settings\n\nclass Plugin:\n    def pytest_configure(self):\n        settings.configure(SECRET_KEY=\"x\")\n",
+                ),
+            ],
+            true,
+        ),
+    ]
+};
 
 const DJANGO_17837_CASES: &[DjangoCase] = {
     const UNITTEST: &str = "suggested_verify_command: python -m unittest tests.test_w.T.test_x";
