@@ -78,6 +78,8 @@ fn decimal(text: &str) -> Option<i128> {
 pub(super) struct EarlierExit {
     file: SourceFile,
     body: ast::BlockExpr,
+    /// The owner's own name, to see whether an exit path can re-enter it.
+    name: String,
     /// `(parameter, declared type)` for each parameter a row may decide a
     /// condition with.
     typed: Vec<(String, String)>,
@@ -119,9 +121,7 @@ impl EarlierExit {
             return None;
         }
         let body = function.body()?;
-        if names_itself(&function, &body) {
-            return None;
-        }
+        let name = function.name()?.text().to_string();
         let comparisons: Vec<SyntaxNode> = body
             .syntax()
             .descendants()
@@ -140,6 +140,7 @@ impl EarlierExit {
         Some(Self {
             file,
             body,
+            name,
             typed,
             comparisons,
         })
@@ -213,10 +214,20 @@ impl EarlierExit {
         }
         chain.iter().any(|node| {
             if let Some(list) = ast::StmtList::cast(node.clone()) {
-                return list
+                // A statement that runs before the exit and names the owner
+                // can re-enter it with other arguments first.
+                for statement in list
                     .statements()
                     .take_while(|statement| statement.syntax().text_range().end() <= range.start())
-                    .any(|statement| self.statement_returns(&statement, inputs));
+                {
+                    if self.statement_returns(&statement, inputs) {
+                        return true;
+                    }
+                    if self.reenters(statement.syntax()) {
+                        return false;
+                    }
+                }
+                return false;
             }
             if let Some(branch) = ast::IfExpr::cast(node.clone()) {
                 return self.branch_untaken(&branch, range, inputs);
@@ -239,6 +250,7 @@ impl EarlierExit {
             Some(ast::Expr::IfExpr(branch)) => self.if_returns(&branch, inputs),
             Some(ast::Expr::WhileExpr(looped)) => {
                 looped.attrs().next().is_none()
+                    && !self.reenters(looped.syntax())
                     && looped
                         .condition()
                         .is_some_and(|condition| self.decide(&condition, inputs) == Some(true))
@@ -258,13 +270,23 @@ impl EarlierExit {
         else {
             return false;
         };
+        // The condition runs before the exit and the taken branch is the
+        // exit path; either naming the owner can re-enter it.
+        if branch
+            .condition()
+            .is_some_and(|condition| self.reenters(condition.syntax()))
+        {
+            return false;
+        }
         if decided {
             return branch
                 .then_branch()
-                .is_some_and(|block| always_returns(&block));
+                .is_some_and(|block| always_returns(&block) && !self.reenters(block.syntax()));
         }
         match branch.else_branch() {
-            Some(ast::ElseBranch::Block(block)) => always_returns(&block),
+            Some(ast::ElseBranch::Block(block)) => {
+                always_returns(&block) && !self.reenters(block.syntax())
+            }
             Some(ast::ElseBranch::IfExpr(next)) => self.if_returns(&next, inputs),
             None => false,
         }
@@ -293,10 +315,26 @@ impl EarlierExit {
         if in_then == in_else {
             return false;
         }
-        branch
-            .condition()
-            .and_then(|condition| self.decide(&condition, inputs))
-            .is_some_and(|decided| decided == in_else)
+        let Some(condition) = branch.condition() else {
+            return false;
+        };
+        let Some(decided) = self.decide(&condition, inputs) else {
+            return false;
+        };
+        if decided != in_else || self.reenters(condition.syntax()) {
+            return false;
+        }
+        // The branch the call takes is the exit path.
+        let taken = if decided {
+            branch.then_branch().map(|block| block.syntax().clone())
+        } else {
+            match branch.else_branch() {
+                Some(ast::ElseBranch::Block(block)) => Some(block.syntax().clone()),
+                Some(ast::ElseBranch::IfExpr(next)) => Some(next.syntax().clone()),
+                None => None,
+            }
+        };
+        taken.is_none_or(|taken| !self.reenters(&taken))
     }
 
     /// The comparison sits in an arm of `matched` other than the one these
@@ -324,12 +362,25 @@ impl EarlierExit {
                 return false;
             }
             match arm.pat().and_then(|pat| pattern_matches(&pat, &scrutinee)) {
-                Some(true) => return !holds_comparison,
+                Some(true) => return !holds_comparison && !self.reenters(arm.syntax()),
                 Some(false) => {}
                 None => return false,
             }
         }
         false
+    }
+
+    /// Whether `node` names the owner itself, as a call, a method call, a
+    /// path or a token inside a macro. A recursive owner can re-enter with
+    /// other arguments, so an exit path that names it does not keep the call
+    /// away from the comparison: `wide_r(input, 1)` takes the `else` of
+    /// `if depth == 0`, and that branch calls `wide_r(input, 0)`, which
+    /// compares. An exit path that never names the owner stays an exit even
+    /// when the comparison's own branch recurses.
+    fn reenters(&self, node: &SyntaxNode) -> bool {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == self.name)
     }
 
     /// The literal a bare parameter path holds in this row.
@@ -472,22 +523,6 @@ fn always_returns(block: &ast::BlockExpr) -> bool {
                 .descendants()
                 .any(|node| node.kind() == SyntaxKind::MACRO_CALL)
         })
-}
-
-/// Whether the owner's body names the owner itself, as a call, a method call,
-/// a path or a token inside a macro. A recursive owner can re-enter with other
-/// arguments, so leaving the outer call's branch does not keep the call away
-/// from the comparison: `wide_r(input, 1)` takes the `else` of
-/// `if depth == 0`, and that branch calls `wide_r(input, 0)`, which compares.
-fn names_itself(function: &ast::Fn, body: &ast::BlockExpr) -> bool {
-    let Some(name) = function.name() else {
-        return true;
-    };
-    let name = name.text().to_string();
-    body.syntax()
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
 }
 
 /// The parameters a row may decide a condition with: a plain, non-`mut`,

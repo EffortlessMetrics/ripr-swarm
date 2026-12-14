@@ -166,6 +166,9 @@ const DISCOUNT_MUT: &str = "pub fn discount(qty: u32, mut price: u32) -> u32 {\n
 const DISCOUNT_NO_RETURN: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    let mut extra = 0;\n    if price == 0 {\n        extra = 3;\n    }\n    if qty > 10 {\n        price / 2 + extra + 1\n    } else {\n        price + extra\n    }\n}\n";
 const FEE_RECURSIVE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        if a > 18 {\n            2\n        } else {\n            1\n        }\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
 const FEE_RECURSIVE_RETURN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth > 0 {\n        return fee(a, depth - 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_RECURSIVE_ELSE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
+const FEE_RECURSIVE_EXIT: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return fee(a, 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_RECURSIVE_BEFORE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let first = if depth == 0 { 0 } else { fee(a, 0) };\n    if depth == 0 {\n        return first;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -219,6 +222,20 @@ fn a_call_that_reaches_the_comparison_keeps_its_boundary_row() -> Result<(), Str
     // with depth 0, which reaches the comparison (RIPR-SPEC-0159#7 shape).
     assert_exposed(FEE_RECURSIVE, AGE, &["assert_eq!(fee(18, 1), 1);"])?;
     assert_exposed(FEE_RECURSIVE_RETURN, AGE, &["assert_eq!(fee(18, 1), 1);"])
+}
+
+#[test]
+fn a_recursive_owner_withdraws_the_row_unless_its_exit_path_re_enters() -> Result<(), String> {
+    // #19487: the recursion sits in the comparison's own `else`; the exit
+    // `return 0` never names the owner, so `fee(18, 0)` never compares.
+    assert_withdrawn(FEE_RECURSIVE_ELSE, AGE, &["assert_eq!(fee(18, 0), 0);"])?;
+    // The same owner, a call that does reach the comparison: kept.
+    assert_exposed(FEE_RECURSIVE_ELSE, AGE, &["assert_eq!(fee(18, 1), 0);"])?;
+    // The exit branch the call takes calls the owner again (with depth 1,
+    // which compares): the row is kept.
+    assert_exposed(FEE_RECURSIVE_EXIT, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // A statement before the exit names the owner: it can re-enter first.
+    assert_exposed(FEE_RECURSIVE_BEFORE, AGE, &["assert_eq!(fee(18, 1), 1);"])
 }
 
 #[test]

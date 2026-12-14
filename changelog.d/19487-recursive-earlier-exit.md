@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a recursive owner no longer keeps an `exposed` reading for a test call that its own literal arguments take through an earlier `return` that never names the owner (`fee(18, 0)` under `if depth == 0 { return 0; }`, with the recursion only in the comparison's `else`). The finding reads `infection_unknown`; an exit path that names the owner, or a statement before the exit that does, keeps the row (#19487).
