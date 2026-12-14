@@ -2,8 +2,8 @@
 //!
 //! The boundary rule lists every owner call of a test whose selected
 //! assertion is strong. A call on the boundary whose result is thrown away
-//! (`cache.expire(3, 3)` as a bare statement), bound to a name no strong
-//! assertion mentions, or read only by a weaker assertion
+//! (`cache.expire(3, 3)` as a bare statement), bound to a name no other line
+//! of the test mentions, or read only by a weaker assertion
 //! (`assertIsNotNone(cache.expire(3, 3))`) places the boundary input without
 //! observing what the owner returns there, so it must not activate the
 //! boundary for the exact assertion on another call.
@@ -13,7 +13,8 @@
 //! block keeps its earlier reading) and keeps the call as a witness whenever
 //! the statement is anything else: an assertion that is strong, a call nested in
 //! a `with`, a loop or another call, an attribute or subscript target, an
-//! unpacking the assertions mention, or text that does not parse alone.
+//! unpacking the assertions mention, a bound name any other line mentions
+//! (`y = x`), or text that does not parse alone.
 
 use super::super::admission::mentions_word;
 use super::super::related_tests::PythonRelatedCandidate;
@@ -98,17 +99,22 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
     let [stmt] = module.body.as_slice() else {
         return false;
     };
+    // A bound name is unread only when no other line of the test mentions
+    // it. `y = x`, a helper call or an assertion the test facts do not
+    // record (one that names no owner, such as `assertEqual([], y)`) can
+    // carry the result to an observer, and the facts give no strength for
+    // such a line, so any mention keeps the call as a witness.
     let unread = |name: &str| {
         !test
-            .assertions
-            .iter()
-            .any(|assertion| is_strong(assertion) && mentions_word(&assertion.text, name))
+            .body_text
+            .lines()
+            .enumerate()
+            .any(|(offset, text)| test.line + offset != line && mentions_word(text, name))
     };
     match stmt {
         // A bare call statement throws its result away.
         Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(_)),
-        // A result bound to plain names none of which a strong assertion
-        // mentions.
+        // A result bound to plain names no other line of the test mentions.
         Stmt::Assign(assign) => {
             matches!(assign.value.as_ref(), Expr::Call(_))
                 && assign.targets.iter().all(|target| match target {

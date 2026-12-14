@@ -1534,8 +1534,8 @@ both comparison operands to equal values: each operand is a literal or an owner
 parameter bound to a literal argument or literal default (positional, keyword,
 import-alias, and method calls after `self`). A call whose result no strong
 assertion of its test reads is not one of those calls (#18243): a bare call
-statement (`cache.expire(3, 3)`), a call bound to plain names no strong
-assertion mentions, and a call inside a weaker assertion
+statement (`cache.expire(3, 3)`), a call bound to plain names no other line
+of the test mentions, and a call inside a weaker assertion
 (`assertIsNotNone(cache.expire(3, 3))`) place the boundary input without
 observing what the owner returns there. Only statements of the test body
 itself are read this way: a call nested in a `with pytest.raises(...)`, a
