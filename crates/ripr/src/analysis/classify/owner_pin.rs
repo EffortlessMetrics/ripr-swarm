@@ -6771,14 +6771,7 @@ impl OwnerReturnPin {
                 .trim()
                 .strip_suffix(".0")
                 .map(str::trim_end)
-                // #19592 review: `15.0` is a float literal, not a projection.
-                .filter(|base| {
-                    let unsigned = base.strip_prefix('-').unwrap_or(base).trim_start();
-                    unsigned
-                        .bytes()
-                        .next()
-                        .is_some_and(|first| !first.is_ascii_digit())
-                })
+                .filter(|base| !base.is_empty())
         };
         let stripped = match (strip(operands[0]), strip(operands[1])) {
             (Some(base), None) => [base, operands[1]],
@@ -7309,11 +7302,23 @@ impl OwnerReturnPin {
             // #12796: `owner(..).0` / `let r = owner(..); r.0` of a one-field
             // integer tuple struct is the changed `T(e)`'s own `e`, so the
             // projection reads as the whole-value pin on the owner call.
+            // #19592 review: a float literal (`15.0`) also loses its `.0`
+            // here; it is not a projection of the owner's integer, so the
+            // neither-version check does not read it as one.
+            let float_operand = operands.iter().any(|operand| {
+                let operand = operand.trim();
+                let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
+                operand.ends_with(".0")
+                    && unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_digit())
+            });
             let (operands, projection) = match self.projected_operands(operands, index, syntax) {
                 Some(stripped) => (stripped, ".0"),
                 None => (operands, ""),
             };
-            tuple_projected = !projection.is_empty();
+            tuple_projected = !projection.is_empty() && !float_operand;
             // #9478: a typed immutable function pointer lends its exact call,
             // not an arbitrary use of the owner as a value. Keep this bounded
             // to a sync scalar free-function tail compared with a literal;
