@@ -33,16 +33,21 @@
 //!   receiver, `where`, attribute other than a doc comment, `async`, `unsafe`
 //!   or `extern`; every parameter type and the return type is a plainly
 //!   spelled built-in primitive (`bool`, `char`, `u8`..`u128`, `i8`..`i128`,
-//!   `usize`, `isize`, `f32`, `f64`) and the file declares and imports no
-//!   item of such a name; and every identifier in its body is one of its
-//!   parameter names or `if`, `else`, `match`, `true`, `false`, `return`
-//!   (so literals, parameters, operators, parentheses, `if` and `match`).
+//!   `usize`, `isize`, `f32`, `f64`); and every identifier in its body is
+//!   one of its parameter names or `if`, `else`, `match`, `true`, `false`,
+//!   `return` (so literals, parameters, operators, parentheses, `if` and
+//!   `match`; a parameter directly before `{`, as in `match q {`, stands
+//!   down);
+//! - the file spells no name token and no `use` path segment like a primitive
+//!   or an assertion macro, and holds no `macro_use` and no `extern crate`,
+//!   so the assertion macros are the standard ones.
 //!
 //! The form checks what it names. A body that is not closed (a call, an
 //! operator on a crate type, a `Drop`, a `Deref`, a const or static read), a
 //! test that reaches the crate by another route (a helper, a fn item used as
-//! a value, another crate fn) and a glob of another crate that shadows a
-//! primitive name are not read: they stand down and keep the earlier reading.
+//! a value, another crate fn) stand down and keep the earlier reading. A
+//! glob of another crate that brings in a type named like a primitive is not
+//! detected; the test's literal arguments still reach the test-file method.
 //! Why a withheld test cannot rank above its earlier reading: the form leaves
 //! the test no nested fn, closure, attribute or other wrapper, only top-level
 //! assertions that the earlier reading credited by a direct owner call, so the
@@ -205,6 +210,8 @@ impl FileFacts {
         if source_may_splice_items(source, true)
             || has_path_attribute(source)
             || masked.len() != source.len()
+            || masked.contains("macro_use")
+            || masked.contains("extern crate")
         {
             return Self::ineligible();
         }
@@ -416,10 +423,15 @@ fn is_plain_primitive(ty: Option<ast::Type>) -> bool {
     PRIMITIVES.contains(&text.as_str())
 }
 
-/// Whether `node` declares, imports or renames to a name of a primitive: a
-/// name token or a `use` path segment spelled like one.
+/// Whether `node` declares, imports or renames to a name of a primitive or of
+/// an assertion macro: a name token or a `use` path segment spelled like one.
 fn names_a_primitive(node: &SyntaxNode) -> bool {
-    let spelled = |text: String| PRIMITIVES.contains(&text.trim_start_matches("r#"));
+    // An assertion macro name counts too: an import or item of that name can
+    // rebind the macro the test body is read by.
+    let spelled = |text: String| {
+        let text = text.trim_start_matches("r#");
+        PRIMITIVES.contains(&text) || ASSERTION_MACROS.contains(&text)
+    };
     if let Some(name) = ast::Name::cast(node.clone()) {
         return spelled(name.text().to_string());
     }

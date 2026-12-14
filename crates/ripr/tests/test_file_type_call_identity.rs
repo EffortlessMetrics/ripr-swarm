@@ -382,6 +382,17 @@ fn a_shape_the_reader_stands_down_on_reads_exactly_as_before() -> Result<(), Str
     // The classes below are the ones the unmodified analyzer gives these
     // files (the candidate's base): standing down must not move them.
     let cases: Vec<(&str, String, ExposureClass)> = vec![
+        // A crate macro of an assertion macro's name can call the crate.
+        (
+            "an import spelled like an assertion macro",
+            "use demo::assert;\n\npub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n#[test]\nfn t() {\n    assert!(!C::check(10));\n}\n".to_string(),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "a macro_use extern crate",
+            "#[macro_use]\nextern crate demo;\n\npub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n#[test]\nfn t() {\n    assert!(!C::check(10));\n}\n".to_string(),
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "a rival call inside a nested fn",
             with_other(&t(

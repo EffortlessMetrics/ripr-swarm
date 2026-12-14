@@ -810,14 +810,18 @@ wrong credits.
      at that module is a `struct`, `enum` or `union` the file declares, by a
      declaration in the module, an explicit `use`, or a glob of an inline
      module of the file for a plain `pub` item (a `pub(crate)`, `pub(self)`,
-     `pub(super)` or `pub(in ..)` item is not read); the file holds exactly one
+     `pub(super)` or `pub(in ..)` item is not read; a glob of an ancestor
+     module reads any item); the file holds exactly one
      inherent `impl <Type>` method of the owner's name for it, and that
      method is closed: no generics, `self` receiver, `where`, attribute other
      than a doc comment, `async`, `unsafe` or `extern`; every parameter type
      and the return type a plainly spelled primitive (`bool`, `char`,
      `u8`..`u128`, `i8`..`i128`, `usize`, `isize`, `f32`, `f64`) with the file
      declaring and importing no item of such a name; and every identifier of
-     its body a parameter name or one of `if else match true false return`.
+     its body a parameter name or one of `if else match true false return`
+     (a parameter directly before `{` is not read). The file spells no name
+     or `use` path segment like an assertion macro and holds no `macro_use`
+     or `extern crate`.
      Any other shape keeps its earlier reading: a body with an operator on a
      crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
      or a cast; a test that also reaches the crate by a helper, a fn item
