@@ -43,6 +43,7 @@
 
 mod beside_owner_type;
 mod call_term_fold;
+mod display_field;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -70,7 +71,9 @@ use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use super::ChangedLineCounts;
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
+use super::related_tests::normalize_path;
 use super::reveal::{
     UsePath, assertion_comparison_operands, contains_as_whole_word,
     file_imports_foreign_callee_name, file_imports_own_item, file_use_statements,
@@ -5593,6 +5596,21 @@ struct WholeValueField {
     /// diff, when both read as the closed integer subset. A pinned field value
     /// that neither computes for the call fails on both versions.
     closed: Option<Box<super::owner_value::ClosedChange>>,
+    /// #18826: the type's one `Display` impl prints this integer field with
+    /// every other printed field integer too (`display_field`), so an exact
+    /// rendering of the built value observes the change when the expected
+    /// string equals exactly one version's rendering.
+    display: Option<Box<display_field::DisplayPin>>,
+    /// #18826: the diff changes no other line of the owner, so the old
+    /// constructor is the new one with the changed line swapped back and the
+    /// closed readings of both versions are of the real owners. Set by
+    /// [`OwnerReturnPin::confirm_display_sole_change`] from the diff; a pin
+    /// nothing confirmed does not credit a rendering.
+    display_sole_change: bool,
+    /// #18826: the normalized paths of every file the diff changes, recorded
+    /// with `display_sole_change`. A changed ancestor module of the
+    /// formatter may have held a `write!` the old version ran instead.
+    display_changed_files: Vec<String>,
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5918,6 +5936,87 @@ impl OwnerReturnPin {
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
+    }
+
+    /// #18826: records whether the diff changes the probe's line and nothing
+    /// else inside the owner (`sole_change`, from `owner_sole_change`) and no
+    /// line of the files holding the type's `Display` impl or definition. The
+    /// rendering credit reads the old constructor as the new one with that
+    /// line swapped back; another changed line (an earlier `let`, a template)
+    /// would make the two versions' renderings a mix of old and new.
+    pub(in crate::analysis) fn confirm_display_sole_change(
+        mut self,
+        sole_change: bool,
+        owner_file: &Path,
+        counts: Option<&ChangedLineCounts>,
+    ) -> Self {
+        if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
+            // The `Display` impl and the type definition must be unchanged
+            // too: a changed template, argument order or field type would
+            // make the "before" rendering a mix of old and new.
+            gate.display_sole_change = sole_change
+                && gate
+                    .display
+                    .as_ref()
+                    .is_some_and(|display| display.sources_unchanged(owner_file, counts));
+            gate.display_changed_files = counts
+                .map(|counts| counts.files().map(str::to_string).collect())
+                .unwrap_or_default();
+        }
+        self
+    }
+
+    /// #18826 review: whether every file holding the `Display` impl or the
+    /// type's definition compiles into the one crate target the constructor's
+    /// file does. A file of another target (a stray `benches/old.rs` nothing
+    /// builds) may hold the only `Display` impl the index sees while the
+    /// crate's real one is written by a macro; an unsettled root refuses.
+    fn display_sources_share_owner_crate(
+        &self,
+        display: &display_field::DisplayPin,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let roots = syntax.target_roots(index);
+        let Some(owner_root) = roots.root(&self.owner_file, index) else {
+            return false;
+        };
+        display
+            .sources()
+            .iter()
+            .all(|source| roots.root(source, index).as_ref() == Some(&owner_root))
+    }
+
+    /// #18826: whether the diff changes a file that is an ancestor module of
+    /// a file holding the `Display` impl or the type: the crate root, or
+    /// `<dir>.rs` / `<dir>/mod.rs` for a directory the file sits under. A
+    /// `macro_rules! write` or an import the diff removed there was in scope
+    /// of the old formatter, so the old rendering is not the template's. The
+    /// constructor's own file is exempt: its one changed line is the probe's.
+    fn display_ancestor_module_changed(
+        &self,
+        display: &display_field::DisplayPin,
+        changed: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let roots = syntax.target_roots(index);
+        let owner = normalize_path(&self.owner_file);
+        display.sources().iter().any(|source| {
+            let Some(root) = roots.root(source, index) else {
+                return true;
+            };
+            let root = normalize_path(&root);
+            let source = normalize_path(source);
+            changed.iter().filter(|file| **file != owner).any(|file| {
+                *file == root
+                    || source.match_indices('/').any(|(at, _)| {
+                        let directory = &source[..at];
+                        file.strip_prefix(directory)
+                            .is_some_and(|rest| rest == ".rs" || rest == "/mod.rs")
+                    })
+            })
+        })
     }
 
     /// #14387: bind a guard-return pin to the diff's real old owner. The
@@ -6557,6 +6656,32 @@ impl OwnerReturnPin {
                 )
                 .map(Box::new)
             });
+        // #18826: the wrapper-free value's `Display` prints the field; both
+        // versions' closed readings of every printed field render it.
+        let display = if tail.wrapper.is_none() {
+            closed.as_deref().and_then(|change| {
+                display_field::display_pin(
+                    &type_name,
+                    field,
+                    change,
+                    &owner.body,
+                    &owner.name,
+                    |printed| {
+                        derived_equality(&type_name, index).and_then(|(facts, _)| {
+                            facts
+                                .fields
+                                .iter()
+                                .find(|candidate| candidate.name.as_deref() == Some(printed))
+                                .map(|candidate| candidate.ty.clone())
+                        })
+                    },
+                    index,
+                )
+                .map(Box::new)
+            })
+        } else {
+            None
+        };
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6576,6 +6701,9 @@ impl OwnerReturnPin {
                 constructor_names: declared_constructor_names(index),
                 string_from_may_be_rebound: wrapper_may_be_rebound("String", index),
                 closed,
+                display,
+                display_sole_change: false,
+                display_changed_files: Vec::new(),
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -7244,6 +7372,8 @@ impl OwnerReturnPin {
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
         let derived_call: Cell<Option<&str>> = Cell::new(None);
+        // #18826: the pin reads the call through its `Display` rendering.
+        let display_pin = Cell::new(false);
         // RIPR-SPEC-0265: the text of the owner call, when one operand is it,
         // so an adaptor gate can read the argument the call passes.
         let (call, expected, call_text): (_, _, Option<&str>) = if let Some(operands) = &substituted
@@ -7446,6 +7576,28 @@ impl OwnerReturnPin {
                                         Some(shape)
                                     })
                                     .map(|call| (call, operands[other], None))
+                            })
+                        })
+                        .flatten()
+                })
+                // #18826: `format!("{}", owner(..))` against a string
+                // literal, for a field `Display` prints.
+                .or_else(|| {
+                    (matches!(&self.path, ReturnPathGate::WholeValueField(gate) if gate.display.is_some())
+                        && !self.awaited)
+                        .then(|| {
+                            [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+                                let rendered = helper_arguments::display_rendered_call(
+                                    operands[at],
+                                    operands[other],
+                                )?;
+                                let call = bound_owner_initializer(test, rendered, &self.name)
+                                    .unwrap_or(rendered);
+                                let shape =
+                                    self.awaited_call_shape(poll_context, call, &self.name)?;
+                                derived_call.set(Some(call));
+                                display_pin.set(true);
+                                Some((shape, operands[other], None))
                             })
                         })
                         .flatten()
@@ -7977,7 +8129,39 @@ impl OwnerReturnPin {
                 CallShape::Bare | CallShape::Path(_) | CallShape::Associated(_),
             ) => return false,
             (path, _) => {
-                if !path.admits(expected) {
+                if display_pin.get() {
+                    // #18826: the expected value is the rendering, not a
+                    // record; it must equal exactly one version's rendering
+                    // of this call, and the renderings must differ.
+                    let ReturnPathGate::WholeValueField(gate) = path else {
+                        return false;
+                    };
+                    let (Some(display), Some(call)) = (&gate.display, derived_call.get()) else {
+                        return false;
+                    };
+                    if helper.is_some()
+                        || substituted.is_some()
+                        || !gate.display_sole_change
+                        || display
+                            .sources()
+                            .iter()
+                            .any(|source| syntax.file_cfg_gated(index, source))
+                        || !self.display_sources_share_owner_crate(display, index, syntax)
+                        || self.display_ancestor_module_changed(
+                            display,
+                            &gate.display_changed_files,
+                            index,
+                            syntax,
+                        )
+                        || !display.pins_rendering(
+                            &self.name,
+                            self.closed_call_text(call),
+                            expected,
+                        )
+                    {
+                        return false;
+                    }
+                } else if !path.admits(expected) {
                     return false;
                 }
                 // RIPR-SPEC-0265 rule 2: the pinned call must run the
