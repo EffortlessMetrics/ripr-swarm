@@ -165,9 +165,18 @@ fn boolean_literal(mut expr: ast::Expr) -> Option<bool> {
     }
 }
 
-/// Whether `expr` is a parenthesized integer literal whose value is zero.
-/// Multiplication by such a literal collapses the other operand's value, so
-/// it observes nothing about that operand (#17872).
+/// Whether `expr` is a built-in integer literal whose parsed value is zero,
+/// ignoring surrounding parentheses. Radix prefixes, underscore separators
+/// and integer suffixes are accepted; float literals (`0.0`), casts, negated
+/// zeros and computed zeros are not.
+///
+/// Multiplication by such a literal is read as masking the other operand
+/// (#17872). This is a conservative syntactic gate: the owner call still
+/// executes, and panic or side-effect differences, overloaded `Mul` /
+/// `PartialEq`, and an unsuffixed `0` inferred as a float (NaN / infinity
+/// times zero) are not distinguished. Fail-open spellings (`let z = 0`,
+/// `const Z: u32 = 0`, `0u32 as u32`, `-0i32`, `1u32 - 1`, `0.0`) keep their
+/// existing reading.
 fn zero_integer_literal(mut expr: ast::Expr) -> bool {
     while let ast::Expr::ParenExpr(paren) = &expr {
         let Some(inner) = paren.expr() else {

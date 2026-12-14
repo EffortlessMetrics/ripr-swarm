@@ -894,10 +894,20 @@ one-argument function call, `from`, `black_box`, `identity`, and `Box` /
 `Rc` / `Arc` / `Cell` / `RefCell` `::new`; the argument of `eq`, `ne`,
 `cmp`, `partial_cmp`, `contains`, `starts_with`, `ends_with`; and an
 arithmetic operator whose result depends on the call. Multiplication by a
-zero integer literal (`over(10) * 0`, `0 * over(10)`, including parentheses
-or a type suffix) is `Masked`, not value-carrying (#17872): the product is
-zero whatever the call returns. A nonzero literal or a non-literal
-multiplier keeps the arithmetic reading.
+built-in integer-literal zero (`over(10) * 0`, `0 * over(10)`, including
+parentheses, radix prefixes, underscore separators or an integer suffix) is
+`Masked`, not value-carrying (#17872): for a built-in integer the product is
+zero whatever the call returns. A nonzero literal, a non-literal multiplier,
+and `0.0` keep the
+arithmetic reading. This is a conservative syntactic gate with known
+over-masking limits: the owner call still executes, so a panic or side-effect
+difference between the versions is not distinguished, and overloaded `Mul`
+or `PartialEq` or an unsuffixed `0` inferred as a float (NaN/infinity times
+zero) may make the product non-constant even though credit is withheld.
+Fail-open spellings such as `let z = 0; over(10) * z`,
+`const Z: u32 = 0; over(10) * Z`, `over(10) * (0u32 as u32)`,
+`over(10) * (-0i32)`, `over(10) * (1u32 - 1)` and `over(10) * 0.0` keep
+their existing reading.
 
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more

@@ -303,6 +303,14 @@ fn a_kept_field_is_read_only_whole_or_through_that_field() {
             "{assertion}"
         );
     }
+    // A named zero is fail-open for the zero-literal gate (#17872).
+    assert_eq!(
+        flow(
+            "let z = 0; assert_eq!(over(10) * z, 0);",
+            "assert_eq!(over(10) * z, 0);"
+        ),
+        OwnerValueFlow::Reaches
+    );
     let body = "let o = over(10);\nassert_eq!(o.retries, 3);";
     assert_eq!(
         kept_flow(body, "assert_eq!(o.retries, 3);", Some("big")),
@@ -358,6 +366,13 @@ fn value_reaching_shapes_read_reaches() {
         // Multiplication by a nonzero literal still depends on the call.
         "assert_eq!(over(10) as u32 * 3, 3);",
         "assert_eq!(cart.over(10) as u32 * 3, 3);",
+        // #17872 fail-open residuals: casts, negated/computed zeros, floats
+        // and named zeros keep the existing reading.
+        "assert_eq!(over(10) * 0u32 as u32, false);",
+        "assert_eq!(over(10) * -0i32, false);",
+        "assert_eq!(over(10) * (1u32 - 1), false);",
+        "assert_eq!(over(10) * 0.0, false);",
+        "assert_eq!(over(10) * Z, false);",
     ] {
         assert_eq!(one(assertion), OwnerValueFlow::Reaches, "{assertion}");
     }
@@ -389,6 +404,8 @@ fn discarded_or_masked_owner_values_read_masked() {
         "assert_eq!(over(10) * 0, false);",
         "assert_eq!(0 * over(10), false);",
         "assert_eq!(over(10) * 0u32, false);",
+        "assert_eq!(over(10) * 0x0, false);",
+        "assert_eq!(over(10) * 0_0u32, false);",
         "assert_eq!((over(10)) * (0), false);",
         "assert_eq!(cart.over(10) * 0, false);",
     ] {
