@@ -411,6 +411,36 @@ jobs:
         run: |
           mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
+      # The artifact upload retains file-policy.md with if-no-files-found: ignore,
+      # so upload success alone cannot establish provenance. Run the real facade
+      # in isolation, then admit the retained report against the checkout head,
+      # facade log, cargo status, subject sidecar, and packet oracle (#5044).
+      #
+      # This step sits directly after run 2 on purpose (#12245). The facade's own
+      # observation inside runs 1 and 2 spawns `cargo test --no-run -p xtask
+      # --bin xtask` (the last selector of `non-rust-allowlist.toml`), which
+      # leaves Cargo's fingerprints in the `-p xtask` selection this step builds.
+      # Any in-between `--workspace` step (the doctests, or the real-ACL step
+      # below) unifies features differently and makes the outer `cargo test -p
+      # xtask` recompile `ripr` and `xtask`: 7m35s of the 20-minute deadline on
+      # run 49071240050, whose remaining 12m24s of checks were still cut off even
+      # though the same facade had passed inside both unit lanes. Ordering is the
+      # fix; the deadline is unchanged.
+      - name: Admit retained file-policy evidence (#5044)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          mkdir -p target target/ripr/reports
+          rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json
+          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/file-policy-facade.log --status target/file-policy-facade.status -- cargo test -p xtask tests::policy_checker_facade_runs_current_repo_checks -- --exact --nocapture
+          target/advisory-run/xtask.exe windows-advisory-file-policy-evidence \
+            --report target/ripr/reports/file-policy.md \
+            --subject target/ripr/reports/file-policy.subject.json \
+            --log target/file-policy-facade.log \
+            --status target/file-policy-facade.status \
+            --head "$(git rev-parse HEAD)"
+
       # Doctests cannot share an invocation with `--lib --bins`, so each
       # sample's doctests are a part of their own (about 20 seconds).
       - name: Run workspace doctests (advisory, run 1)
@@ -488,25 +518,6 @@ jobs:
         shell: bash
         run: |
           cargo xtask windows-advisory-summary --run1 target/windows-run1.log --run1-status target/windows-run1.status --run2 target/windows-run2.log --run2-status target/windows-run2.status --run1-part target/windows-doc-run1.log target/windows-doc-run1.status --run1-part target/integration/windows-integration-a-c-run1.log target/integration/windows-integration-a-c-run1.status --run1-part target/integration/windows-integration-d-o-run1.log target/integration/windows-integration-d-o-run1.status --run1-part target/integration/windows-integration-rest-run1.log target/integration/windows-integration-rest-run1.status --run2-part target/windows-doc-run2.log target/windows-doc-run2.status --run2-part target/integration/windows-integration-a-c-run2.log target/integration/windows-integration-a-c-run2.status --run2-part target/integration/windows-integration-d-o-run2.log target/integration/windows-integration-d-o-run2.status --run2-part target/integration/windows-integration-rest-run2.log target/integration/windows-integration-rest-run2.status --expected-targets target/windows-build.log target/windows-build.status | tee target/windows-verdict.md | tee -a "$GITHUB_STEP_SUMMARY"
-
-      # The artifact upload retains file-policy.md with if-no-files-found: ignore,
-      # so upload success alone cannot establish provenance. Run the real facade
-      # in isolation, then admit the retained report against the checkout head,
-      # facade log, cargo status, subject sidecar, and packet oracle (#5044).
-      - name: Admit retained file-policy evidence (#5044)
-        if: ${{ !cancelled() }}
-        timeout-minutes: 25
-        shell: bash
-        run: |
-          mkdir -p target target/ripr/reports
-          rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json
-          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 20 --log target/file-policy-facade.log --status target/file-policy-facade.status -- cargo test -p xtask tests::policy_checker_facade_runs_current_repo_checks -- --exact --nocapture
-          target/advisory-run/xtask.exe windows-advisory-file-policy-evidence \
-            --report target/ripr/reports/file-policy.md \
-            --subject target/ripr/reports/file-policy.subject.json \
-            --log target/file-policy-facade.log \
-            --status target/file-policy-facade.status \
-            --head "$(git rev-parse HEAD)"
 
       # A missing status file is `not_run`, never silence: a lane that drops a
       # row it did not execute reads as if nothing was wrong. A part cut by
