@@ -77,6 +77,7 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-path-macro.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-unrelated-trait-name.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-own-trait-name.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-if-condition-masked.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-result-local.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-call.json",
@@ -14211,6 +14212,39 @@
           "test": "via_into",
           "file": "src/lib.rs",
           "oracle_strength": "strong",
+          "relation_reason": "assertion_target_affinity"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-message-constant",
+      "vector": "repo_seam_assertion_message_names_the_shared_constant_while_the_operands_tie_to_nothing",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
           "relation_reason": "assertion_target_affinity"
         }
       ]

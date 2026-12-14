@@ -7206,6 +7206,29 @@ fn return_confirmation_operands_read_path_and_delimiter_spellings() {
         "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152);",
         &parameters
     ));
+    // A constant named only in the message or format arguments is still the
+    // constant tie (#19539); a type name there is not an operand tie.
+    for text in [
+        "assert_eq!(units.len(), 2, \"MIB units\");",
+        "std::assert_eq!(units.len(), 2, \"MIB units\");",
+        "assert_eq![units.len(), 2, \"MIB units\"];",
+        "assert_eq!{units.len(), 2, \"MIB units\"}",
+        "std::assert_eq!(units.len(), 2, \"{}\", MIB);",
+        "std::assert!(units.len() > 0, \"MIB units\");",
+        "core::assert_ne!(units.len(), 0, \"MIB\");",
+        "std::assert_eq!(units.len(), 2, \"Size MIB\");",
+    ] {
+        assert!(
+            assertion_shares_only_constant_names("Size(count * MIB)", text, &parameters),
+            "{text}"
+        );
+    }
+    // The type named only in the message, with no constant, ties nothing.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len(), 2, \"Size\");",
+        &parameters
+    ));
 }
 
 fn probe_named_lower() -> Probe {

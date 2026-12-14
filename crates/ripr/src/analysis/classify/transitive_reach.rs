@@ -1795,10 +1795,12 @@ impl OwnerReach<'_, '_> {
     /// on its bare name: an inherent method or free function that merely
     /// shares a name with some other type's trait method is reached by name
     /// only, so `Size::from` beside `impl From<u64> for Other` is not blind. An
-    /// inherent method is dispatchable only when its own type implements a
-    /// trait method of that name (`impl From<u64> for Size`). Functions with a
-    /// name path to the owner keep the per-name reading, since the walk is by
-    /// name there.
+    /// inherent method or free function is never dispatchable by its own name:
+    /// trait dispatch never selects it (`.into()` runs `impl From<u64> for
+    /// Size`, not `Size::from`). A function on the name path to the owner that
+    /// is itself a trait method keeps the per-name reading, even when it shares
+    /// the owner's name (`impl Add for Meters { fn add(..) { Size::add(..) } }`),
+    /// since the walk is by name there.
     pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
         self.path_untraced || self.owner_dispatches_implicitly(owner)
     }
@@ -1810,20 +1812,11 @@ impl OwnerReach<'_, '_> {
         }
         let owner_dispatches = IMPLICIT_DISPATCH_METHODS.contains(&self.owner_name.as_str())
             && match &owner.item.container {
-                FunctionContainer::Free | FunctionContainer::Local => false,
-                FunctionContainer::Inherent { self_ty } => self
-                    .graph
-                    .by_name
-                    .get(self.owner_name.as_str())
-                    .is_some_and(|same_name| {
-                        same_name.iter().any(|candidate| {
-                            matches!(
-                                &candidate.item.container,
-                                FunctionContainer::TraitImpl { self_ty: other, .. }
-                                    if other == self_ty
-                            )
-                        })
-                    }),
+                // Trait dispatch never selects an inherent method, so
+                // `.into()` runs `impl From<u64> for Size`, not `Size::from`.
+                FunctionContainer::Free
+                | FunctionContainer::Local
+                | FunctionContainer::Inherent { .. } => false,
                 FunctionContainer::TraitImpl { .. }
                 | FunctionContainer::Trait { .. }
                 | FunctionContainer::Unknown => true,
@@ -1833,7 +1826,18 @@ impl OwnerReach<'_, '_> {
                 .reaching
                 .iter()
                 .copied()
-                .filter(|name| *name != self.owner_name.as_str())
+                // The walk never lists the owner's own name as reaching it, so
+                // a same-named caller (`fn add` calling `Size::add`) is added
+                // from the reverse edges.
+                .chain(
+                    self.graph
+                        .callers
+                        .get(self.owner_name.as_str())
+                        .into_iter()
+                        .flatten()
+                        .copied()
+                        .filter(|caller| *caller == self.owner_name.as_str()),
+                )
                 .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
                 .any(|name| {
                     self.graph.by_name.get(name).is_none_or(|functions| {

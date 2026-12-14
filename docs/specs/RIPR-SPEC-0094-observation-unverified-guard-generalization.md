@@ -1619,21 +1619,31 @@ is read like a longer one.
 Two further shapes are covered (#19539). The compared operands are read from an
 assertion macro written with the standard-library path (`std::assert_eq!`,
 `core::assert_eq!`, `::std::assert_eq!`) or any delimiter (`assert_eq![..]`,
-`assert_eq!{..}`), so a name shared only with the message or format arguments
-(`"Size conversion"`) is not a shared name, and `mib_constant` with
+`assert_eq!{..}`). A non-constant name shared only with the message or format
+arguments (`"Size conversion"`) is not a tie, so `mib_constant` with
 `std::assert_eq!(units.len() as u64 * MIB, 2_097_152, "Size conversion")` is
-withheld like the bare spelling; a macro under any other path is not read and
-keeps the earlier repo reading. The same operand helper serves the
+withheld like the bare spelling. A constant named anywhere in the statement
+(operands, message or format arguments) is the constant tie: an assertion whose
+operands share no non-constant name with the owner and that names the constant
+only in its message (`assert_eq!(units.len(), 2, "MIB units")`, or
+`"{}", MIB`) is refused, bare or path-written. A macro under any other path is
+not read and keeps the earlier repo reading. The same operand helper serves the
 `ripr check` return-value confirmation, where the message likewise stops
 confirming an owner token. The implicit-dispatch exemption is keyed on the
-selected owner, not its bare name: an inherent method or free function is
-dispatchable only when its own type implements a trait method of that name, so
-`Size::from` beside an unrelated `impl From<u64> for Other` is no longer
-treated as an owner the name walk cannot follow and reads
-`reachable_unrevealed`; a trait-impl owner (`impl From<u64> for Size`), and a
-function with a name path to the owner that is a trait method, still stand the
-rule down. Known limit: an inherent `Size::from` whose type also implements
-`From` keeps the stand-down even though `.into()` runs only the trait impl.
-The honesty corpus pins the readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
+selected owner, not its bare name: a free function or an inherent method is
+never dispatchable, since trait dispatch never selects it (`.into()` runs
+`impl From<u64> for Size`, never an inherent `Size::from`), so `Size::from`
+beside an unrelated `impl From<u64> for Other`, or beside `impl From<u32> for
+Size`, is no longer treated as an owner the name walk cannot follow and reads
+`reachable_unrevealed` when its only test reaches it through the trait call; a
+test that calls `Size::from(2)` directly and asserts on it keeps its grip. A
+trait-impl owner (`impl From<u64> for Size`) stands the rule down, and so does a
+function on the name path to the owner that is itself a trait method, including
+one that shares the owner's name (`impl Add for Meters { fn add(..) {
+Size::add(..) } }` calling an inherent `Size::add`). The honesty corpus pins the
+readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
+`rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld`,
 `rust_repo_proximity_constant_token_unrelated_trait_method_name_withheld`, and
-the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`).
+the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`,
+which pins the trait impl `strongly_gripped` and the inherent seam
+`reachable_unrevealed`).

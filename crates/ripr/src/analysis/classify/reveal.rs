@@ -7338,6 +7338,9 @@ pub(in crate::analysis) fn assertion_shares_only_constant_names(
 ) -> bool {
     let operands = return_confirmation_operands(assertion_text);
     let operands = operands.as_deref().unwrap_or(assertion_text);
+    // A constant named anywhere in the statement (operands, message or format
+    // arguments) is the constant tie; a non-constant name confirms only from
+    // the compared operands, never from the message (#19539).
     let mut constant_shared = false;
     // The generic extractor drops names of one or two characters, which are
     // noise for token matching. A short constant (`MB`, `KB`, `PI`) is the
@@ -7350,12 +7353,10 @@ pub(in crate::analysis) fn assertion_shares_only_constant_names(
         .into_iter()
         .chain(short_constants)
     {
-        if !contains_as_whole_word(operands, &token) {
-            continue;
-        }
         if super::argument_fold::is_const_like(&token) {
-            constant_shared = true;
-        } else if !owner_parameters.contains(&token)
+            constant_shared |= contains_as_whole_word(assertion_text, &token);
+        } else if contains_as_whole_word(operands, &token)
+            && !owner_parameters.contains(&token)
             && !token.starts_with(|ch: char| ch.is_ascii_digit())
         {
             return false;
