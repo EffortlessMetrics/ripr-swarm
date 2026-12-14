@@ -3969,6 +3969,31 @@ mod tests {
         );
     }
 
+    fn flag_tokens(text: &str) -> std::collections::BTreeSet<String> {
+        let chars = text.chars().collect::<Vec<_>>();
+        let mut flags = std::collections::BTreeSet::new();
+        let mut index = 0;
+        while index + 2 <= chars.len() {
+            if chars[index] == '-' && chars[index + 1] == '-' {
+                let start = index;
+                index += 2;
+                while index < chars.len()
+                    && (chars[index].is_ascii_lowercase()
+                        || chars[index].is_ascii_digit()
+                        || chars[index] == '-')
+                {
+                    index += 1;
+                }
+                if index > start + 2 {
+                    flags.insert(chars[start..index].iter().collect());
+                }
+            } else {
+                index += 1;
+            }
+        }
+        flags
+    }
+
     #[test]
     fn release_qualification_help_lists_accepted_flags() -> Result<(), String> {
         let cases: &[(&str, &[&str])] = &[
@@ -3998,10 +4023,16 @@ mod tests {
             (
                 "termination-qualification",
                 &[
+                    "--expected-sha256",
+                    "--expected-version",
+                    "--expected-commit",
                     "--candidate-manifest",
                     "--candidate-manifest-sha256",
+                    "--family",
                     "--removal-control",
                     "--removal-manifest",
+                    "--no-repeat",
+                    "--deadline-seconds",
                     "--allow-incomplete",
                     "--work-dir",
                     "--out",
@@ -4013,13 +4044,27 @@ mod tests {
             ),
         ];
         for (command, flags) in cases {
-            let known = known_commands().into_iter().any(|entry| {
-                known_command_root(entry) == *command
-                    && flags.iter().all(|flag| entry.contains(flag))
-            });
+            let known = known_commands()
+                .into_iter()
+                .filter(|entry| known_command_root(entry) == *command)
+                .any(|entry| {
+                    let tokens = flag_tokens(entry);
+                    flags.iter().all(|flag| tokens.contains(*flag))
+                });
+            if !known {
+                return Err(format!(
+                    "known_commands entry for `{command}` omits an accepted flag: expected {flags:?}"
+                ));
+            }
             let help = help_message(&[(*command).to_string()])?;
+            let usage = help
+                .lines()
+                .filter(|line| line.trim_start().starts_with("Usage:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let help_flags = flag_tokens(&usage);
             for flag in *flags {
-                if !known || !help.contains(flag) {
+                if !help_flags.contains(*flag) {
                     return Err(format!(
                         "`cargo xtask help {command}` omits accepted flag `{flag}`"
                     ));
