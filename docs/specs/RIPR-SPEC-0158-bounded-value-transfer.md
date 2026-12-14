@@ -97,7 +97,9 @@ exercised boundary from a missing one.
   and `r"a"` or `r#"a"#`; string contents compare exactly; floats and a
   raw string holding a quote are not read). Agreement is read from the
   asserted values only, so it may also withhold rows whose fall-through
-  branch would compute another value; the reading only withholds. A path,
+  branch would compute another value; the reading only withholds. The
+  unknown then says the rows on both sides assert one expected value, rather
+  than asking for inputs the tests already pass. A path,
   a constant, a local or a call is never shown equal, even in one identical
   spelling, because one spelling can hold two values. A table row's expected
   value is the cell of its constant column, read the same way. An expected
