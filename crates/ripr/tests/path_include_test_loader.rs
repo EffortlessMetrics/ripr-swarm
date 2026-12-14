@@ -341,6 +341,44 @@ fn a_same_stem_mod_does_not_vouch_for_a_gated_path_load() -> Result<(), String> 
             ("tests/sub/gate.rs", CHECK),
         ],
         ExposureClass::InfectionUnknown,
+    )?;
+    // The gated path still lands on the child however it is spelled.
+    for spelling in ["./sub/gate.rs", "sub/../sub/gate.rs", "sub//gate.rs"] {
+        control(
+            spelling,
+            &manifest(""),
+            &[
+                (
+                    "tests/other.rs",
+                    &format!(
+                        "mod gate;\n#[cfg(feature = \"f\")]\n#[path = \"{spelling}\"]\nmod g;\n"
+                    ),
+                ),
+                ("tests/gate.rs", "#[test]\nfn t() {}\n"),
+                ("tests/sub/gate.rs", CHECK),
+            ],
+            ExposureClass::InfectionUnknown,
+        )?;
+    }
+    // A gated inline module's `mod gate;` loads `tests/a/gate.rs`; the
+    // top-level `mod gate;` loads `tests/gate.rs` and vouches for nothing else.
+    // (Without any `#[path]` in the package the file keeps its placed
+    // identity and reads as main reads it.)
+    control(
+        "same-stem mod beside a gated inline module",
+        &manifest(""),
+        &[
+            (
+                "tests/other.rs",
+                "mod gate;\n#[cfg(feature = \"f\")]\nmod a {\n    mod gate;\n}\n",
+            ),
+            ("tests/gate.rs", "#[test]\nfn t() {}\n"),
+            ("tests/a/gate.rs", CHECK),
+            // Any `#[path]` in a `tests/` file is what costs the placement.
+            ("tests/third.rs", "#[path = \"far/x.rs\"]\nmod x;\n"),
+            ("tests/far/x.rs", "#[test]\nfn t() {}\n"),
+        ],
+        ExposureClass::InfectionUnknown,
     )
 }
 
@@ -408,7 +446,7 @@ fn a_super_path_out_of_the_loaded_file_is_not_the_local_helper() -> Result<(), S
             ),
             (
                 "tests/sub/gate.rs",
-                "use pkg::gate;\n#[allow(dead_code)]\nfn check(i: u32, w: bool) {\n    assert_eq!(gate(i), w);\n}\n#[test]\nfn boundary() {\n    super::gate::check(10, true);\n    super::gate::check(9, false);\n}\n",
+                "use pkg::gate;\nfn check(i: u32, w: bool) {\n    assert_eq!(gate(i), w);\n}\n#[test]\nfn boundary() {\n    super::gate::check(10, true);\n    super::gate::check(9, false);\n}\n",
             ),
         ],
         ExposureClass::NoStaticPath,

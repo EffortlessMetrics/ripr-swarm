@@ -168,23 +168,47 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
     };
     // A `#[path]` declaration of the parent that lands on the child, gated
     // or not, is where the child's edge may come from; a same-named default
-    // `mod` then loads another file and vouches for nothing.
+    // `mod` then loads another file and vouches for nothing. The literal is
+    // resolved the way the module edges resolve it, and one that cannot be
+    // resolved may land anywhere.
     let path_declares_child =
         parent_facts
             .module_declarations
             .iter()
             .any(|declaration| match &declaration.path_target {
                 ModulePathTarget::Literal(literal) => {
-                    super::super::related_tests::normalize_path(&directory.join(literal))
-                        == child_text
+                    crate::analysis::facts::resolve_relative_module_path(directory, literal)
+                        .is_none_or(|target| {
+                            super::super::related_tests::normalize_path(&target) == child_text
+                        })
                 }
                 ModulePathTarget::Default | ModulePathTarget::Unknown => false,
             });
+    // A default `mod name;` of a top-level item lands beside the parent (a
+    // root, `mod.rs` or `#[path]` file) or in the parent's own directory;
+    // a child anywhere else came through another edge (an inline module).
+    let parent_stem = parent.file_stem().map(|stem| directory.join(stem));
+    let default_lands_on_child = |name: &str| {
+        let mut homes = vec![directory.to_path_buf()];
+        homes.extend(parent_stem.clone());
+        homes.iter().any(|home| {
+            [
+                home.join(format!("{name}.rs")),
+                home.join(name).join("mod.rs"),
+            ]
+            .iter()
+            .any(|candidate| super::super::related_tests::normalize_path(candidate) == child_text)
+        })
+    };
     let named = loads
         .loads
         .iter()
         .filter(|load| match &load.path {
-            None => !path_declares_child && Some(load.name.as_str()) == child_module_name,
+            None => {
+                !path_declares_child
+                    && Some(load.name.as_str()) == child_module_name
+                    && default_lands_on_child(&load.name)
+            }
             Some(literal) => {
                 !literal.is_absolute()
                     && literal

@@ -217,7 +217,9 @@ or macro; no file of the chain is a symbolic link or carries an inner
 `required-features` and a moved `path` all do), and in edition 2015, or an
 edition not read from the package's own manifest, no `[[test]]` table at all
 unless `autotests = true`. A default `mod name;` vouches for the child only when
-no `#[path]` of the same parent, gated or not, lands on that child, and only
+the child is `name.rs` or `name/mod.rs` beside the parent or in the parent's own
+directory, and no `#[path]` of the same parent, gated or not and however its
+literal is spelled (`./`, `..`, doubled separators), lands on that child; and only
 calls that stay inside the file (bare, `self::` or a path into the file's own
 inline modules, never `super::` or `crate::`) take the same-file identity. The package must also have no
 include limitation, lexical-fallback file, unresolved `#[path]` or item-position
