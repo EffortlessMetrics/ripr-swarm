@@ -155,6 +155,7 @@ fn the_reader_prefers_the_call_row_over_a_constant_it_is_handed() -> Result<(), 
         .find(|owner| owner.name == "label")
         .ok_or_else(|| "label owner missing".to_string())?;
     let row_with = |value: &str| CallRow {
+        expansion: None,
         file: Path::new(TEST_FILE).to_path_buf(),
         line: 1,
         text: "label(1)".to_string(),

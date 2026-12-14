@@ -113,7 +113,11 @@ fn writes_json_artifacts_is_independent_of_the_stdout_json_flag() -> Result<(), 
             .ok_or_else(|| format!("{path} missing from help --json"))
     };
     // Both: stdout JSON mode and artifact files.
-    for (path, spelling) in [("check", "--json"), ("pilot", "--format json")] {
+    for (path, spelling) in [
+        ("check", "--json"),
+        ("pilot", "--format json"),
+        ("agent receipt", "--json"),
+    ] {
         let r = row(path)?;
         assert_eq!(r["accepts_json_flag"], spelling, "{path}");
         assert_eq!(r["writes_json_artifacts"], true, "{path}");

@@ -1,0 +1,95 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_match_or_whole_arm_deleted_miss/input
+config: <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 2 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (2 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 0 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: 1 related Python test(s) found for owner `kind`
+  E2 [findings 1, 2]: infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary
+  E3 [findings 1, 2]: observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  E4 [findings 1, 2]: related test tests/test_answer.py:4 test_kind uses strong exact value oracle: assert kind('no') == False
+
+Finding 1: NOTE src/answer.py:3
+  id: probe:src_answer.py:python_preview:911ecc40
+Changed
+  before:         case 'yes' | 'y':
+  expr:           case 'yes' | 'y':
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 3)
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/answer.py::kind
+  gap id (for scripts): gap:python:src/answer.py:kind:predicate_boundary:predicate:yes_y
+Language
+  language: python
+  status: preview
+  owner kind: function
+Static exposure
+  weakly_exposed (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1, E2
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  shared evidence: E3
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches unknown sink: case 'yes' | 'y': (line 3) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  shared evidence: E4
+Weakness
+  - A strong Python oracle reaches `kind`, but static evidence does not place a related test input at the changed predicate boundary `val == 'yes'`. No strong related test row pins different results with and without this whole arm of `match val`. Check which arm takes the input on each side
+Next step
+  - Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/input --diff <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/diff.patch --mode fast probe:src_answer.py:python_preview:911ecc40
+  ripr context --root <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/input --diff <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/diff.patch --mode fast --at probe:src_answer.py:python_preview:911ecc40
+
+Finding 2: NOTE src/answer.py:3
+  id: probe:src_answer.py:python_preview:f5caf338
+Changed
+  before:             return True
+  expr:               return True
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:src/answer.py::kind
+  gap id (for scripts): gap:python:src/answer.py:kind:return_value:return_value:true
+Language
+  language: python
+  status: preview
+  owner kind: function
+Static exposure
+  weakly_exposed (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1, E2
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  shared evidence: E3
+  - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches returned value: return True (line 3)
+  shared evidence: E4
+Weakness
+  - A strong Python oracle reaches `kind`, but static evidence does not place a related test input at the changed predicate boundary `val == 'yes'`. No strong related test row pins different results with and without this whole arm of `match val`. Check which arm takes the input on each side
+Next step
+  - Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/input --diff <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/diff.patch --mode fast probe:src_answer.py:python_preview:f5caf338
+  ripr context --root <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/input --diff <cwd>/fixtures/python_match_or_whole_arm_deleted_miss/diff.patch --mode fast --at probe:src_answer.py:python_preview:f5caf338
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
