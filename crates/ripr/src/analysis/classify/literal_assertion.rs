@@ -256,6 +256,7 @@ pub(super) fn reads_owner_result(
     test_body: &str,
     assertion: &OracleFact,
     owner: Option<&str>,
+    free_owner: bool,
 ) -> bool {
     let Some(owner) = owner.filter(|owner| !owner.is_empty()) else {
         return false;
@@ -265,6 +266,7 @@ pub(super) fn reads_owner_result(
         &mask_comments_and_strings(&compared),
         &mask_comments_and_strings(test_body),
         Some(owner),
+        free_owner,
     )
 }
 

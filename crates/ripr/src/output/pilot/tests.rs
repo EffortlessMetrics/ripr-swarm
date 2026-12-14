@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::agent::loop_commands::check_repo_exposure_command;
 use crate::analysis::seams::SeamGripClass;
@@ -1276,7 +1277,8 @@ fn pilot_summary_md_spells_out_first_screen_recommendation() {
         " weak (`weakly_gripped`) src/pricing.rs:88 ",
         "- weak, weakly_gripped\n",
         "- Why it matters: missing discriminator: input that hits the boundary: amount >= discount_threshold",
-        "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here",
+        // #17340: the route's own missing evidence, not a generic placement example.
+        "- Focused test: none that `ripr agent repair` can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "Target seam:",
         "Target placement blocked:",
         "## Ranked Seams\n\nOrder: change-touched seams first, then seams ripr can start a repair for, then grip class, then one pick per owning function per round, then missing-discriminator evidence, related tests, and assertion readiness.\n\nNone of these seams can start a repair attempt (`ripr agent repair`); they are ranked for inspection by hand. Repair scope: `ripr agent repair --help`.",
@@ -1666,7 +1668,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "Top recommendation:",
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
-        "test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here",
+        "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
         "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
@@ -2390,12 +2392,59 @@ fn why_line_falls_back_to_class_label_when_no_summary_or_missing_discriminator()
             new_test_target: None,
         },
         seam,
-        class: SeamGripClass::Ungripped,
+        class: SeamGripClass::Opaque,
     };
     assert_eq!(
         super::render::why_line(&entry),
-        "ungripped static seam evidence"
+        format!("{} static seam evidence", SeamGripClass::Opaque.as_str())
     );
+}
+
+/// #17340: pilot printed the producer's `Strongest oracle for seam kind
+/// `field_construction` is `strong` (kind-match true)` record as its "why",
+/// beside "tests only loosely check this". Every pilot surface now says what
+/// the related tests miss, and an unreached seam never reads "a related test
+/// checks this".
+#[test]
+fn pilot_why_reads_the_strongest_oracle_summary_in_plain_words() {
+    let raw = "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)";
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/pricing.rs",
+        88,
+        Vec::new(),
+        vec![related_test()],
+    );
+    entry.evidence.discriminate = StageEvidence::new(StageState::Weak, Confidence::Medium, raw);
+    let plain = "related tests have strong assertions, but ripr found none that checks this comparison itself";
+    assert_eq!(super::render::why_line(&entry), plain);
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(&format!(
+            "why it matters: ripr's reading of the code: {plain}\n"
+        )),
+        "{terminal}"
+    );
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(md.contains(&format!("- Why it matters: {plain}\n")), "{md}");
+    // The "why" lines never carry the raw record. (The detailed work order,
+    // shared with editor code actions, keeps it as its evidence line.)
+    let why_lines = terminal.lines().chain(md.lines()).filter(|line| {
+        line.contains("why it matters")
+            || line.contains("Why it matters:")
+            || line.contains("- Why:")
+    });
+    for line in why_lines {
+        assert!(!line.contains("kind-match"), "{line}");
+        assert!(!line.contains("Strongest oracle"), "{line}");
+    }
+
+    // The same record on a seam no test reaches names the missing call.
+    entry.class = SeamGripClass::Ungripped;
+    let why = super::render::why_line(&entry);
+    assert!(why.starts_with("no test is seen calling `"), "{why}");
+    assert!(!why.contains("checks this"), "{why}");
 }
 
 /// A route-ready seam related to one test per file in `test_files` (#3906).
@@ -2604,7 +2653,7 @@ fn pilot_offers_no_gap_or_repair_while_an_unreadable_path_was_skipped() -> Resul
     // The closing guidance must not offer the snapshot pair either (JSON nulls it).
     for (name, text) in [("terminal", &terminal), ("markdown", &md)] {
         assert!(
-            text.contains("Restore read access to the Rust path"),
+            text.contains("Restore read access to the skipped workspace paths"),
             "{name}\n{text}"
         );
         assert!(
@@ -2682,6 +2731,132 @@ fn has_repair_route_agrees_with_repair_start_command_for() -> Result<(), String>
     if routes == 0 || routes == entries.len() {
         return Err("fixtures must include both routable and unroutable seams".to_string());
     }
+    Ok(())
+}
+
+/// #11977: every `top_actionable_seams` row states whether pilot offers a
+/// repair start for it and, when it does not, the failing gate. Three rows,
+/// one per answer: a routable seam, a seam that passes the repair-packet flip
+/// but has no edit target the cage can route, and a seam whose route is not
+/// ready. The row answer must match `has_repair_route` and
+/// `next.repair_command` for the top row, so a consumer never reads a ready
+/// row beside a withheld command.
+#[test]
+fn pilot_json_rows_state_repair_eligibility_and_the_failing_gate() -> Result<(), String> {
+    use super::commands::has_repair_route;
+    use crate::analysis::repair_route::repair_packet_eligibility;
+
+    let routable = route_ready_entry_at(&["tests/pricing.rs"], "src/zeta.rs", 5);
+    let no_target = route_ready_entry(&["src/pricing.rs"]);
+    let not_ready = classified_in_owner(SeamGripClass::WeaklyGripped, "src/a.rs", "f", 1);
+    if !has_repair_route(&routable)
+        || !repair_packet_eligibility(&no_target).eligible()
+        || has_repair_route(&no_target)
+        || repair_packet_eligibility(&not_ready).eligible()
+    {
+        return Err(
+            "fixture: one routable seam, one eligible seam with no edit target, one not-ready seam"
+                .to_string(),
+        );
+    }
+    let expected_missing = repair_packet_eligibility(&not_ready)
+        .readiness
+        .missing_evidence;
+    if expected_missing.is_empty() {
+        return Err("fixture: the not-ready seam must name missing evidence".to_string());
+    }
+    let entries = [routable, no_target, not_ready];
+    let artifacts = pilot_artifacts();
+    let mut context = pilot_context(&artifacts);
+    context.max_seams = entries.len();
+    let json = render_pilot_summary_json(&entries, context);
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    let rows = document["top_actionable_seams"]
+        .as_array()
+        .ok_or("top_actionable_seams must be an array")?;
+    assert_eq!(rows.len(), entries.len(), "{json}");
+    let row = |file: &str| {
+        rows.iter()
+            .find(|row| row["file"] == file)
+            .ok_or_else(|| format!("no row for {file}\n{json}"))
+    };
+
+    let ready = row("src/zeta.rs")?;
+    assert_eq!(ready["repair_eligible"], true, "{json}");
+    assert!(ready["repair_ineligibility"].is_null(), "{json}");
+    // The routable seam ranks first, so the command the summary offers is
+    // the start of the row that reads eligible.
+    assert_eq!(rows[0]["file"], "src/zeta.rs", "{json}");
+    assert!(document["next"]["repair_command"].is_string(), "{json}");
+
+    let held = row("src/pricing.rs")?;
+    assert_eq!(held["repair_eligible"], false, "{json}");
+    assert_eq!(
+        held["repair_ineligibility"],
+        serde_json::json!({"reason": "no_editable_test_target", "missing_evidence": []}),
+        "{json}"
+    );
+
+    let weak = row("src/a.rs")?;
+    assert_eq!(weak["repair_eligible"], false, "{json}");
+    assert_eq!(
+        weak["repair_ineligibility"],
+        serde_json::json!({"reason": "route_not_ready", "missing_evidence": expected_missing}),
+        "{json}"
+    );
+    Ok(())
+}
+
+/// #11977: the reason tokens are part of the JSON contract
+/// (`docs/OUTPUT_SCHEMA.md`), so a renamed token fails here.
+#[test]
+fn repair_ineligibility_reason_tokens_are_pinned() {
+    use crate::analysis::repair_route::RepairPacketIneligibility as Reason;
+
+    let tokens = [
+        Reason::ClassNotHeadlineEligible,
+        Reason::CrossLanguageOracleVisibilityUnresolved,
+        Reason::CrossLanguageTestTargetUnresolved,
+        Reason::RouteNotReady,
+        Reason::NamedStaticLimitation,
+    ]
+    .map(Reason::as_str);
+    assert_eq!(
+        tokens,
+        [
+            "class_not_headline_eligible",
+            "cross_language_oracle_visibility_unresolved",
+            "cross_language_test_target_unresolved",
+            "route_not_ready",
+            "named_static_limitation",
+        ]
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::NoEditableTestTarget.as_str(),
+        "no_editable_test_target"
+    );
+    assert_eq!(
+        super::commands::PilotRepairIneligibilityReason::Packet(Reason::RouteNotReady).as_str(),
+        "route_not_ready"
+    );
+}
+
+/// #11977: a summary whose top row has no repair start offers no
+/// `next.repair_command`, and that row reads ineligible with the same gate.
+#[test]
+fn pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command() -> Result<(), String>
+{
+    let entries = [route_ready_entry(&["src/pricing.rs"])];
+    let artifacts = pilot_artifacts();
+    let json = render_pilot_summary_json(&entries, pilot_context(&artifacts));
+    let document: serde_json::Value = serde_json::from_str(&json).map_err(|err| err.to_string())?;
+    let top = &document["top_actionable_seams"][0];
+    assert_eq!(top["repair_eligible"], false, "{json}");
+    assert_eq!(
+        top["repair_ineligibility"]["reason"], "no_editable_test_target",
+        "{json}"
+    );
+    assert!(document["next"]["repair_command"].is_null(), "{json}");
     Ok(())
 }
 
@@ -6765,8 +6940,9 @@ fn pilot_terminal_names_the_function_a_test_must_call_for_an_unreached_gap() {
     assert!(!terminal.contains("has no test file to use"), "{terminal}");
 }
 
-/// The control: a gap tests do reach keeps its own reason and the
-/// no-test-file wording.
+/// The control: a gap tests do reach keeps its own reason, and its test line
+/// names the evidence its route still needs (#17340) rather than the
+/// unreached-owner call or a generic test-placement example.
 #[test]
 fn pilot_terminal_keeps_the_reached_gap_wording() {
     let entry = classified_in_owner(
@@ -6778,7 +6954,11 @@ fn pilot_terminal_keeps_the_reached_gap_wording() {
     let artifacts = pilot_artifacts();
     let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
     assert!(!terminal.contains("no test is seen calling"), "{terminal}");
-    assert!(terminal.contains("has no test file to use"), "{terminal}");
+    assert!(
+        terminal.contains("  test to add: none that ripr can shape yet: it still needs "),
+        "{terminal}"
+    );
+    assert!(!terminal.contains("has no test file to use"), "{terminal}");
 }
 
 /// #15278 review: an unreached effect-only gap (a call that may or may not
@@ -6920,5 +7100,140 @@ fn pilot_empty_ranking_follows_the_check_reading_of_a_gripped_change() {
             reading == Some(0),
             "{reading:?}:\n{terminal}"
         );
+    }
+}
+
+/// #17340 review: pilot names only route evidence the shared humanizer puts in
+/// plain words, notes a missing test location beside it, and otherwise keeps
+/// the generic placement text instead of printing an internal code.
+#[test]
+fn pilot_route_needs_names_only_plain_evidence() {
+    let needs = |items: &[&str]| {
+        super::render::plain_route_needs(
+            &items
+                .iter()
+                .map(|item| (*item).to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        needs(&["producer-owned missing discriminator fact: field_value"]).as_deref(),
+        Some("a test assertion that checks the field value")
+    );
+    assert_eq!(
+        needs(&[
+            "producer-owned missing discriminator fact: field_value",
+            "safe test target",
+            "new test proposal blocked: no_test_module",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the field value, and a test location it can use")
+    );
+    // Only the first plain item is named.
+    assert_eq!(
+        needs(&[
+            "incomplete evidence stage: activation",
+            "producer-owned missing discriminator fact: field_value",
+        ])
+        .as_deref(),
+        Some("a test input that reaches the code")
+    );
+    // Phrases that do not read as "it still needs ..." are skipped, so a
+    // later plain item is named instead.
+    assert_eq!(
+        needs(&[
+            "incomplete evidence stage: opaque",
+            "producer-owned missing discriminator fact: return_value",
+        ])
+        .as_deref(),
+        Some("a test assertion that checks the return value")
+    );
+    // Internal codes alone, or only phrases that do not fit, keep the
+    // generic placement text.
+    for raw in [
+        &["safe test target"][..],
+        &["producer-owned test symbol"][..],
+        &["new test proposal blocked: no_test_module"][..],
+        &["incomplete evidence stage: opaque"][..],
+        &[crate::analysis::repair_route::COLLECTION_CONTENTS_CHECK_EVIDENCE][..],
+        &[][..],
+    ] {
+        assert_eq!(needs(raw), None, "{raw:?}");
+    }
+}
+
+/// A reached effect seam whose route lacks only a test location (internal
+/// codes `producer-owned test symbol` and `direct owner relationship`): both
+/// the terminal and the Markdown summary keep the generic placement text and
+/// never print the raw codes (#17340 review).
+fn reached_effect_seam_missing_only_a_test_location() -> ClassifiedSeam {
+    let mut entry = classified_with(
+        SeamGripClass::WeaklyGripped,
+        "src/lib.rs",
+        11,
+        Vec::new(),
+        Vec::new(),
+    );
+    entry.seam = RepoSeam::new(
+        "src/lib.rs",
+        "impl Counter::bump",
+        SeamKind::SideEffect,
+        110,
+        11,
+        "self.log.record(value)",
+        RequiredDiscriminator::Effect {
+            sink: "self.log.record".to_string(),
+        },
+        ExpectedSink::SideEffect,
+    );
+    entry.evidence.seam_id = entry.seam.id().clone();
+    let missing = crate::analysis::repair_route::repair_packet_eligibility(&entry)
+        .readiness
+        .missing_evidence;
+    assert_eq!(
+        missing,
+        ["producer-owned test symbol", "direct owner relationship"],
+        "fixture must lack only a test location"
+    );
+    entry
+}
+
+#[test]
+fn pilot_terminal_keeps_placement_text_when_route_lacks_only_a_test_location() {
+    let entry = reached_effect_seam_missing_only_a_test_location();
+    let artifacts = pilot_artifacts();
+    let terminal = render_pilot_terminal(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        terminal.contains(
+            "  test to add: none: `ripr agent repair` has no test file to use for this gap (for example, the only tests are inline `#[cfg(test)]` in a file outside the test paths, or live in another crate), so it will not start a repair here\n"
+        ),
+        "{terminal}"
+    );
+    for raw in [
+        "producer-owned test symbol",
+        "direct owner relationship",
+        "it still needs",
+    ] {
+        assert!(!terminal.contains(raw), "{raw}: {terminal}");
+    }
+}
+
+#[test]
+fn pilot_summary_md_keeps_placement_text_when_route_lacks_only_a_test_location() {
+    let entry = reached_effect_seam_missing_only_a_test_location();
+    let artifacts = pilot_artifacts();
+    let md = render_pilot_summary_md(std::slice::from_ref(&entry), pilot_context(&artifacts));
+    assert!(
+        md.contains(
+            "- Focused test: none: this seam has no test target that `ripr agent repair` can use (for example, the only tests are inline `#[cfg(test)]` in a file outside the test-surface paths, the only tests are in another crate, or static evidence names no exact discriminator), so it will not start a repair attempt here\n"
+        ),
+        "{md}"
+    );
+    for raw in [
+        "producer-owned test symbol",
+        "direct owner relationship",
+        "it still needs",
+    ] {
+        assert!(!md.contains(raw), "{raw}: {md}");
     }
 }

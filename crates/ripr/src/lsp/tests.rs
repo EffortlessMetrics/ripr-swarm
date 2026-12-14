@@ -234,6 +234,7 @@ fn watched_file_batch_preserves_config_and_workspace_graph_signals() -> Result<(
             config_changed: true,
             workspace_graph_changed: true,
             typescript_input_changed: false,
+            python_doctest_input_changed: false,
             diagnostics_input_changed: false,
         }
     );
@@ -629,8 +630,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/package.json",
                 "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -10911,6 +10914,56 @@ fn diagnostic_severity_tracks_static_exposure_class() {
     }
 }
 
+/// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
+/// `reachable_unrevealed` finding at the same effective level as the human
+/// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
+/// Base-side evidence is lowered the same way. Reach `yes` (from
+/// `sample_finding`) is the control that keeps Warning.
+#[test]
+fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        let mut control = sample_finding();
+        control.class = class.clone();
+        assert_eq!(control.ripr.reach.state, StageState::Yes, "{class:?}");
+        assert_eq!(
+            diagnostic_for_finding(root, &control).severity,
+            Some(DiagnosticSeverity::WARNING),
+            "{class:?}: established reach keeps Warning"
+        );
+
+        let callee_only = format!(
+            "{}: observes_callee_outcome",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        for (state, summary) in [
+            (StageState::Weak, "tests share only a name token"),
+            (StageState::Unknown, "reach not established"),
+            (StageState::Yes, callee_only.as_str()),
+        ] {
+            let mut finding = control.clone();
+            finding.ripr.reach = StageEvidence::new(state, Confidence::Medium, summary);
+            assert_eq!(
+                diagnostic_for_finding(root, &finding).severity,
+                Some(DiagnosticSeverity::INFORMATION),
+                "{class:?}: {summary}"
+            );
+        }
+
+        let mut base_side = control.clone();
+        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        assert_eq!(
+            diagnostic_for_finding(root, &base_side).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{class:?}: base-side evidence"
+        );
+    }
+}
+
 #[test]
 fn diagnostic_refresh_plan_clears_stale_previous_uris() -> Result<(), String> {
     let stale_uri = test_uri("file:///workspace/src/stale.rs")?;
@@ -11076,11 +11129,17 @@ fn stale_refresh_does_not_rollback_after_root_authority_transition() -> Result<(
             cancellation: AnalysisCancellationToken::new(),
         };
 
-        if !backend.refresh_authority_is_unchanged(&request) {
+        if !backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected request authority to match before transition".to_string());
         }
         backend.invalidate_workspace_root_for_test().await;
-        if backend.refresh_authority_is_unchanged(&request) {
+        if backend
+            .refresh_execution_for_test()
+            .refresh_authority_is_unchanged(&request)
+        {
             return Err("expected root transition to invalidate request authority".to_string());
         }
         Ok(())
@@ -19362,6 +19421,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
                 vec![finding],
             );
             let transaction = backend
+                .refresh_execution_for_test()
                 .prepare_refresh_transaction(workspace)
                 .ok_or_else(|| "expected the preview snapshot to prepare".to_string())?;
             let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -19406,6 +19466,7 @@ fn typescript_preview_finding_publishes_in_both_profiles_despite_incomplete_pack
             let pending_analyzed = BTreeMap::new();
             let pending_entered = Vec::new();
             if backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_none()
             {
@@ -20352,6 +20413,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         }
 
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(diagnostics)
             .ok_or_else(|| "expected the oversized warning snapshot to prepare".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
@@ -20420,6 +20482,7 @@ fn oversized_diff_warning_snapshot_prepares_commits_and_publishes() -> Result<()
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         if backend
+            .refresh_execution_for_test()
             .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
             .is_none()
         {
@@ -20510,11 +20573,13 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         let pending_analyzed = BTreeMap::new();
         let pending_entered = Vec::new();
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(full)
             .ok_or_else(|| "expected full refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -20608,12 +20673,14 @@ fn seam_evidence_is_identity_bound_and_deferred_refresh_returns_typed_stale_resu
         deferred.snapshot.refresh.snapshot_id = Some("snapshot:deferred".to_string());
         deferred.snapshot.seams_deferred = true;
         let transaction = backend
+            .refresh_execution_for_test()
             .prepare_refresh_transaction(deferred)
             .ok_or_else(|| "expected deferred refresh transaction".to_string())?;
         let super::backend::RefreshTransaction { plan, snapshot, .. } = transaction;
         assert_eq!(plan.clear_uris, vec![uri]);
         assert!(
             backend
+                .refresh_execution_for_test()
                 .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
                 .is_some()
         );
@@ -21789,6 +21856,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
     candidate_finding.id = "probe:pricing:99:predicate".to_string();
     candidate_finding.probe.id = ProbeId(candidate_finding.id.clone());
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(sample_workspace_diagnostics(
             PathBuf::from("/workspace"),
             uri,
@@ -21813,6 +21881,7 @@ fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), S
         ..
     } = transaction;
     if backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
         .is_none()
     {
@@ -23195,6 +23264,14 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         seed_successful_snapshot(backend)?;
+        // #18179: both commands name the server's workspace root, never the
+        // portable `--root .` an editor terminal elsewhere would misread.
+        let root_arg = crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::bound_root(&root.path().to_string_lossy()),
+            cfg!(windows),
+        );
+        let check_route = format!("`ripr check --root {root_arg}`");
+        let repair_route = format!("`ripr repair <id> --root {root_arg}` for Rust");
         for (arguments, subject) in [
             (vec![], "no repair packet:"),
             (
@@ -23217,10 +23294,11 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             assert!(
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
-                    && reason.contains("`ripr check --root .`")
+                    && reason.contains(&check_route)
                     && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
-                    && reason.contains("`ripr repair <id> --root .` for Rust")
+                    && reason.contains(&repair_route)
+                    && !reason.contains("--root .")
                     && !reason.contains("ripr pilot")
                     && !reason.contains("gap-ledger"),
                 "reason must name the sources and the check-then-repair route: {reason}"
@@ -24276,8 +24354,9 @@ fn spec_0105_non_deferred_snapshot_has_run_status_not_seams_deferred() -> Result
 }
 
 /// Control 4 (RIPR-SPEC-0105): A seams_deferred snapshot applies the limited
-/// policy — severity downgrade (WARNING → INFORMATION) and gap-record
-/// suppression exactly like other non-full statuses (stale/cache_limited/limited).
+/// policy — seam downgrade and gap-record suppression like other non-full
+/// statuses (stale/cache_limited/limited). Finding severity is the exception
+/// (#17338, `finding_severity_ignores_seam_inventory_state`).
 /// This test verifies `snapshot_run_status` + `is_full_run` wiring in
 /// diagnostics.rs by checking the `seams_deferred` flag flow through the
 /// snapshot-construction path via `workspace_diagnostics_with_config`.
@@ -25981,7 +26060,7 @@ async fn preview_withheld_marker_respects_document_quarantine() -> Result<(), St
         Range::default(),
         Some("python"),
         1,
-        "set diagnosticProfile: full or run `ripr check`",
+        super::diagnostics::WITHHELD_FINDINGS_RECOVERY,
         "src/a.rs",
     );
     workspace
@@ -28218,6 +28297,7 @@ async fn superseded_transaction_leaves_document_state_unadvanced() -> Result<(),
     // superseded: it never becomes latest_analysis. Document identities
     // must not advance with it.
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(quarantine_workspace_diagnostics(
             &fixture,
             QUARANTINE_TEXT_A_DIRTY,
@@ -30210,24 +30290,27 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
     scope_marker_count(params, "incomplete_analysis")
 }
 
-/// A fixture whose only change is new bytes in a tracked binary asset: a
-/// well-formed diff with nothing ripr analyzes, so the committed snapshot is
-/// `unsupported_input` with no row and serves the incomplete-analysis scope
-/// marker (#13562) rather than the empty-scope one. A file-mode flip is no
-/// longer such a fixture: it changes no byte and is an empty scope (#17359).
+/// A fixture whose only change is new bytes in a tracked Rust source file Git
+/// renders as binary: a well-formed diff with nothing ripr analyzes, so the
+/// committed snapshot is `unsupported_input` with no row and serves the
+/// incomplete-analysis scope marker (#13562) rather than the empty-scope one.
+/// A file-mode flip (#17359) or an asset no adapter routes, such as a
+/// `logo.png` (#17362), is no longer such a fixture: neither changes a source
+/// byte, so each is an empty scope.
 fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
     commit_and_edit_binary_asset(temp.path())?;
     Ok(temp)
 }
 
-/// Commit a binary asset, then change its bytes in the working tree, so the
-/// tracked diff against `HEAD` holds only a binary section.
+/// Commit a Rust source file holding a NUL byte (Git renders it as binary),
+/// then change its bytes in the working tree, so the tracked diff against
+/// `HEAD` holds only a binary section of a routed source path (#17362).
 fn commit_and_edit_binary_asset(root: &Path) -> Result<(), String> {
-    let asset = root.join("logo.bin");
+    let asset = root.join("blob.rs");
     std::fs::write(&asset, b"\x89PNG\0\0\x01")
-        .map_err(|err| format!("write logo.bin failed: {err}"))?;
-    run_lsp_scope_git(root, &["add", "logo.bin"])?;
+        .map_err(|err| format!("write blob.rs failed: {err}"))?;
+    run_lsp_scope_git(root, &["add", "blob.rs"])?;
     run_lsp_scope_git(
         root,
         &[
@@ -30242,7 +30325,7 @@ fn commit_and_edit_binary_asset(root: &Path) -> Result<(), String> {
             "binary asset",
         ],
     )?;
-    std::fs::write(&asset, b"\x89PNG\0\0\x02").map_err(|err| format!("edit logo.bin failed: {err}"))
+    std::fs::write(&asset, b"\x89PNG\0\0\x02").map_err(|err| format!("edit blob.rs failed: {err}"))
 }
 
 #[test]
@@ -37284,7 +37367,8 @@ fn untested_rust_edit_discloses_withheld_findings_and_reconciles_status() -> Res
         || !marker
             .message
             .contains(&format!("{live_count} changed-behavior finding(s)"))
-        || !marker.message.contains("diagnosticProfile: full")
+        || !marker.message.contains("set diagnosticProfile to full")
+        || !marker.message.contains("`ripr.diagnosticProfile`")
     {
         return Err(format!(
             "marker must name count and escape hatch: {marker:?}"
@@ -37415,6 +37499,82 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
     Ok(())
 }
 
+/// #17338: on a clean checkout of the default branch no base is requested and
+/// the saved diff against the default base is empty. The disclosure names the
+/// base the run used and says the diff changed nothing ripr reads, instead of
+/// the conditional "when it resolves to the analyzed commit" cause. A
+/// requested base, an unknown run base and a non-empty diff keep their own
+/// sentences.
+#[test]
+fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisOutcomeKind;
+    use crate::analysis_outcome::{AnalysisIdentity, AnalysisOutcome, AnalysisOutcomeCounts};
+    let outcome = |kind: AnalysisOutcomeKind, base: Option<&str>, counts: AnalysisOutcomeCounts| {
+        AnalysisOutcome::new(
+            kind,
+            AnalysisIdentity {
+                base_revision: base.map(str::to_string),
+                ..AnalysisIdentity::default()
+            },
+            counts,
+            Vec::new(),
+        )
+    };
+    let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false)
+            .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
+    };
+
+    let clean_main = outcome(
+        AnalysisOutcomeKind::NoScope,
+        Some("origin/main"),
+        AnalysisOutcomeCounts::default(),
+    )?;
+    let message = disclose(&clean_main, None)?;
+    if !message.contains("no base was passed, so the default base was used (`origin/main`)")
+        || !message.contains("the saved diff against it changes no file ripr reads")
+        || !message.contains("This is not an all-clear")
+        || !message.ends_with(super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE)
+        || message.contains("when it resolves")
+    {
+        return Err(format!(
+            "the empty default-base diff must be named: {message}"
+        ));
+    }
+
+    // A requested base keeps the requested-base sentence.
+    let message = disclose(&clean_main, Some("HEAD"))?;
+    if !message.contains("requested base `HEAD`") || message.contains("origin/main") {
+        return Err(format!(
+            "a requested base must be named as requested: {message}"
+        ));
+    }
+    // Without a recorded run base the conditional cause stays.
+    let unknown_base = outcome(
+        AnalysisOutcomeKind::NoScope,
+        None,
+        AnalysisOutcomeCounts::default(),
+    )?;
+    if !disclose(&unknown_base, None)?.contains("when it resolves to the analyzed commit") {
+        return Err("an unknown run base must keep the conditional cause".to_string());
+    }
+    // A diff with changed lines but no behavior candidate is not empty.
+    let no_candidates = outcome(
+        AnalysisOutcomeKind::NoBehavioralCandidates,
+        Some("origin/main"),
+        // The outcome contract requires changed lines for this kind.
+        AnalysisOutcomeCounts {
+            changed_file_count: 1,
+            changed_line_count: 1,
+            ..AnalysisOutcomeCounts::default()
+        },
+    )?;
+    if disclose(&no_candidates, None)?.contains("changes no file ripr reads") {
+        return Err("a non-empty diff must not be called empty".to_string());
+    }
+    Ok(())
+}
+
 /// #13441 through the real workspace entry point: a clean tree (the base is
 /// HEAD and nothing changed) publishes no row, so every document it serves
 /// carries one passive Information marker that says this is not an all-clear;
@@ -37422,7 +37582,7 @@ fn empty_scope_marker_names_the_requested_base_not_the_resolved_default() -> Res
 #[test]
 fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not()
 -> Result<(), String> {
-    use crate::lsp::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE;
+    use crate::lsp::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE;
     let root = untested_rust_edit_fixture("empty-scope-marker")?;
     let analyze = || {
         let config = LspAnalysisConfig {
@@ -37444,7 +37604,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
     let is_marker = |d: &Diagnostic| {
         d.code
             == Some(NumberOrString::String(
-                DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+                DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
             ))
             && d.data
                 .as_ref()
@@ -37800,10 +37960,8 @@ fn workspace_result_id_folds_the_complete_incomplete_marker() -> Result<(), Stri
 }
 
 fn scope_marker_kind_of(d: &Diagnostic) -> Option<String> {
-    let is_governed = d.code
-        == Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-        ));
+    // Each scope marker kind carries its own governed code (#17338).
+    let is_governed = super::diagnostics::is_empty_scope_marker(d);
     d.data
         .as_ref()
         .filter(|_| is_governed)
@@ -38070,8 +38228,9 @@ fn incomplete_outcome_with_no_rows_serves_a_passive_marker_and_nothing_else_does
     Ok(())
 }
 
-/// #13562 through the real workspace entry point: a change to a tracked binary
-/// asset is a well-formed diff with nothing ripr analyzes, so the run is
+/// #13562 through the real workspace entry point: a change to a tracked source
+/// file Git renders as binary is a well-formed diff with nothing ripr
+/// analyzes, so the run is
 /// `unsupported_input` with a `malformed_diff` limitation and no row. The real
 /// snapshot serves the incomplete marker, not the empty-scope one, and a real
 /// text edit serves none.
@@ -38114,7 +38273,25 @@ fn binary_only_change_serves_the_incomplete_marker_through_the_real_producer() -
     {
         return Err(format!("marker must name the producer's text: {marker:?}"));
     }
-    // A text edit on top produces real rows and no marker.
+    // A text edit produces real rows and no marker. The binary-rendered
+    // source is removed from the fixture first: a NUL-byte `.rs` file in the
+    // workspace keeps the run incomplete (#15324), which is not what this
+    // control measures.
+    run_lsp_scope_git(root.path(), &["rm", "-qf", "blob.rs"])?;
+    run_lsp_scope_git(
+        root.path(),
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "drop the binary-rendered source",
+        ],
+    )?;
     std::fs::write(&lib, "pub fn lonely(x: i32) -> i32 {\n    x * 3\n}\n")
         .map_err(|err| format!("edit failed: {err}"))?;
     let edited = workspace_diagnostics_with_config(root.path(), &config, true)?;

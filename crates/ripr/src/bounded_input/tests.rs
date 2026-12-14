@@ -39,6 +39,58 @@ fn reads_input_at_limit_and_rejects_one_byte_over() -> Result<(), String> {
 }
 
 #[test]
+fn repository_byte_read_avoids_doubling_for_an_eof_probe() -> Result<(), String> {
+    let input = vec![0x42; 1024 * 1024];
+    let path = temp_file("regular-size-hint", &input)?;
+    let bytes = read_repository_file_bytes(path).map_err(|err| err.to_string())?;
+    assert_eq!(bytes.len(), input.len());
+    assert!(bytes == input);
+    assert!(bytes.capacity() < 2 * input.len(), "{}", bytes.capacity());
+    Ok(())
+}
+
+#[test]
+fn file_size_hint_never_decides_eof_or_the_byte_limit() -> Result<(), Box<dyn std::error::Error>> {
+    const LIMIT: u64 = 256 * 1024;
+    let short = read_reader_with_size_hint(&b"tiny"[..], LIMIT, LIMIT)?;
+    assert_eq!(short, b"tiny");
+    assert!(short.capacity() < LIMIT as usize);
+
+    // A short first read and a stale, low hint must still deliver every byte.
+    let exact = (&b"x"[..]).chain(std::io::repeat(b'y').take(LIMIT - 1));
+    let bytes = read_reader_with_size_hint(exact, LIMIT, LIMIT / 2)?;
+    assert_eq!(bytes.len(), LIMIT as usize);
+    assert_eq!(bytes.first(), Some(&b'x'));
+    assert_eq!(bytes.last(), Some(&b'y'));
+
+    let mut grown = std::io::repeat(0).take(LIMIT + 2);
+    let err = read_reader_with_size_hint(&mut grown, LIMIT, LIMIT)
+        .err()
+        .ok_or("growth past the cap must be refused")?;
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(grown.limit(), 1, "read only the single over-limit probe");
+    Ok(())
+}
+
+#[test]
+fn file_size_hint_preserves_read_errors() {
+    struct Fault;
+    impl Read for Fault {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::PermissionDenied.into())
+        }
+    }
+    for count in [2, 128 * 1024] {
+        let reader = std::io::repeat(0).take(count).chain(Fault);
+        let result = read_reader_with_size_hint(reader, 256 * 1024, 256 * 1024);
+        assert_eq!(
+            result.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::PermissionDenied)
+        );
+    }
+}
+
+#[test]
 fn stream_read_is_bounded_and_reports_mib_limit() -> Result<(), String> {
     // An endless reader stands in for stdin fed from /dev/zero: an
     // unbounded read never returns.
@@ -280,4 +332,24 @@ fn metadata_toml_refuses_fifo_and_device_instead_of_blocking() -> Result<(), Str
         .ok_or("/dev/zero must be refused")?;
     assert!(err.to_string().contains("is not a regular file"), "{err}");
     Ok(())
+}
+
+#[test]
+fn failure_detail_drops_only_the_errno_token_and_keeps_a_trailing_hint() {
+    // #15255 review: the Windows held-file hint (#17912) follows the errno;
+    // stripping must not take it with the token.
+    let held = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "Access is denied. (os error 5); the file is likely held open by another program",
+    );
+    assert_eq!(
+        read_failure_detail(&held),
+        "Access is denied.; the file is likely held open by another program"
+    );
+    assert_eq!(
+        strip_os_error_token("Is a directory (os error 21)"),
+        "Is a directory"
+    );
+    assert_eq!(strip_os_error_token("no token here"), "no token here");
+    assert_eq!(strip_os_error_token("cut (os error 5"), "cut");
 }

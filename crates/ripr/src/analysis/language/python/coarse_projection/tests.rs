@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{element_only_change, owner_call_only_in_coarse_projection};
 
 fn coarse(text: &str, element_only: bool) -> bool {

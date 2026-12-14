@@ -80,6 +80,13 @@ profile fields.
 - workspace-folder support;
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
+- In a Python workspace, watcher-capable clients follow the root pytest
+  configuration, relevant `conftest.py` files and saved text files matching
+  the configured doctest globs. Creating, changing or deleting such an input
+  refreshes diagnostics on the Python owners that the examples exercise.
+  An editor opening a collected text file also refreshes from persisted
+  content. A configuration change updates the registered glob patterns
+  (#18140, RIPR-SPEC-0238 rule 26).
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
   root gap ledger and `.git/HEAD` watchers register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
@@ -114,10 +121,13 @@ profile fields.
   directories schedule none. The pytest configuration files the Python
   collection pass reads (`pytest.toml`, `.pytest.toml`, `pytest.ini`,
   `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`) are watched for
-  creation and change in the same registration, and any event for one outside
-  dependency and environment directories schedules one refresh, open in the
-  editor or not: its `testpaths` or `python_files` decide which tests count
-  (#18067). For a
+  creation and change in the same registration. When Python is among the
+  session's enabled languages, any event for one outside dependency and
+  environment directories schedules one refresh, open in the editor or not:
+  its `testpaths` or `python_files` decide which tests count (#18067). A
+  Rust-only session, including a binary built without `lang-python`, refreshes
+  on none of them, so a `pyproject.toml` edited for other tooling costs no
+  workspace analysis. For a
   Rust source the snapshot recorded as consumed, an event for unchanged
   bytes schedules none. Python, TypeScript, JavaScript and Perl sources
   have no recorded bytes to compare, so a Changed event for one its
@@ -347,9 +357,10 @@ and never the raw capability document or the client name.
   and one matched by a configured exclusion glob does not; undeclared
   neighbors keep the built-in answer.
 - `crates/ripr/src/lsp/watched_source_drift.rs::tests::pytest_config_files_drift_on_any_event_outside_excluded_directories`
-  — every pytest configuration file drifts on change, creation and a
-  confirmed deletion, open or not; one under `.venv`, `node_modules` or
-  `target`, and an unread name, do not (#18067).
+  — with Python enabled, every pytest configuration file drifts on change,
+  creation and a confirmed deletion, open or not; one under `.venv`,
+  `node_modules` or `target`, and an unread name, do not; in a Rust-only
+  session none of them drifts (#18067).
 - `crates/ripr/src/analysis/language/python/collection_config_tests.rs::editor_watcher_names_every_pytest_config_file_this_pass_reads`
   — the watcher list and the collection pass name the same files.
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_pytest_config_edit_refreshes`

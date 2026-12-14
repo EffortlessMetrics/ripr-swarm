@@ -238,6 +238,7 @@ impl McpServer {
             self.analysis_root.as_deref(),
             protocol::REFRESH_TOOL_NAME,
         );
+        let request_base = base.clone();
         let worker = tokio::task::spawn_blocking(move || {
             workspace::run_check_cancellable(
                 &root,
@@ -262,6 +263,7 @@ impl McpServer {
             match outcome {
                 Ok(snapshot) => {
                     session.last_failure = None;
+                    session.last_failure_base = None;
                     session.previous_good = session
                         .last_good
                         .as_deref()
@@ -272,6 +274,7 @@ impl McpServer {
                     // A failed attempt never replaces the last-known-good
                     // snapshot and never commits a partial one.
                     session.last_failure = Some(failure);
+                    session.last_failure_base = request_base;
                 }
             }
             (
@@ -2189,3 +2192,7 @@ mod worktree_custody_tests;
 #[cfg(test)]
 #[path = "owner_opt_out_tests.rs"]
 mod owner_opt_out_tests;
+
+#[cfg(test)]
+#[path = "stale_marker_tests.rs"]
+mod stale_marker_tests;

@@ -265,6 +265,12 @@ pub(crate) fn render_review_comments_json_with_scope(
     // Always emitted (0 when none) so a consumer can tell "nothing omitted"
     // from a producer that predates the disclosure.
     scope_json["cap_omitted_seams"] = json!(selection.omitted_by_cap);
+    // #17806: whether the cap can have dropped a seam on a changed line.
+    // Emitted only with a nonzero cap so other documents stay byte-stable.
+    if selection.omitted_by_cap > 0 {
+        scope_json["cap_omitted_seams_may_include_changed_lines"] =
+            json!(cap_may_omit_changed_line_seams(selection));
+    }
     scope_json["omitted_by_policy"] = json!(selection.omitted_by_policy);
     // #14082: the part of the policy omissions ripr could not judge. Emitted
     // only when nonzero so documents with nothing withheld stay byte-stable.
@@ -571,6 +577,26 @@ pub(crate) fn gap_ledger_analysis_scope_json(
 }
 
 pub(crate) const LLM_PROMPT_VERIFY_SENTENCE: &str = "Verify with ripr agent verify.";
+
+/// Whether the brief cap can have dropped a seam on a changed line (#17806).
+/// The selection ranks explicit and changed-line seams ahead of every other
+/// why-now reason, and a cap or retention drop removes only seams ranked at
+/// or below the last one kept. So when the last kept seam is not on a changed
+/// line, no changed-line seam was dropped. A retention overflow, or a
+/// selection with nothing kept, keeps the conservative reading.
+fn cap_may_omit_changed_line_seams(selection: &AgentBriefSelection<'_>) -> bool {
+    selection
+        .warnings
+        .iter()
+        .any(|warning| warning == crate::app::agent_brief::RETENTION_OVERFLOW_WARNING)
+        || selection.top_seams.last().is_none_or(|last| {
+            matches!(
+                last.why_now.reason,
+                AgentBriefWhyNowReason::ExplicitSeamId
+                    | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+            )
+        })
+}
 
 #[cfg(test)]
 mod tests;
