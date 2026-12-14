@@ -488,6 +488,8 @@ fn given_a_deferred_helper_call_or_an_unconsumed_generator_then_the_test_stays_u
         "from pkg.core import total\n\n\ndef run(values):\n    return ((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) is not None\n".to_string(),
         // The class helper, called only inside a callback.
         class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, n):\n        return total(n)\n\n    def test_total(self):\n        callback = lambda: self.run_total(1)\n        self.assertIsNotNone(callback)\n"),
+        // The class helper behind a lazy wrapper nothing consumes.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return iter(total(n) for n in values)\n\n    def test_total(self):\n        self.assertIsNotNone(self.run_total([1]))\n"),
         // The class helper returns an unconsumed generator.
         class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return (total(n) for n in values)\n\n    def test_total(self):\n        self.assertIsNotNone(self.run_total([1]))\n"),
     ] {
@@ -523,6 +525,12 @@ fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_stil
         "from pkg.core import total\n\n\ndef run(values):\n    return list(iter(total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // An unconsumed generator beside an eager owner call.
         "from pkg.core import total\n\n\ndef run(n):\n    rows = (x for x in [1])\n    return total(n)\n\n\ndef test_total():\n    assert run(1) == 11\n".to_string(),
+        // A generator the test iterates, stars or unpacks runs its element.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    for value in (run(n) for n in [1]):\n        assert value == 11\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert [*(run(n) for n in [1])] == [11]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    first, second = (run(n) for n in [1, 1])\n    assert first == second == 11\n".to_string(),
+        // The class helper behind a lazy wrapper an eager call consumes.
+        class_tests("class TestTotal(unittest.TestCase):\n    def run_total(self, values):\n        return list(iter(total(n) for n in values))\n\n    def test_total(self):\n        self.assertEqual(self.run_total([1]), [11])\n"),
         // A generator group that is itself a call's argument.
         "from pkg.core import total\n\n\ndef run(values):\n    return list((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // `for` spelled inside a string of the helper.

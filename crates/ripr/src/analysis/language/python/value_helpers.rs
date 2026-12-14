@@ -40,7 +40,7 @@
 //! never reads `owner(` in the helper as the owner when the helper binds that
 //! name itself (`def run(total): return total(1)`).
 
-use super::module_constants::{visit_exprs_in_statements, walk_expr};
+use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::owners_tests::test_imports;
 use super::related_tests::{contains_call_name, is_bare_call_site, text_binds_name};
 use super::source_utils::text_for_range;
@@ -356,7 +356,9 @@ fn calls_self_method(body: &str, name: &str) -> bool {
 /// call. `iter`, `map`, `filter`, `zip`, `enumerate` and `reversed` are lazy:
 /// they consume a generator, and `map` and `filter` apply a lambda, only when
 /// their own result is an argument of another call (`list(map(...))`). A
-/// generator bound to a name and consumed later is read as unconsumed.
+/// starred or unpacked generator and the iterable of a `for` statement are
+/// consumed too. A generator bound to a name and consumed later is read as
+/// unconsumed.
 fn deferred_ranges(statements: &[Stmt]) -> Vec<TextRange> {
     fn name_of(func: &Expr) -> Option<&str> {
         match func {
@@ -401,8 +403,27 @@ fn deferred_ranges(statements: &[Stmt]) -> Vec<TextRange> {
         }
     }
     let mut reached = Vec::new();
-    visit_exprs_in_statements(statements, &mut |expr| {
-        if let Expr::Call(call) = expr {
+    // A `for` statement iterates its generator, and so does unpacking it.
+    visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::For(stmt) if matches!(stmt.iter.as_ref(), Expr::GeneratorExp(_)) => {
+            reached.push(stmt.iter.range());
+        }
+        Stmt::AsyncFor(stmt) if matches!(stmt.iter.as_ref(), Expr::GeneratorExp(_)) => {
+            reached.push(stmt.iter.range());
+        }
+        Stmt::Assign(assign)
+            if matches!(assign.value.as_ref(), Expr::GeneratorExp(_))
+                && assign
+                    .targets
+                    .iter()
+                    .any(|target| matches!(target, Expr::Tuple(_) | Expr::List(_))) =>
+        {
+            reached.push(assign.value.range());
+        }
+        _ => {}
+    });
+    visit_exprs_in_statements(statements, &mut |expr| match expr {
+        Expr::Call(call) => {
             if matches!(call.func.as_ref(), Expr::Lambda(_)) {
                 reached.push(call.func.range());
             }
@@ -410,6 +431,10 @@ fn deferred_ranges(statements: &[Stmt]) -> Vec<TextRange> {
                 mark(call, applies_a_lambda(&call.func), &mut reached);
             }
         }
+        Expr::Starred(starred) if matches!(starred.value.as_ref(), Expr::GeneratorExp(_)) => {
+            reached.push(starred.value.range());
+        }
+        _ => {}
     });
     let mut deferred = Vec::new();
     visit_exprs_in_statements(statements, &mut |expr| match expr {
