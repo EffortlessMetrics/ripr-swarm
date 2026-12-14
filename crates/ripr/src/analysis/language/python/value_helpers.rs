@@ -333,8 +333,14 @@ fn calls_outside_a_lambda(body: &str, needle: &str) -> bool {
 /// `sorted(xs, key=lambda x: x) == run(1)`) or whose body ended at a comma
 /// does not hold the call. A lambda handed to a `raises` or `warns` checker
 /// (`self.assertRaises(ValueError, lambda: run(1))`, `pytest.raises`,
-/// `assertWarns`) is invoked by it, so the call counts.
+/// `assertWarns`) or to a builtin that applies its function argument
+/// (`LAMBDA_INVOKERS`: `sorted(xs, key=lambda x: run(x))`) is invoked by it,
+/// so the call counts.
 fn deferred_by_a_lambda(prefix: &str) -> bool {
+    /// Spellings before a lambda, lowercased, of a callee that invokes it.
+    const LAMBDA_INVOKERS: [&str; 9] = [
+        "raises", "warns", "sorted(", "map(", "filter(", "max(", "min(", "reduce(", "sort(",
+    ];
     let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     prefix.match_indices("lambda").any(|(idx, word)| {
         let after = &prefix[idx + word.len()..];
@@ -343,8 +349,8 @@ fn deferred_by_a_lambda(prefix: &str) -> bool {
         {
             return false;
         }
-        let checker = prefix[..idx].to_ascii_lowercase();
-        if checker.contains("raises") || checker.contains("warns") {
+        let before = prefix[..idx].to_ascii_lowercase();
+        if LAMBDA_INVOKERS.iter().any(|name| before.contains(name)) {
             return false;
         }
         let mut depth = 0usize;

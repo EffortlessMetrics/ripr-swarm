@@ -746,7 +746,9 @@ method may be `async def`; the helper stays synchronous.
 For both helper kinds (#19530): a helper call inside the body of a `lambda`
 on its line (`queue.submit(lambda: run(1))`) is not a call of the helper,
 unless the lambda is handed to a `raises` or `warns` checker
-(`self.assertRaises(ValueError, lambda: run(1))`), which invokes it; a lambda
+(`self.assertRaises(ValueError, lambda: run(1))`) or to a builtin that
+applies its function argument (`sorted`, `sort`, `map`, `filter`, `max`,
+`min`, `reduce`), which invokes it; a lambda
 that closed earlier on the line does not hold the call. A
 helper body holding a generator expression that nothing consumes
 (`return (total(n) for n in values)`, a group that is not a call's argument,

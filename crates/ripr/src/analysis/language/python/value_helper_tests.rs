@@ -503,6 +503,9 @@ fn given_an_eager_comprehension_or_a_lambda_on_another_line_then_the_helper_stil
         // A lambda whose group closed before the call, or that ended at a comma.
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert sorted([1], key=lambda n: n) == [run(1) - 10]\n".to_string(),
         "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert max(lambda: 0, run(1), key=id) is not None\n".to_string(),
+        // A builtin that applies the lambda it is handed.
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert sorted([1], key=lambda n: run(n)) == [1]\n".to_string(),
+        "from pkg.core import total\n\n\ndef run(n):\n    return total(n)\n\n\ndef test_total():\n    assert list(map(lambda n: run(n), [1])) == [11]\n".to_string(),
         // A generator group that is itself a call's argument.
         "from pkg.core import total\n\n\ndef run(values):\n    return list((total(n) for n in values))\n\n\ndef test_total():\n    assert run([1]) == [11]\n".to_string(),
         // `for` spelled inside a string of the helper.
