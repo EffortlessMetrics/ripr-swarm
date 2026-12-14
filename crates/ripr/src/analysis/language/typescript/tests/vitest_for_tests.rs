@@ -204,6 +204,17 @@ fn rebound_context_expect_earns_no_credit() {
         "const expect = (value: unknown) => ({ toBe: (_: unknown) => value });\n  expect(loyaltyTier(points)).toBe(tier);",
     );
     assert_disclosed_not_read("rebound expect", &source);
+    for statement in [
+        "expect = (() => ({ toBe() {} })) as unknown as typeof expect;",
+        "({ expect } = fakeContext);",
+    ] {
+        let source = vitest_for(
+            "test",
+            "[points, tier], { expect }",
+            &format!("{statement}\n  expect(loyaltyTier(points)).toBe(tier);"),
+        );
+        assert_disclosed_not_read("assignment to the context expect", &source);
+    }
 }
 
 /// An array row is never misbound as several callback arguments: the
