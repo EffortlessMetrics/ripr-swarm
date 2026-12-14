@@ -2524,6 +2524,80 @@ fn method_name_without_class_identity_stays_orthogonal() -> Result<(), String> {
 }
 
 #[test]
+fn changed_sink_token_on_foreign_receiver_does_not_credit_exposed() -> Result<(), String> {
+    // Regression: the changed-sink-token branch must not credit `exposed`
+    // when the delta token (`.strip()`) is observed only inside an assertion
+    // on a DIFFERENT class's same-named method. The test itself strips the
+    // input, so the token is present, but the receiver is foreign.
+    let owners = extract_owners(Path::new("src/auth.py"), AUTH_SOURCE);
+    let tests = extract_tests(
+        Path::new("tests/test_billing.py"),
+        "from src.billing import PaymentProcessor\n\n\ndef test_billing_validate():\n    proc = PaymentProcessor()\n    assert proc.validate(\"card12345\".strip()) == True\n",
+    );
+    let Some(finding) = classify_change_with_old(
+        Path::new("src/auth.py"),
+        6,
+        AUTH_CHANGED_LINE,
+        Some("        return token in self._valid"),
+        &owners,
+        &tests,
+    ) else {
+        return Err("changed return inside validate should classify".to_string());
+    };
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "a delta token observed on a foreign receiver must not credit exposed"
+    );
+    assert_eq!(
+        finding.oracle_alignment.as_deref(),
+        Some("orthogonal"),
+        "a delta token observed on a foreign receiver must not credit any sink alignment"
+    );
+    Ok(())
+}
+
+#[test]
+fn changed_sink_token_on_bound_receiver_keeps_exposed() -> Result<(), String> {
+    // Positive control for the foreign-receiver gate above: the same delta
+    // token (`.strip()`) observed through a call on a receiver bound to the
+    // OWNER class keeps `exposed` credit. The fix must not over-tighten
+    // true-owner discrimination. Branch priority credits `direct` when the
+    // bound-receiver call names the method; either `direct` or
+    // `changed_sink_token` is a correct true-owner outcome, so this pins the
+    // class and accepts the branch the evaluator reports.
+    let owners = extract_owners(Path::new("src/auth.py"), AUTH_SOURCE);
+    let tests = extract_tests(
+        Path::new("tests/test_auth.py"),
+        "from src.auth import TokenValidator\n\n\ndef test_auth_validate():\n    validator = TokenValidator([\"card12345\"])\n    assert validator.validate(\"card12345\".strip()) == True\n",
+    );
+    let Some(finding) = classify_change_with_old(
+        Path::new("src/auth.py"),
+        6,
+        AUTH_CHANGED_LINE,
+        Some("        return token in self._valid"),
+        &owners,
+        &tests,
+    ) else {
+        return Err("changed return inside validate should classify".to_string());
+    };
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "a delta token observed on the owner-bound receiver keeps exposed credit"
+    );
+    assert!(
+        matches!(
+            finding.oracle_alignment.as_deref(),
+            Some("direct") | Some("changed_sink_token")
+        ),
+        "true-owner bound-receiver credit must be direct or changed_sink_token, got {:?}",
+        finding.oracle_alignment
+    );
+    Ok(())
+}
+
+#[test]
 fn method_name_with_class_import_identity_credits_exposed() -> Result<(), String> {
     // Identity preserved: the test imports and constructs the owner's class,
     // then observes its method under an exact-value oracle. The bare

@@ -2767,6 +2767,61 @@ pub(super) fn construct_result_is_called(text: &str, open_paren_idx: usize) -> b
     false
 }
 
+/// Given the byte index of the `(` that opens a constructor call, returns whether
+/// its matching `)` is immediately followed (skipping spaces/tabs) by `.`
+/// — i.e. the constructed instance is attribute-read inline, `C(...).attr`
+/// (e.g. `Widget(size=1, label="x").label` observing a changed `__init__`
+/// default). This is the attribute-read sibling of
+/// [`construct_result_is_called`]; a dead construction whose result is never
+/// touched answers false.
+fn construct_result_is_observed(text: &str, open_paren_idx: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    let mut index = open_paren_idx;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let mut next = index + 1;
+                    while matches!(bytes.get(next), Some(b' ' | b'\t')) {
+                        next += 1;
+                    }
+                    return bytes.get(next) == Some(&b'.');
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    false
+}
+
+/// Whether the test body constructs the owner class inline and observes the
+/// constructed instance — invoked (`C()()`, the functor `__call__` shape) or
+/// attribute-read (`C(...).attr`, the constructor-default shape). Identity
+/// uses [`owner_class_locals`] (import-bound and module-matched), so a
+/// same-named class from an unrelated module never qualifies; a dead
+/// construction whose result is never touched does not qualify either.
+/// This is the alignment-gate counterpart of the bound-receiver rule for
+/// owners whose natural observation shape names no `.method(` call.
+pub(super) fn owner_inline_construction_observed(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+) -> bool {
+    owner_class_locals(test, owner, class).iter().any(|local| {
+        let needle = format!("{local}(");
+        test.body_text.match_indices(&needle).any(|(idx, _)| {
+            python_callee_start_has_boundary(&test.body_text, idx)
+                && !line_prefix_looks_like_comment_or_string(&test.body_text, idx)
+                && (construct_result_is_called(&test.body_text, idx + needle.len() - 1)
+                    || construct_result_is_observed(&test.body_text, idx + needle.len() - 1))
+        })
+    })
+}
+
 /// Detects a single unambiguous local binding `local = OwnerClass(...)` whose
 /// bound local is then called `local(...)`, invoking a changed `__call__` owner
 /// indirectly — the tenacity `stop = stop_after_attempt(3); assertTrue(stop(3))`

@@ -5622,7 +5622,7 @@ fn run_gap_bound_before_phase(
             gap_id,
         )
     } else {
-        lookup_gap_start(&snapshot.output.findings, gap_id)
+        lookup_gap_start(&snapshot.output.findings, gap_id, root)
     };
     let language = if python { "Python" } else { "TypeScript" };
     let record = match lookup {

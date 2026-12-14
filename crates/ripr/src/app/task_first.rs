@@ -3669,7 +3669,7 @@ fn gap_bound_record<'a>(
     let base = output.base.as_deref()?;
     let record = match non_rust_language(&finding.probe.location.file)? {
         "TypeScript" | "JavaScript" => {
-            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+            super::gap_bound_repair::startable_typescript_gap_record(finding, &output.root)?
         }
         "Python" => {
             super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?

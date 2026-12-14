@@ -137,6 +137,7 @@ pub(crate) fn check_output_with(findings: Vec<Finding>) -> CheckOutput {
         analysis_outcome: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     }

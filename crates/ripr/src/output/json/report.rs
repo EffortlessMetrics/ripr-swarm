@@ -678,7 +678,8 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"preview_languages\": [\n");
         let advisories = &output.preview_language_advisories;
         for (idx, adv) in advisories.iter().enumerate() {
-            let analyzed = adv.analyzed(&output.language_runs);
+            let analyzed =
+                adv.analyzed(&output.language_runs, &output.dispatched_preview_languages);
             out.push_str("    {\n");
             field(&mut out, 3, "language", &adv.language, true);
             number_field(&mut out, 3, "file_count", adv.file_count, true);

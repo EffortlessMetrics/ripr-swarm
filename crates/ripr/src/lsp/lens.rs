@@ -160,6 +160,13 @@ pub(super) fn lens_view_identity(snapshot: &AnalysisSnapshot) -> LensViewIdentit
 ///
 /// Returns an empty Vec when `snapshot` is `None` — absence of an analysis
 /// snapshot is not the same as confirmed absence of related tests.
+///
+/// The response is bounded: at most [`MAX_CODE_LENSES_PER_FILE`] finding
+/// lenses per file, matching the diagnostic per-document item budget. When
+/// more findings qualify, the response carries the first
+/// [`MAX_CODE_LENSES_PER_FILE`] lenses plus one disclosure lens naming the
+/// omitted count and the `ripr/listActionableItems` retrieval route — a
+/// truncated lens list must never read as a complete one.
 pub(super) fn code_lens_response(
     uri: &Uri,
     snapshot: Option<&AnalysisSnapshot>,
@@ -208,8 +215,47 @@ pub(super) fn code_lens_response(
     // Moving a lens up can leave the list out of row order; keep it sorted
     // so clients that render in response order stay top to bottom.
     lenses.sort_by_key(|lens| lens.range.start.line);
+    if lenses.len() > MAX_CODE_LENSES_PER_FILE {
+        let omitted = lenses.len() - MAX_CODE_LENSES_PER_FILE;
+        lenses.truncate(MAX_CODE_LENSES_PER_FILE);
+        let range = lenses.last().map(|lens| lens.range).unwrap_or(Range {
+            start: Position {
+                line: 0,
+                character: 0,
+            },
+            end: Position {
+                line: 0,
+                character: 0,
+            },
+        });
+        // A command-less lens renders nothing in most clients, so the
+        // disclosure carries the refresh command (the documented recovery
+        // route for delivery limitations, as in `finding_to_code_lens`'s
+        // no-navigation fallback) with a title that names the omission.
+        lenses.push(CodeLens {
+            range,
+            command: Some(Command {
+                title: format!(
+                    "ripr: +{omitted} more finding(s) not shown (see ripr/listActionableItems)"
+                ),
+                command: REFRESH_COMMAND.to_string(),
+                arguments: None,
+            }),
+            data: Some(serde_json::json!({
+                "kind": "lens_truncation",
+                "omitted_count": omitted,
+                "retrieval_route": "ripr/listActionableItems",
+            })),
+        });
+    }
     lenses
 }
+
+/// Bound on finding lenses served per file in one code-lens response. It
+/// matches the diagnostic per-document item budget so the two surfaces stay
+/// consistent; excess findings are disclosed, not dropped silently (see
+/// [`code_lens_response`]).
+pub(super) const MAX_CODE_LENSES_PER_FILE: usize = 50;
 
 /// The findings that produce code lenses for `uri`, in snapshot order. Lenses
 /// with an equal range and title collapse, so several findings can share one.

@@ -19275,6 +19275,7 @@ fn check_process_policy_impl() -> Result<(), String> {
         "policy/process_allowlist.txt",
         &process_policy_patterns(),
         is_process_policy_candidate,
+        false,
     )
 }
 
@@ -19284,6 +19285,7 @@ fn check_network_policy_impl() -> Result<(), String> {
         "policy/network_allowlist.txt",
         &network_policy_patterns(),
         is_network_policy_candidate,
+        true,
     )
 }
 
@@ -19292,18 +19294,59 @@ fn check_count_policy(
     allowlist_path: &str,
     patterns: &[String],
     is_candidate: fn(&str) -> bool,
+    strip_whitespace: bool,
 ) -> Result<(), String> {
     let allowlist = read_count_policy_allowlist(allowlist_path)?;
     let fragment_dir = normalize_path(&Path::new(allowlist_path).with_extension("d"));
     let mut counts = BTreeMap::<(String, String), usize>::new();
+    // Whitespace-stripped matching (network only) pre-strips each needle
+    // once: oddly-spaced imports in a file collapse onto their import
+    // needle, while punctuation still separates tokens (the concat!-split
+    // self-exclusion in the pattern tables keeps working).
+    let stripped_patterns: Vec<String> = if strip_whitespace {
+        patterns
+            .iter()
+            .map(|pattern| strip_ascii_whitespace(pattern))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
-    for normalized in tracked_files()? {
+    // Two-tier file set: violations are computed over tracked files plus
+    // untracked-but-not-ignored files (a new exfiltration surface must not
+    // hide in an uncommitted file), while stale/orphan bookkeeping below only
+    // considers tracked files (an uncommitted file must not make the
+    // committed allowlist stale/orphaned or demand tightening).
+    let tracked = tracked_files()?;
+    let tracked_set: std::collections::BTreeSet<String> = tracked.iter().cloned().collect();
+    let mut candidates = tracked;
+    if strip_whitespace {
+        for path in untracked_not_ignored_files()? {
+            if !tracked_set.contains(&path) {
+                candidates.push(path);
+            }
+        }
+    }
+
+    for normalized in candidates {
         if !is_candidate(&normalized) {
             continue;
         }
         let text = read_text_lossy(Path::new(&normalized))?;
-        for pattern in patterns {
-            let count = text.matches(pattern).count();
+        let stripped_text;
+        let haystack: &str = if strip_whitespace {
+            stripped_text = strip_ascii_whitespace(&text);
+            &stripped_text
+        } else {
+            &text
+        };
+        for (index, pattern) in patterns.iter().enumerate() {
+            let needle: &str = if strip_whitespace {
+                &stripped_patterns[index]
+            } else {
+                pattern
+            };
+            let count = haystack.matches(needle).count();
             if count > 0 {
                 counts.insert((normalized.clone(), pattern.clone()), count);
             }
@@ -19311,6 +19354,19 @@ fn check_count_policy(
     }
 
     let mut violations = Vec::new();
+    // Stale/orphan bookkeeping reads the tracked-only subset: an uncommitted
+    // file must not make the committed allowlist stale/orphaned or demand
+    // tightening. Only the count>allowed violation above applies to the
+    // untracked tier.
+    let tracked_counts: BTreeMap<(String, String), usize> = if strip_whitespace {
+        counts
+            .iter()
+            .filter(|((path, _), _)| tracked_set.contains(path.as_str()))
+            .map(|(key, count)| (key.clone(), *count))
+            .collect()
+    } else {
+        counts.clone()
+    };
     for ((path, pattern), count) in &counts {
         let allowed = allowlist
             .get(&(path.clone(), pattern.clone()))
@@ -19320,7 +19376,7 @@ fn check_count_policy(
             violations.push(format!(
                 "{path} contains `{pattern}` {count} time(s), allowed {allowed}\n  to allowlist, add a file under {fragment_dir}/ (named for this PR, e.g. <issue>-<slug>.txt) holding:\n  {path}|{pattern}|{count}|owner|reason"
             ));
-        } else if *count < allowed {
+        } else if tracked_set.contains(path.as_str()) && *count < allowed {
             // Stale bound: the allowlist grants more budget than the code
             // uses. This is the reverse-direction check that prevents the
             // bound from silently rotting (#2413). A stale bound lets new
@@ -19334,9 +19390,16 @@ fn check_count_policy(
 
     // Also flag allowlist entries for paths that no longer contain the pattern
     // at all (count dropped to zero, or the file was removed). These are fully
-    // orphaned entries whose bound provides invisible slack.
+    // orphaned entries whose bound provides invisible slack. Tracked-only:
+    // rows for untracked or absent paths are outside this tier (see above).
+    // Accepted residual: a `git rm`'d file's row lingers until its path is
+    // re-tracked or the row is removed by hand — deleting a source file is a
+    // visible diff, and recreating the path re-enters the violation tier.
     for ((path, pattern), allowed) in &allowlist {
-        if !counts.contains_key(&(path.clone(), pattern.clone())) && *allowed > 0 {
+        if tracked_set.contains(path.as_str())
+            && !tracked_counts.contains_key(&(path.clone(), pattern.clone()))
+            && *allowed > 0
+        {
             violations.push(format!(
                 "{path} allowlist entry for `{pattern}` is orphaned: max_count={allowed} but pattern not found in any tracked file; remove the entry"
             ));
@@ -22466,6 +22529,30 @@ fn tracked_files() -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Files present in the worktree but not in the index, excluding
+/// git-ignored build residue (`target/`, `node_modules/`, `__pycache__/`
+/// per `.gitignore`). Only the network gate reads this set: a new network
+/// surface must not hide in an uncommitted file. Quoted `ls-files` paths
+/// (spaces/newlines) share the line-based limitation of [`tracked_files`].
+fn untracked_not_ignored_files() -> Result<Vec<String>, String> {
+    let output = run_output("git", &["ls-files", "--others", "--exclude-standard"])?;
+    Ok(output
+        .lines()
+        .map(normalize_slashes)
+        .filter(|path| !path.is_empty())
+        .collect())
+}
+
+/// The haystack for whitespace-stripped matching: every ASCII whitespace
+/// byte removed, everything else (including punctuation) preserved, so the
+/// concat!-split self-exclusion in the pattern tables keeps working while
+/// spaced spellings collapse onto their needle.
+fn strip_ascii_whitespace(text: &str) -> String {
+    text.chars()
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect()
+}
+
 fn is_static_language_candidate(path: &str) -> bool {
     // Skip fixture CHANGELOG files (#2338): these contain bless reasons that
     // may legitimately reference banned words (e.g. "reword 'proven'"). They
@@ -23545,14 +23632,26 @@ fn is_process_policy_candidate(path: &str) -> bool {
 }
 
 fn is_network_policy_candidate(path: &str) -> bool {
+    // Lowercase once so `FOO.PS1`, `X.BAT` and other uppercase variants are
+    // covered without enumerating cases (precedent: `is_text_encoding_candidate`).
+    let lowered = path.to_ascii_lowercase();
+    let path = lowered.as_str();
     path.ends_with(".rs")
         || path.ends_with(".ts")
         || path.ends_with(".tsx")
+        || path.ends_with(".mts")
+        || path.ends_with(".cts")
         || path.ends_with(".py")
         || path.ends_with(".js")
         || path.ends_with(".jsx")
+        || path.ends_with(".cjs")
+        || path.ends_with(".mjs")
         || path.ends_with(".sh")
+        || path.ends_with(".bash")
         || path.ends_with(".ps1")
+        || path.ends_with(".psm1")
+        || path.ends_with(".bat")
+        || path.ends_with(".cmd")
         || path.ends_with(".yml")
         || path.ends_with(".yaml")
         || matches!(
@@ -23584,7 +23683,13 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("https", ".get"),
         concat!("fetch", "("),
         concat!("req", "west"),
-        concat!("u", "req"),
+        // Short crate names are path-anchored (crate name plus double
+        // colon): the bare names collide with English prose under
+        // whitespace-stripped matching (pure-query, fixture-queue,
+        // admin-request phrasing), while real Rust use always names the
+        // crate path.
+        concat!("ureq", "::"),
+        concat!("minreq", "::"),
         concat!("Tcp", "Stream"),
         concat!("cu", "rl"),
         concat!("w", "get"),
@@ -23595,7 +23700,6 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("hy", "per"),
         concat!("isa", "hc"),
         concat!("atto", "httpc"),
-        concat!("min", "req"),
         concat!("tokio::", "net"),
         concat!("std::net::", "Tcp"),
         concat!("to", "nic::"),
@@ -23620,6 +23724,43 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("url", "open"),
         concat!("import so", "cket"),
         concat!("http.", "client"),
+        // Third-party HTTP clients, import-anchored. Bare `requests` would
+        // flood on `pull_requests` struct fields and English prose, so the
+        // needles anchor on the import statement (plus whitespace-stripped
+        // matching for odd spacing): real network use imports the library
+        // where it calls it. Attribute-only use with an import in another
+        // module stays out of scope — document, do not silently widen.
+        concat!("import requ", "ests"),
+        concat!("from requ", "ests"),
+        concat!("import ht", "tpx"),
+        concat!("from ht", "tpx"),
+        concat!("import aio", "http"),
+        concat!("from aio", "http"),
+        concat!("import ax", "ios"),
+        concat!("from \"ax", "ios\""),
+        concat!("from 'ax", "ios'"),
+        concat!("requ", "ire(\"axios\")"),
+        concat!("requ", "ire('axios')"),
+        // Bare needles with no prose collision in candidate surfaces.
+        concat!("undi", "ci"),
+        concat!("XMLHttp", "Request"),
+        concat!("http.", "get"),
+        concat!("net.", "connect"),
+        concat!("net.create", "Connection"),
+        concat!("Web", "Socket("),
+        // Rust listener (test servers allowlist their bind), shell
+        // exfiltration verbs, and lowercase PowerShell twins (matching is
+        // case-sensitive; the capitalized WebRequest twin has been covered
+        // since #2903). `socat` is deliberately absent: the bare 5-letter
+        // needle collides with English prose under stripped matching
+        // (`also catches`) with zero true positives in the tree, and no
+        // allowlist row ever covered it — re-add only with a boundary anchor
+        // if real `socat` use appears.
+        concat!("Tcp", "Listener"),
+        concat!("Start-Bits", "Transfer"),
+        concat!("bits", "admin"),
+        concat!("invoke-", "webrequest"),
+        concat!("invoke-", "restmethod"),
     ]
     .iter()
     .map(|value| value.to_string())

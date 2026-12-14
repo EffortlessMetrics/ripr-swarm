@@ -481,7 +481,9 @@ fn fresh_run_incomplete(output: &CheckOutput) -> bool {
         || output
             .preview_language_advisories
             .iter()
-            .any(|advisory| !advisory.analyzed(&output.language_runs))
+            .any(|advisory| {
+                !advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages)
+            })
 }
 
 /// How many same-file finding locations a location miss names.
@@ -781,7 +783,7 @@ fn changed_line_reason(
 fn append_fresh_run_language_limits(message: &mut String, output: &CheckOutput) {
     let mut limits = Vec::new();
     for advisory in &output.preview_language_advisories {
-        if advisory.analyzed(&output.language_runs) {
+        if advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages) {
             continue;
         }
         let (adapter, files) = advisory.prose_names();

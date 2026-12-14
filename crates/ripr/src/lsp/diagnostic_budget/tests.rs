@@ -738,7 +738,7 @@ fn document_and_byte_limits_record_each_omission() -> Result<(), String> {
 }
 
 #[test]
-fn first_item_over_byte_budget_stays_selected_and_marks_overflow() -> Result<(), String> {
+fn first_item_over_byte_budget_is_omitted_not_selected() -> Result<(), String> {
     let result = evaluate_diagnostic_budget(
         [item("gap:oversized", "src/a.rs", key(0, 0, 0), 10)],
         &DiagnosticBudget {
@@ -749,9 +749,15 @@ fn first_item_over_byte_budget_stays_selected_and_marks_overflow() -> Result<(),
         "evidence:e1",
     )
     .map_err(|error| error.to_string())?;
+    // The byte limit is a transport bound: a lone oversized diagnostic is
+    // omitted and disclosed, never selected just because it is first.
+    assert!(result.selected_ids().next().is_none());
     assert_eq!(
-        result.selected_ids().collect::<Vec<_>>(),
-        vec!["gap:oversized"]
+        result.omitted,
+        [OmittedDiagnosticItem {
+            canonical_id: "gap:oversized".to_string(),
+            reason: OmittedDiagnosticReason::SerializedByteLimit,
+        }]
     );
     assert!(result.overflowed);
     assert!(
@@ -844,8 +850,19 @@ fn preview_withheld_marker_is_budget_exempt() -> Result<(), String> {
     }
     let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics[&uri]);
     let markers = served.iter().filter(|d| d.code == marker.code).count();
-    if served.len() != 2 || markers != 1 {
-        return Err(format!("one eligible plus the marker expected: {served:?}"));
+    let omissions = served
+        .iter()
+        .filter(|d| {
+            d.code
+                == Some(tower_lsp_server::ls_types::NumberOrString::String(
+                    crate::lsp::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE.to_string(),
+                ))
+        })
+        .count();
+    if served.len() != 3 || markers != 1 || omissions != 1 {
+        return Err(format!(
+            "one eligible plus the marker plus the omission disclosure expected: {served:?}"
+        ));
     }
 
     // The marker alone is still served (zero budget items).
@@ -921,4 +938,235 @@ fn invalid_budget_is_fail_closed() {
         error,
         Err(DiagnosticBudgetError::ZeroLimit("max_items_per_document"))
     );
+}
+
+fn fat_diagnostic(id: &str, message: &str) -> tower_lsp_server::ls_types::Diagnostic {
+    tower_lsp_server::ls_types::Diagnostic {
+        severity: Some(tower_lsp_server::ls_types::DiagnosticSeverity::WARNING),
+        code: Some(tower_lsp_server::ls_types::NumberOrString::String(
+            "ripr.finding.weakly_exposed".to_string(),
+        )),
+        source: Some("ripr".to_string()),
+        message: message.to_string(),
+        data: Some(serde_json::json!({
+            "diagnostic_id": id,
+            "delivery_eligible": true,
+        })),
+        ..Default::default()
+    }
+}
+
+fn served_serialized_bytes(served: &[tower_lsp_server::ls_types::Diagnostic]) -> usize {
+    served
+        .iter()
+        .map(|diagnostic| serde_json::to_vec(diagnostic).map_or(usize::MAX, |bytes| bytes.len()))
+        .fold(0usize, usize::saturating_add)
+}
+
+fn is_omission_disclosure(diagnostic: &tower_lsp_server::ls_types::Diagnostic) -> bool {
+    diagnostic.code
+        == Some(tower_lsp_server::ls_types::NumberOrString::String(
+            crate::lsp::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE.to_string(),
+        ))
+}
+
+/// A lone diagnostic larger than the serialized budget is omitted (not
+/// selected as an "exception") and the served payload is only the bounded
+/// omission disclosure.
+#[test]
+fn lone_oversized_diagnostic_is_omitted_and_served_payload_stays_bounded() -> Result<(), String> {
+    let uri = "file:///workspace/src/huge.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("parse test URI: {err}"))?;
+    let diagnostics = vec![fat_diagnostic("finding:huge", &"x".repeat(200 * 1024))];
+    let by_uri = std::collections::BTreeMap::from([(uri.clone(), diagnostics.clone())]);
+    let selection = DiagnosticDeliverySelection::evaluate(
+        &by_uri,
+        &DiagnosticBudget::default(),
+        "snapshot:huge",
+        "evidence:huge",
+    );
+    let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
+        return Err("expected an applied selection".to_string());
+    };
+    assert!(
+        result.selected.is_empty(),
+        "oversized item must not be selected"
+    );
+    assert_eq!(result.omitted.len(), 1);
+    assert_eq!(
+        result.omitted[0].reason,
+        OmittedDiagnosticReason::SerializedByteLimit
+    );
+    let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
+    assert_eq!(served.len(), 1, "only the omission disclosure is served");
+    assert!(is_omission_disclosure(&served[0]));
+    let bytes = served_serialized_bytes(&served);
+    assert!(
+        bytes <= DEFAULT_MAX_SERIALIZED_BYTES,
+        "served payload {bytes} exceeds the serialized budget"
+    );
+    Ok(())
+}
+
+/// Exempt markers and the omission disclosure are diagnostics on the wire:
+/// the transport bound covers them together with the selected evidence. A
+/// finding set whose raw payload is far over the budget still serves a
+/// payload at or under it, keeps the marker, and discloses the omission.
+#[test]
+fn served_payload_with_marker_and_omission_fits_the_byte_budget() -> Result<(), String> {
+    let uri = "file:///workspace/src/a.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("parse test URI: {err}"))?;
+    let mut diagnostics = (0..50)
+        .map(|index| fat_diagnostic(&format!("finding:{index:02}"), &"é".repeat(1024)))
+        .collect::<Vec<_>>();
+    let marker_code = crate::lsp::diagnostic_catalog::DIAGNOSTIC_PREVIEW_WITHHELD_CODE;
+    diagnostics.push(preview_withheld_marker(marker_code, "ripr"));
+    let by_uri = std::collections::BTreeMap::from([(uri.clone(), diagnostics.clone())]);
+    let selection = DiagnosticDeliverySelection::evaluate(
+        &by_uri,
+        &DiagnosticBudget::default(),
+        "snapshot:wide",
+        "evidence:wide",
+    );
+    let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
+    let bytes = served_serialized_bytes(&served);
+    assert!(
+        bytes <= DEFAULT_MAX_SERIALIZED_BYTES,
+        "served payload {bytes} exceeds the serialized budget"
+    );
+    assert!(
+        served.iter().any(|diagnostic| diagnostic.code
+            == Some(tower_lsp_server::ls_types::NumberOrString::String(
+                marker_code.to_string()
+            ))),
+        "the exempt marker is still served"
+    );
+    assert!(
+        served.iter().any(is_omission_disclosure),
+        "the omission disclosure is served"
+    );
+    assert!(
+        served
+            .iter()
+            .filter(|diagnostic| !is_omission_disclosure(diagnostic))
+            .all(|diagnostic| diagnostic.message.len() < 200 * 1024),
+        "no oversized payload slipped through"
+    );
+    Ok(())
+}
+
+/// The byte clamp re-measures exact wire bytes, so it can drop an item the
+/// selection admitted (the selection measure deliberately ignores the
+/// session-width `evidence_identity` member). The served disclosure must name
+/// what was actually served, not the pre-clamp selection.
+#[test]
+fn byte_clamped_disclosure_counts_match_the_served_payload() -> Result<(), String> {
+    let uri = "file:///workspace/src/reconcile.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("parse test URI: {err}"))?;
+    let diagnostics = (0..3)
+        .map(|index| {
+            let mut diagnostic = fat_diagnostic(&format!("finding:{index}"), &"x".repeat(2048));
+            if let Some(data) = diagnostic
+                .data
+                .as_mut()
+                .and_then(|value| value.as_object_mut())
+            {
+                data.insert(
+                    "evidence_identity".to_string(),
+                    serde_json::json!("y".repeat(1024)),
+                );
+            }
+            diagnostic
+        })
+        .collect::<Vec<_>>();
+    let by_uri = std::collections::BTreeMap::from([(uri.clone(), diagnostics.clone())]);
+    let budget = DiagnosticBudget {
+        max_items_per_document: 2,
+        max_serialized_bytes: 4608,
+        ..DiagnosticBudget::default()
+    };
+    let selection = DiagnosticDeliverySelection::evaluate(
+        &by_uri,
+        &budget,
+        "snapshot:reconcile",
+        "evidence:reconcile",
+    );
+    let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
+    let regular = served
+        .iter()
+        .filter(|diagnostic| !is_omission_disclosure(diagnostic))
+        .count();
+    assert_eq!(
+        regular, 1,
+        "the exact wire bound admits one item: {served:?}"
+    );
+    let disclosure = served
+        .last()
+        .filter(|diagnostic| is_omission_disclosure(diagnostic))
+        .ok_or_else(|| format!("expected an omission disclosure: {served:?}"))?;
+    let data = disclosure.data.as_ref().ok_or("missing disclosure data")?;
+    assert_eq!(data["selected_count"], serde_json::json!(regular));
+    assert_eq!(data["omitted_count"], serde_json::json!(2));
+    assert_eq!(data["total_count"], serde_json::json!(3));
+    Ok(())
+}
+
+/// When the budget selected every eligible item but the exact wire bytes do
+/// not fit, the clamp itself becomes the omission: the served payload gains a
+/// disclosure naming the dropped item instead of silently losing it.
+#[test]
+fn byte_clamp_synthesizes_a_disclosure_when_the_budget_omitted_nothing() -> Result<(), String> {
+    let uri = "file:///workspace/src/synthesize.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("parse test URI: {err}"))?;
+    let diagnostics = (0..3)
+        .map(|index| {
+            let mut diagnostic = fat_diagnostic(&format!("finding:{index}"), &"x".repeat(2048));
+            if let Some(data) = diagnostic
+                .data
+                .as_mut()
+                .and_then(|value| value.as_object_mut())
+            {
+                data.insert(
+                    "evidence_identity".to_string(),
+                    serde_json::json!("y".repeat(1024)),
+                );
+            }
+            diagnostic
+        })
+        .collect::<Vec<_>>();
+    let by_uri = std::collections::BTreeMap::from([(uri.clone(), diagnostics.clone())]);
+    let budget = DiagnosticBudget {
+        max_serialized_bytes: 8000,
+        ..DiagnosticBudget::default()
+    };
+    let selection = DiagnosticDeliverySelection::evaluate(
+        &by_uri,
+        &budget,
+        "snapshot:synthesize",
+        "evidence:synthesize",
+    );
+    let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
+        return Err("expected an applied selection".to_string());
+    };
+    assert_eq!(result.selected.len(), 3, "the measured budget selects all");
+    assert!(result.omitted.is_empty());
+    let served = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
+    let regular = served
+        .iter()
+        .filter(|diagnostic| !is_omission_disclosure(diagnostic))
+        .count();
+    assert_eq!(regular, 2, "exact wire bytes admit two items: {served:?}");
+    let disclosure = served
+        .last()
+        .filter(|diagnostic| is_omission_disclosure(diagnostic))
+        .ok_or_else(|| format!("the dropped item must be disclosed: {served:?}"))?;
+    let data = disclosure.data.as_ref().ok_or("missing disclosure data")?;
+    assert_eq!(data["selected_count"], serde_json::json!(2));
+    assert_eq!(data["omitted_count"], serde_json::json!(1));
+    assert_eq!(data["total_count"], serde_json::json!(3));
+    Ok(())
 }

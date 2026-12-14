@@ -11,16 +11,17 @@
 //! start line), `ripr agent repair --gap-id --phase before` (the attempt) and
 //! `ripr agent status` (recovery text) all consume it, so they cannot drift.
 //!
-//! It owns no actionability decision: [`validate_agent_gap_record_packet`] is
-//! the only authority, and a record it refuses yields no start.
+//! It owns no actionability decision: [`validate_agent_gap_record_repair_packet`]
+//! is the only start authority, and a record it refuses yields no start.
 
 use crate::agent::loop_commands::shell_arg;
 use crate::domain::Finding;
-use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
+use crate::output::agent_seam_packets::validate_agent_gap_record_repair_packet;
 use crate::output::gap_decision_ledger::GapRecord;
 use crate::output::typescript_packet_projection::{
     typescript_canonical_gap_id, typescript_gap_record_for,
 };
+use std::path::Path;
 
 /// The canonical-gap prefix of a TypeScript gap-bound repair start
 /// (`typescript_canonical_gap_id` of a preview finding). Python gaps use
@@ -103,14 +104,15 @@ pub(crate) fn finding_is_static_limited(finding: &Finding) -> bool {
 }
 
 /// The validated GapRecord of a finding that may start a gap-bound repair, or
-/// `None` when the finding projects no record or the shared validator
-/// refuses it.
-pub(crate) fn startable_typescript_gap_record(finding: &Finding) -> Option<GapRecord> {
+/// `None` when the finding projects no record or the shared repair validator
+/// refuses it. The repair gate resolves the packet against `root`: the start
+/// must edit a file that exists in this workspace.
+pub(crate) fn startable_typescript_gap_record(finding: &Finding, root: &Path) -> Option<GapRecord> {
     if finding_is_static_limited(finding) {
         return None;
     }
     let record = typescript_gap_record_for(finding)?;
-    validate_agent_gap_record_packet(&record).ok()?;
+    validate_agent_gap_record_repair_packet(&record, root).ok()?;
     Some(record)
 }
 
@@ -207,10 +209,12 @@ pub(crate) enum GapStartLookup {
 }
 
 /// Resolve `gap_id` among `findings` through the shared projection and
-/// validator. Fail-closed: anything but a validated record is not a start.
+/// validator. The record is projected from the live finding (never from a
+/// stored ledger) and the shared repair validator binds it to `root`.
+/// Fail-closed: anything but a validated record is not a start.
 /// The printed start line replays only `--base` and `--root`; the finding is
 /// re-derived from the live diff, so a drifted tree can refuse here.
-pub(crate) fn lookup_gap_start(findings: &[Finding], gap_id: &str) -> GapStartLookup {
+pub(crate) fn lookup_gap_start(findings: &[Finding], gap_id: &str, root: &Path) -> GapStartLookup {
     let mut matching = findings
         .iter()
         .filter(|finding| typescript_canonical_gap_id(&finding.id) == gap_id);
@@ -233,7 +237,7 @@ pub(crate) fn lookup_gap_start(findings: &[Finding], gap_id: &str) -> GapStartLo
             reason: "the finding projects no complete TypeScript repair record".to_string(),
         };
     };
-    match validate_agent_gap_record_packet(&record) {
+    match validate_agent_gap_record_repair_packet(&record, root) {
         Ok(()) => GapStartLookup::Ready(Box::new(record)),
         Err(reason) => GapStartLookup::NotReady { reason },
     }
@@ -321,11 +325,14 @@ pub(crate) fn lookup_python_gap_start(
             reason: "the finding projects no single complete Python repair record".to_string(),
         };
     };
-    match validate_agent_gap_record_packet(&record) {
+    match validate_agent_gap_record_repair_packet(&record, Path::new(root)) {
         Ok(()) => GapStartLookup::Ready(Box::new(record)),
-        Err(reason) => GapStartLookup::NotReady {
-            reason: python_not_ready_reason(finding, &record, reason),
-        },
+        Err(reason) => {
+            eprintln!("DEBUG-PY-GATE-REFUSAL: {reason}");
+            GapStartLookup::NotReady {
+                reason: python_not_ready_reason(finding, &record, reason),
+            }
+        }
     }
 }
 

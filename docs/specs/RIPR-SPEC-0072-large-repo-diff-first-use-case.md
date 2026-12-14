@@ -91,7 +91,11 @@ for full-repo analysis?
   (`state = "full_repo_limited"`,
   `limitation_category = "full_repo_context_not_run"`,
   `downstream_consumable = false`, and `repair_route =
-  "ripr check --format repo-exposure-summary-json"`).
+  "ripr check --format repo-exposure-summary-json"`). When no analysis
+  outcome reached the report at all, the same fields read
+  `diff_unknown_full_repo_limited` / `diff_unknown` with
+  `downstream_consumable = false`; unknown is not incomplete, and the
+  report carries no `analysis_outcome` key in that state.
 - `ripr review-comments` diff-first mode (#935,
   `crates/ripr/src/output/review_comments.rs`):
   `analysis_scope.scope = "diff_scoped_changed_files"`,
@@ -149,6 +153,9 @@ the `docs/OUTPUT_SCHEMA.md` contract.
 | `diff_complete_full_repo_limited` | diff report `run_status` and `runtime_status.state` |
 | `diff_complete/full_repo_limited` | diff report `receipt.outcome_hint` (compound form of the same state) |
 | `diff_complete` | diff report `runtime_status.diff.state` |
+| `diff_unknown_full_repo_limited` | diff report `run_status` / `runtime_status.state` when no outcome was established |
+| `diff_unknown/full_repo_limited` | diff report `receipt.outcome_hint` for the unknown state |
+| `diff_unknown` | diff report `runtime_status.diff.state` for the unknown state |
 | `full_repo_limited` | diff report `full_repo_context.state` |
 | `full_repo_context_not_run` | diff report `limitation_category` |
 | `limited_diff_scope` | review-comments `analysis_scope.run_status` |
@@ -320,3 +327,18 @@ counts read as work-queue evidence, not repo debt totals.
 - The full-repo phase silently runs by default on a large repo and
   absorbs the productivity win — the diff-first ordering requirement
   makes this a named regression, not a tuning choice.
+
+## Amendment (#17458): the unknown diff-projection state
+
+The diff report gained a third, explicit projection arm. A run whose
+analysis outcome never reached the report now reads
+`diff_unknown_full_repo_limited` (`runtime_status.diff.state =
+diff_unknown`, `downstream_consumable = false`, `receipt.outcome_hint =
+diff_unknown/full_repo_limited`) and omits the `analysis_outcome` key.
+Unknown is not incomplete: incomplete names a known limitation, while
+unknown admits the analysis state was never established. The closed
+vocabulary above lists the added strings; `schemas/ripr/diff.schema.json`
+requires an outcome for the complete and incomplete arms and forbids
+one for the unknown arm. Source and tests:
+`crates/ripr/src/output/diff_report.rs`,
+`crates/ripr/tests/diff_json_schema.rs`.

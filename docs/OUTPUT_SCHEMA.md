@@ -2694,19 +2694,24 @@ Field contract:
 - `tool` — `"ripr"`.
 - `run_status` — top-level completion for the diff envelope. Emitted values are
   `diff_complete_full_repo_limited` when analysis is complete enough for the
-  changed-surface diff, and `diff_incomplete_full_repo_limited` when
+  changed-surface diff, `diff_incomplete_full_repo_limited` when
   `analysis_outcome` is present and incomplete (for example
-  `unsupported_input` or `partial_with_limitations`). Mirrors
-  `runtime_status.state`.
+  `unsupported_input` or `partial_with_limitations`), and
+  `diff_unknown_full_repo_limited` when no analysis outcome reached the
+  report at all — unknown is not incomplete, and it never carries an
+  `analysis_outcome` key. Mirrors `runtime_status.state`.
 - `root`, `base`, `head`, `mode` — workspace root (slash-stable display path),
   resolved base revision, head revision, and analysis mode (`draft` or `strict`).
 - `analysis_outcome` — optional typed outcome block (same shape as check JSON).
   Omitted when absent, not `null`. When present and incomplete, zero
-  `changed_seams` is explicitly not a clean result.
+  `changed_seams` is explicitly not a clean result. Absent only when no
+  outcome was established: the report then reads `diff_unknown_*`, never
+  `diff_complete_*`.
 - `runtime_status` — structured completion view:
   - `state` — same string as top-level `run_status`.
-  - `diff` — changed-surface phase: `state` is `diff_complete` or
-    `diff_incomplete`; `phase` is `changed_surface_diff`; counts mirror
+  - `diff` — changed-surface phase: `state` is `diff_complete`,
+    `diff_incomplete`, or `diff_unknown` (unknown only when no outcome was
+    established); `phase` is `changed_surface_diff`; counts mirror
     `changed_files` / `changed_seams`; `downstream_consumable` is `true` only
     for a complete changed-surface diff.
   - `full_repo_context` — always records the large-repo limitation:
@@ -2716,8 +2721,9 @@ Field contract:
     follow-up command.
 - `receipt` — receipt binding for diff-first workflows: `state` (currently
   `not_written` when no receipt file was written), `path` (intended or actual
-  receipt location), and `outcome_hint` (`diff_complete/full_repo_limited` or
-  `diff_incomplete/full_repo_limited`).
+  receipt location), and `outcome_hint` (`diff_complete/full_repo_limited`,
+  `diff_incomplete/full_repo_limited`, or `diff_unknown/full_repo_limited`
+  when no outcome was established).
 - `summary` — roll-up counts for changed files/seams, probes, exposure classes,
   and `unknown` (sum of infection, propagation, and static unknown findings).
 - `changed_files[]` — git-scoped file deltas: portable `path`, line lists, and

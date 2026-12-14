@@ -81,6 +81,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_adversarial_same_method_other_class", Orthogonal, 1),
+    (
+        "python_adversarial_same_method_other_class_strip",
+        Orthogonal,
+        1,
+    ),
     ("python_api_json_field_repair_gap", NoStrongOracle, 1),
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),

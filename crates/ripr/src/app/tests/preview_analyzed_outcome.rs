@@ -68,8 +68,23 @@ fn shared_preview_completion_predicate_fails_closed_for_every_non_success_status
         enabled: true,
         nested_packages: Vec::new(),
     };
-    if !advisory.analyzed(&[]) {
-        return Err("an enabled routed run without a failure record must be analyzed".to_string());
+    let dispatched = vec!["python".to_string()];
+    if !advisory.analyzed(&[], &dispatched) {
+        return Err(
+            "an enabled routed run with a boundary-complete view row must be analyzed".to_string(),
+        );
+    }
+    // Absence of a failure record is not positive work: without a
+    // boundary-complete view row, the advisory reads not-analyzed even with
+    // no run row at all (a never-dispatched adapter leaves no record).
+    if advisory.analyzed(&[], &[]) {
+        return Err(
+            "an enabled advisory with no dispatched view row must not be analyzed".to_string(),
+        );
+    }
+    // A dispatched row for another language does not complete this one.
+    if advisory.analyzed(&[], &["typescript".to_string()]) {
+        return Err("a typescript completion must not analyze a python advisory".to_string());
     }
     for status in [
         crate::analysis::LanguageRunStatus::Unavailable,
@@ -82,11 +97,44 @@ fn shared_preview_completion_predicate_fails_closed_for_every_non_success_status
             status,
             reason: Some("producer did not complete".to_string()),
         }];
-        if advisory.analyzed(&runs) {
+        if advisory.analyzed(&runs, &dispatched) {
             return Err(format!(
-                "non-success status {status:?} claimed analyzed=true"
+                "non-success status {status:?} claimed analyzed=true despite a completed row"
             ));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn typescript_advisory_completes_on_the_javascript_row() -> Result<(), String> {
+    // The TypeScript adapter analyzes JavaScript-family files under its own
+    // advisory: a JavaScript-labeled boundary row completes an advisory with
+    // JavaScript files even when no `typescript` row is present.
+    let advisory = crate::analysis::PreviewLanguageAdvisory {
+        language: "typescript".to_string(),
+        file_count: 2,
+        sample_paths: vec!["src/app.js".to_string()],
+        javascript_file_count: 2,
+        enabled: true,
+        nested_packages: Vec::new(),
+    };
+    if !advisory.analyzed(&[], &["javascript".to_string()]) {
+        return Err(
+            "a javascript boundary row must complete a JS-carrying typescript advisory".to_string(),
+        );
+    }
+    // Without JavaScript files the advisory needs its own label.
+    let ts_only = crate::analysis::PreviewLanguageAdvisory {
+        language: "typescript".to_string(),
+        file_count: 1,
+        sample_paths: vec!["src/app.ts".to_string()],
+        javascript_file_count: 0,
+        enabled: true,
+        nested_packages: Vec::new(),
+    };
+    if ts_only.analyzed(&[], &["javascript".to_string()]) {
+        return Err("a javascript row must not complete a TypeScript-only advisory".to_string());
     }
     Ok(())
 }
@@ -739,4 +787,38 @@ fn javascript_diff_keeps_the_typescript_adapter_refusal() -> Result<(), String> 
         "a .js change must keep the TypeScript adapter's refusal: {touches_javascript:?}"
     );
     Ok(())
+}
+
+/// The dispatch-evidence projection is status-exact: a `partial` adapter run
+/// proves dispatch (its limitations are disclosed separately), while
+/// `no_current_scope`, `unavailable`, `failed` and `not_selected` never do.
+#[test]
+fn dispatched_preview_languages_reads_partial_as_dispatch_evidence() {
+    use ripr_contract::analysis::language_outcome::{
+        DiffCompleteness, LanguageCompletenessRow, LanguageCompletenessView, LanguageDisclosure,
+        LanguageOutcomeStatus, OutcomeMode,
+    };
+    let row = |label: &str, status: LanguageOutcomeStatus| LanguageCompletenessRow {
+        label: label.to_string(),
+        status,
+        findings: 0,
+        limitations: Vec::new(),
+        disclosure: LanguageDisclosure::Silent,
+    };
+    let view = LanguageCompletenessView {
+        mode: OutcomeMode::Diff,
+        completeness: DiffCompleteness::Incomplete,
+        rows: vec![
+            row("javascript", LanguageOutcomeStatus::CompleteZero),
+            row("perl", LanguageOutcomeStatus::Unavailable),
+            row("python", LanguageOutcomeStatus::NoCurrentScope),
+            row("typescript", LanguageOutcomeStatus::Partial),
+        ],
+        total_findings: 0,
+        public_runs: Vec::new(),
+    };
+    assert_eq!(
+        crate::analysis::dispatched_preview_languages(&Some(view)),
+        vec!["javascript".to_string(), "typescript".to_string()]
+    );
 }

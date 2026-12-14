@@ -682,7 +682,13 @@ pub(super) fn collect_repair_packet_from_ledger(
     if let Some(sentinel) = ledger_source_subject_sentinel(root, repo_config, &contents) {
         return Some(sentinel);
     }
-    // Use the existing validator for completeness gate.
+    // This command renders a ledger-derived packet for display; it is not a
+    // repair-start authority. The start command it formats is revalidated by
+    // `ripr agent repair --phase before` against the live findings, where the
+    // repair gate (identity, surface resolution, command binding) runs. Keep
+    // the structural completeness gate here so a hand-edited ledger still
+    // cannot render an incomplete packet, without suppressing a readable
+    // packet for a command display that is not itself a start.
     if let Err(reason) = validate_agent_gap_record_packet(record) {
         return Some(serde_json::json!({
             "schema_version": "0.1",

@@ -354,7 +354,7 @@ fn list_actionable_items_unavailable_delivery_fails_closed() -> Result<(), Strin
     install_snapshot(&harness, snapshot_with_selection(Some(selection)))?;
     let response = call_handler(&harness)?;
 
-    assert_eq!(response["error"]["kind"], "analysis_in_flight");
+    assert_eq!(response["error"]["kind"], "delivery_unavailable");
     assert_eq!(response["error"]["recovery_route"], "refresh");
     assert!(
         response["error"]["message"]

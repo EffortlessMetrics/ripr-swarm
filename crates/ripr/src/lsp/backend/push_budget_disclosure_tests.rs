@@ -22,17 +22,15 @@ fn omitted_diagnostics_are_visible_without_becoming_actionable() -> Result<(), S
         ),
         (50, 1, 51)
     );
-    let mut published = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
-    published.push(delivery_omission_diagnostic(omission));
+    let published = selection.diagnostics_for_document(uri.as_str(), &diagnostics);
     assert_eq!(published.len(), 51);
     assert_eq!(
-        rollback_push_diagnostics(&uri, &diagnostics, Some(&selection), Some(omission), false),
+        rollback_push_diagnostics(&uri, &diagnostics, Some(&selection), false),
         published,
         "rollback must restore the bounded publication, not 51 raw findings plus a summary"
     );
     assert!(
-        rollback_push_diagnostics(&uri, &diagnostics, Some(&selection), Some(omission), true)
-            .is_empty(),
+        rollback_push_diagnostics(&uri, &diagnostics, Some(&selection), true).is_empty(),
         "quarantined buffers remain withdrawn on rollback"
     );
     let limitation = published.last().ok_or("missing limitation")?;
@@ -162,22 +160,14 @@ fn workspace_budget_reports_document_with_zero_selected() -> Result<(), String> 
         (0, 1, 1)
     );
     assert_eq!(omission.scope, "workspace");
-    let mut published = selection.diagnostics_for_document(second.as_str(), &by_uri[&second]);
-    assert!(published.is_empty());
-    published.push(delivery_omission_diagnostic(omission));
+    let published = selection.diagnostics_for_document(second.as_str(), &by_uri[&second]);
     assert_eq!(
         published.len(),
         1,
         "omission is visible without a selected finding"
     );
     assert_eq!(
-        rollback_push_diagnostics(
-            &second,
-            &by_uri[&second],
-            Some(&selection),
-            Some(omission),
-            false
-        ),
+        rollback_push_diagnostics(&second, &by_uri[&second], Some(&selection), false),
         published,
         "rollback keeps the one visible limitation for a zero-selected document"
     );
@@ -298,10 +288,18 @@ fn overflowed_push_publication_discloses_bounded_omission_summary() -> Result<()
     assert_eq!(omitted_items[0]["reason"], "document_item_limit");
 
     // Selection behavior is unchanged: only budget-selected diagnostics
-    // are published for the batch.
+    // are published for the batch, plus the one in-band omission disclosure
+    // the selection now owns.
     let published =
         selection.diagnostics_for_document("file:///workspace/src/lib.rs", &diagnostics);
-    assert_eq!(published.len(), 3);
+    assert_eq!(published.len(), 4);
+    let disclosure = published.last().ok_or("missing omission disclosure")?;
+    assert_eq!(
+        disclosure.code,
+        Some(tower_lsp_server::ls_types::NumberOrString::String(
+            crate::lsp::diagnostic_catalog::DIAGNOSTIC_BUDGET_OMITTED_CODE.to_string()
+        ))
+    );
     assert_eq!(result.selected_ids().count(), 3);
     Ok(())
 }
@@ -356,7 +354,9 @@ fn delivery_filter_reuses_budget_ids_without_reserializing() -> Result<(), Strin
     }
     let served = selection.diagnostics_for_document(&document, &diagnostics);
     // Independently reserialize every diagnostic and re-derive canonical
-    // identities: the stored-selection filter must agree exactly.
+    // identities: the stored-selection filter must agree exactly. The
+    // selection appends the omission disclosure on top of the selected
+    // membership, so compare the non-disclosure prefix.
     let reserialized = diagnostics
         .iter()
         .filter(|diagnostic| {
@@ -368,7 +368,8 @@ fn delivery_filter_reuses_budget_ids_without_reserializing() -> Result<(), Strin
         })
         .cloned()
         .collect::<Vec<_>>();
-    if served != reserialized || served.len() != 2 {
+    assert_eq!(served.len(), reserialized.len() + 1);
+    if served[..reserialized.len()] != reserialized[..] || reserialized.len() != 2 {
         return Err(format!(
             "stored-selection filter diverged from reserialization: served={} reserialized={}",
             served.len(),
@@ -472,7 +473,7 @@ fn non_overflowed_push_publication_emits_no_omission_disclosure() -> Result<(), 
 }
 
 #[test]
-fn budget_error_fallback_publishes_everything_and_names_the_partial_state() -> Result<(), String> {
+fn budget_error_fallback_serves_bounded_subset_and_names_the_partial_state() -> Result<(), String> {
     let diagnostics = vec![
         headline_diagnostic("diag:first", true),
         headline_diagnostic("diag:second", true),
@@ -500,15 +501,37 @@ fn budget_error_fallback_publishes_everything_and_names_the_partial_state() -> R
         "fallback detail must name the failing limit: {detail}"
     );
 
-    // The fallback keeps the #1911 semantics at the call site: an
-    // unavailable budget serves the batch unfiltered instead of applying
-    // the strict filter.
+    // An unavailable budget never serves unfiltered: it serves at most the
+    // per-document item cap (here zero, so no regular diagnostics) plus one
+    // in-band unavailable diagnostic disclosing the partial state.
     let published =
         selection.diagnostics_for_document("file:///workspace/src/lib.rs", &diagnostics);
     assert_eq!(
         published.len(),
-        diagnostics.len(),
-        "fallback must publish everything unfiltered"
+        1,
+        "fallback must serve only the in-band unavailable diagnostic, got {}",
+        published.len()
+    );
+    assert_eq!(
+        published[0].code,
+        Some(tower_lsp_server::ls_types::NumberOrString::String(
+            "ripr-diagnostic-budget-omitted".to_string()
+        )),
+        "the served item must be the governed budget-omitted disclosure"
+    );
+    let data = published[0]
+        .data
+        .as_ref()
+        .ok_or("disclosure must carry data")?;
+    assert_eq!(
+        data.get("delivery_unavailable"),
+        Some(&serde_json::json!(true)),
+        "disclosure must be typed as a delivery limitation, got {data}"
+    );
+    assert_eq!(
+        data.get("reason"),
+        Some(&serde_json::json!("evaluation_failure")),
+        "disclosure must name the failure family, got {data}"
     );
 
     let message = push_budget_unavailable_log_message(detail);
@@ -517,8 +540,8 @@ fn budget_error_fallback_publishes_everything_and_names_the_partial_state() -> R
         "fallback disclosure must name the unavailable budget: {message}"
     );
     assert!(
-        message.contains("unfiltered"),
-        "fallback disclosure must state delivery was unfiltered: {message}"
+        message.contains("bounded subset"),
+        "fallback disclosure must state delivery was a bounded subset: {message}"
     );
     assert!(
         message.contains("budget enforcement was not applied"),

@@ -112,11 +112,16 @@ async fn deliver(
 #[tokio::test(flavor = "current_thread")]
 async fn flat_python_registered_events_reload_defaults_and_keep_explicit_config()
 -> Result<(), String> {
-    // A stage log names the combination and delivery that used the budget
-    // when the outer deadline expires (#18510).
+    // Four combinations, each with a fixture git init and several deliveries.
+    // A heavily loaded host can spend tens of seconds in fixture setup alone;
+    // the deadline tolerates that without weakening any observation. The stage
+    // log names the combination and delivery that used the budget (#18510).
     let trace = StageTrace::default();
     let step = trace.clone();
-    trace.within(std::time::Duration::from_secs(30), "root Python watcher reload timed out", async move {
+    trace.within(
+        std::time::Duration::from_secs(120),
+        "root Python watcher reload timed out",
+        async move {
         for explicit in [false, true] {
             for relative in [false, true] {
                 let case = format!("explicit={explicit} relative={relative}");

@@ -370,6 +370,7 @@ fn finding_location_keeps_each_surface_spelling_under_default_config() -> Result
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };
