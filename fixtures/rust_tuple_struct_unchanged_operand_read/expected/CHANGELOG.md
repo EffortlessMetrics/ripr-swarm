@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — rust_tuple_struct_unchanged_operand_read (3)
+
+Reason:
+RIPR-SPEC-0225: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_tuple_struct_unchanged_operand_read --reason "..."`
+
+Updated:
+- `expected/human.txt`

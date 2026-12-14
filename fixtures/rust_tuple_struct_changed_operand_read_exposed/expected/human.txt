@@ -16,7 +16,6 @@ Start here:
   Changed behavior: Size(n * 1000, n)
   Related test: src/lib.rs:15 kb_bytes
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach kb: kb_bytes
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 7 more detail line(s) in --format human-full

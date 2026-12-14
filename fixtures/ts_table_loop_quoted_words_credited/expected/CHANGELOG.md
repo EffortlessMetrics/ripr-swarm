@@ -35,3 +35,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_table_loop_quoted_words_credited (4)
+
+Reason:
+RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless ts_table_loop_quoted_words_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`

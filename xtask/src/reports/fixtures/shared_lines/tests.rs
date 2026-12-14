@@ -102,7 +102,10 @@ fn pinned_goldens_cover_every_shared_line_class() -> Result<(), String> {
             }
         }
     }
-    assert!(!legend, "a pinned golden prints the legend pointer again (#18710)");
+    assert!(
+        !legend,
+        "a pinned golden prints the legend pointer again (#18710)"
+    );
     assert_eq!(
         classes.into_iter().collect::<Vec<_>>(),
         vec!["<empty-result caveat>", "<findings caveat>"]

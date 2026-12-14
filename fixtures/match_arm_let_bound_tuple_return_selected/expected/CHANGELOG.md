@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_let_bound_tuple_return_selected (3)
+
+Reason:
+RIPR-SPEC-0229: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless match_arm_let_bound_tuple_return_selected --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -16,7 +16,6 @@ Start here:
   Changed behavior: a >= 18
   Related test: src/lib.rs:16 t
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach fee: t
     - infection yes: Detected related test input at the changed boundary
     - 9 more detail line(s) in --format human-full

@@ -25,3 +25,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — err_uncalled_closure_payload_control (3)
+
+Reason:
+RIPR-SPEC-0106: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless err_uncalled_closure_payload_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

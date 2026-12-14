@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_module_qualified_hop_reshaped_result_not_credited (3)
+
+Reason:
+RIPR-SPEC-0159: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless rust_module_qualified_hop_reshaped_result_not_credited --reason "..."`
+
+Updated:
+- `expected/human.txt`
