@@ -94,8 +94,9 @@ related test row pins the exact label per arm.
   locals and parameters, operators over integer and bool literals and
   parameters, references, casts, tuples, arrays, ranges, plain blocks,
   control flow, and path calls to same-file functions that stay in the
-  subset and never reach the owner), and no parameter could run code on
-  being dropped. A self-call the call provably skips, such as the
+  subset and never reach the owner), and every parameter is a `bool`, a
+  primitive integer, or a reference to one of those, to `str` or to a
+  slice of them (a method keeps every row). A self-call the call provably skips, such as the
   comparison's own `else`, does not keep the row; anything outside the
   subset in the guard, the exit, a statement before it, or code after a
   branch that falls through does. An owner that never names itself reads

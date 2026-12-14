@@ -36,8 +36,11 @@
 //! own bodies stay in that subset and never reach the owner. Anything else (a
 //! mention of the owner, a method call, a macro, a field access, an index, a
 //! `?`, a struct literal, any other path or operator) keeps the row when the
-//! call can reach it, and a parameter that could run code on being dropped
-//! keeps every row. So `fee(18, 0)` leaves by `if depth == 0 { return 0; }`
+//! call can reach it. A local is a name a pattern binds that no item or
+//! `use` in the file also names. A method, or a parameter other than a
+//! `bool`, a primitive integer, or a reference to one of those, to `str` or
+//! to a slice of them, keeps every row, since dropping or coercing it may run
+//! a `Drop` or `Deref` impl. So `fee(18, 0)` leaves by `if depth == 0 { return 0; }`
 //! and is withdrawn even though the comparison's own `else` recurses, while a
 //! guard, an exit, a statement before the exit or a fall-through path that
 //! leaves the subset keeps the row. Recorded limits, both keeping the row: a
@@ -558,6 +561,8 @@ struct FileCalls {
     imported: BTreeSet<String>,
     /// A glob `use` other than `super::*` or `self::*` can bring in any name.
     glob: bool,
+    /// Every name an item or enum variant in this file declares.
+    items: BTreeSet<String>,
 }
 
 /// What evaluating one expression node can run.
@@ -578,12 +583,14 @@ struct Scope {
     /// Parameters declared `bool` or a primitive integer and bound nowhere
     /// else in the function: an operator over them runs no user code.
     primitives: BTreeSet<String>,
-    /// Every name a parameter or a pattern in the body binds.
+    /// Every name a parameter or a pattern in the body binds, unless an
+    /// item in the file or a `use` could also stand for it: `let G = G;`
+    /// may name a unit struct, a const or a variant, not a fresh local.
     bound: BTreeSet<String>,
 }
 
 impl Scope {
-    fn read(function: &ast::Fn) -> Self {
+    fn read(function: &ast::Fn, calls: &FileCalls) -> Self {
         let mut primitives = BTreeSet::new();
         let mut bound = BTreeSet::new();
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -593,8 +600,11 @@ impl Scope {
             .filter_map(ast::IdentPat::cast)
         {
             if let Some(name) = ident.name() {
-                *counts.entry(name.text().to_string()).or_default() += 1;
-                bound.insert(name.text().to_string());
+                let name = name.text().to_string();
+                *counts.entry(name.clone()).or_default() += 1;
+                if !calls.glob && !calls.items.contains(&name) && !calls.imported.contains(&name) {
+                    bound.insert(name);
+                }
             }
         }
         for param in function
@@ -617,27 +627,33 @@ impl Scope {
     }
 }
 
-/// Whether every parameter of `function` is a reference, a `bool` or a
-/// primitive integer: dropping none of them at an early return runs code.
-fn drop_free_parameters(function: &ast::Fn) -> bool {
+/// Whether every parameter of `function` is inert: a `bool`, a primitive
+/// integer, or a reference to one of those, to `str` or to a slice of them.
+/// Dropping such a value runs nothing, and neither does coercing it, so no
+/// `Drop` or `Deref` impl can run on a parameter. A method's `self` is never
+/// inert.
+fn inert_parameters(function: &ast::Fn) -> bool {
+    fn inert(ty: &ast::Type) -> bool {
+        match ty {
+            ast::Type::RefType(reference) => reference.ty().is_some_and(|inner| match &inner {
+                ast::Type::SliceType(slice) => slice.ty().is_some_and(|item| scalar(&item)),
+                ast::Type::RefType(_) => inert(&inner),
+                _ => scalar(&inner) || inner.syntax().text() == "str",
+            }),
+            _ => scalar(ty),
+        }
+    }
+    fn scalar(ty: &ast::Type) -> bool {
+        let text = ty.syntax().text().to_string();
+        text == "bool" || integer_range(&text).is_some()
+    }
     let Some(list) = function.param_list() else {
         return false;
     };
-    let self_free = list.self_param().is_none_or(|param| {
-        param.amp_token().is_some()
-            || param
-                .ty()
-                .is_some_and(|ty| matches!(ty, ast::Type::RefType(_)))
-    });
-    self_free
-        && list.params().all(|param| {
-            param.ty().is_some_and(|ty| {
-                matches!(ty, ast::Type::RefType(_)) || {
-                    let text = ty.syntax().text().to_string();
-                    text == "bool" || integer_range(&text).is_some()
-                }
-            })
-        })
+    list.self_param().is_none()
+        && list
+            .params()
+            .all(|param| param.ty().is_some_and(|ty| inert(&ty)))
 }
 
 impl FileCalls {
@@ -645,8 +661,12 @@ impl FileCalls {
         let mut imported = BTreeSet::new();
         let mut impl_fns = BTreeSet::new();
         let mut glob = false;
+        let mut items = BTreeSet::new();
         let mut functions: Vec<(String, ast::Fn, ast::BlockExpr)> = Vec::new();
         for node in file.syntax().descendants() {
+            if let Some(name) = item_name(&node) {
+                items.insert(name);
+            }
             if let Some(function) = ast::Fn::cast(node.clone()) {
                 if let (Some(name), Some(body)) = (function.name(), function.body()) {
                     functions.push((name.text().to_string(), function, body));
@@ -690,11 +710,12 @@ impl FileCalls {
             impl_fns,
             imported,
             glob,
+            items,
         };
         let mut calls = file_calls.calls.clone();
         for (name, function, body) in &functions {
-            let scope = Scope::read(function);
-            let mut open = !drop_free_parameters(function);
+            let scope = Scope::read(function, &file_calls);
+            let mut open = !inert_parameters(function);
             let mut names = BTreeSet::new();
             for node in body.syntax().descendants() {
                 match file_calls.purity(&node, &scope) {
@@ -831,6 +852,25 @@ impl FileCalls {
     }
 }
 
+/// The name `node` declares, if it is an item or an enum variant.
+fn item_name(node: &SyntaxNode) -> Option<String> {
+    let name = match node.kind() {
+        SyntaxKind::FN
+        | SyntaxKind::STRUCT
+        | SyntaxKind::ENUM
+        | SyntaxKind::UNION
+        | SyntaxKind::CONST
+        | SyntaxKind::STATIC
+        | SyntaxKind::VARIANT
+        | SyntaxKind::TRAIT
+        | SyntaxKind::TYPE_ALIAS
+        | SyntaxKind::MODULE
+        | SyntaxKind::MACRO_RULES => node.children().find_map(ast::Name::cast)?,
+        _ => return None,
+    };
+    Some(name.text().to_string())
+}
+
 /// The last path segment a type names, if it is a plain path.
 fn last_segment(ty: &ast::Type) -> Option<String> {
     let ast::Type::PathType(path) = ty else {
@@ -898,10 +938,10 @@ fn reentry_sites(
     mentions: Vec<SyntaxNode>,
     calls: &FileCalls,
 ) -> Vec<SyntaxNode> {
-    if !drop_free_parameters(function) {
+    if !inert_parameters(function) {
         return vec![body.syntax().clone()];
     }
-    let scope = Scope::read(function);
+    let scope = Scope::read(function, calls);
     let may_reach = calls.may_reach(name);
     let mut sites = mentions;
     sites.extend(

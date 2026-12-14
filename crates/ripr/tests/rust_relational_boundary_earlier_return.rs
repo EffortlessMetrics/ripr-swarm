@@ -192,6 +192,8 @@ const FEE_REENTER_STATIC: &str = "use std::sync::LazyLock;\nstatic CACHE: LazyLo
 const FEE_REENTER_QUESTION_MARK: &str = "mod other {\n    pub struct E {\n        pub v: u32,\n    }\n    impl From<E> for u32 {\n        fn from(e: E) -> u32 {\n            crate::fee(e.v, 1).unwrap_or(0)\n        }\n    }\n}\nconst R: Result<u32, other::E> = Err(other::E { v: 18 });\nconst DONE: Result<u32, u32> = Ok(0);\npub fn fee(a: u32, depth: u32) -> Result<u32, u32> {\n    if depth == 0 {\n        let _v = R?;\n        return DONE;\n    }\n    if a > 18 {\n        Ok(2)\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        Ok(1)\n    }\n}\n";
 const FEE_REENTER_SHADOWING_PARAMETER: &str = "fn log(_v: u32) -> u32 {\n    0\n}\npub fn fee(a: u32, depth: u32, log: &dyn Fn(u32) -> u32) -> u32 {\n    let _w = log(a);\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, log)\n    } else {\n        1\n    }\n}\n";
 const STEPS_WITH_DISPLAY: &str = "pub struct Report(pub u32);\nimpl std::fmt::Display for Report {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"{}\", self.0)\n    }\n}\npub fn steps(a: u64, limit: u32) -> u32 {\n    if limit == 0 {\n        return 0;\n    }\n    if a > 18 {\n        0\n    } else if a % 2 == 0 {\n        1 + steps(a / 2, limit - 1)\n    } else {\n        1 + steps(3 * a + 1, limit - 1)\n    }\n}\n";
+const FEE_REENTER_UNIT_DROP: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    pub struct G;\n    impl Drop for G {\n        fn drop(&mut self) {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n        }\n    }\n}\nuse other::G;\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_DEREF_COERCION: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    static Z: u32 = 0;\n    pub struct W;\n    impl std::ops::Deref for W {\n        type Target = u32;\n        fn deref(&self) -> &u32 {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1, &W);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n            &Z\n        }\n    }\n}\npub fn fee(a: u32, depth: u32, w: &other::W) -> u32 {\n    let _x: &u32 = w;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, w)\n    } else {\n        1\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -338,6 +340,24 @@ fn any_place_the_call_can_reach_that_re_enters_keeps_the_row() -> Result<(), Str
             "let seen = std::cell::Cell::new(0);",
             "assert_eq!(fee(18, 0, &|x| { seen.set(fee(x, 1, &|_| 0)); 0 }), 0);",
             "assert_eq!(seen.get(), 2);",
+        ],
+    )?;
+    // `let G = G;` builds a unit struct whose `Drop` calls the owner back.
+    assert_exposed(
+        FEE_REENTER_UNIT_DROP,
+        AGE,
+        &[
+            "assert_eq!(fee(18, 0), 0);",
+            "assert_eq!(other::SEEN.load(std::sync::atomic::Ordering::SeqCst), 2);",
+        ],
+    )?;
+    // A reference parameter coerced through a `Deref` that calls the owner.
+    assert_exposed(
+        FEE_REENTER_DEREF_COERCION,
+        AGE,
+        &[
+            "assert_eq!(fee(18, 0, &other::W), 0);",
+            "assert_eq!(other::SEEN.load(std::sync::atomic::Ordering::SeqCst), 2);",
         ],
     )
 }
