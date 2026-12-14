@@ -17,8 +17,8 @@
 //! falls; the publish-window kill targets the first publish of each layer
 //! (for a sharded layer, its first shard). The corpus fingerprint is computed
 //! only on Unix, so elsewhere its assertions and its window kill are skipped.
-//! Not covered: the manifest
-//! commit and a mid-generation kill (some shards published, no manifest);
+//! The compact manifest window is also targeted after all shards are written.
+//! Not covered: a targeted kill between individual shard writes;
 //! corrupting one file while the others stay intact; park/restore of a
 //! competing single entry during a sharded publish, which no command line
 //! reaches without a concurrent writer holding the single entry under the same
@@ -58,6 +58,7 @@ const MANIFEST: &str = "[package]\nname = \"fx\"\nversion = \"0.0.0\"\nedition =
 const DIFF_GE_12: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(price: u32, qty: u32) -> u32 {\n-    if qty >= 10 { price * qty * 9 / 10 } else { price * qty }\n+    if qty >= 12 { price * qty * 9 / 10 } else { price * qty }\n }\n";
 const DIFF_GE_11: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn discount(price: u32, qty: u32) -> u32 {\n-    if qty >= 10 { price * qty * 9 / 10 } else { price * qty }\n+    if qty >= 11 { price * qty * 9 / 10 } else { price * qty }\n }\n";
 
+const COMPACT_SHARDED: &str = "repo-compact-classified-seams-sharded";
 const SHARD_BYTES_ENV: &str = "RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES";
 /// Seam-inventory output formats the chaos runs drive: the classified walk
 /// (writes seam-facts, compact-classified and fingerprint on a cold run) and
@@ -86,6 +87,8 @@ impl SeamMode {
     }
 }
 
+type CacheFile = (PathBuf, Vec<u8>);
+type CacheSnapshot = Vec<CacheFile>;
 type Corruption = fn(&Path) -> std::io::Result<()>;
 
 // Exact product binary or this developer-owned test executable only. No
@@ -237,7 +240,7 @@ impl Fixture {
         self.masked(output.stdout)
     }
 
-    /// Published (non-temporary, non-lock) files of one cache layer.
+    /// JSON files of one cache layer, including any uncommitted shards.
     fn layer_entries(&self, layer: &str) -> Vec<PathBuf> {
         let layer_dir = self.cache.join(layer);
         let mut files = self.cache_files();
@@ -257,15 +260,75 @@ impl Fixture {
     /// directories must hold no published entry, so a mode that quietly wrote
     /// the wrong shape fails here.
     fn assert_seam_layers_written(&self, mode: SeamMode) {
-        self.assert_seam_layers_written_with(mode, true);
+        self.assert_seam_layers_written_with(mode, None);
     }
 
-    /// As [`Self::assert_seam_layers_written`]. With `require_compact` false the
-    /// compact-classified layer may be unpublished, but must still hold no
-    /// entry in the other shape. Since #18294 only a cold classified walk
-    /// publishes it, so a run that interrupted that publish leaves it absent
-    /// until the seam-facts layer next misses.
-    fn assert_seam_layers_written_with(&self, mode: SeamMode, require_compact: bool) {
+    /// The sweep starts from a successfully emptied cache. Only a committed
+    /// full layer can leave compact unpublished across warm reads (#18294).
+    /// Match every loose shard to this fixture's cold key, filename and bytes
+    /// before the first read, then require that exact inventory afterwards.
+    fn interrupted_compact(
+        &self,
+        mode: SeamMode,
+        cold: &[CacheFile],
+        writer: u32,
+    ) -> Result<Option<CacheSnapshot>, String> {
+        if mode == SeamMode::Single {
+            return Ok((!self.layer_entries("repo-seam-facts").is_empty()
+                && self
+                    .layer_entries("repo-compact-classified-seams")
+                    .is_empty())
+            .then(Vec::new));
+        }
+        let files = self.layer_entries(COMPACT_SHARDED);
+        if files.iter().any(|p| p.ends_with("manifest.json")) {
+            return Ok(None);
+        }
+        if !valid_sharded_layer(&self.layer_entries("repo-seam-facts-sharded"), None) {
+            assert!(
+                files.is_empty(),
+                "compact shards appeared before the full commit"
+            );
+            return Ok(None);
+        }
+        let generation = files.first().and_then(|p| p.parent());
+        let prefix = format!("g{writer}-");
+        let mut snapshot = Vec::new();
+        for path in &files {
+            let Some(dir) = path.parent().filter(|dir| {
+                Some(*dir) == generation
+                    && dir
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.starts_with(&prefix))
+            }) else {
+                return Err(format!("unrelated generation {}", path.display()));
+            };
+            let Some((_, bytes)) = cold.iter().find(|(source, _)| {
+                source.parent().and_then(Path::parent) == dir.parent()
+                    && source.file_name() == path.file_name()
+            }) else {
+                return Err(format!("unknown interrupted shard {}", path.display()));
+            };
+            if fs::read(path).as_ref().ok() != Some(bytes) {
+                return Err(format!(
+                    "stale or damaged interrupted shard {}",
+                    path.display()
+                ));
+            }
+            snapshot.push((path.clone(), bytes.clone()));
+        }
+        Ok(Some(snapshot))
+    }
+
+    /// Only an interrupted compact publish may be absent. Keep its exact
+    /// pre-recovery entries so a later writer cannot introduce an uncommitted
+    /// generation and pass as the interrupted writer (#18294).
+    fn assert_seam_layers_written_with(
+        &self,
+        mode: SeamMode,
+        interrupted_compact: Option<&[CacheFile]>,
+    ) {
         // The corpus fingerprint is computed only on Unix.
         if cfg!(unix) {
             let fingerprint = self.layer_entries("repo-corpus-fingerprint");
@@ -276,10 +339,7 @@ impl Fixture {
         }
         for (single, sharded) in [
             ("repo-seam-facts", "repo-seam-facts-sharded"),
-            (
-                "repo-compact-classified-seams",
-                "repo-compact-classified-seams-sharded",
-            ),
+            ("repo-compact-classified-seams", COMPACT_SHARDED),
         ] {
             let (written, absent) = if mode == SeamMode::Sharded {
                 (sharded, single)
@@ -287,9 +347,9 @@ impl Fixture {
                 (single, sharded)
             };
             let entries = self.layer_entries(written);
-            let optional = !require_compact && single == "repo-compact-classified-seams";
+            let interrupted = interrupted_compact.filter(|_| sharded == COMPACT_SHARDED);
             assert!(
-                optional || !entries.is_empty(),
+                interrupted.is_some_and(<[_]>::is_empty) || !entries.is_empty(),
                 "no entry was written under {written} for {mode:?}"
             );
             assert!(
@@ -297,25 +357,9 @@ impl Fixture {
                 "{absent} holds an entry although {mode:?} publishes {written}"
             );
             if mode == SeamMode::Sharded && !entries.is_empty() {
-                let named = |name: &str| {
-                    entries.iter().any(|path| {
-                        path.file_name()
-                            .and_then(|file| file.to_str())
-                            .is_some_and(|file| file.starts_with(name))
-                    })
-                };
-                assert!(named("manifest"), "{sharded} has no manifest");
                 assert!(
-                    entries
-                        .iter()
-                        .filter(|path| {
-                            path.file_name()
-                                .and_then(|file| file.to_str())
-                                .is_some_and(|file| file.starts_with("shard-"))
-                        })
-                        .count()
-                        > 1,
-                    "{sharded} generation holds fewer than two shards"
+                    valid_sharded_layer(&entries, interrupted),
+                    "{sharded} has neither a complete publication nor the interrupted shards"
                 );
             }
         }
@@ -343,7 +387,7 @@ impl Fixture {
 
     /// Every cache file with its bytes, so a later run that rewrites or
     /// adds an entry is visible.
-    fn cache_snapshot(&self) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
+    fn cache_snapshot(&self) -> Result<CacheSnapshot, String> {
         self.cache_files()
             .into_iter()
             .map(|path| {
@@ -364,6 +408,57 @@ impl Fixture {
         });
         files
     }
+}
+
+/// A manifest commits the generation. Loose shards are allowed only when
+/// observed immediately after the compact writer was interrupted.
+fn valid_sharded_layer(entries: &[PathBuf], interrupted: Option<&[CacheFile]>) -> bool {
+    let read = |path: &Path| -> Option<serde_json::Value> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    };
+    let mut manifests = entries.iter().filter(|p| p.ends_with("manifest.json"));
+    let Some(manifest) = manifests.next() else {
+        return interrupted.is_some_and(|before| {
+            before.len() == entries.len()
+                && before.iter().zip(entries).all(|((path, bytes), observed)| {
+                    path == observed && fs::read(path).as_ref().ok() == Some(bytes)
+                })
+        });
+    };
+    let Some(dir) = manifest.parent() else {
+        return false;
+    };
+    let Some(body) = read(manifest) else {
+        return false;
+    };
+    let Some(shards) = body["shards"].as_array() else {
+        return false;
+    };
+    let Some((generation, _)) = shards
+        .first()
+        .and_then(|s| s["file"].as_str())
+        .and_then(|s| s.split_once('/'))
+    else {
+        return false;
+    };
+    // Recovery can leave older unreferenced generations behind.
+    manifests.next().is_none()
+        && generation.starts_with('g')
+        && shards.len() > 1
+        && body["shard_count"] == shards.len()
+        && shards.iter().enumerate().all(|(index, s)| {
+            let file = format!("{generation}/shard-{index:05}.json");
+            let path = dir.join(&file);
+            s["index"] == index
+                && s["file"] == file
+                && entries.contains(&path)
+                && read(&path).is_some_and(|shard| {
+                    shard["shard_index"] == index
+                        && shard["shard_count"] == shards.len()
+                        && shard["files_content_hash"] == body["files_content_hash"]
+                        && shard["workspace_root_hash"] == body["workspace_root_hash"]
+                })
+        })
 }
 
 impl Drop for Fixture {
@@ -464,6 +559,13 @@ fn terminate_tree_after(
     command: Command,
     delay_micros: u64,
 ) -> Result<std::process::ExitStatus, String> {
+    terminate_tree_after_with_pid(command, delay_micros).map(|(status, _)| status)
+}
+
+fn terminate_tree_after_with_pid(
+    command: Command,
+    delay_micros: u64,
+) -> Result<(std::process::ExitStatus, u32), String> {
     let mut child = ripr::process_owner::OwnedProcess::spawn_isolated(command)
         .map_err(|error| format!("spawn ripr check: {error}"))?;
     let group = child.id();
@@ -476,7 +578,7 @@ fn terminate_tree_after(
         survivors.is_empty(),
         "descendants {survivors:?} of ripr remained after the group kill after {delay_micros}us"
     );
-    Ok(status)
+    Ok((status, group))
 }
 
 /// Members of `group` still listed once the exits triggered by a group kill
@@ -648,7 +750,7 @@ fn terminate_tree_in_publish_window(
     command: Command,
     marker: &Path,
     only_under: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<u32, String> {
     let mut command = command;
     if let Some(directory) = only_under {
         command.env("RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER", directory);
@@ -680,7 +782,7 @@ fn terminate_tree_in_publish_window(
         survivors.is_empty(),
         "descendants {survivors:?} of ripr remained after the publish-window kill"
     );
-    Ok(())
+    Ok(group)
 }
 
 /// `.ripr-atomic-*.tmp` files directly in `dir`.
@@ -2536,18 +2638,22 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
         fixture.seam_result(mode, SEAM_FORMAT)?;
         fixture.assert_seam_layers_written(mode);
 
+        let cold_cache = fixture.cache_snapshot()?;
         let mut interrupted = 0usize;
         for delay_micros in [0u64, 1_000, 10_000, 30_000, 60_000, 100_000, 160_000] {
-            let _ = fs::remove_dir_all(&fixture.cache);
+            fs::remove_dir_all(&fixture.cache).map_err(|e| e.to_string())?;
             let mut command = fixture.seam_command(mode, SEAM_FORMAT);
             command
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .env(TERMINATED_CHILD_PROFILE_ENV, TERMINATED_CHILD_PROFILE);
-            let status = terminate_tree_after(command, delay_micros)?;
-            if !status.success() {
+            let (status, writer) = terminate_tree_after_with_pid(command, delay_micros)?;
+            let interrupted_compact = if status.success() {
+                None
+            } else {
                 interrupted += 1;
-            }
+                fixture.interrupted_compact(mode, &cold_cache, writer)?
+            };
             let label = format!("{mode:?} terminated after {delay_micros}us");
             same_result(&label, &cold, &fixture.seam_result(mode, SEAM_FORMAT)?)?;
             same_result(
@@ -2568,13 +2674,113 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
             // publishes leaves the latter unpublished, and since #18294 the
             // summary no longer republishes it (it reads the full family), so
             // the compact layer is not required here. Every other layer is.
-            fixture.assert_seam_layers_written_with(mode, false);
+            fixture.assert_seam_layers_written_with(mode, interrupted_compact.as_deref());
         }
         assert!(
             interrupted > 0,
             "{mode:?}: no run was interrupted before it exited; the sweep proved nothing"
         );
     }
+    Ok(())
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn interrupted_compact_manifest_leaves_shards_that_no_warm_run_needs() -> Result<(), String> {
+    let fixture = Fixture::new_seam("manifest-window")?;
+    let mode = SeamMode::Sharded;
+    let cold_summary = seam_cold_reference(&fixture, mode, SEAM_SUMMARY_FORMAT)?;
+    let cold = fixture.seam_result(mode, SEAM_FORMAT)?;
+    fixture.assert_seam_layers_written(mode);
+    let cold_cache = fixture.cache_snapshot()?;
+    let manifest = fixture
+        .layer_entries(COMPACT_SHARDED)
+        .into_iter()
+        .find(|p| p.ends_with("manifest.json"))
+        .ok_or("no cold manifest")?;
+    let published = fixture.layer_entries(COMPACT_SHARDED);
+    let shard = published
+        .iter()
+        .find(|p| p.ends_with("shard-00000.json"))
+        .ok_or("no first shard")?;
+    write(shard, "{")?;
+    assert!(!valid_sharded_layer(&published, Some(&[])));
+    fs::remove_file(shard).map_err(|e| e.to_string())?;
+    assert!(!valid_sharded_layer(
+        &fixture.layer_entries(COMPACT_SHARDED),
+        Some(&[])
+    ));
+    fs::remove_dir_all(&fixture.cache).map_err(|e| e.to_string())?;
+    let writer = terminate_tree_in_publish_window(
+        fixture.seam_command(mode, SEAM_FORMAT),
+        &fixture.base.join("hit"),
+        Some(&manifest),
+    )?;
+    assert!(!manifest.exists());
+    assert_eq!(
+        stranded_atomic_temps_in(manifest.parent().ok_or("no key directory")?).len(),
+        1
+    );
+    let before = fixture
+        .interrupted_compact(mode, &cold_cache, writer)?
+        .ok_or("no interrupted generation")?;
+    assert!(before.len() > 1);
+    same_result(
+        "interrupted",
+        &cold,
+        &fixture.seam_result(mode, SEAM_FORMAT)?,
+    )?;
+    same_result("warm", &cold, &fixture.seam_result(mode, SEAM_FORMAT)?)?;
+    same_result(
+        "summary",
+        &cold_summary,
+        &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+    )?;
+    let entries = fixture.layer_entries(COMPACT_SHARDED);
+    assert!(!valid_sharded_layer(&entries, None));
+    assert!(!valid_sharded_layer(&entries, Some(&[])));
+    fixture.assert_seam_layers_written_with(mode, Some(&before));
+
+    // An unrelated generation or changed bytes cannot borrow the exception.
+    let (shard, bytes) = before.first().ok_or("no loose shard")?;
+    assert!(
+        matches!(fixture.interrupted_compact(mode, &cold_cache, writer.wrapping_add(1)), Err(message) if message.starts_with("unrelated generation"))
+    );
+    let stale = manifest.with_file_name("g-stale").join("shard-00000.json");
+    fs::create_dir_all(stale.parent().ok_or("no stale directory")?).map_err(|e| e.to_string())?;
+    fs::copy(shard, &stale).map_err(|e| e.to_string())?;
+    assert!(
+        matches!(fixture.interrupted_compact(mode, &cold_cache, writer), Err(message) if message.starts_with("unrelated generation"))
+    );
+    assert!(!valid_sharded_layer(
+        &fixture.layer_entries(COMPACT_SHARDED),
+        Some(&before)
+    ));
+    fs::remove_file(stale).map_err(|e| e.to_string())?;
+    write(shard, "{")?;
+    assert!(
+        matches!(fixture.interrupted_compact(mode, &cold_cache, writer), Err(message) if message.starts_with("stale or damaged interrupted shard"))
+    );
+    assert!(!valid_sharded_layer(&entries, Some(&before)));
+    fs::write(shard, bytes).map_err(|e| e.to_string())?;
+    write(&manifest, "{")?;
+    assert!(!valid_sharded_layer(
+        &fixture.layer_entries(COMPACT_SHARDED),
+        Some(&before)
+    ));
+
+    fs::remove_dir_all(&fixture.cache).map_err(|e| e.to_string())?;
+    same_result(
+        "cold rebuild",
+        &cold,
+        &fixture.seam_result(mode, SEAM_FORMAT)?,
+    )?;
+    fixture.assert_seam_layers_written(mode);
+    same_result(
+        "rebuilt summary",
+        &cold_summary,
+        &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
+    )?;
     Ok(())
 }
 
@@ -2744,7 +2950,9 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
         // production reader needs it); every other layer must be complete.
         fixture.assert_seam_layers_written_with(
             mode,
-            !interrupted_layer.starts_with("repo-compact-classified-seams"),
+            interrupted_layer
+                .starts_with("repo-compact-classified-seams")
+                .then_some(&[]),
         );
     }
     Ok(())
