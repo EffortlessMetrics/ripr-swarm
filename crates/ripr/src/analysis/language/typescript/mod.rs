@@ -114,7 +114,9 @@ mod dropped_operand_guard;
 mod dropped_term_guard;
 mod effect_owner_result;
 mod enum_member_guard;
+mod equal_partial_expected;
 mod error_payload_guard;
+mod exact_actual_guard;
 mod export_equals;
 mod export_value_alias;
 mod extraction_cache;
@@ -189,6 +191,7 @@ mod module_load_reach;
 mod module_value_reads;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
+mod nest_testing_module;
 mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
@@ -339,6 +342,7 @@ pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
 pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
+pub(crate) use equal_partial_expected::*;
 pub(crate) use error_payload_guard::*;
 pub(crate) use field_update_guard::*;
 pub(crate) use instance_class_guard::*;

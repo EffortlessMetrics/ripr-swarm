@@ -216,7 +216,9 @@ pub(in crate::analysis) use operand_pin::{
 pub(in crate::analysis) use out_parameter::{
     assertion_out_parameter, expression_writes_parameter, file_shadows_buffer_types,
 };
-pub(in crate::analysis) use owner_baseline::{agreeing_inputs_infection, sole_line_owner_baseline};
+pub(in crate::analysis) use owner_baseline::{
+    OwnerBaseline, agreeing_inputs_infection, sole_line_owner_baseline,
+};
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
@@ -241,13 +243,14 @@ pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
 pub(in crate::analysis) use propagation_witness::{
-    PropagationWitnessV1, assertion_compares_hand_built_field,
+    PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, assigned_field_path, concat_literal_tail,
     concat_tail_witness, current_path_witness_with_operators, direct_collection_call_reaches_read,
     direct_collection_mutation_receiver, field_assignment_target, owner_may_exit_before_line,
-    retain_returned_ledger, returned_ledger_witness, sole_pushed_buffer_at,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    pushed_payload_lacks_separating_input, retain_returned_ledger, returned_ledger_witness,
+    sole_pushed_buffer_at, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
     changes_constant_owner_tail, constant_tail_change_witness, constant_tail_witness,

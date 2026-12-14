@@ -345,8 +345,16 @@ Test discovery:
   section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
   `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
   comment does not count, and a file above the project directory is not
-  read. Files are read with the Python lexer; nothing is imported or
-  run. A settings module exported in the user's shell, a project runner
+  read. A settings write, `settings.configure(` call or `django.setup()`
+  call counts only where loading the file runs it (#18643): at module level
+  or in a class body, or in a module-level function that such code calls by
+  its bare name (followed through further bare-name calls); in a
+  `conftest.py`, a module-level `pytest_*` hook function also counts,
+  because pytest calls it. A function nothing calls on import, a method,
+  and the suite of `if __name__ == "__main__":` configure nothing for an
+  imported module. A function reached only through an attribute, a
+  decorator or a fixture is not followed. Files are read with the Python
+  lexer; nothing is imported or run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
@@ -354,7 +362,9 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above)
+  where running the file as the script reaches it (module level, the
+  `__main__` guard, or a function either calls, #18643),
   the command becomes `python manage.py test <label>` with the same
   shell-quoted label, as do the per-test lines for the same module. A test
   module that already runs under unittest (its modules name the settings
@@ -472,6 +482,19 @@ mock expectations, and custom `assert_*` helpers.
   file does not patch or rebind `f`, and, for the unittest forms, the file
   defines none of `assertTrue`/`assertFalse`/`assertIs`/`assertEqual` and every
   class base is `unittest.TestCase` or `TestCase` imported from `unittest`.
+  The file must also not hand the class, or a same-file base, on as a value
+  (#17880): `helpers.soften(AgeChecks)` or `patched = [AgeChecks]` gives code
+  this scan cannot see the class object, which may install its own
+  `assertTrue`. Any mention outside comments and strings other than the
+  `class` statement, a class base, a call of the class, a plain (non-dunder)
+  attribute read or the first argument of `super(` counts as handing it on.
+  A class decorator other than `unittest.skip`, `skipIf`, `skipUnless` or
+  `expectedFailure` (spelled through `unittest`), `type(self` or `__class__`
+  anywhere in the file, and text the lexer cannot follow to the end refuse
+  the same way. An instance handed on (`soften(AgeChecks("test_x"))`), `cls`
+  handed on from a classmethod such as `setUpClass`, the module handed on
+  (`sys.modules[__name__]`, `globals()`) and a class patched from another
+  file are not detected.
   `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname

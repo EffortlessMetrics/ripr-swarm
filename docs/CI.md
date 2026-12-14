@@ -146,6 +146,24 @@ The docs-only job uses the same check between the Markdown contract tests
 and the full precommit table. This costs at most one ref read per docs-only
 merge group.
 
+Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
+checks out nothing and feeds no Result. It lists the other queued and
+in-progress `merge_group` runs of this workflow, every page of both lists, and
+cancels each one whose exact native queue ref now reads back absent (that single
+ref's own response has status 404) or names a different commit, the same
+`superseded` fact the guard proves. A commit counts only when the response body
+names exactly that ref and a commit object with a lowercase 40-hex SHA. It never cancels its own run or a run younger than two
+minutes, whose ref may still be propagating. Staleness needs positive evidence:
+a failed or unparseable run-list page cancels nothing, an exact-ref read that
+fails any other way, returns several frames or answers with another ref or a
+non-commit leaves that run alone, a refused
+cancel is skipped, and nothing is cancelled unless the run's own live ref first
+reads back exactly. Each case still succeeds. A queue edit rebuilds every later
+composition under new refs, so this stops the old compositions' three hosted
+jobs within about a minute instead of at their next guard boundary (3 to 20
+minutes later). The main-health observer accepts the job as optional
+housekeeping, never as proof.
+
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's

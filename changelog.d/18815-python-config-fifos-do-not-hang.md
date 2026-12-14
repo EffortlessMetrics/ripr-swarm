@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check` and `ripr doctor` no longer hang forever when a Python project has a FIFO (named pipe) where it would keep `conftest.py`, `pyproject.toml`, `setup.cfg`, `pytest.ini`, `tox.ini`, or a virtualenv's `pyvenv.cfg` or `.pth` file. Such a file is now treated as unreadable, so the run finishes and the printed pytest command does not claim more confidence than ripr could check (#18815).
