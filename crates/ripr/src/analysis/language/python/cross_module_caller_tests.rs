@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the `cross_module_caller_call` relation (#12955): a test in
 //! another package that reaches a changed top-level helper only through a
 //! function of another module that imports and calls it reads
