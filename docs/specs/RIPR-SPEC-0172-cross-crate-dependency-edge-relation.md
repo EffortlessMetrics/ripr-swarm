@@ -236,6 +236,11 @@ share one rule in `analysis/classify/call_identity.rs`:
 - a test whose every call of the name settles on another definition is not
   related to the owner through any signal (direct call, file, module or
   name affinity), so it supplies neither reach nor confirming tokens;
+- same-name rivals are also counted without the raw prefix (#7021): a
+  sibling `fn r#render` is a rival of the changed owner `render` in the
+  rival count, the related-test candidate index and the helper-transfer
+  uniqueness check. A test whose `use` imports that sibling is not credited
+  with a call of the owner, and a test importing the owner keeps it;
 - the owner-return pin resolves the asserted call operand itself; another
   call in the same test that names the owner lends it nothing;
 - a call settles on the owner only when its path matches the owner and
