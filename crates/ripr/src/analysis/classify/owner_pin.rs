@@ -2330,6 +2330,12 @@ impl OwnerPinSyntax {
     pub(in crate::analysis) fn prime_workspace_macro_scan(&self, index: &RustIndex) {
         let _fan_out = PrimedScanFanOut::enter();
         self.complete_workspace_site_scan(index);
+        // #18222: the owner-side non-returning macro scan has the same shape.
+        // Its first consumer (a classify worker asking whether an owner's
+        // `vec!`/`format!` may be rebound) otherwise parsed every candidate
+        // file in line while its siblings slept on the memo: about a second
+        // on polkadot-sdk. The memo holds what that consumer would compute.
+        owner_macro_binding_sites(index);
     }
 
     /// #8255 test witness: how many full-index macro-site passes this run
@@ -11191,6 +11197,7 @@ fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex
 /// One workspace binding site of a trusted non-returning macro name, with
 /// the crate roots of its file's module context (`None` when the context is
 /// not established), resolved once per index.
+#[derive(Debug)]
 pub(super) struct OwnerMacroBindingSite {
     file: PathBuf,
     name: String,

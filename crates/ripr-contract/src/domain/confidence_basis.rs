@@ -135,8 +135,9 @@ impl ConfidenceCap {
         }
     }
 
-    /// Derives the capping reasons for a preview finding. The first two
-    /// reasons hold for every preview finding; the rest name the evidence
+    /// Derives the default capping reasons. An adapter that models both
+    /// intermediate stages omits PreviewStagesNotModeled for that finding.
+    /// The remaining reasons after the syntax cap name the evidence
     /// that distinguishes findings sharing a per-class score. This only
     /// explains the number: it never changes it and never feeds actionability.
     pub fn for_preview(class: &ExposureClass, inputs: &ConfidenceBasisInputs) -> Vec<Self> {

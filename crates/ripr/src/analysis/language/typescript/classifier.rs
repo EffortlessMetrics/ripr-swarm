@@ -184,7 +184,8 @@ pub(crate) struct TsChangedSinkObservationInput<'a> {
 ///    identifier token (> 3 chars, dot/path-adjacent segments excluded, same
 ///    `identifier_tokens` rules on both sides) or names a side-channel (an
 ///    expression that does NOT name the owner — e.g. a closure-local
-///    side-effect variable or a captured mock).
+///    side-effect variable or a captured mock). A pair of fixed literals
+///    cannot read a side channel (#11244).
 ///
 /// Value-shaped strong oracles (`ExactValue` / `ExactErrorVariant`) that observe
 /// the owner's RETURN VALUE do NOT witness a `console.log`/side-effect change, so
@@ -630,6 +631,13 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     TypeScriptChangedSinkObservation::Unresolved
                 },
             );
+            continue;
+        }
+        // Two fixed literals cannot read a changed effect, even when a
+        // property key or string happens to name the changed call (#11244).
+        // A separate assertion in this test can still observe the effect.
+        if oracle::compares_fixed_literals(assertion, &candidate.test.file) {
+            merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
             continue;
         }
         // RIPR-SPEC-0258 rule 3: a snapshot serializes only the value it names,
@@ -4671,6 +4679,7 @@ pub(crate) fn ts_observation_guard_limitation(
     probe_shape: &TypeScriptProbeShape,
     line_text: &str,
     changed_field: Option<&TypeScriptChangedField>,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> String {
     // #17566: on a one-line object literal the line-text reader names the
     // first field's value; name the single changed field's value instead.
@@ -4692,6 +4701,20 @@ pub(crate) fn ts_observation_guard_limitation(
             "propagation_unknown: changed value sinks to the owner return value or constructed object{sink_hint}; \
              all strong assertions observe an unrelated expression, not the changed sink; \
              propagation unknown"
+        );
+    }
+    if candidates
+        .iter()
+        .filter(|c| c.relation.uses_oracle())
+        .any(|c| {
+            c.test
+                .assertions
+                .iter()
+                .any(|a| oracle::compares_fixed_literals(a, &c.test.file))
+        })
+    {
+        return format!(
+            "propagation_unknown: comparing two fixed literals cannot observe the changed call effect{sink_hint}. No other assertion establishes that observation."
         );
     }
     // Describe the non-escaping sink where possible.
@@ -11038,6 +11061,7 @@ fn classify_resolved_owner_once(
             | TypeScriptMethodKind::FieldShadowed
             | TypeScriptMethodKind::ReplacedInConstructor
             | TypeScriptMethodKind::ReplacedByAssignment
+            | TypeScriptMethodKind::PrototypeWritten
     );
     let alias_gap: Option<TsAliasGapDisclosure> = if unreachable_method {
         None
@@ -11460,24 +11484,28 @@ fn classify_resolved_owner_once(
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
     // new `return` evaluate differently is the witness instead.
+    let exact_return_observer = if strong_oracle_present
+        && probe_shape.specific
+        && probe_shape.family == ProbeFamily::Predicate
+        && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
+        && lookup_change.is_none()
+    {
+        ts_changed_return_observer_index(
+            line,
+            line_text,
+            old_line_text,
+            context.single_line_replacement,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
-        || (probe_shape.specific
-            && probe_shape.family == ProbeFamily::Predicate
-            && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
-            && lookup_change.is_none()
-            && !ts_changed_return_separating_pins(
-                &probe_shape.family,
-                line,
-                line_text,
-                old_line_text,
-                context.single_line_replacement,
-                owner,
-                related_candidates,
-                alias_map,
-                workspace_root,
-            )
-            .is_empty());
+        || exact_return_observer.is_some();
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -11875,7 +11903,12 @@ fn classify_resolved_owner_once(
                 owner.name
             )
         } else if boundary_witnessed {
-            ts_observation_guard_limitation(&probe_shape, boundary_text, changed_field.as_ref())
+            ts_observation_guard_limitation(
+                &probe_shape,
+                boundary_text,
+                changed_field.as_ref(),
+                related_candidates,
+            )
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
         } else {
@@ -12461,21 +12494,67 @@ fn classify_resolved_owner_once(
         )
     };
     let reach = StageEvidence::new(reach_state.clone(), Confidence::Low, &reach_summary);
-    let infect = match &infection {
-        Some(verdict) => {
-            StageEvidence::new(verdict.state.clone(), Confidence::Low, &verdict.summary)
-        }
-        None => StageEvidence::new(
+    // #11034. Model the two stages together only for an already exposed
+    // row. The existing negative and unknown verdicts keep precedence.
+    let comparison = if matches!(class, ExposureClass::Exposed)
+        && context.single_line_replacement
+        && static_limit.is_none()
+        && infection.is_none()
+        && probe_shape.specific
+        && matches!(family, ProbeFamily::Predicate)
+    {
+        super::direct_comparison::witness(
+            owner,
+            line,
+            line_text,
+            old_line_text,
+            related_candidates,
+            &predicate_activations,
+            super::direct_comparison::Workspace {
+                root: workspace_root,
+                alias_map,
+            },
+        )
+    } else {
+        None
+    };
+    let (infect, propagate) = if let Some(witness) = &comparison {
+        (
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Low,
+                format!(
+                    "On the literal input in `{}`, the comparison returns {} before the edit and {} after it.",
+                    witness.call, witness.old, witness.new
+                ),
+            ),
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Low,
+                format!(
+                    "The assertion at {} compares the whole return value of `{}` with {}.",
+                    witness.assertion, witness.call, witness.expected
+                ),
+            ),
+        )
+    } else {
+        let infect = match &infection {
+            Some(verdict) => {
+                StageEvidence::new(verdict.state.clone(), Confidence::Low, &verdict.summary)
+            }
+            None => StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                "TypeScript preview adapter does not yet model infection.",
+            ),
+        };
+        let propagate = StageEvidence::new(
             StageState::Unknown,
             Confidence::Low,
-            "TypeScript preview adapter does not yet model infection.",
-        ),
+            "TypeScript preview adapter does not yet model propagation.",
+        );
+        (infect, propagate)
     };
-    let propagate = StageEvidence::new(
-        StageState::Unknown,
-        Confidence::Low,
-        "TypeScript preview adapter does not yet model propagation.",
-    );
     let observe_summary = if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank()
     {
         "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
@@ -12751,7 +12830,7 @@ fn classify_resolved_owner_once(
     // #10700: the score above is a per-class constant, so name why it is
     // capped. Evidence-derived and explanatory only: it never changes the
     // score or any actionability decision.
-    let confidence_basis = crate::domain::ConfidenceCap::for_preview(
+    let mut confidence_basis = crate::domain::ConfidenceCap::for_preview(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
@@ -12766,15 +12845,24 @@ fn classify_resolved_owner_once(
         },
     );
 
+    if comparison.is_some() {
+        // This calculation supplies both intermediate stages. Keep the
+        // syntax-only cap, but do not contradict the two stage summaries.
+        confidence_basis
+            .retain(|cap| *cap != crate::domain::ConfidenceCap::PreviewStagesNotModeled);
+    }
+
     let mut evidence = vec![format!("owner: {}", owner.name)];
-    // The activation already pairs a live assertion and the boundary input in
-    // this test. An assertion-site reference alone has no such implication.
+    // Both the boundary activation and the exact-return witness pair a live
+    // assertion with its input. Their indices follow the same candidate order
+    // as the public rows. An assertion-site reference alone cannot do this.
     if related.len() > 1
         && matches!(class, ExposureClass::Exposed)
         && static_limit.is_none()
         && let Some(index) = predicate_activations
             .iter()
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
+            .or(exact_return_observer)
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
@@ -12788,6 +12876,12 @@ fn classify_resolved_owner_once(
             witness.input,
             witness.before,
             witness.after
+        ));
+    }
+    if let Some(witness) = &comparison {
+        evidence.push(format!(
+            "typescript_direct_comparison: {} ({}, expected {}, old {}, new {})",
+            witness.call, witness.assertion, witness.expected, witness.old, witness.new
         ));
     }
     if !probe_shape.specific {
@@ -16594,6 +16688,12 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
             owner.name
         );
     }
+    if owner.method_kind == TypeScriptMethodKind::PrototypeWritten {
+        return format!(
+            "This file writes to a prototype in a form ripr does not follow to one member (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an alias of a prototype), so a call of `{}` may run a written value, not the changed code.",
+            owner.name
+        );
+    }
     if owner.method_kind == TypeScriptMethodKind::FieldShadowed {
         return format!(
             "A field of the same class is also named `{}` and shadows this body, so a call of `{}` runs the field's value, not the changed code (RIPR-SPEC-0243 rule 28).",
@@ -16695,6 +16795,14 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
         };
         return format!(
             "TypeScript preview advisory: an assignment to `{0}` in this file replaces the method, so a test calling `{0}` runs the assigned value, not the changed body. Remove the assignment, {keep}, or make the change in the assigned function, then rerun `ripr check`.",
+            owner.name
+        );
+    }
+    if owner.method_kind == TypeScriptMethodKind::PrototypeWritten {
+        // #19460: ripr cannot tell which body a direct receiver call runs,
+        // so the usual "add a direct call" advice would not settle it.
+        return format!(
+            "TypeScript preview advisory: this file writes to a prototype in a form ripr does not follow to one member, so it cannot tell whether a test calling `{0}` runs the changed body. Keep the member's one definition in the class body, or make the change in the value the file writes, then rerun `ripr check`.",
             owner.name
         );
     }

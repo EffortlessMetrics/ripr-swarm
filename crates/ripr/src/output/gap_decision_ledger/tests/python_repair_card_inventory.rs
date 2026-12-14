@@ -110,11 +110,13 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_class_attr_value_unread_weakly_exposed", Direct, 1),
+    ("python_class_flag_early_return_weak", NoStrongOracle, 1),
     ("python_class_method_owner", NoStrongOracle, 1),
     ("python_cli_output_repair_gap", NoStrongOracle, 1),
     ("python_coarse_residue", Orthogonal, 1),
     ("python_coarse_sign", Orthogonal, 1),
     ("python_coarse_text_length", Orthogonal, 1),
+    ("python_collapsing_wrapper_sorted_reorder", Orthogonal, 1),
     ("python_connective_swap_no_exposed_credit", Direct, 1),
     ("python_constant_arithmetic_no_exposed_credit", Direct, 1),
     (
@@ -138,6 +140,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         NoStrongOracle,
         1,
     ),
+    (
+        "python_expected_any_import_alias_weakly_exposed",
+        NoStrongOracle,
+        1,
+    ),
+    ("python_expected_any_only_weakly_exposed", NoStrongOracle, 1),
     ("python_factor_reorder", Direct, 4),
     ("python_factor_reorder_rebound", Direct, 1),
     ("python_fallthrough_return_early_exit", Direct, 1),
@@ -175,6 +183,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     (
         "python_imported_builtin_alias_raise_match",
         FamilySelection,
+        1,
+    ),
+    (
+        "python_isinstance_guard_container_input_no_exposed_credit",
+        Direct,
         1,
     ),
     ("python_len_local_boundary_repair_gap", Direct, 1),
