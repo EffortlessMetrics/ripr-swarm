@@ -184,8 +184,30 @@ reached by the walk and kept; one loaded only through `#[path]` or `include!`
 reads as any other non-root test file loaded that way does. A file below
 `tests/<name>/` whose `tests/<name>/main.rs` is shadowed is checked by the
 walk even when that unbuilt root names it, so it is dropped when the walk
-proves that no target reaches it (#19212); a file the shadowed root loads
-through `#[path]` stays, as the walk keeps every `#[path]` target. An incomplete walk
+proves that no target reaches it (#19212). A shadowed root whose module
+tree resolves completely is checked together with every file that tree
+loads through `mod`, `#[path]` and `include!`, whatever they hold: an
+unbuilt root is not a second parent of a module a built target loads, the
+load edges declared inside that tree reach nothing unless another target
+reaches the declaring file, and what the tree spells spares no file the
+walk. The tree is settled only as a whole: its root and files are dropped
+only when every one of them is either proven unreached or loaded, through
+resolved edges, by an integration-test target `cargo test` runs in the
+shadowed root's own package; a package with a `[[test]]` entry that
+spells `test`, `harness` or `required-features`, or whose inherited
+edition cannot be read, names no such target. Trees that share a file are
+settled together. A tree
+with an edge the walk cannot follow (a `cfg_attr` or macro-made `#[path]`,
+a non-literal `include!`), with a file that is a target root of its own
+(a bench, an example, another test, a build script, or the shadowed root
+itself when another explicit target names its path), with a changed file,
+or with a file that only
+a library, a binary, a bench, an example, a switched-off test, another
+package's `#[path]`/`include!` or an incomplete walk keeps is not
+settled: its root and every file the unsettled tree alone would drop stay
+indexed, so the root is never dropped while a file it may load stays
+indexed. A test-holding file that nothing outside such trees names is
+still dropped whenever the walk proves it unreached (#19642). An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
@@ -543,6 +565,17 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   only by a shadowed `tests/gate/main.rs` is not evidence, while the same
   layout without the shadowing entry, with an explicit target of another
   name, or with the built explicit target loading the file keeps its reading.
+- Shadowed-root leftovers (#19642): a `tests/gate/helpers.rs` that both a
+  shadowed `tests/gate/main.rs` and the built explicit target load reads as
+  it does when the shadowed root does not exist, while an unshadowed root
+  keeps it a two-parent module; a `tests/gate/data/h.rs` only the shadowed
+  root loads through `#[path]` is not evidence, also when it sits outside
+  `tests/`, while an unshadowed root or a built loader keeps it related; a
+  file the shadowed root names only through a `cfg_attr`, macro-made,
+  disabled or dangling `#[path]` or a non-literal `include!` does not rise
+  to `exposed`, and neither does one that is also a bench, an example or a
+  `[[test]]` target `cargo test` skips, or whose second loader is such a
+  target.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed
