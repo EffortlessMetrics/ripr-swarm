@@ -6799,6 +6799,7 @@ impl OwnerReturnPin {
         &self,
         call: &str,
         expected: &str,
+        projected: bool,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
@@ -6850,6 +6851,12 @@ impl OwnerReturnPin {
             .and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'))
             .map(str::trim);
         if whole_value.is_some() && derived_equality(type_name, index).is_none() {
+            return false;
+        }
+        // A bare integer pin reads as the owner's field only behind the `.0`
+        // projection; compared with the whole struct it runs through a
+        // `PartialEq<integer>` impl this rule does not read.
+        if whole_value.is_none() && !projected {
             return false;
         }
         let pinned = whole_value.unwrap_or(expected);
@@ -7240,6 +7247,10 @@ impl OwnerReturnPin {
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
         let derived_call: Cell<Option<&str>> = Cell::new(None);
+        // #19592 review: whether the comparison read the owner call through
+        // its `.0` projection, so a bare integer pin compares integers rather
+        // than through a hand-written `PartialEq<integer>` on the struct.
+        let mut tuple_projected = false;
         // RIPR-SPEC-0265: the text of the owner call, when one operand is it,
         // so an adaptor gate can read the argument the call passes.
         let (call, expected, call_text): (_, _, Option<&str>) = if let Some(operands) = &substituted
@@ -7295,6 +7306,7 @@ impl OwnerReturnPin {
                 Some(stripped) => (stripped, ".0"),
                 None => (operands, ""),
             };
+            tuple_projected = !projection.is_empty();
             // #9478: a typed immutable function pointer lends its exact call,
             // not an arbitrary use of the owner as a value. Keep this bounded
             // to a sync scalar free-function tail compared with a literal;
@@ -7880,7 +7892,7 @@ impl OwnerReturnPin {
         if helper.is_none()
             && self.tuple_change.is_some()
             && let Some(call) = call_text
-            && self.tuple_pin_cannot_notice(call, expected, index, syntax)
+            && self.tuple_pin_cannot_notice(call, expected, tuple_projected, index, syntax)
         {
             return false;
         }

@@ -280,6 +280,22 @@ fn a_whole_value_pin_under_a_hand_written_equality_keeps_the_pin() -> Result<(),
     Ok(())
 }
 
+/// #19592 review: a bare integer compared with the whole struct, not its
+/// `.0`, runs through a `PartialEq<i64>` impl that may match a value neither
+/// version returns, so it keeps its reading.
+#[test]
+fn a_bare_integer_pin_without_the_projection_keeps_the_pin() -> Result<(), String> {
+    let lib = ADD_LIB.to_string()
+        + "\nimpl PartialEq<i64> for Money {\n    fn eq(&self, other: &i64) -> bool {\n        self.0 % 10 == *other % 10\n    }\n}\n";
+    let std_add = "use std::ops::Add;\n";
+    let tests = test_file(std_add, "    assert_eq!(Money(2).add(Money(3)), 15);");
+    let unprojected = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+    let tests = test_file(std_add, "    assert_eq!(Money(2).add(Money(3)).0, 15);");
+    let projected = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+    assert_eq!((unprojected, projected), (1, 0));
+    Ok(())
+}
+
 #[test]
 fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
     let std_add = "use std::ops::Add;\n";

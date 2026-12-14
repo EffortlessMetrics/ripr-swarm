@@ -2065,9 +2065,11 @@ change.
    struct's own constructor (`T(99)`), and both versions return another
    integer for those operands, the pin does not credit. The constructor form
    compares with the struct's `==`, so it is read only when that is the
-   derived `PartialEq` (one declaration, no hand-written impl). A computed,
-   bound or suffixed pinned value keeps its current result. The rule covers
-   the owners rule 6 lowers; a free-function owner's pin is not read here.
+   derived `PartialEq` (one declaration, no hand-written impl). A bare
+   integer compared with the whole struct, not its `.0`, runs through a
+   `PartialEq<integer>` impl and keeps its current result, as does a
+   computed, bound or suffixed pinned value. The rule covers the owners
+   rule 6 lowers.
 
 ### Bool-owner pins
 
