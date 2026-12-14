@@ -311,13 +311,20 @@ Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>)
                  [--root <path>] [--check]
 
 Options:
-  --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
-  --gap-ledger <path>             Compose the receipt from a gap decision ledger (ledger-only composition; no repo scan).
-  --root <path>                   Repository root. Defaults to the current directory, then walks up to the enclosing
-                                  workspace or package, or the git top level; `--root .` pins this directory. The
-                                  receipt is written under it and bound to its git HEAD. The artifact paths are read
-                                  as typed from the current directory.
-  --check                         Require established zero; incomplete evidence exits 2.
+  --repo-exposure-summary <path>  Compose the receipt from a
+                                  repo-exposure-summary-json artifact (pure
+                                  composition).
+  --gap-ledger <path>             Compose the receipt from a gap decision ledger
+                                  (ledger-only composition; no repo scan).
+  --root <path>                   Repository root. Defaults to the current
+                                  directory, then walks up to the enclosing
+                                  workspace or package, or the git top level;
+                                  `--root .` pins this directory. The receipt is
+                                  written under it and bound to its git HEAD.
+                                  The artifact paths are read as typed from the
+                                  current directory.
+  --check                         Require established zero; incomplete evidence
+                                  exits 2.
 
 Exit status: 0 when the receipt was composed; 2 when the named artifact
 cannot be read or composed, or --check cannot establish zero (an

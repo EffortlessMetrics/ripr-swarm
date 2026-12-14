@@ -77,7 +77,8 @@ Usage: ripr impacted-evidence [--pr-evidence <path>] [--label <label>]
                               [--labels <csv>] [--check]
 
 Options:
-  --pr-evidence <path>  Path to repo-exposure.json (default: target/ripr/pr/repo-exposure.json)
+  --pr-evidence <path>  Path to repo-exposure.json (default:
+                        target/ripr/pr/repo-exposure.json)
   --label <label>       Add a single PR label (repeatable)
   --labels <csv>        Add comma/newline/semicolon-separated PR labels
   --check               Verify outputs are up to date

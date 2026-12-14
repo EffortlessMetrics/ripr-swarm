@@ -494,7 +494,9 @@ totals or marks them `unknown`.
 
 ## Test Mapping
 
-- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::pr_ledger_record_anchors_reports_to_the_resolved_root` pins root-anchored report paths from a foreign directory and a subdirectory (#18180).
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_matches_fixture_contract`
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_joins_primary_artifacts`
+- `crates/ripr/src/output/pr_evidence_ledger/tests.rs::pr_evidence_ledger_reports_incomplete_without_evidence`
 
 The implementation adds tests for:
 
@@ -516,6 +518,10 @@ The implementation adds tests for:
 - JSON and Markdown report shape;
 - generated CI fixture behavior proving the ledger stays advisory and gate
   decision remains the pass/fail authority.
+
+Root anchoring (#18180) is pinned by
+`crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::pr_ledger_record_anchors_reports_to_the_resolved_root`,
+which checks report paths from a foreign directory and a subdirectory.
 
 ## Implementation Mapping
 

@@ -4,11 +4,16 @@ Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH]
                             [--mutation-calibration PATH] [--quiet]
 
 Options:
-  --root PATH                    Workspace root to summarize. Defaults to current directory.
-  --out PATH                     JSON output path. Defaults to target/ripr/reports/evidence-health.json.
-  --out-md PATH                  Markdown output path. Defaults to target/ripr/reports/evidence-health.md.
-  --mutation-calibration PATH    Optional imported mutation-calibration JSON for calibration availability counts.
-  --quiet                        Silence the stderr progress lines (also RIPR_QUIET).
+  --root PATH                    Workspace root to summarize. Defaults to
+                                 current directory.
+  --out PATH                     JSON output path. Defaults to
+                                 target/ripr/reports/evidence-health.json.
+  --out-md PATH                  Markdown output path. Defaults to
+                                 target/ripr/reports/evidence-health.md.
+  --mutation-calibration PATH    Optional imported mutation-calibration JSON for
+                                 calibration availability counts.
+  --quiet                        Silence the stderr progress lines (also
+                                 RIPR_QUIET).
 
 The command analyzes the workspace under --root afresh (reusing the seam cache
 under target/ripr/cache); it does not read earlier reports. Relative --out and
@@ -49,7 +54,8 @@ Options:
                  `suppressed_by_policy`, which `gate evaluate` treats as
                  non-blocking. Not combinable with `--gap-ledger`. The default
                  `.ripr/suppressions.toml` is never applied implicitly.
-  --out PATH     JSON output path. Defaults to target/ripr/review/comments.json under --root.
+  --out PATH     JSON output path. Defaults to target/ripr/review/comments.json
+                 under --root.
   --timeout-ms MS
                  Cooperative analysis budget (default 600000ms), checked at
                  safe boundaries. Non-preemptible operations can overrun it.
@@ -98,14 +104,19 @@ carries the waiver label. If review-comments cannot complete, the previous
 guidance document is not reused: the decision is config_error (exit 2).
 
 Check options:
-  --base REV                          Required. Base revision of the change, for example origin/main.
+  --base REV                          Required. Base revision of the change, for
+                                      example origin/main.
   --head REV                          Head revision. Defaults to HEAD.
   --timeout-ms N                      Passed to review-comments.
-  --suppression-policy PATH           Passed to review-comments; suppressed seams are non-blocking.
-  --guidance-out PATH                 Guidance JSON path. Defaults to target/ripr/review/comments.json under --root.
-                                      Any existing file there (and its .md) is removed before the
-                                      run, and again if review-comments fails.
-  --mode MODE                         Same modes as gate evaluate, but defaults to acknowledgeable.
+  --suppression-policy PATH           Passed to review-comments; suppressed
+                                      seams are non-blocking.
+  --guidance-out PATH                 Guidance JSON path. Defaults to
+                                      target/ripr/review/comments.json under
+                                      --root. Any existing file there (and its
+                                      .md) is removed before the run, and again
+                                      if review-comments fails.
+  --mode MODE                         Same modes as gate evaluate, but defaults
+                                      to acknowledgeable.
   --root, --label, --labels-json, --acknowledgement-label, --exception-policy,
   --acknowledgements, --baseline, --out, --out-md
                                       As for gate evaluate.
@@ -116,33 +127,50 @@ gate check produces its own guidance, so it does not accept --pr-guidance,
 run review-comments and gate evaluate yourself to supply them.
 
 Evaluate options:
-  --root PATH                         Workspace root. Must be an existing directory. Defaults to current directory.
+  --root PATH                         Workspace root. Must be an existing
+                                      directory. Defaults to current directory.
   --repo-exposure PATH                Optional repo-exposure JSON input.
-  --pr-guidance PATH                  Optional PR guidance JSON from `ripr review-comments`.
-  --gap-ledger PATH                   Optional gap decision ledger JSON; when supplied, gate candidates come from repairable GapRecord projection targets.
+  --pr-guidance PATH                  Optional PR guidance JSON from `ripr
+                                      review-comments`.
+  --gap-ledger PATH                   Optional gap decision ledger JSON; when
+                                      supplied, gate candidates come from
+                                      repairable GapRecord projection targets.
   --sarif-policy PATH                 Optional SARIF policy JSON input.
   --labels-json PATH                  Optional JSON array or object with labels.
   --label LABEL                       Repeatable current PR label input.
   --agent-verify PATH                 Optional agent verify JSON input.
   --agent-receipt PATH                Optional agent receipt JSON input.
-  --recommendation-calibration PATH   Optional recommendation calibration JSON input.
-  --mutation-calibration PATH         Optional imported mutation calibration JSON input.
-  --baseline PATH                     Explicit baseline for baseline-check or calibrated-gate.
-  --exception-policy PATH             Optional quality-gate-exceptions TOML ledger. Enforces
-                                      per-exception expiry (expired entries block), review-after
-                                      deadlines (block or warn per the ledger's due_review),
-                                      required_active entries (missing ones block), and
-                                      status = "final" ledgers (any active exception blocks).
-                                      Active exceptions and violations are reported in the
-                                      gate-decision JSON and Markdown. A missing or malformed
-                                      ledger is a config_error (fail-closed).
-  --acknowledgements PATH             Optional structured acknowledgement ledger (TOML,
-                                      schema_version = 1). Scoped rows bind to canonical_gap_id;
-                                      legacy labels retain global compatibility disclosure.
-  --mode MODE                         visible-only, acknowledgeable, baseline-check, or calibrated-gate. Defaults to visible-only.
-  --acknowledgement-label LABEL       Repeatable acknowledgement label. Defaults to ripr-waive.
-  --out PATH                          JSON output path. Defaults to target/ripr/reports/gate-decision.json under --root.
-  --out-md PATH                       Markdown output path. Defaults to --out with .md extension.
+  --recommendation-calibration PATH   Optional recommendation calibration JSON
+                                      input.
+  --mutation-calibration PATH         Optional imported mutation calibration
+                                      JSON input.
+  --baseline PATH                     Explicit baseline for baseline-check or
+                                      calibrated-gate.
+  --exception-policy PATH             Optional quality-gate-exceptions TOML
+                                      ledger. Enforces per-exception expiry
+                                      (expired entries block), review-after
+                                      deadlines (block or warn per the ledger's
+                                      due_review), required_active entries
+                                      (missing ones block), and status = "final"
+                                      ledgers (any active exception blocks).
+                                      Active exceptions and violations are
+                                      reported in the gate-decision JSON and
+                                      Markdown. A missing or malformed ledger is
+                                      a config_error (fail-closed).
+  --acknowledgements PATH             Optional structured acknowledgement ledger
+                                      (TOML, schema_version = 1). Scoped rows
+                                      bind to canonical_gap_id; legacy labels
+                                      retain global compatibility disclosure.
+  --mode MODE                         visible-only, acknowledgeable,
+                                      baseline-check, or calibrated-gate.
+                                      Defaults to visible-only.
+  --acknowledgement-label LABEL       Repeatable acknowledgement label. Defaults
+                                      to ripr-waive.
+  --out PATH                          JSON output path. Defaults to
+                                      target/ripr/reports/gate-decision.json
+                                      under --root.
+  --out-md PATH                       Markdown output path. Defaults to --out
+                                      with .md extension.
 
 The gate evaluator is read-only policy over existing RIPR evidence. It writes
 JSON and Markdown before returning exit 3 for a completed `blocked` decision
@@ -212,33 +240,44 @@ Create options:
   --force        Overwrite an existing baseline ledger.
 
 Diff options:
-  --baseline PATH    Required. Reviewed baseline ledger, for example .ripr/gate-baseline.json.
+  --baseline PATH    Required. Reviewed baseline ledger, for example
+                     .ripr/gate-baseline.json.
   --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
-  --root PATH        Repository root. Defaults to the current directory, then walks up to the
-                     enclosing workspace or package, or the git top level; `--root .` pins this
-                     directory. The default and relative --out / --out-md paths resolve against
-                     it; --baseline and --current are read as typed from the current directory.
-  --out PATH         JSON output path. Defaults to target/ripr/reports/baseline-debt-delta.json
-                     under the root; a relative path resolves against the root.
-  --out-md PATH      Markdown output path. Defaults to target/ripr/reports/baseline-debt-delta.md
-                     under the root; a relative path resolves against the root.
+  --root PATH        Repository root. Defaults to the current directory, then
+                     walks up to the enclosing workspace or package, or the git
+                     top level; `--root .` pins this directory. The default and
+                     relative --out / --out-md paths resolve against it;
+                     --baseline and --current are read as typed from the current
+                     directory.
+  --out PATH         JSON output path. Defaults to
+                     target/ripr/reports/baseline-debt-delta.json under the
+                     root; a relative path resolves against the root.
+  --out-md PATH      Markdown output path. Defaults to
+                     target/ripr/reports/baseline-debt-delta.md under the root;
+                     a relative path resolves against the root.
 
 Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh. Read as typed from the
-                                current directory; without --out it is rewritten in place.
-  --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
-                                A decision with status config_error is refused.
-  --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
-  --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
-                                unambiguously joined current canonical gap id. One of
-                                --remove-resolved or --migrate-legacy-identities is
-                                required; adopting new debt is never supported.
-  --root PATH                   Repository root. Defaults to the current directory, then walks up to
-                                the enclosing workspace or package, or the git top level; `--root .`
-                                pins this directory. A relative --out resolves against it;
-                                --baseline and --current are read as typed from the current directory.
-  --out PATH                    Updated baseline path; a relative path resolves against the root.
-                                Defaults to --baseline.
+  --baseline PATH               Reviewed baseline ledger to refresh. Read as
+                                typed from the current directory; without --out
+                                it is rewritten in place.
+  --current PATH                Current gate-decision JSON from `ripr gate
+                                evaluate`. A decision with status config_error
+                                is refused.
+  --remove-resolved             Shrink-only mode; remove identities absent from
+                                current evidence.
+  --migrate-legacy-identities   Replace reviewed legacy fallback identities with
+                                the unambiguously joined current canonical gap
+                                id. One of --remove-resolved or
+                                --migrate-legacy-identities is required;
+                                adopting new debt is never supported.
+  --root PATH                   Repository root. Defaults to the current
+                                directory, then walks up to the enclosing
+                                workspace or package, or the git top level;
+                                `--root .` pins this directory. A relative --out
+                                resolves against it; --baseline and --current
+                                are read as typed from the current directory.
+  --out PATH                    Updated baseline path; a relative path resolves
+                                against the root. Defaults to --baseline.
 
 The baseline create command writes a stable reviewed historical-debt ledger
 from existing gate-decision evidence. It includes advisory, acknowledged, and
@@ -305,15 +344,25 @@ Status options:
                                         resolve against it; the input paths below are read as typed from the
                                         current directory.
   --baseline PATH                       Optional reviewed gate baseline ledger.
-  --delta PATH                          Required baseline-debt-delta JSON from `ripr baseline diff`.
-  --gap-ledger PATH                     Optional gap decision ledger JSON whose ripr_zero_count targets define the visible target count.
-  --gate PATH                           Optional gate-decision JSON from `ripr gate evaluate`.
-  --pr-guidance PATH                    Optional PR guidance JSON from `ripr review-comments`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/ripr-zero-status.json
-                                        under the root; a relative path resolves against the root.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/ripr-zero-status.md
-                                        under the root; a relative path resolves against the root.
+  --delta PATH                          Required baseline-debt-delta JSON from
+                                        `ripr baseline diff`.
+  --gap-ledger PATH                     Optional gap decision ledger JSON whose
+                                        ripr_zero_count targets define the
+                                        visible target count.
+  --gate PATH                           Optional gate-decision JSON from `ripr
+                                        gate evaluate`.
+  --pr-guidance PATH                    Optional PR guidance JSON from `ripr
+                                        review-comments`.
+  --recommendation-calibration PATH     Optional recommendation calibration
+                                        JSON.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/ripr-zero-status.json
+                                        under the root; a relative path resolves
+                                        against the root.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/ripr-zero-status.md
+                                        under the root; a relative path resolves
+                                        against the root.
 
 The RIPR Zero status report is read-only advisory progress evidence over
 existing baselines, baseline debt deltas, gap decision ledgers, gate decisions, PR guidance, and
@@ -356,69 +405,113 @@ Usage: ripr policy readiness [--root PATH] [--gate-decision PATH]
                                       [--out PATH] [--out-md PATH]
 
 Readiness options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --gate-decision PATH                  Optional gate-decision JSON from `ripr gate evaluate`.
-  --baseline-delta PATH                 Optional baseline-debt-delta JSON from `ripr baseline diff`.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
+  --root PATH                           Display root for the report. Defaults to
+                                        current directory.
+  --gate-decision PATH                  Optional gate-decision JSON from `ripr
+                                        gate evaluate`.
+  --baseline-delta PATH                 Optional baseline-debt-delta JSON from
+                                        `ripr baseline diff`.
+  --recommendation-calibration PATH     Optional recommendation calibration
+                                        JSON.
+  --mutation-calibration PATH           Optional imported mutation calibration
+                                        JSON.
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
   --previous-readiness PATH             Optional prior policy-readiness JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-readiness.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-readiness.md.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/policy-readiness.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/policy-readiness.md.
 
 Operations options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --policy-readiness PATH               Policy-readiness JSON from `ripr policy readiness`.
+  --root PATH                           Display root for the report. Defaults to
+                                        current directory.
+  --policy-readiness PATH               Policy-readiness JSON from `ripr policy
+                                        readiness`.
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON.
   --gate-decision PATH                  Optional gate-decision JSON.
-  --recommendation-calibration PATH     Optional recommendation calibration JSON.
-  --mutation-calibration PATH           Optional imported mutation calibration JSON.
+  --recommendation-calibration PATH     Optional recommendation calibration
+                                        JSON.
+  --mutation-calibration PATH           Optional imported mutation calibration
+                                        JSON.
   --preview-boundary PATH               Optional preview-boundary JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-operations.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-operations.md.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/policy-operations.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/policy-operations.md.
 
 History options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --current PATH                        Policy-operations JSON from `ripr policy operations`.
+  --root PATH                           Display root for the report. Defaults to
+                                        current directory.
+  --current PATH                        Policy-operations JSON from `ripr policy
+                                        operations`.
   --history PATH                        Optional policy history JSONL.
-  --commit REV                          Optional current snapshot commit identity.
+  --commit REV                          Optional current snapshot commit
+                                        identity.
   --pr-number NUMBER                    Optional current snapshot PR number.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-history.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-history.md.
-  --out-jsonl PATH                      Optional append-only JSONL producer. Writes one compact snapshot line per run (`example_append_record`). Generated CI does not pass this flag.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/policy-history.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/policy-history.md.
+  --out-jsonl PATH                      Optional append-only JSONL producer.
+                                        Writes one compact snapshot line per run
+                                        (`example_append_record`). Generated CI
+                                        does not pass this flag.
 
 Promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --to MODE                             Target mode: visible-only, acknowledgeable, baseline-check, or calibrated-gate.
-  --operations PATH                     Policy-operations JSON from `ripr policy operations`.
-  --history PATH                        Optional policy-history JSON from `ripr policy history`.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/policy-promotion-<mode>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/policy-promotion-<mode>.md.
+  --root PATH                           Display root for the report. Defaults to
+                                        current directory.
+  --to MODE                             Target mode: visible-only,
+                                        acknowledgeable, baseline-check, or
+                                        calibrated-gate.
+  --operations PATH                     Policy-operations JSON from `ripr policy
+                                        operations`.
+  --history PATH                        Optional policy-history JSON from `ripr
+                                        policy history`.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/policy-promotion-<mode>.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/policy-promotion-<mode>.md.
 
 Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --language LANGUAGE                   Preview language under review: typescript or python.
-  --class CLASS                         Preview evidence class under review (letters, digits, _ or -), for example boundary_gap.
-  --evidence PATH                       Optional explicit preview promotion evidence receipts JSON.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/preview-promotion-<language>-<class>.md.
+  --root PATH                           Display root for the report. Defaults to
+                                        current directory.
+  --language LANGUAGE                   Preview language under review:
+                                        typescript or python.
+  --class CLASS                         Preview evidence class under review
+                                        (letters, digits, _ or -), for example
+                                        boundary_gap.
+  --evidence PATH                       Optional explicit preview promotion
+                                        evidence receipts JSON.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/preview-promotion-<language>-<class>.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/preview-promotion-<language>-<class>.md.
 
 Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to current directory.
-  --ledger PATH                         Optional current PR evidence ledger JSON.
-  --history PATH                        Optional PR evidence ledger JSONL history.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/waiver-aging.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/waiver-aging.md.
+  --root PATH                           Display root for the report. Defaults to
+                                        current directory.
+  --ledger PATH                         Optional current PR evidence ledger
+                                        JSON.
+  --history PATH                        Optional PR evidence ledger JSONL
+                                        history.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/waiver-aging.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/waiver-aging.md.
 
 Suppression health options:
-  --root PATH                           Workspace root for reading the manifest. Defaults to current directory.
-  --manifest PATH                       Suppression manifest path. Defaults to .ripr/suppressions.toml.
-  --out PATH                            JSON output path. Defaults to target/ripr/reports/suppression-health.json.
-  --out-md PATH                         Markdown output path. Defaults to target/ripr/reports/suppression-health.md.
+  --root PATH                           Workspace root for reading the manifest.
+                                        Defaults to current directory.
+  --manifest PATH                       Suppression manifest path. Defaults to
+                                        .ripr/suppressions.toml.
+  --out PATH                            JSON output path. Defaults to
+                                        target/ripr/reports/suppression-health.json.
+  --out-md PATH                         Markdown output path. Defaults to
+                                        target/ripr/reports/suppression-health.md.
 
 The policy readiness report is read-only advisory governance over explicit
 existing artifacts. It recommends advisory-only, visible-only, acknowledgeable,

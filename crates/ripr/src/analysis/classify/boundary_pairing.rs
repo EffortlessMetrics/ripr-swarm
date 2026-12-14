@@ -1610,8 +1610,11 @@ fn argument_list_activates_boundary(
         // overlap is reached.
         let table_column = |index: usize| {
             arguments.get(index).is_some_and(|argument| {
-                crate::analysis::syntax::constant_table_column(&test.body, argument.trim())
-                    .is_some()
+                crate::analysis::syntax::constant_table_column(
+                    &test.body,
+                    crate::analysis::syntax::dereferenced_identifier(argument),
+                )
+                .is_some()
             })
         };
         if left_values.len() > 1
@@ -1764,7 +1767,7 @@ fn pairing_argument_values(
     argument: &str,
     scope: super::argument_fold::FoldScope<'_>,
 ) -> Vec<String> {
-    let trimmed = argument.trim();
+    let trimmed = crate::analysis::syntax::dereferenced_identifier(argument);
     if argument_is_direct_pairing_shape(trimmed) {
         return owner_argument_values(test, trimmed);
     }
