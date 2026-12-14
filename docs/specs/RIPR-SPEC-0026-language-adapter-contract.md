@@ -184,7 +184,7 @@ below the root, hidden directories are skipped too. `package.json` alone and
 tooling config files such as `eslint.config.js` do not select it
 (a `jsconfig.json` does mark a JavaScript project). A package-led root does:
 a `package.json` with JavaScript or TypeScript source at the root or under
-`src/`, `test/` or `tests/`, whether or not a Python project marker is also
+`src/`, `lib/`, `test/`, `tests/` or `__tests__/`, whether or not a Python project marker is also
 present (#11336). A `packages/`, `apps/`, `libs/` or `libraries/` child shaped
 that way selects it too, which is how a JavaScript-only workspace is selected
 (#15914). A running language server reloads the detected languages when one

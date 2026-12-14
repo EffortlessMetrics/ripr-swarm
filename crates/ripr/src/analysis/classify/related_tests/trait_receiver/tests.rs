@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::super::owner_call_is_direct;
 use crate::analysis::RustIndex;
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
