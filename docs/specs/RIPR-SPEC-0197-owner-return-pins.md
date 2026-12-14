@@ -2107,7 +2107,19 @@ change.
    -2`, no assertion on that call can tell the change apart and the pin does
    not credit. A rewrite equal on every probed vector (`a + b` to `b + a`)
    and anything outside the subset keep their current result. This is a
-   bounded static check, not a proof of equivalence.
+   bounded static check, not a proof of equivalence. The neither-version
+   check of item 3 applies to the same lowered call (#19592): when the pin is
+   a plain decimal integer, bare behind a `.0` projection or inside the
+   struct's own constructor (`T(99)`), and both versions return another
+   integer for those operands, the pin does not credit. The constructor form
+   compares with the struct's `==`, so it is read only when that is the
+   derived `PartialEq` (one declaration, no hand-written impl) and the
+   call is not read through `.0`. A bare
+   integer compared with the whole struct, not its `.0`, runs through a
+   `PartialEq<integer>` impl and keeps its current result, as does a
+   computed, bound or suffixed pinned value. A float literal such as `15.0`
+   is not a `.0` projection. The rule covers the owners
+   rule 6 lowers.
 
 ### Bool-owner pins
 
