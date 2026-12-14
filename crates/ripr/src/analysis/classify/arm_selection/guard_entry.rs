@@ -138,6 +138,15 @@ impl Domain {
     }
 }
 
+/// How [`GuardEntry::read`] reads its guard: where the rebinding prelude
+/// starts, which block the changed line sits in, and whether a float bound
+/// is read.
+struct GuardForm {
+    from_body_brace: bool,
+    branch: Branch,
+    floats: bool,
+}
+
 impl GuardEntry {
     /// The guard of the probe's line, or `None` when the innermost block
     /// around it is not an `if` this module can read (see the module
@@ -167,10 +176,12 @@ impl GuardEntry {
             owner,
             condition.as_str(),
             guard_line_offset,
-            from_body_brace,
             resolve_bound,
-            Branch::Then,
-            false,
+            GuardForm {
+                from_body_brace,
+                branch: Branch::Then,
+                floats: false,
+            },
         )
     }
 
@@ -193,8 +204,11 @@ impl GuardEntry {
             condition.as_str(),
             guard_line_offset,
             resolve_bound,
-            branch,
-            true,
+            GuardForm {
+                from_body_brace: false,
+                branch,
+                floats: true,
+            },
         )
     }
 
@@ -239,10 +253,12 @@ impl GuardEntry {
             owner,
             probe.expression.trim(),
             line_offset,
-            false,
             resolve_bound,
-            Branch::Then,
-            false,
+            GuardForm {
+                from_body_brace: false,
+                branch: Branch::Then,
+                floats: false,
+            },
         )
     }
 
@@ -319,11 +335,14 @@ impl GuardEntry {
         owner: &FunctionSummary,
         condition: &str,
         guard_line_offset: usize,
-        from_body_brace: bool,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
-        branch: Branch,
-        floats: bool,
+        form: GuardForm,
     ) -> Option<Self> {
+        let GuardForm {
+            from_body_brace,
+            branch,
+            floats,
+        } = form;
         if owner.name.is_empty() {
             return None;
         }
@@ -527,6 +546,11 @@ impl GuardEntry {
     /// integer literal (or once-bound `let`) input makes the guard true. One
     /// call that misses, wraps or cannot be read refuses.
     pub(in crate::analysis) fn enters_on_every_call(&self, test: &TestSummary) -> bool {
+        // #18636 added the `else` block and float guards for the seam view;
+        // this reading stays on the integer `if` block it was reviewed for.
+        if self.branch != Branch::Then || !matches!(self.domain, Domain::Integer { .. }) {
+            return false;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if mentions.is_empty() {
@@ -555,17 +579,19 @@ impl GuardEntry {
                 else {
                     return false;
                 };
-                let value = match integer_value(input) {
-                    Some(value) => value,
-                    None => match let_bound_integer(test, &masked, input) {
-                        Some(value) => {
+                let enters = match self.domain.enters(self.comparison, input) {
+                    Some(enters) => enters,
+                    None => match let_bound_literal(test, &masked, input)
+                        .and_then(|literal| self.domain.enters(self.comparison, literal))
+                    {
+                        Some(enters) => {
                             *named_arguments.entry(input).or_default() += 1;
-                            value
+                            enters
                         }
                         None => return false,
                     },
                 };
-                if !fits(value, self.range) || !self.comparison.holds(value, self.bound) {
+                if !enters {
                     return false;
                 }
                 calls_read += 1;
