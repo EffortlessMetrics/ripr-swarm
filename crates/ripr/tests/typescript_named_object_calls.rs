@@ -102,6 +102,16 @@ fn named_member_calls_preserve_the_registration_without_oracle_credit()
             .as_str()
             .is_some_and(|step| step.contains("test/registration.test.ts:3"))
     );
+    // #3922: the registration description renders the same normalized path,
+    // so the missing-evidence text does not depend on the host separator.
+    assert!(
+        f["missing"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("test/registration.test.ts:2")))),
+        "{f}"
+    );
     assert_eq!(f["related_tests"].as_array().map(Vec::len), Some(0));
     // Sibling tests may reuse a local alias name; each callback still has
     // exactly one declaration in scope.
