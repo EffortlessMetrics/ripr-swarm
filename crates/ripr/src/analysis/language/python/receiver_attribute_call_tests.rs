@@ -259,6 +259,11 @@ fn given_a_receiver_the_function_constructs_itself_then_the_edge_is_made() -> Re
             "    out = Output()\n",
             "    out = Output()\n    def swap():\n        nonlocal out\n        (out := make())\n    swap()\n",
         ),
+        // The declaration sits deep in the nested function.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    def swap():\n        try:\n            with make():\n                nonlocal out\n                (out := make())\n        finally:\n            pass\n    swap()\n",
+        ),
         // A lambda parameter reuses the local's name.
         source.replace(
             "    return out.flags.other(key)\n",
