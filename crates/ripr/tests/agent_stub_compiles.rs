@@ -100,6 +100,10 @@ impl std::fmt::Display for Parser {
     }
 }
 
+pub fn write_size(n: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if n > 16 { write!(f, "big") } else { write!(f, "small") }
+}
+
 pub type Res<T> = std::result::Result<T, AppError>;
 
 #[derive(Debug)]
@@ -507,6 +511,9 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // A `Display::fmt` owner is observed by formatting the value
         // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
+        // A free helper writing through a `&mut Formatter` is refused by
+        // name: no test can fill in `let mut f: Formatter = todo!()` (#18827).
+        ("n > 16", Expect::Refused("formatter_parameter")),
         ("self != 71", Expect::Refused("parameter_unsupported")),
         ("self != 72", Expect::StopsAtRiprTodo),
         ("self != 73", Expect::StopsAtRiprTodo),
@@ -955,6 +962,103 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     scratch.cleanup()
 }
 
+/// #17996 (#6689 items 8 and 13): the stale-diff guard compares the finding's
+/// expression with the resolved seam's text, not with the whole owner
+/// function. `n > cap` is not inside `n > capacity` and `a > 10` is not inside
+/// `b - a > 10`; both patches disagree with the disk and must not route. A
+/// hunk header one line off, whose text equals a seam of the function, still
+/// routes to that seam.
+#[test]
+fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(), String> {
+    const CAPACITY: &str =
+        "pub fn fee(n: u32, capacity: u32) -> bool {\n    let _unused = 1;\n    n > capacity\n}\n";
+    const CHAIN: &str =
+        "pub fn chain(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    b - a > 10\n}\n";
+    const SHIFTED: &str = "pub fn shifted(a: u32) -> bool {\n    let _unused = 1;\n    a > 10\n}\n";
+    // The same text five lines below the patch line does not vouch for it.
+    const DISTANT: &str = "pub fn distant(a: u32) -> bool {\n    let _unused = 1;\n    let _x = 2;\n    let _y = 3;\n    let _z = 4;\n    let _w = 5;\n    a > 10\n}\n";
+    // A disk line that only begins with the patch text: `a > 10` is not a
+    // node of `a > 10 + b`, and `+ b` continues the expression.
+    const PREFIX: &str =
+        "pub fn prefix(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    a > 10 + b\n}\n";
+    // Whitespace inside a string literal is part of the value: the patch's
+    // `label == "a b"` is not the disk's `label == "a  b"` one line below,
+    // while the same literal one line below still routes (control below).
+    const LITERAL: &str =
+        "pub fn literal(label: &str) -> bool {\n    let _unused = 1;\n    label == \"a  b\"\n}\n";
+    const LITERAL_SAME: &str = "pub fn literal_same(label: &str) -> bool {\n    let _unused = 1;\n    label == \"a b\"\n}\n";
+    let scratch = Scratch::new()?;
+    let root = scratch.directory.clone();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"stub_guard\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub mod capacity;\npub mod chain;\npub mod distant;\npub mod literal;\npub mod literal_same;\npub mod prefix;\npub mod shifted;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    for (file, text) in [
+        ("src/capacity.rs", CAPACITY),
+        ("src/chain.rs", CHAIN),
+        ("src/shifted.rs", SHIFTED),
+        ("src/distant.rs", DISTANT),
+        ("src/prefix.rs", PREFIX),
+        ("src/literal.rs", LITERAL),
+        ("src/literal_same.rs", LITERAL_SAME),
+    ] {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())?;
+    }
+    for (file, old, new) in [
+        ("src/capacity.rs", "    n >= cap", "    n > cap"),
+        ("src/chain.rs", "    a >= 10", "    a > 10"),
+        ("src/distant.rs", "    a >= 10", "    a > 10"),
+        ("src/prefix.rs", "    a >= 10", "    a > 10"),
+        (
+            "src/literal.rs",
+            "    label == \"a\"",
+            "    label == \"a b\"",
+        ),
+    ] {
+        let diff = one_line_diff(&scratch, file, old, new)?;
+        let stdout = check_human(&root, &diff)?;
+        assert!(
+            stdout.contains(&format!("{file}:2")),
+            "the finding is the patch's line 2: {stdout}"
+        );
+        assert!(
+            !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+            "{new}: text that is only a substring of the disk's seam must not route: {stdout}"
+        );
+    }
+    // Control: the patch's line 2 is one line off the disk's `a > 10` on line
+    // 3, the same seam text, so the route names the seam the resolver picks.
+    let diff = one_line_diff(&scratch, "src/shifted.rs", "    a >= 10", "    a > 10")?;
+    let stdout = check_human(&root, &diff)?;
+    let args = printed_stub_args(&stdout)
+        .ok_or_else(|| format!("a one-line-off hunk header still routes: {stdout}"))?;
+    assert!(
+        args.iter().any(|arg| arg == "src/shifted.rs:3"),
+        "the route names the seam's own line: {args:?}"
+    );
+    // Control for the literal case: the same literal bytes one line off route.
+    let diff = one_line_diff(
+        &scratch,
+        "src/literal_same.rs",
+        "    label == \"a\"",
+        "    label == \"a b\"",
+    )?;
+    let stdout = check_human(&root, &diff)?;
+    let args = printed_stub_args(&stdout)
+        .ok_or_else(|| format!("an equal literal one line off still routes: {stdout}"))?;
+    assert!(
+        args.iter().any(|arg| arg == "src/literal_same.rs:3"),
+        "the route names the literal seam's own line: {args:?}"
+    );
+    scratch.cleanup()
+}
+
 /// #8361: families beyond predicate/return_value/error_path/match_arm used to
 /// print neither a route nor a reason. A field_construction finding whose
 /// owner takes `impl Display` now prints the stub producer's refusal.
@@ -1165,8 +1269,8 @@ fn printed_seam_id_route_yields_its_stub_past_the_seam_cap() -> Result<(), Strin
 }
 
 /// #14369 review: `ripr agent repair --phase before` still reads the capped
-/// workspace inventory, so a seam-id stub for a seam past the cap must not
-/// name a repair start that phase would refuse. Inside the cap the same seam
+/// workspace inventory, so a seam-id or `--at` (#14377) stub for a seam past
+/// the cap must not name a repair start that phase would refuse. Inside the cap the same seam
 /// keeps its pointer, and the pointed-to start runs.
 #[test]
 fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it()
@@ -1253,6 +1357,28 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
     assert!(
         capped["next_repair"].is_null(),
         "no repair start the capped before phase would refuse: {capped}"
+    );
+
+    // #14377: the `--at FILE:LINE` form of the same seam past the cap
+    // stands too, without a start the capped before phase would refuse.
+    let capped_at = stub_json(&["--at", "src/zz.rs:2"], Some("1"))?;
+    assert_eq!(capped_at["seam_id"], seam_id.as_str(), "{capped_at}");
+    assert!(
+        capped_at["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the --at stub itself stands past the cap: {capped_at}"
+    );
+    assert!(
+        capped_at["next_repair"].is_null(),
+        "no --at repair start the capped before phase would refuse: {capped_at}"
+    );
+    // Control: uncapped, the `--at` stub keeps the same start.
+    assert!(
+        at["next_repair"]["start_command"]
+            .as_str()
+            .is_some_and(|start| start.ends_with(&format!("--seam-id {seam_id} --phase before"))),
+        "an in-cap --at stub names its start: {at}"
     );
 
     // Inside the cap the pointer is printed and its start runs.
@@ -2175,7 +2301,7 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        text.contains("Tests cannot close this static-analysis limitation"),
+        text.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{text}"
     );
     assert!(text.contains("entry `outer` -> owner `inner`"), "{text}");
@@ -2225,7 +2351,8 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
     );
     let explanation = String::from_utf8_lossy(&output.stdout);
     assert!(
-        explanation.contains("Tests cannot close this static-analysis limitation"),
+        explanation
+            .contains("Tests through the public API cannot close this static-analysis limitation"),
         "{explanation}"
     );
     assert!(
@@ -2497,7 +2624,7 @@ fn same_line_match_arms_use_parser_spans_for_ambiguity() -> Result<(), String> {
             serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
         assert_eq!(ready["state"], "ready");
         assert_eq!(ready["owner"], "src/lib.rs::classify");
-        assert_eq!(ready["test_name"], "classify_match_arm_discriminator");
+        assert_eq!(ready["test_name"], "classify_match_arm_test");
         assert_eq!(ready["written"], false);
 
         std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
@@ -2557,7 +2684,7 @@ fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), S
         serde_json::from_slice(&predicate.stdout).map_err(|error| error.to_string())?;
     assert_eq!(document["state"], "ready");
     assert_eq!(document["owner"], "src/lib.rs::plain");
-    assert_eq!(document["test_name"], "plain_boundary_discriminator");
+    assert_eq!(document["test_name"], "plain_boundary_test");
     assert_eq!(document["written"], false);
 
     let refused = run_bounded(
@@ -2884,7 +3011,7 @@ fn kind_not_found_without_a_matching_family_suggests_no_other_seams() -> Result<
             serde_json::from_slice(&ready.stdout).map_err(|error| error.to_string())?;
         assert_eq!(document["state"], "ready");
         assert_eq!(document["owner"], "src/lib.rs::plain");
-        assert_eq!(document["test_name"], "plain_boundary_discriminator");
+        assert_eq!(document["test_name"], "plain_boundary_test");
         assert_eq!(document["written"], false);
     }
 
@@ -3369,6 +3496,14 @@ fn git(scratch: &Path, repo: &Path, args: &[&str]) -> Result<(), String> {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
+            // Since Git 2.47 a commit detaches `git maintenance run --auto`,
+            // which creates and deletes `.git/objects/maintenance.lock` after
+            // the commit returns. `fixture_files` snapshots `.git`, so keep
+            // fixture commits from leaving that running (#3742, #16575).
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args);
     let output = run_bounded(git, scratch, "git", Duration::from_secs(30))?;

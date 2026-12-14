@@ -128,7 +128,29 @@ uses for doc examples (`MemberCrates::default_test_features`,
 `test_gate_is_default_enabled`), with `test` as the build's own flag: a
 feature outside the default closure, a negation, a target or custom atom, a
 `cfg_attr` and an unreadable manifest resolve nothing and keep the readings
-above.
+above. One negation resolves (#17399): `not(P)` where `P` is false on every
+native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
+`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. A plain
+`cargo test` builds for the host unless Cargo is told otherwise, so the test
+is compiled. The rule applies only when nothing visible to the analysis may
+select another target: `CARGO_BUILD_TARGET` is unset, and no
+`.cargo/config` / `.cargo/config.toml` at the root, an ancestor or the Cargo
+home sets `[build] target` or fails to read or parse
+(`cargo_configuration_may_select_a_target`, the inputs the seam cache key
+already binds). A `--target` on a CI command line is not visible and is not
+modelled; ripr reads the plain host `cargo test`.
+Under the same native-host condition the positive form is read too
+(#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
+native host as above, is not compiled, so it is treated as absent in two
+places. A `use .. as test` under such a gate, on the import or on a module
+around it, does not rebind `#[test]`
+(`#[cfg(all(target_family = "wasm", not(target_os = "wasi")))] use
+wasm_bindgen_test::wasm_bindgen_test as test;`). A macro call or macro
+definition under such a gate splices nothing into an integration test's crate
+root, so `krate::Ty::new()` there still names the library's type
+(`wasm_bindgen_test_configure!(run_in_browser);`). An inner `#![cfg(..)]`, a
+`cfg_attr`, `extern crate .. as test`, `include!` and every other gate keep
+their refusals, and no other reader of the file treats the item as absent.
 `cfg(false)` is read through the same shared evaluator, which does not yet
 evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
@@ -161,8 +183,10 @@ guarded-return refusal stands: its twin `trap-steps-early-return`
 (`if steps(2) < 1000 { return; }` before `assert_eq!(steps(2), 14)`, which
 also returns early for every wrong value below 1000) stays
 `reachable_unrevealed`. A guard that holds at `e` but at no wrong value
-(`== e`) lets every wrong value reach the assertion; it still reads as a
-gap and is a separate, pre-existing case (#7044). A call with a
+(`== e`) lets every wrong value reach the assertion, so it is the same
+analyzer limit (#7044): `AssertionRefusal::ValueGuard` with
+`fires_at_expected`, disclosed as returning only at the value the assertion
+expects rather than as sparing it. A call with a
 string or char literal argument stays out, since matching the guard's
 call ignores whitespace. Both cases' labeled mutants were run (runtime mutant
 kill truth in the verdict corpus). An unconditional `return;` before the
@@ -853,9 +877,12 @@ under `rust_indirect_owner_call_unresolved`:
   macro expansion (#10162).
 - **generated owner**: the changed line lies in no function of its file and the
   changed expression is an item-position macro invocation
-  (`def_add!(add_five, 2 + 3);`). The definition the macro emits is not source
-  ripr reads, so a related test's assertion cannot be paired with the changed
-  value.
+  (`def_add!(add_five, 2 + 3);`). No function fact covers the invocation, so a
+  related test's assertion cannot be paired with the changed value. When both
+  the new invocation and the old one (the probe's `before` text read against
+  the same definition) fit the bounded expansion below, ripr reads the
+  function the macro defines and the advice says so; the finding stays
+  withheld under the same limit (#9478).
 - **executor-wrapped call**: the owner is an `async fn`, and a related
   `direct_owner_call` test passes the owner call as the only argument of
   `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
@@ -867,6 +894,37 @@ under `rust_indirect_owner_call_unresolved`:
   assertion reads the helper's result, and only a helper RIPR-SPEC-0197
   verifies as a poll-to-completion loop is followed to the future's output
   (#9478); every other helper leaves the finding limited rather than credited.
+
+#### Bounded expansion of a same-file owner macro (#9478)
+
+`syntax::generated_owner_macros` expands exactly one shape and refuses every
+other, so an unread definition never becomes a function fact:
+
+- the invocation is at item position, on one line, has no attribute and names
+  the macro by a plain identifier; an invocation inside another macro's tokens
+  is not an item and is never read;
+- the definition is the only `macro_rules!` (or `macro`) of that name in the
+  file, no `use` in the file imports the name, and it sits directly in the
+  file or an inline module, before the invocation and in a scope that encloses
+  it. Neither it nor an enclosing item carries an attribute that could drop or
+  rewrite it; `#[macro_export]` refuses too, since an exported macro can be
+  invoked elsewhere with other arguments;
+- the definition has exactly one arm, a matcher of comma-separated
+  `$name:fragment` metavariables, and a transcriber with no repetition
+  `$( .. )`, no `$crate`, no comment and no macro call;
+- every argument fits its fragment as ripr reads it (`ident`, `literal`,
+  `expr`, single-token `tt`, `block`), with no trailing comma and no macro call
+  or comment in the arguments;
+- the substituted text parses cleanly as exactly one `fn` item with no
+  attribute, a body and a declared return type.
+
+The expansion is rendered on one line, so `facts::macro_generated_owners` can
+pin the resulting function fact (its calls, returns and literals included) to
+the invocation line. The fact is never registered in the index: probe
+ownership, call identity, item nesting and rival-definition readers keep
+seeing no function at the invocation, which is the fail-closed reading. Only a
+caller that asks for the generated owner of one changed line gets it, with its
+macro name.
 
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
@@ -1163,8 +1221,9 @@ TypeScript discovery counts at most `RIPR_TS_MAX_WORKSPACE_FILES` candidate
 source files (20,000 by default; routed extensions minus the generated-name
 family). Directories, assets and generated files do not consume that cap. A
 separate total-entry backstop of five times the cap (100,000 by default) still
-ends a walk over a huge non-source tree, and entries are visited in sorted-name
-order. Either bound sets the one `truncated` flag, so the disclosure names both
+ends a walk over a huge non-source tree. A diff visits directories on changed
+source paths first, then the immediate children of the containing directories
+below the workspace root. This can admit a nearby test before the cut. Either bound sets the one `truncated` flag, so the disclosure names both
 bounds rather than which tripped. When a bound trips, the test universe is partial, so a finding that would say no test
 reaches the change rests on tests the walk may never have read.
 
@@ -1387,6 +1446,17 @@ test is not read as an oracle.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is
   withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
   gap (`gap_kept_ignored_test`).
+- `native_host_test_gate.rs` pins the native-host negation (#17399): a
+  test under `not(target_family = "wasm")`, a `wasm32` arch negation or
+  their `any`/`all` forms reads `exposed` like the ungated control, while a
+  positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
+  `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
+  `[build] target` do not.
+- `native_host_compiled_out_items.rs` pins the positive form (#17829): a
+  wasm-only `use .. as test` and a wasm-only item macro read `exposed` like
+  the file without them, while the same lines ungated, under `cfg(unix)`, a
+  feature, `target_os = "wasi"`, a negated wasm gate, a mixed `any(..)` or a
+  configured build target do not.
 - `default_feature_test_gate.rs` pins the default-feature rule (#8780): a
   file, function or `all(test, ..)` gate on a feature in the default closure
   reads `exposed` like the ungated control, while a non-default feature, a
@@ -1435,7 +1505,8 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 
 - Crediting any assertion, or changing equality admission.
 - Evaluating Cargo features or `cfg` predicates, beyond a plain gate that the
-  package's default features prove true (#8780).
+  package's default features prove true (#8780) or a negated WebAssembly
+  target on a native host build (#17399).
 - A population claim. The rates describe the corpus only.
 
 ## Acceptance Examples
@@ -1651,8 +1722,11 @@ precedence over a competing field-snapshot witness. The existing genuine
 selection remain unchanged, including its all-concrete-stage case.
 
 `crates/ripr/tests/indirect_owner_limit.rs` (function value, pointer binding,
-local and known executors, item macro, inert-macro, `cfg_attr` and
-trailing-comment controls) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
+local and known executors, item macro, expandable item macro and its second-arm,
+repetition and `#[macro_export]` controls, inert-macro, `cfg_attr` and
+trailing-comment controls), `syntax::generated_owner_macros::tests` (every
+refusal of the bounded expansion) and `facts::macro_generated_owners::tests`
+(line pinning and the old side) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
 
 Fixtures: `gap_withheld_feature_gated_test`, `gap_kept_ignored_test`.
 
@@ -1704,6 +1778,9 @@ and `crates/ripr-contract/src/domain/probe.rs::tests::stop_reason_glosses_are_cl
   rule (#9441).
 - `crates/ripr/src/analysis/classify/indirect_owner.rs` owns the
   indirect-owner decision.
+- `crates/ripr/src/analysis/syntax/generated_owner_macros.rs` owns the bounded
+  owner-macro expansion and `crates/ripr/src/analysis/facts/macro_generated_owners.rs`
+  the synthetic owner fact pinned to the invocation (#9478).
 - `crates/ripr/src/analysis/classify/unpolled_future.rs` owns the
   never-polled future decision (#13702).
 - `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the

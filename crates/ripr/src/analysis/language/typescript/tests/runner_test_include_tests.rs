@@ -179,6 +179,20 @@ fn a_broad_include_does_not_turn_production_code_into_tests() {
                     "src/decl.ts",
                     "export function test(x: number) { return x; }\n"
                 ),
+                // A registration spelled only in a string or a comment.
+                ("src/usage.ts", "export const usage = \"test(example)\";\n"),
+                (
+                    "src/template.ts",
+                    "export const usage = `describe('x', () => {})`;\n"
+                ),
+                (
+                    "src/comment.ts",
+                    "// it('documents', () => {});\nexport const x = 1;\n"
+                ),
+                (
+                    "src/block.ts",
+                    "/* test('a', () => {}) */\nexport const y = 2;\n"
+                ),
                 // Real registrations in several spellings.
                 ("src/a.ts", "it('a', () => {});\n"),
                 ("src/b.ts", "test.each([1])('b %d', () => {});\n"),
@@ -264,5 +278,90 @@ fn a_vite_config_beside_a_vitest_config_is_not_read() {
     assert_eq!(
         added(("vite.config.ts", vite), &with_vitest),
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_vitest_workspace_file_adds_nothing_and_its_project_configs_still_read() {
+    // #17705: a workspace entry's `include` is relative to that project's
+    // root, not the workspace file's directory, so the workspace file itself
+    // names no test files. Before the fix the inline project below added
+    // `src/a/tests.ts`, read against the workspace file's directory.
+    for workspace in [
+        "export default defineWorkspace([{ test: { include: ['src/**/tests.ts'] } }]);",
+        "export default ['packages/*', { test: { name: 'unit', include: ['src/**/tests.ts'] } }];",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.workspace.ts", workspace),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{workspace}"
+        );
+    }
+    // A project config the workspace points at is read in its own right,
+    // against its own directory.
+    assert_eq!(
+        added(
+            (
+                "vitest.workspace.ts",
+                "export default defineWorkspace(['packages/*']);"
+            ),
+            &[
+                (
+                    "packages/tz/vitest.config.ts",
+                    "export default defineProject({ test: { include: ['src/**/tests.ts'] } });",
+                ),
+                ("packages/tz/src/a/tests.ts", TEST_SOURCE),
+                ("src/a/tests.ts", TEST_SOURCE),
+            ],
+        ),
+        vec!["packages/tz/src/a/tests.ts".to_string()]
+    );
+}
+
+#[test]
+fn a_root_include_beside_listed_projects_adds_nothing() {
+    // #17705: with projects listed, the root config's own `include` may not
+    // run, so it names no test files; an inline project's `include` still
+    // does.
+    for config in [
+        "export default defineConfig({ test: { include: ['src/**/tests.ts'], projects: ['packages/*'] } });",
+        "export default defineConfig({ test: { workspace: ['packages/*'], include: ['src/**/tests.ts'] } });",
+    ] {
+        assert_eq!(
+            added(
+                ("vitest.config.ts", config),
+                &[("src/a/tests.ts", TEST_SOURCE)]
+            ),
+            Vec::<String>::new(),
+            "{config}"
+        );
+    }
+    assert_eq!(
+        added(
+            (
+                "vitest.config.ts",
+                "export default defineConfig({ test: { projects: [{ test: { include: ['src/**/tests.ts'] } }] } });",
+            ),
+            &[("src/a/tests.ts", TEST_SOURCE)]
+        ),
+        vec!["src/a/tests.ts".to_string()]
+    );
+    // The root `include` is skipped, not a refusal: the inline project
+    // beside it still names its own files.
+    assert_eq!(
+        added(
+            (
+                "vitest.config.ts",
+                "export default defineConfig({ test: { include: ['other/**/x.ts'], projects: [{ test: { include: ['src/**/tests.ts'] } }] } });",
+            ),
+            &[
+                ("src/a/tests.ts", TEST_SOURCE),
+                ("other/a/x.ts", TEST_SOURCE)
+            ]
+        ),
+        vec!["src/a/tests.ts".to_string()]
     );
 }
