@@ -28,7 +28,7 @@ use super::no_behavior::{
     matching_call_paren, split_top_level_args,
 };
 use super::positional_only_marker::owner_call_spellings;
-use super::related_tests::PythonRelatedCandidate;
+use super::related_tests::{PythonRelatedCandidate, owner_module_callees};
 use super::{OwnerKind, PythonOwner};
 use crate::domain::OracleStrength;
 
@@ -143,6 +143,7 @@ pub(super) fn forwarded_param_gap(
             && owner_call_spellings(candidate, owner)
                 .iter()
                 .filter(|(_, method_call)| !method_call)
+                .filter(|(callee, _)| bare_name_is_the_owner(candidate, owner, callee))
                 .any(|(callee, method_call)| {
                     call_arglists_with_offsets(&candidate.test.body_text, callee, *method_call)
                         .into_iter()
@@ -151,6 +152,28 @@ pub(super) fn forwarded_param_gap(
                 })
     });
     (!binds).then(|| params.into_iter().map(|param| param.name).collect())
+}
+
+/// False for the owner's bare name when the test imports that name only from
+/// somewhere else (`from json import load`); the call then runs another
+/// function, whatever arguments it binds.
+fn bare_name_is_the_owner(
+    candidate: &PythonRelatedCandidate<'_>,
+    owner: &PythonOwner,
+    callee: &str,
+) -> bool {
+    if callee != owner.name {
+        return true;
+    }
+    let imports_the_name = candidate
+        .test
+        .imports
+        .iter()
+        .any(|import| import.alias == owner.name);
+    !imports_the_name
+        || owner_module_callees(candidate.test, owner)
+            .iter()
+            .any(|c| c == callee)
 }
 
 /// `prefix`, argument text and `suffix` of the first call on the line, or None

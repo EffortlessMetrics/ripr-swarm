@@ -120,6 +120,15 @@ fn a_bind_on_another_receivers_same_named_call_does_not_credit_the_owner() -> Re
 }
 
 #[test]
+fn a_bind_on_a_same_named_import_from_elsewhere_does_not_credit_the_owner() -> Result<(), String> {
+    // The related test reaches the owner through the module; the bare `load`
+    // it calls with `parse_float` is `json.load`.
+    let test = "import io\nfrom json import load\nfrom src import lib\n\n\ndef test_load():\n    assert lib.load(io.StringIO('{\"a\": 1}')) == {\"a\": 1}\n    assert load(io.StringIO('{\"x\": 1.5}'), parse_float=str) == {\"x\": \"1.5\"}\n";
+    assert_eq!(class_for(test, OLD, NEW)?, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
 fn only_the_forwarding_shape_matches() {
     let owners = extract_owners(Path::new("src/lib.py"), SOURCE);
     let owner = owners.iter().find(|owner| owner.name == "load");
