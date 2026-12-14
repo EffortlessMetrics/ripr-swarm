@@ -820,8 +820,12 @@ wrong credits.
      declaring and importing no item of such a name; and every identifier of
      its body a parameter name or one of `if else match true false return`
      (a parameter directly before `{` is not read). The file spells no name
-     or `use` path segment like an assertion macro and holds no `macro_use`
-     or `extern crate`.
+     or `use` path segment like an assertion macro, imports no name `test`
+     or like an inert attribute (`derive`, `allow`, `doc`, ..), holds no
+     inner attribute below the file root and no non-inert one at the root,
+     and holds no `macro_use` or `extern crate`. `crate::` is read only in a
+     test crate root (`tests/x.rs`, `tests/x/main.rs` or a declared
+     `[[test]]` entry), not in a module file such as `tests/common/mod.rs`.
      Any other shape keeps its earlier reading: a body with an operator on a
      crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
      or a cast; a test that also reaches the crate by a helper, a fn item

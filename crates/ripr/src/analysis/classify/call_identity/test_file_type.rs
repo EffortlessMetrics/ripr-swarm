@@ -39,8 +39,15 @@
 //!   `match`; a parameter directly before `{`, as in `match q {`, stands
 //!   down);
 //! - the file spells no name token and no `use` path segment like a primitive
-//!   or an assertion macro, and holds no `macro_use` and no `extern crate`,
-//!   so the assertion macros are the standard ones.
+//!   or an assertion macro, imports no name `test` or like an inert attribute
+//!   (`use pm::derive;` makes the attribute a proc macro), holds no inner
+//!   attribute below the file root (`impl C { #![cfg(any())] .. }` removes
+//!   the method) and no non-inert one at the root, and holds no `macro_use`
+//!   and no `extern crate`, so the assertion macros and attributes are the
+//!   standard ones;
+//! - `crate::` is read only in a test crate root (`tests/x.rs`,
+//!   `tests/x/main.rs` or a declared `[[test]]` entry); in a module file such
+//!   as `tests/common/mod.rs` it names another file's root and stands down.
 //!
 //! The form checks what it names. A body that is not closed (a call, an
 //! operator on a crate type, a `Drop`, a `Deref`, a const or static read), a
@@ -242,6 +249,9 @@ impl FileFacts {
             if names_a_primitive(&node) {
                 facts.primitive_name_bound = true;
             }
+            if inner_attribute_may_remove_items(&node) {
+                return Self::ineligible();
+            }
         }
         for (position, item) in facts.impls.iter().enumerate() {
             if let Some(last) = &item.self_last {
@@ -432,11 +442,21 @@ fn names_a_primitive(node: &SyntaxNode) -> bool {
         let text = text.trim_start_matches("r#");
         PRIMITIVES.contains(&text) || ASSERTION_MACROS.contains(&text)
     };
+    // An attribute name the form trusts (`test` and the inert ones) counts
+    // when a `use` binds it: `use pm::test;` or `use pm::derive;` makes the
+    // attribute a proc macro that can rewrite the item.
+    let attribute = |text: String| {
+        let text = text.trim_start_matches("r#");
+        text == "test" || INERT_ATTRIBUTES.contains(&text)
+    };
+    let in_use = || node.ancestors().any(|up| ast::Use::can_cast(up.kind()));
     if let Some(name) = ast::Name::cast(node.clone()) {
-        return spelled(name.text().to_string());
+        let text = name.text().to_string();
+        return spelled(text.clone()) || (attribute(text) && in_use());
     }
     ast::NameRef::cast(node.clone()).is_some_and(|name| {
-        spelled(name.text().to_string()) && node.ancestors().any(|up| ast::Use::can_cast(up.kind()))
+        let text = name.text().to_string();
+        (spelled(text.clone()) || attribute(text)) && in_use()
     })
 }
 
@@ -841,7 +861,7 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     }
     let context = Context {
         root: tree.syntax().clone(),
-        crate_is_file_root: integration_test_root(index, &test.file),
+        crate_is_file_root: test_crate_root(index, &test.file),
         facts: &facts,
     };
     // The body holds no `let`, `use` or item, so the name is read at the
@@ -851,6 +871,27 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
         Reading::TestFile(rival) => facts.rival_is_closed(&context, &rival, &owner.name),
         Reading::Elsewhere => false,
     }
+}
+
+/// Whether `file` is itself an integration-test crate root, so `crate::`
+/// names its own root: `tests/x.rs`, `tests/x/main.rs`, or a declared
+/// `[[test]]` entry. A module file under `tests/` (`tests/common/mod.rs`,
+/// `tests/x/helper.rs`) is not a root, though [`integration_test_root`]'s
+/// path shape admits it: there `crate::` names another file's root.
+fn test_crate_root(index: &RustIndex, file: &std::path::Path) -> bool {
+    if !integration_test_root(index, file) {
+        return false;
+    }
+    if index.member_crates.is_declared_test_target_entry(file, true) {
+        return true;
+    }
+    let normalized = super::super::related_tests::normalize_path(file);
+    let mut parts = normalized.rsplit('/');
+    let (Some(name), Some(parent)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    (parent == "tests" && name.ends_with(".rs"))
+        || (name == "main.rs" && parts.next() == Some("tests"))
 }
 
 /// The scopes around a position, innermost first, ending at the enclosing
@@ -874,6 +915,26 @@ fn items(scope: &SyntaxNode) -> impl Iterator<Item = ast::Item> {
 
 fn is_module_scope(node: &SyntaxNode) -> bool {
     ast::ItemList::can_cast(node.kind()) || ast::SourceFile::can_cast(node.kind())
+}
+
+/// An inner attribute (`#![..]`) that can configure items away or rewrite
+/// them: any inner attribute below the file root (in an `impl`, a module or
+/// a fn body, as in `impl C { #![cfg(any())] .. }`), or a non-inert one at the
+/// file root.
+fn inner_attribute_may_remove_items(node: &SyntaxNode) -> bool {
+    let Some(attr) = ast::Attr::cast(node.clone()) else {
+        return false;
+    };
+    if attr.excl_token().is_none() {
+        return false;
+    }
+    let at_file_root = node
+        .parent()
+        .is_some_and(|parent| ast::SourceFile::can_cast(parent.kind()));
+    !at_file_root
+        || !attr
+            .simple_name()
+            .is_some_and(|name| INERT_ATTRIBUTES.contains(&name.as_str()))
 }
 
 /// An item's attributes are all plain inert ones.

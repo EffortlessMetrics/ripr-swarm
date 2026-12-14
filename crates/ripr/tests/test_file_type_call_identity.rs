@@ -29,6 +29,10 @@ const OTHER: &str = "mod other {\n    pub struct C;\n\n    impl C {\n        pub
 const TEST: &str = "#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n";
 
 fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
+    predicate_class_files(lib, &[("tests/t.rs", test)])
+}
+
+fn predicate_class_files(lib: &str, files: &[(&str, &str)]) -> Result<ExposureClass, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repo = TempRepo {
@@ -41,6 +45,9 @@ fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
     std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
     let write = |path: &str, text: &str| {
+        if let Some(parent) = root.join(path).parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("dir {path}: {error}"))?;
+        }
         std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
     };
     write(
@@ -48,7 +55,9 @@ fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
     write("src/lib.rs", lib)?;
-    write("tests/t.rs", test)?;
+    for (path, text) in files {
+        write(path, text)?;
+    }
     let lines = lib.lines().collect::<Vec<_>>();
     let new = lines
         .get(4)
@@ -407,6 +416,12 @@ fn a_shape_the_reader_stands_down_on_reads_exactly_as_before() -> Result<(), Str
             ),
             ExposureClass::StaticUnknown,
         ),
+        // `use pm::test;` makes `#[test]` a proc macro that can rewrite the fn.
+        (
+            "an imported `test` attribute",
+            format!("use other::test;\n\n{}", with_other(TEST)),
+            ExposureClass::StaticUnknown,
+        ),
         (
             "an extra #[ignore] attribute on the test",
             with_other(
@@ -537,6 +552,50 @@ fn a_test_file_type_that_forwards_to_the_crate_keeps_the_credit() -> Result<(), 
     ];
     for (name, test) in &cases {
         kept(name, LIB, test)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rival_the_compiler_may_not_see_keeps_the_credit() -> Result<(), String> {
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "an inner cfg in the rival impl removes the method; a trait default forwards",
+            "pub struct C;\n\nimpl C {\n    #![cfg(any())]\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\npub trait Tr {\n    fn check(q: u32) -> bool {\n        demo::C::check(q)\n    }\n}\n\nimpl Tr for C {}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
+            "an imported `derive` attribute may rewrite the rival module",
+            "use other::derive;\n\n#[derive(Debug)]\nmod inner {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\nuse inner::C;\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+    ];
+    for (name, test) in &cases {
+        kept(name, LIB, test)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn crate_paths_in_a_module_file_under_tests_name_another_root() -> Result<(), String> {
+    // `tests/common/mod.rs` is a module of `tests/t.rs`, so its `crate::other`
+    // is `t.rs`'s re-export of the crate type, not the module file's own
+    // `other`.
+    let common = "use crate::other::C;\n\nmod other {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), true);\n}\n";
+    let class = predicate_class_files(
+        LIB,
+        &[
+            ("tests/t.rs", "mod common;\n\nmod other {\n    pub use demo::C;\n}\n"),
+            ("tests/common/mod.rs", common),
+        ],
+    )?;
+    if class != ExposureClass::Exposed {
+        return Err(format!("a real call from tests/common lost its credit ({class:?})"));
+    }
+    // The same module file as its own test crate root does read `crate::`.
+    let class = predicate_class_files(LIB, &[("tests/t.rs", common)])?;
+    if class == ExposureClass::Exposed {
+        return Err("a test-file type reached by `crate::` was credited".to_string());
     }
     Ok(())
 }
