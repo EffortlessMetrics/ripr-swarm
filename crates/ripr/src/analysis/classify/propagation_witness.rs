@@ -16,7 +16,8 @@ pub(in crate::analysis) use collection_argument::{
 };
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
-    assertion_pins_pushed_collection_count, sole_pushed_buffer_at,
+    VectorPushComparison, assertion_pins_pushed_collection_count,
+    pushed_payload_lacks_separating_input, sole_pushed_buffer_at,
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 
@@ -3016,7 +3017,7 @@ fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
     declared
 }
 
-fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(super) fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
     let mut bare = side.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);

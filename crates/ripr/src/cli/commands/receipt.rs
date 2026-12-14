@@ -380,7 +380,8 @@ Usage: ripr receipt <subcommand>
 Subcommands:
   write    Author a receipt JSON for a completed repair attempt.
              Options:
-               --current-head <SHA>  Optional asserted HEAD; must match the actual repository HEAD.
+               --current-head <SHA>  Optional asserted HEAD; must match the
+                                     actual repository HEAD.
   check    Structurally validate a receipt JSON file.
 
 Use `ripr receipt check` on a canonical gap receipt from `ripr receipt write`.
@@ -400,29 +401,32 @@ Options:
   --gap ID              The canonical_gap_id this receipt closes. Required.
   --packet ID           The repair packet the agent acted on. Optional; records
                         null when not available.
-  --verify-command CMD  The exact shell command run to verify the repair. Required.
+  --verify-command CMD  The exact shell command run to verify the repair.
+                        Required.
   --status STATUS       Outcome of the verify command. Required.
                         Valid values: passed, failed, not_run, unknown.
   --current-head SHA    Optional 40-character hex SHA asserted as the repository
                         HEAD at write time. When --root is also provided, the
                         receipt writer validates this sha against the actual git
                         HEAD at that root and rejects mismatches.
-  --root PATH           Repository root. Defaults to the current directory, then
-                        walks up to the enclosing workspace or package, or the git
-                        top level; `--root .` pins this directory. The receipt
-                        binds to the git HEAD at this root; --current-head is
-                        compared against the HEAD at this root and a mismatch is
-                        rejected. The default receipt path and a relative --out
-                        resolve against this root.
-  --out PATH            Write receipt JSON to this path; a relative path resolves
-                        against the resolved root. When omitted, writes to
+  --root PATH           Repository root. Defaults to the current directory,
+                        then walks up to the enclosing workspace or package, or
+                        the git top level; `--root .` pins this directory. The
+                        receipt binds to the git HEAD at this root;
+                        --current-head is compared against the HEAD at this
+                        root and a mismatch is rejected. The default receipt
+                        path and a relative --out resolve against this root.
+  --out PATH            Write receipt JSON to this path; a relative path
+                        resolves against the resolved root. When omitted,
+                        writes to
                         <root>/target/ripr/receipts/<canonical_gap_id>.json with
                         filename-unsafe characters (`:`, etc.) percent-encoded
                         so the default path is portable across platforms. The
                         complete relative default path is capped at 260 bytes;
                         long IDs use a bounded prefix and digest.
-  --json                Print the receipt JSON to stdout (also written to --out path).
-                        Without --json, stdout is one `Wrote <path>` line.
+  --json                Print the receipt JSON to stdout (also written to --out
+                        path). Without --json, stdout is one `Wrote <path>`
+                        line.
 
 Fail-closed:
   Missing --gap or --verify-command or --status -> error, no receipt written.
@@ -435,12 +439,13 @@ or, for a custom --out path, `ripr receipt check --path <path>`.
 pub(in crate::cli) const RECEIPT_CHECK_HELP: &str = r#"Validate a canonical gap receipt from `ripr receipt write` against its structure and optionally the live gap set.
 
 Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
-                          [--ledger <gap-decision-ledger.json>] [--root <path>] [--json]
+                          [--ledger <gap-decision-ledger.json>] [--root <path>]
+                          [--json]
        ripr receipt check <receipt_path>
 
 Options:
-  --path PATH       Path to the receipt JSON file to validate. Give --path or --gap
-                    (or a positional path); with neither, check exits 2.
+  --path PATH       Path to the receipt JSON file to validate. Give --path or
+                    --gap (or a positional path); with neither, check exits 2.
   --root PATH       Repository root. Defaults to the current directory, then
                     walks up to the enclosing workspace or package, or the git
                     top level; `--root .` pins this directory. Only the --gap

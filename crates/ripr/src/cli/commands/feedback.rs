@@ -335,14 +335,18 @@ Usage: ripr feedback record --snapshot ID --reason CODE [--item ID]
                             [--root PATH] [--json]
 
 Options:
-  --snapshot ID         Immutable analysis snapshot or result identity. Required.
+  --snapshot ID         Immutable analysis snapshot or result identity.
+                        Required.
   --item ID             Optional canonical item / gap id. Omit for useful
                         limitations and intentional no-action without a gap.
   --route-digest DIGEST Optional repair-route digest or kind used by join.
-  --attempt ID          Optional RepairAttempt id. Historical after a later attempt.
+  --attempt ID          Optional RepairAttempt id. Historical after a later
+                        attempt.
   --receipt ID          Optional verify/receipt identity.
-  --actor KIND          Who recorded this: human, agent, or unknown. Default unknown.
-  --review STATUS       unreviewed (default), reviewed_accepted, or reviewed_rejected.
+  --actor KIND          Who recorded this: human, agent, or unknown. Default
+                        unknown.
+  --review STATUS       unreviewed (default), reviewed_accepted, or
+                        reviewed_rejected.
   --review-actor KIND   Required when --review is not unreviewed.
   --reason CODE         Closed taxonomy of 25 codes:
                         useful_actionable, useful_limitation,
@@ -364,11 +368,12 @@ Options:
                         secret patterns. Best-effort, not a secret detector.
   --idempotency-key KEY Repeat of the same key and payload reuses one record.
                         A different payload with the same key is a conflict.
-  --root PATH           Repository root. Defaults to the current
-                        directory, then walks up to the enclosing workspace or
-                        package, or the git top level; `--root .` pins this
-                        directory. Writes <root>/target/ripr/feedback/<key>.json.
-  --json                Print the receipt JSON, including policy_effects unchanged.
+  --root PATH           Repository root. Defaults to the current directory,
+                        then walks up to the enclosing workspace or package,
+                        or the git top level; `--root .` pins this directory.
+                        Writes <root>/target/ripr/feedback/<key>.json.
+  --json                Print the receipt JSON, including policy_effects
+                        unchanged.
   --file PATH           Rejected. Identity is --snapshot plus optional --item,
                         not a current file/line.
   --line N              Rejected. Identity is --snapshot plus optional --item,
@@ -390,9 +395,9 @@ Options:
                           package, or the git top level; `--root .` pins this
                           directory. Reads <root>/target/ripr/feedback/*.json.
   --route-quality PATH    Existing route-quality.json. Default
-                          <root>/target/ripr/reports/route-quality.json. Missing input
-                          still reports unmatched receipts; it does not invent
-                          objective movement.
+                          <root>/target/ripr/reports/route-quality.json.
+                          Missing input still reports unmatched receipts; it
+                          does not invent objective movement.
   --out PATH              Write the join JSON; a relative path resolves against
                           the resolved root. Export is explicit and
                           previewable: omitting --out prints the document.
