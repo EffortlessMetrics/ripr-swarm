@@ -205,7 +205,9 @@ reached the caller.
   get only the object and non-empty checks. The `blocked` ledger or
   `config_error` readiness report is still written first, so it replaces an
   earlier report at `--out` instead of leaving a stale one for a later step
-  to read (#14311).
+  to read (#14311). `ripr gate evaluate --gap-ledger` refuses that `blocked`
+  ledger as a `config_error` (exit `2`) rather than reading it as zero gaps
+  (#19575).
   The same holds for any input file named explicitly on `reports
   ts-limitations|ts-false-actionable`, `coverage-grip frontier`, `policy
   operations|promote|preview-promote|waiver-aging|suppression-health`,
