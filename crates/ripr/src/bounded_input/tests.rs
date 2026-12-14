@@ -333,3 +333,23 @@ fn metadata_toml_refuses_fifo_and_device_instead_of_blocking() -> Result<(), Str
     assert!(err.to_string().contains("is not a regular file"), "{err}");
     Ok(())
 }
+
+#[test]
+fn failure_detail_drops_only_the_errno_token_and_keeps_a_trailing_hint() {
+    // #15255 review: the Windows held-file hint (#17912) follows the errno;
+    // stripping must not take it with the token.
+    let held = std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "Access is denied. (os error 5); the file is likely held open by another program",
+    );
+    assert_eq!(
+        read_failure_detail(&held),
+        "Access is denied.; the file is likely held open by another program"
+    );
+    assert_eq!(
+        strip_os_error_token("Is a directory (os error 21)"),
+        "Is a directory"
+    );
+    assert_eq!(strip_os_error_token("no token here"), "no token here");
+    assert_eq!(strip_os_error_token("cut (os error 5"), "cut");
+}

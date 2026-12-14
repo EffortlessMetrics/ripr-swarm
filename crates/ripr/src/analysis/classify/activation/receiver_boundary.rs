@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::activation"))]
 //! A receiver constructor that stores the boundary reaches the owner (#17810,
 //! RIPR-SPEC-0158).
 

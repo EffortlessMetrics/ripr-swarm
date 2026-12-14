@@ -41,6 +41,8 @@ Linked issues:
 - #7266 (`ManifestInventory` skips a `[[test]]` whose `required-features`
   are unmet under cargo defaults; the same target stays live when those
   features are default-enabled)
+- #18800 (an assertion in the one `match` arm through which a test can finish
+  is on the eager path; rule 1)
 - #11810 (field assertions refuse a selected local literal macro export
   imported through `#[macro_use]`, preserving existing benign imports)
 
@@ -436,6 +438,26 @@ wrong credits.
    call in the binding's same live statement block. Both the binding and call
    must have an ordinary statement path to the test. Aliases, mutation, rebinding,
    conditional calls, deferred calls and nested closure chains are unknown.
+   A `match` arm body is on the path only when the test cannot finish through
+   any other arm (#18800). A `match` is exhaustive, so some arm runs; when
+   every other arm's whole body is `panic!`, `todo!`, `unimplemented!` or
+   `unreachable!` (alone, or alone in a plain block, with no `return`,
+   `break`, `continue` or `?` in its arguments), a test that passes took this
+   arm, as the first iteration of a `loop` body runs. The assertion then
+   reads as a top-level one and keeps its full strength; a weaker class would
+   misstate a check that provably ran. Every other arm shape stays refused
+   as "a `match` arm" (`None => {}`, `return`, an unlisted call, a
+   conditional panic), like an `if` branch or a `for` loop that may run zero
+   times. The arm that holds the assertion must also have no guard, no
+   attribute and a head that binds no name: `Some(amount)`, `(Some(amount),
+   _)`, `ref amount`, `amount @ ..` or a record shorthand introduces a new
+   binding that shadows an owner result of the same name, so its body
+   observes a different value. An uppercase-initial identifier with no
+   sub-pattern reads as a unit variant or constant. Nested `match` arms
+   apply the rule at each level, and each arm on the path must pass it.
+   Limit: a panicking sibling arm makes the test fail for a different reason
+   than a wrong owner value; the pass that reaches the assertion is what the
+   rule reads.
    A spawned thread's closure counts only where its panic reaches the test
    thread (#6966): the plain closure is the only argument of
    `std::thread::spawn(..)` chained directly into `.join().unwrap()` or
@@ -1771,6 +1793,11 @@ expression and finds the smallest node covering the differing text.
    comparison or bitwise; not `&&`, `||` or an assignment), a parenthesis,
    prefix operator, cast or argument list, or a call to a named function or
    method that is not a skipping combinator and holds no closure anywhere.
+   A method call whose receiver holds the change also passes when its own
+   arguments hold no closure and it is not a skipping combinator, or is
+   `map`: a method evaluates its receiver on every call, so
+   `list.split(';').map(String::from).collect()` with only the separator
+   changed is read like `list.split(';').collect()` (#19471).
    A closure beside the change in a call can discard or transform it
    (`items.iter().map(|l| ..)` with `items` changed, `fold(51, |acc, l| ..)`),
    a skipping combinator may never run it (`x.map_or(51, |v| v)`), and a
@@ -4528,6 +4555,10 @@ unmet condition keeps today's reading:
    under the current and the baseline body (`backoff_ms(3, 100) >
    backoff_ms(1, 100)` is true for `2^n` and `3^n`; `backoff_ms(3, 100) >
    1000` is not, so that test keeps the credit).
+   The owner's name inside a comment or a string of the test (an assertion
+   message, a `println!` format string) is prose, not a call: mentions are
+   counted with comment and string contents erased, so prose neither makes a
+   test name the owner nor counts as a call the fold did not see (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -4572,6 +4603,18 @@ two unsuffixed literal endpoints default to `i32`. A cast of the count
 constrains the result alone. An out-of-range literal leaves the fold unread
 even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
 checked before conversion to a half-open interval.
+
+A verified one-line return edit between two otherwise identical literal
+counts can establish equality without computing either count (#18534).
+Both endpoints must convert to the same values in the same fixed-width
+element type, and at least one written literal must overflow that type.
+The direct assertion then gives weak infection evidence because the range
+is identical for every call. A changed bound, inclusivity or result cast,
+a named or computed endpoint, and an alternate prelude on the function's
+module chain do not establish this equality. Comments, strings and sibling
+module attributes do not affect the range comparison. The ordinary
+input-dependent agreement still requires a
+separating input elsewhere.
 
 #### Through one forwarding wrapper (#15034)
 

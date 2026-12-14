@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
 mod retention_parity;
@@ -1870,6 +1871,57 @@ fn bare_call_is_defeated_by_another_free_function_or_a_local_binding() {
 fn gate(body: &str, changed: &str) -> Option<ReturnPathGate> {
     let at = body.rfind(changed.trim_end_matches(';')).unwrap_or(0);
     return_path_gate(body, changed, body[..at].matches('\n').count())
+}
+
+/// #19471: a method call evaluates its receiver on every call, so a change
+/// inside the receiver of a non-combinator method (`collect`) or of an
+/// element-wise `map` through a named function runs on every input. A call
+/// whose own arguments hold a closure, and a combinator that may return
+/// something other than the receiver's contents, keep the change
+/// conditional.
+#[test]
+fn a_change_in_a_map_or_collect_receiver_runs_on_every_input() {
+    let body = |tail: &str| format!("fn tags(list: &str) -> Vec<String> {{\n    {tail}\n}}");
+    let gate_from =
+        |after: &str, before: &str| return_path_gate_from(&body(after), after, Some(before), 1);
+    for (after, before) in [
+        (
+            "list.split(';').map(String::from).collect()",
+            "list.split(',').map(String::from).collect()",
+        ),
+        (
+            "list.lines().skip(2).map(String::from).collect()",
+            "list.lines().skip(1).map(String::from).collect()",
+        ),
+    ] {
+        assert!(
+            matches!(gate_from(after, before), Some(ReturnPathGate::Any)),
+            "{after}"
+        );
+    }
+    for (after, before) in [
+        // The changed value flows through the `map` closure beside it.
+        (
+            "list.split(';').map(|t| t.trim().to_string()).collect()",
+            "list.split(',').map(|t| t.trim().to_string()).collect()",
+        ),
+        // The change is inside the `map` closure.
+        (
+            "list.split(',').map(|t| t.trim_end().to_string()).collect()",
+            "list.split(',').map(|t| t.trim().to_string()).collect()",
+        ),
+        // `and` / `or` may return their argument instead of the receiver.
+        ("first(list).and(second(2))", "first(list).and(second(1))"),
+        (
+            "first(list.trim()).or(second(list))",
+            "first(list).or(second(list))",
+        ),
+    ] {
+        assert!(
+            !matches!(gate_from(after, before), Some(ReturnPathGate::Any)),
+            "{after}"
+        );
+    }
 }
 
 /// #6578: with the changed line's old text, only the part that differs
@@ -7656,9 +7708,40 @@ fn each_refusal_names_the_gate_that_failed() {
         conditional("the scrutinee of a `match`")
     );
     assert_eq!(
-        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => {{}} }}"),
+            ""
+        ),
         conditional("a `match` arm")
     );
+    // #18800: the one arm through which the test can finish runs, so a lone
+    // irrefutable arm and an arm beside only diverging arms are on the path.
+    assert_eq!(
+        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        None
+    );
+    assert_eq!(
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => panic!() }}"),
+            ""
+        ),
+        None
+    );
+    // An arm that binds a name, has a guard, or sits beside an arm that can
+    // finish is refused.
+    for arm_head in ["x => { {pin} }", "true if weight(1) == 1 => { {pin} }"] {
+        assert_eq!(
+            refusal(
+                &format!(
+                    "match true {{ {} _ => panic!() }}",
+                    arm_head.replace("{pin}", pin)
+                ),
+                ""
+            ),
+            conditional("a `match` arm"),
+            "{arm_head}"
+        );
+    }
     assert_eq!(
         refusal(&format!("while {{ {check}; false }} {{}}"), ""),
         conditional("the condition of a `while` loop")
@@ -15632,6 +15715,45 @@ fn priming_fans_the_workspace_macro_scan_out_once_and_lookups_only_read_it() -> 
     assert_eq!(primed.workspace_scan_passes(), passes);
     let leaked = pool.install(scan_fans_out);
     assert!(!leaked, "the priming fan-out must not outlive the prime");
+
+    // #18222: the owner-side non-returning macro scan is primed too, so a
+    // worker that asks for it later only reads the memo, and it holds what
+    // the unprimed in-line scan computes.
+    assert!(
+        primed_index
+            .call_identity_memos
+            .owner_macro_binding_sites
+            .get()
+            .is_some(),
+        "priming fills the owner-side macro scan"
+    );
+    let owner_after = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&primed_index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_after.1, None,
+        "the owner-side lookup after priming must not scan"
+    );
+    let owner_in_line = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_in_line.1,
+        Some(false),
+        "unprimed, the owner-side scan runs in line"
+    );
+    assert!(
+        !owner_macro_binding_sites(&index).is_empty(),
+        "the fixture must yield owner-side sites, or the agreement below is vacuous"
+    );
+    assert_eq!(
+        owner_after.0, owner_in_line.0,
+        "primed and in-line owner scans agree"
+    );
 
     // Same answers whether or not the scan was primed.
     for name in assertion_context_macros() {

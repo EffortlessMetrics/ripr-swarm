@@ -405,12 +405,23 @@ pub(crate) fn read_failure_detail(err: &std::io::Error) -> String {
         "not found".to_string()
     } else {
         let text = err.to_string();
-        // Drop the host errno suffix (`(os error N)`); the leading words keep
-        // the reason in plain language.
-        match text.find(" (os error ") {
-            Some(index) => text[..index].to_string(),
-            None => text,
-        }
+        // Drop only the host errno token (`(os error N)`); the leading words
+        // keep the reason in plain language, and any text after the token
+        // (such as the held-file hint, #17912) is kept.
+        strip_os_error_token(&text)
+    }
+}
+
+/// `text` without its ` (os error N)` token, keeping what precedes and
+/// follows it.
+fn strip_os_error_token(text: &str) -> String {
+    let Some(start) = text.find(" (os error ") else {
+        return text.to_string();
+    };
+    let rest = &text[start + 1..];
+    match rest.find(')') {
+        Some(close) => format!("{}{}", &text[..start], &rest[close + 1..]),
+        None => text[..start].to_string(),
     }
 }
 

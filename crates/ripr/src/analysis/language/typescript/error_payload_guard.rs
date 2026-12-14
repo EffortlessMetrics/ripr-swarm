@@ -16,6 +16,10 @@
 
 use super::*;
 
+mod payload_call;
+
+pub(crate) use payload_call::payload_call_may_reach_owner;
+
 /// One lexical token of a changed line, as far as rule 4 needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LineToken {

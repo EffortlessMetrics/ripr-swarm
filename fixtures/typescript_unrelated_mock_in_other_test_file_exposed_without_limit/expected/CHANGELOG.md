@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_unrelated_mock_in_other_test_file_exposed_without_limit (2)
+
+Reason:
+RIPR-SPEC-0098: #11034 traces the changed comparison to the direct assertion isBulk(10) toBe(true), so infection and propagation read yes; class stays exposed
+
+Command:
+`cargo xtask goldens bless typescript_unrelated_mock_in_other_test_file_exposed_without_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
