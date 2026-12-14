@@ -30,9 +30,9 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
         (
             "owner_return_pin_pointer_glob_shadow",
             "weak",
-            "weakly_exposed",
+            "reachable_unrevealed",
             "same_test_file",
-            "Why weak: test reach to this change is not established",
+            "Why unrevealed: no test is confirmed to reach this change; related tests are linked only by a shared file or name",
         ),
         (
             "owner_self_body_same_name_with_caller_control",
@@ -97,7 +97,7 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
 
 #[test]
 fn unestablished_reach_never_takes_the_weak_discriminator_shortcut() -> Result<(), String> {
-    let original = check_fixture("owner_return_pin_pointer_glob_shadow")?;
+    let original = check_fixture("owner_return_pin_pointer_cfg_binding")?;
     assert_eq!(original.findings.len(), 1);
     assert_eq!(
         original.findings[0].ripr.reveal.discriminate.state,
