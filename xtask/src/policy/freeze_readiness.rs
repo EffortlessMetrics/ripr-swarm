@@ -14,6 +14,8 @@
 //!   landings its rows cite;
 //! - a predicate that read no subject is `not_established`, never `pass`, and
 //!   `ready` needs all eight at `pass`;
+//! - a packet row that only owes execution is debt, not terminality: the
+//!   predicates whose descriptions promise a terminal row report `limited`;
 //! - the receipt is an output only. Nothing here reads a report directory.
 //!
 //! Hosted results (cargo-deny on the candidate, the hard-cut watch on the
@@ -67,7 +69,7 @@ const MAX_LISTED: usize = 12;
 
 const NON_CLAIMS: &[&str] = &[
     "Readiness is the start condition for the freeze. It does not create the candidate ref, activate the freeze, qualify, tag, sign or publish anything.",
-    "A packet row is the #2766 packet's recorded disposition, compared here with Git where Git can answer. A row marked final_candidate_execution_only still owes its proof on the exact candidate under #2769. A cited landing is checked for presence in the candidate's history, not for surviving a later revert.",
+    "A packet row is the #2766 packet's recorded disposition, compared here with Git where Git can answer. A row marked final_candidate_execution_only records execution still owed: the predicates whose descriptions promise a terminal row report `limited`, not `pass`, and the proof stays with the row's execution owner. A pre-pin obligation such as the reduced audit or freeze activation is not moved past the pin; candidate-repeating proof is qualified on the exact candidate under #2769. A cited landing is checked for presence in the candidate's history, not for surviving a later revert.",
     "Hosted check runs are operator-captured observations bound by head_sha. This command does not read GitHub and cannot establish that the public head or the control tip is the current remote head.",
     "A receipt describes the named candidate only. Any later commit on main needs a new run.",
 ];
@@ -545,12 +547,28 @@ fn deny_observation(
     Ok(())
 }
 
-/// Require every named owner issue to have a terminal row in the packet read
-/// at the candidate.
-fn rows_terminal(
+/// What a predicate's description claims about the rows it reads.
+#[derive(Clone, Copy)]
+enum RowClaim {
+    /// The description promises a terminal row, so owed execution is debt.
+    Terminal,
+    /// The description measures the candidate's own state (the deny run, the
+    /// active admission packet); the row's recorded disposition is evidence,
+    /// not a terminality claim.
+    Disposition,
+}
+
+/// Read every named owner issue's row in the packet at the candidate. An
+/// `ExecutionOwed` row is never terminal: the roadmap says the
+/// `final_candidate_execution_only` disposition "neither passes that execution
+/// nor moves a pre-pin audit past the pin". A predicate whose description
+/// promises a terminal row therefore lowers to `limited`; a predicate that
+/// measures the candidate's own state keeps the row as evidence.
+fn rows_recorded(
     predicate: &mut Predicate,
     selection: Option<&SelectionProjection>,
     issues: &[u64],
+    claim: RowClaim,
 ) {
     let Some(selection) = selection else {
         predicate.lower(
@@ -570,9 +588,16 @@ fn rows_terminal(
             let label = format!("row `{}` (#{issue}): {}", row.claim_id, row.resolution);
             match row_cut_state(&row.resolution) {
                 RowCutState::Terminal => predicate.saw(label),
-                RowCutState::ExecutionOwed => predicate.saw(format!(
-                    "{label}; proof is owed on the exact candidate under #2769"
-                )),
+                RowCutState::ExecutionOwed => {
+                    let owed = format!("{label}; proof is owed on the exact candidate");
+                    match claim {
+                        RowClaim::Terminal => predicate.lower(
+                            State::Limited,
+                            format!("{owed}, so the row is not terminal"),
+                        ),
+                        RowClaim::Disposition => predicate.saw(owed),
+                    }
+                }
                 RowCutState::Pending => predicate.lower(State::Limited, label),
                 RowCutState::Hold => predicate.lower(State::Failed, label),
                 RowCutState::Unknown => predicate.lower(State::NotEstablished, label),
@@ -759,7 +784,12 @@ fn dependency_packet(
         "The dependency and advisory packet holds on the candidate",
         &[15068, 3787, 3811],
     );
-    rows_terminal(&mut predicate, selection, &[3787, 3811]);
+    rows_recorded(
+        &mut predicate,
+        selection,
+        &[3787, 3811],
+        RowClaim::Disposition,
+    );
     match git.blob(request.candidate, DENY_PATH)? {
         None => predicate.lower(
             State::Failed,
@@ -795,7 +825,7 @@ fn freeze_activation(
         "The hard-cut freeze is active on exactly the candidate",
         &[5391],
     );
-    rows_terminal(&mut predicate, selection, &[5391]);
+    rows_recorded(&mut predicate, selection, &[5391], RowClaim::Disposition);
     let Some(tip) = request.control_tip else {
         predicate.lower(
             State::NotEstablished,
@@ -899,7 +929,7 @@ fn row_predicate(
     selection: Option<&SelectionProjection>,
 ) -> Predicate {
     let mut predicate = Predicate::new(number, id, title, issues);
-    rows_terminal(&mut predicate, selection, issues);
+    rows_recorded(&mut predicate, selection, issues, RowClaim::Terminal);
     predicate.finish()
 }
 

@@ -325,6 +325,26 @@ fn set_row(selection: &mut Value, issue: u64, key: &str, value: Value) {
     }
 }
 
+/// A row that records execution still owed on the exact candidate, with the
+/// execution owner and non-claim the packet stage law requires.
+fn owe_row(selection: &mut Value, issue: u64) {
+    set_row(
+        selection,
+        issue,
+        "resolution",
+        json!("final_candidate_execution_only"),
+    );
+    set_row(
+        selection,
+        issue,
+        "execution_refs",
+        json!([format!(
+            "https://github.com/EffortlessMetrics/ripr-swarm/issues/{issue}"
+        )]),
+    );
+    set_row(selection, issue, "non_claim", json!(SENTENCE));
+}
+
 #[test]
 fn every_predicate_passes_on_a_complete_cut() -> Result<(), String> {
     let cut = Cut::ready("ready")?;
@@ -513,6 +533,81 @@ fn pending_and_held_rows_are_not_terminal() -> Result<(), String> {
     let receipt = held.evaluate()?;
     assert_eq!(state_of(&receipt, 5), Some(State::Failed), "{receipt:#?}");
     assert_eq!(receipt.verdict, "not_ready");
+    Ok(())
+}
+
+/// `final_candidate_execution_only` records execution still owed. On the
+/// rehearsal base 5976bc82a6 the reduced audit (#3807) and the
+/// candidate-repeating platform proof (#3922/#4508) were owed, and predicates
+/// 5 and 7 read `pass` because the owed row was counted as evidence only. The
+/// descriptions promise a terminal row, so owed execution must be `limited`.
+#[test]
+fn an_execution_owed_row_is_debt_not_a_terminal_row() -> Result<(), String> {
+    let owed = Cut::build("owed", |selection| {
+        for issue in [3807u64, 3922, 4508] {
+            owe_row(selection, issue);
+        }
+    })?;
+    let receipt = owed.evaluate()?;
+    assert_states(&receipt, &[(5, State::Limited), (7, State::Limited)]);
+    for number in [5, 7] {
+        let predicate = receipt
+            .predicates
+            .iter()
+            .find(|predicate| predicate.number == number)
+            .ok_or("predicate is missing")?;
+        assert!(
+            predicate
+                .findings
+                .iter()
+                .any(|finding| finding.contains("proof is owed")),
+            "{predicate:#?}"
+        );
+    }
+
+    // Every predicate whose title promises a terminal row reads the same debt;
+    // 6 and 8 measure the candidate's own state instead of row terminality.
+    let all = Cut::build("owed-terminal", |selection| {
+        for issue in [3920u64, 3921, 3807, 3922, 4508] {
+            owe_row(selection, issue);
+        }
+    })?;
+    assert_states(
+        &all.evaluate()?,
+        &[
+            (3, State::Limited),
+            (4, State::Limited),
+            (5, State::Limited),
+            (7, State::Limited),
+        ],
+    );
+    Ok(())
+}
+
+/// Predicates 6 and 8 do not promise a terminal row: they measure the deny run
+/// and the active admission packet themselves, so an owed row stays evidence.
+#[test]
+fn disposition_predicates_keep_an_owed_row_as_evidence() -> Result<(), String> {
+    let cut = Cut::build("owed-disposition", |selection| {
+        owe_row(selection, 3811);
+        owe_row(selection, 5391);
+    })?;
+    let receipt = cut.evaluate()?;
+    assert_states(&receipt, &[]);
+    for number in [6, 8] {
+        let predicate = receipt
+            .predicates
+            .iter()
+            .find(|predicate| predicate.number == number)
+            .ok_or("predicate is missing")?;
+        assert!(
+            predicate
+                .evidence
+                .iter()
+                .any(|evidence| evidence.contains("final_candidate_execution_only")),
+            "{predicate:#?}"
+        );
+    }
     Ok(())
 }
 
