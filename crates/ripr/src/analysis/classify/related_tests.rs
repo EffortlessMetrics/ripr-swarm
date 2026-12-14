@@ -50,6 +50,7 @@ mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
+mod root_type_rival;
 mod std_receiver;
 mod std_trait_rival;
 mod trait_receiver;
@@ -60,6 +61,15 @@ pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
 pub(in crate::analysis) use fmt_dispatch::{
     assertion_pins_display_string, changes_only_string_literals, is_display_fmt_owner,
 };
+
+/// #18342: the one production function that formats the self type of a
+/// `Display`/`Debug` `fmt` owner, the reach edge above that `fmt`.
+pub(in crate::analysis::classify) fn fmt_dispatch_production_caller<'i>(
+    index: &'i RustIndex,
+    owner: &FunctionSummary,
+) -> Option<&'i FunctionSummary> {
+    fmt_dispatch::production_dispatch_caller(index, owner)
+}
 
 /// Per-pass workspace dependency context for the #2972 cross-crate admit.
 /// Built once per classification pass in the Rust adapter and shared by
@@ -3404,13 +3414,21 @@ fn crate_name_unshadowed_in_file(
     };
     // A macro the file defines or calls in item position may splice an item
     // that rebinds the crate name, unless every such macro is in view and
-    // none can emit a type-namespace binder (#17827).
+    // none can emit a type-namespace binder (#17827). An item only a
+    // WebAssembly build compiles splices nothing into the host build a plain
+    // `cargo test` runs (#17829).
+    let native_host_build = crate::analysis::syntax::native_host_items::is_native_host_test_build(
+        index.member_crates.default_test_features(file).as_ref(),
+    );
     if facts.source.contains("include!")
-        || (super::call_identity::source_may_splice_items(&facts.source, true)
-            && !super::call_identity::local_macros_cannot_rebind_path_root(
-                &facts.source,
-                crate_name,
-            ))
+        || (super::call_identity::source_may_splice_items_in(
+            &facts.source,
+            true,
+            native_host_build,
+        ) && !super::call_identity::local_macros_cannot_rebind_path_root(
+            &facts.source,
+            crate_name,
+        ))
     {
         return false;
     }
@@ -5385,7 +5403,7 @@ fn ident_continues(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric() || unicode_ident::is_xid_continue(ch)
 }
 
-fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
+pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
     let before_ok = start == 0
         || text
             .get(..start)
@@ -7316,7 +7334,17 @@ fn inherent_receiver_call_resolves_with(
                 if free_function_declared(index, &test.file, head) {
                     return false;
                 }
+                // #18930: the test file's own root type of that name is the
+                // bare head when the owner's `impl` lives elsewhere.
                 head == impl_type
+                    && (owner_local
+                        || !index
+                            .source_syntax
+                            .get(index, &test.file)
+                            .and_then(|snapshot| snapshot.tree())
+                            .is_some_and(|tree| {
+                                root_type_rival::root_declares_rival_type(&tree, impl_type)
+                            }))
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
@@ -9860,8 +9888,91 @@ pub(in crate::analysis) fn name_may_denote_free_function_at(
                     && !PRIMITIVE_TYPE_QUALIFIERS.contains(&qualifier)
             });
         }
+        // A function named like a primitive type (`fn f32()`) shares its
+        // spelling with every `-> f32`, `x: f32 =` and `as f32` (#19141).
+        if PRIMITIVE_TYPE_QUALIFIERS.contains(&name)
+            && primitive_name_in_type_position(text, before, after)
+        {
+            return false;
+        }
         true
     }
+}
+
+/// Whether an unqualified primitive-type spelling (`f32`) whose preceding
+/// text ends at `before` (whitespace skipped) and which ends at `after`
+/// stands where only a type can: a return type (`-> f32`), a cast target
+/// (`as f32`), an annotation closed by `=`, `;` or `)` (`x: f32 = ..`,
+/// `(x: f32)`), a generic argument (`Vec<f32>`, `<f32 as T>`, `Map<K, f32>`)
+/// or a path qualifier (`f32::MAX`), and no call paren follows it. A bare
+/// function item fits none of these in ordinary code, and a
+/// call (`x < f32()`, `1 << u8()`, `f32::<T>()`) is excluded first. A
+/// spelling with a comment directly before or after it and any turbofish
+/// keep the naming: the text can be raw source, where a comment hides a
+/// call paren (`a < f32 /* c */ ()`) or supplies a `->` that is not code.
+///
+/// Known limits: a macro that takes `name: f32` or `<f32>` tokens and calls
+/// the second one as a function, and a bare function item compared with a
+/// function pointer or after a cast (`p < f32`, `a < f32 as usize`), read
+/// as type positions.
+///
+/// Fail closed: every other position answers `false` and keeps the naming,
+/// including the ambiguous ones (`a: f32,` is a parameter or a struct
+/// literal field, `[f32; 2]` a type or an array of the function, `&f32` a
+/// reference type or a borrowed function).
+fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> bool {
+    // A call is a call wherever it stands: `x < f32()`, `1 << u8()`.
+    if call_paren_follows(text, after) {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let head = &bytes[..before.min(bytes.len())];
+    let next_at = bytes.get(after..).and_then(|rest| {
+        rest.iter()
+            .position(|byte| !byte.is_ascii_whitespace())
+            .map(|offset| after + offset)
+    });
+    let next = next_at.and_then(|at| bytes.get(at)).copied();
+    // The text may be raw source, so a comment can sit on either side of the
+    // name. One after it can hide a call paren (`a < f32 /* c */ ()`), and
+    // the tail of a `//` line before it can end in `->`, `as` or `:`
+    // (`g( // ->\n f32 )`): keep the naming. A `*/` before the name matches
+    // no rule below.
+    if next_at.is_some_and(|at| matches!(bytes.get(at..at + 2), Some(b"/*" | b"//"))) {
+        return false;
+    }
+    let head_line = head
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |newline| newline + 1);
+    if head[head_line..].windows(2).any(|pair| pair == b"//") {
+        return false;
+    }
+    // `f32::` reads as a path through the type only when a plain segment
+    // follows (`f32::MAX`). A turbofish is a call however its brackets
+    // scan (`f32::<{ 1 > 0 }>()`, `f32::<u8> /* c */ ()`), and a comment
+    // after `::` may hide one.
+    let path_segment_follows = next_at.is_some_and(|at| {
+        bytes.get(at..at + 2) == Some(b"::")
+            && bytes
+                .get(at + 2..)
+                .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+    });
+    if next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::")) && !path_segment_follows {
+        return false;
+    }
+    if head.ends_with(b"->") || head.ends_with(b"<") || next == Some(b'>') {
+        return true;
+    }
+    if ident_ending_at(text, before) == Some("as") {
+        return true;
+    }
+    if head.ends_with(b":") && !head.ends_with(b"::") {
+        return matches!(next, Some(b'=' | b';' | b')'));
+    }
+    // `f32::MAX`: a path through the type.
+    path_segment_follows
 }
 
 /// Whether `owner` is established as a module-level free function: the

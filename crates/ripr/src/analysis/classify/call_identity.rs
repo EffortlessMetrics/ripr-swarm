@@ -163,6 +163,12 @@ pub(crate) struct CallIdentityMemos {
     /// #9218: the same per owner, built even when the owner has no
     /// same-named rival, for resolving a qualified call's spelled path.
     solo_identities: Mutex<SoloIdentities>,
+    /// #19001: the flat-bin placement of each `src/bin/<name>.rs` asked
+    /// about, so the manifest reads behind it run once per file per index
+    /// rather than once per layout or module-path query.
+    mounted_flat_bins: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<PathBuf, std::sync::Arc<Option<MountedFlatBin>>>,
+    >,
     /// RIPR-SPEC-0035: every workspace `const`/`static` by name with its
     /// file and masked initializer, built once per index on first use by
     /// the owner-return pin's self-computed expected-value check.
@@ -860,6 +866,79 @@ fn shared_solo_owner_call_identity(
     built
 }
 
+/// #14558: decides whether a spelled function path settles on one indexed
+/// function, for the fact pass that writes a renaming import's calls as the
+/// path they stand for. One identity per free function of a name, built on
+/// first ask and owned by the caller. The pass asks while the index is still
+/// being built, and the identities fill the index's shared memos as they
+/// read (crate shapes, member re-exports), so the pass clears those memos
+/// when it is done.
+#[derive(Default)]
+pub(in crate::analysis) struct SpelledPathIdentities {
+    by_name: BTreeMap<String, Vec<OwnerCallIdentity>>,
+}
+
+impl SpelledPathIdentities {
+    /// Whether the call `module::name(..)`, spelled in `test`, settles on
+    /// one indexed free function: the path names that function's module
+    /// from the function's own crate, and no same-named definition ripr
+    /// could not place competes for it. A path that reaches no placed
+    /// definition (a re-export module, a dependency, a module ripr does not
+    /// index, a crate layout it cannot classify) does not settle.
+    ///
+    /// Only a function whose identity tells apart every same-named free
+    /// function of its package is offered: a same-named function in the
+    /// package's other crate target (a `main.rs` twin of a library
+    /// function) has no rival identity of its own to refuse the written
+    /// call, so it would take the call by name.
+    pub(in crate::analysis) fn settles(
+        &mut self,
+        index: &RustIndex,
+        test: &TestSummary,
+        module: &[String],
+        name: &str,
+    ) -> bool {
+        let identities = self.by_name.entry(name.to_string()).or_insert_with(|| {
+            let functions = index.functions();
+            let same_named: Vec<&FunctionSummary> = functions
+                .iter()
+                .filter(|function| function.name == name)
+                .collect();
+            same_named
+                .iter()
+                .filter(|function| {
+                    function.item.container == FunctionContainer::Free && function.item.has_body
+                })
+                .filter_map(|function| {
+                    let identity = OwnerCallIdentity::new_with(
+                        function,
+                        same_named.iter().copied(),
+                        index,
+                        true,
+                    )?;
+                    same_named
+                        .iter()
+                        .filter(|other| {
+                            other.item.container == FunctionContainer::Free
+                                && package_key_in(index, &other.file) == identity.owner_package
+                                && !(other.file == function.file
+                                    && other.start_line == function.start_line)
+                        })
+                        .all(|other| identity.settles(index, other))
+                        .then_some(identity)
+                })
+                .collect()
+        });
+        identities
+            .iter()
+            .any(|identity| identity.resolve_call(test, index, module) == CallTarget::Owner)
+    }
+
+    pub(in crate::analysis) fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+}
+
 /// The owner and its same-named, same-package module-level rivals.
 pub(in crate::analysis) struct OwnerCallIdentity {
     name: String,
@@ -1250,7 +1329,12 @@ impl OwnerCallIdentity {
     /// name: the owner passed as a value (`.map(crate::a::render)`, `let f =
     /// render;`) or called through a renaming import (`use crate::a::render
     /// as fast;`). Such a test is unsettled, never `Other`, so it keeps the
-    /// name-only behavior; it never becomes `Owner` either.
+    /// name-only behavior; it never becomes `Owner` here. A call through a
+    /// renaming import whose path settles on one indexed function is
+    /// already written as its path-qualified call when the index is built
+    /// (#14558, `facts/renamed_import_calls.rs`, [`SpelledPathIdentities`]),
+    /// so it resolves above like the spelled path; only an alias that pass
+    /// could not settle reaches this rule.
     fn reached_without_a_call(&self, body: &str, test: &TestScope) -> bool {
         let reaches = |matches: Matches| self.target_of(&matches) != CallTarget::Other;
         if value_mentions(body, &self.name)
@@ -1388,7 +1472,7 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
-            if scope.block_binds(name) {
+            if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
             let imports: Vec<&UseBinding> = scope.imports_of(name).collect();
@@ -1708,10 +1792,10 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
 
 /// Whether `source` invokes `include!` (not `include_str!` or
 /// `include_bytes!`, which yield a value and no item). A source that
-/// mentions the word and does not parse cleanly counts.
+/// spells an invocation and does not parse cleanly counts.
 fn source_includes_a_file(source: &str) -> bool {
     use ra_ap_syntax::{AstNode, ast};
-    if !source.contains("include") {
+    if !spells_include_invocation(source) {
         return false;
     }
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
@@ -1728,6 +1812,32 @@ fn source_includes_a_file(source: &str) -> bool {
                 .and_then(|segment| segment.name_ref())
                 .is_none_or(|name| name.text().trim_start_matches("r#") == "include")
         })
+}
+
+/// Whether the raw text of `source` can hold an `include!` invocation: the
+/// word `include` as a whole identifier with `!` as the next token. A raw
+/// scan that only decides whether [`source_includes_a_file`] parses: text in
+/// a string, a comment or a macro body matches too, and a comment start or
+/// any non-ASCII neighbour is read as a possible invocation, so a miss means
+/// no token sequence `include !` exists in the file. Most files that mention
+/// the word do so in prose or in `include_str!`, and the scan runs over every
+/// indexed file of the workspace (#18913).
+fn spells_include_invocation(source: &str) -> bool {
+    const WORD: &str = "include";
+    let bytes = source.as_bytes();
+    source.match_indices(WORD).any(|(at, _)| {
+        if at
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return false;
+        }
+        let next = bytes[at + WORD.len()..]
+            .iter()
+            .find(|byte| !(byte.is_ascii_whitespace() || **byte == 0x0b));
+        next.is_some_and(|byte| matches!(byte, b'!' | b'/') || !byte.is_ascii())
+    })
 }
 
 /// Whether `file`'s package compiles every file into the crate its location
@@ -2095,6 +2205,9 @@ pub(super) fn definition_module_path_in(
     index: &RustIndex,
     function: &FunctionSummary,
 ) -> Option<Vec<String>> {
+    if let Some(mounted) = mounted_flat_bin(index, &function.file) {
+        return module_path_from(mounted.segments, function, false);
+    }
     match custom_lib_root_reading(index, &function.file) {
         CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
         CustomRootReading::Unplaced => None,
@@ -2106,11 +2219,75 @@ pub(super) fn definition_module_path_in(
 /// reads definitions, so a test module's own path and the owner's path
 /// below a `[lib] path` root are compared in one reading (#14495 review).
 fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    if let Some(mounted) = mounted_flat_bin(index, file) {
+        return Some(mounted.segments);
+    }
     match custom_lib_root_reading(index, file) {
         CustomRootReading::Placed(segments) => Some(segments),
         CustomRootReading::Unplaced => None,
         CustomRootReading::NotBelowRoot => file_module_segments(file),
     }
+}
+
+/// A flat `src/bin/<name>.rs` read as a module of the one explicit `[[bin]]`
+/// root that declares it (#19001).
+#[derive(Clone)]
+struct MountedFlatBin {
+    crate_class: String,
+    segments: Vec<String>,
+}
+
+/// `src/bin/<name>.rs` is its own crate root only when Cargo discovers it.
+/// With `autobins = false` and no target naming it, the file is a module of
+/// the declared bin root that holds `mod <name>;` in the same directory, so
+/// its module path is `[<name>]` relative to that root, not the empty root
+/// path the layout shape gives. Anything less certain (autodiscovery on,
+/// several or unresolved parents, a `#[path]` remap, an unreadable manifest)
+/// returns `None` and keeps the path-shape reading.
+fn mounted_flat_bin(index: &RustIndex, file: &Path) -> Option<MountedFlatBin> {
+    if super::related_tests::path_is_absolute_form(file)
+        || file.extension().is_none_or(|extension| extension != "rs")
+        || file
+            .parent()
+            .is_none_or(|directory| !directory.ends_with("src/bin"))
+    {
+        return None;
+    }
+    index
+        .call_identity_memos
+        .mounted_flat_bins
+        .get_or_build(&file.to_path_buf(), || {
+            mounted_flat_bin_uncached(index, file)
+        })
+        .as_ref()
+        .clone()
+}
+
+/// [`mounted_flat_bin`] for a `.rs` file directly in a `src/bin` directory,
+/// read from the module composition and the package manifest.
+fn mounted_flat_bin_uncached(index: &RustIndex, file: &Path) -> Option<MountedFlatBin> {
+    let name = file.file_stem()?.to_str()?;
+    let context = index.execution_context(file)?;
+    let mut roots = context.roots.iter();
+    let (Some(root), None) = (roots.next(), roots.next()) else {
+        return None;
+    };
+    let [edge] = context.edges.as_slice() else {
+        return None;
+    };
+    if root == file
+        || edge.kind != crate::analysis::facts::SourceRoleProvenanceEdgeKind::Module
+        || edge.parent != *root
+        || edge.child != file
+        || package_remaps_module_paths(index, package_key(file).as_deref())
+        || !index.member_crates.is_flat_bin_module_of(file, root)
+    {
+        return None;
+    }
+    Some(MountedFlatBin {
+        crate_class: format!("bin:{}", root.file_stem()?.to_str()?),
+        segments: vec![name.to_string()],
+    })
 }
 
 /// How a file reads against its package's `[lib] path` root (#14495).
@@ -2632,11 +2809,32 @@ pub(super) fn root_library_item_module_path(
 /// (however its tokens are spaced or commented) or invokes any macro in item
 /// position (when `item_position_macros`). Read from the syntax tree, so `include /* c */ !(..)` counts.
 pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) -> bool {
+    source_may_splice_items_in(source, item_position_macros, false)
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
     parse.tree().syntax().descendants().any(|node| {
+        if native_host_build
+            && (ast::MacroRules::can_cast(node.kind())
+                || ast::MacroDef::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+            && crate::analysis::syntax::native_host_items::compiled_out_on_native_host(&node)
+        {
+            return false;
+        }
         if ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()) {
             return true;
         }
@@ -3124,6 +3322,11 @@ impl CrateLayout {
     }
 
     fn classify(&self, index: &RustIndex, file: &Path) -> CrateClass {
+        // A flat `src/bin/<name>.rs` that its one declared bin root mounts is
+        // that bin crate's module (#19001).
+        if let Some(mounted) = mounted_flat_bin(index, file) {
+            return CrateClass::Crate(mounted.crate_class);
+        }
         // A file a custom library root places is that library's module, even
         // outside `src/` (#14495); one whose crate is not established names
         // none.
@@ -4257,6 +4460,33 @@ pub(super) fn test_calls_only_name_other_crates(
     })
 }
 
+/// Whether an item-position macro invocation in a scope a bare `name` can
+/// see may emit or import an item of that name (#14087 shape C): the
+/// function body, then the first module, then each module a `use super::*;`
+/// reaches. The macro's expansion is not read, so the call may run the
+/// macro's item and not the owner even with no other definition indexed; the
+/// name-only admission of an unsettled call does not apply.
+fn macro_may_bind_bare_name(scopes: &[Arc<NameScope>], name: &str) -> bool {
+    let name = name.trim_start_matches("r#");
+    for scope in scopes {
+        if scope.macro_may_bind(name) {
+            return true;
+        }
+        if scope.defines.contains(name) {
+            return false;
+        }
+        if !scope.fn_body
+            && !scope
+                .globs
+                .iter()
+                .any(|glob| matches!(glob.as_deref(), Some([only]) if only == "super"))
+        {
+            return false;
+        }
+    }
+    false
+}
+
 /// Whether a bare call of the owner's name may supply a boundary input.
 /// With same-named rivals the call must settle on the owner; without rivals
 /// only a settled-away (`Other`) reading declines, while an unsettled
@@ -4280,11 +4510,16 @@ fn bare_owner_call_names_owner(
     }
     if let Some(identity) = shared_solo_owner_call_identity(index, owner) {
         let scope = identity.test_scope(test, index);
+        let scope_chain: &[Arc<NameScope>] = scope
+            .scopes
+            .as_deref()
+            .map_or(&[], |scopes| scopes.scopes.as_slice());
         match identity.target_of(&identity.resolve_spelled(&[], &scope)) {
             CallTarget::Owner => true,
             CallTarget::Other => false,
             CallTarget::Unsettled => {
-                !name_bound_outside_owner_crate(index, owner, test)
+                !macro_may_bind_bare_name(scope_chain, &owner.name)
+                    && !name_bound_outside_owner_crate(index, owner, test)
                     && !bare_name_renames_another_function(index, owner, test)
                     && !bare_name_renamed_in_nested_blocks(index, owner, test)
                     && !super::helper_transfer::test_body_shadows_name(
