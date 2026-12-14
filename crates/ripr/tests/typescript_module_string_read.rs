@@ -228,8 +228,9 @@ fn a_tagged_template_is_not_a_read() -> Result<(), String> {
     Ok(())
 }
 
-/// Another module could mutate an exported object or rebind an exported
-/// `let`, so the value is never followed as a string read and never credits.
+/// An importer can mutate an exported object, and an exported `let` is a live
+/// binding, so the value at the read is not statically known: it is never
+/// followed as a string read and never credits.
 /// Since #18431 a called exported reader of an exported value relates as a
 /// closure entry, so the finding reads `static_unknown`: the reach is real
 /// but the value at the read is not statically known.
