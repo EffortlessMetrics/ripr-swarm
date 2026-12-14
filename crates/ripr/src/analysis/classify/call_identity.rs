@@ -3766,7 +3766,7 @@ pub(in crate::analysis) fn text_calls_owner(
                 match (&owner.impl_context, segments.last()) {
                     (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
                         let rival = index.functions().iter().any(|other| {
-                            unraw_identifier(&other.name) == unraw_identifier(&owner.name)
+                            other.name == owner.name
                                 && other.id != owner.id
                                 && matches!(&other.impl_context,
                                     FunctionImplContext::Impl { self_type: own } if own == self_type)

@@ -240,11 +240,13 @@ share one rule in `analysis/classify/call_identity.rs`:
   sibling `fn r#render` is a rival of the changed owner `render` in the
   rival count, the related-test candidate index and the helper-transfer
   uniqueness check. A test whose `use` imports that sibling is not credited
-  with a call of the owner, and a test importing the owner keeps it. The
-  other places that count or refuse on a same-named function read it the same
-  way (#19605): a raw sibling in the test file's own module, beside a renaming
-  import, in a masked-cast pointer pin, in a derived return binding and in a
-  tuple-match arm withholds credit as a plain sibling does;
+  with a call of the owner, and a test importing the owner keeps it. These
+  further places that count or refuse on a same-named function read it the
+  same way (#19605): a raw sibling in the test file's own module, beside a
+  renaming import, in a masked-cast pointer pin, in a returned binding, and
+  in a tuple-match arm read directly or through a derived value withholds
+  credit as a plain sibling does. A sibling a `macro_rules!` body defines and
+  the method rival check are not covered;
 - the owner-return pin resolves the asserted call operand itself; another
   call in the same test that names the owner lends it nothing;
 - a call settles on the owner only when its path matches the owner and
