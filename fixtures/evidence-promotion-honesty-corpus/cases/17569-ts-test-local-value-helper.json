@@ -1,0 +1,26 @@
+{
+  "id": "typescript_test_local_value_helper",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_test_local_value_helper",
+  "vector": "a_same_file_value_helper_reads_like_the_inline_owner_call",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_claim_no_tests_found"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

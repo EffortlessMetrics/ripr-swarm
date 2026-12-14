@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn input(readiness: Option<Result<String, String>>) -> PolicyOperationsInput {
@@ -164,6 +165,50 @@ fn policy_operations_calibrated_gate_accepts_missing_optional_mutation() {
             .iter()
             .any(|warning| warning.kind == "missing_optional_input")
     );
+}
+
+#[test]
+fn wrong_mutation_calibration_blocks_only_calibrated_gate() -> Result<(), String> {
+    let mut input = with_core_inputs(input(Some(Ok(readiness("ready_for_calibrated_gate")))));
+    let path = "mutation-calibration.json".to_string();
+    input.mutation_calibration_path = Some(path.clone());
+    input.mutation_calibration_json = Some(Ok(
+        r#"{"schema_version":"0.4","metrics":{"matched_total":0}}"#.to_string(),
+    ));
+    let report = build_policy_operations_report(input);
+    assert!(
+        report
+            .input_artifacts
+            .iter()
+            .any(|artifact| artifact.kind == "mutation_calibration"
+                && artifact.status == "malformed")
+    );
+    let blocker = report
+        .promotion_blockers
+        .iter()
+        .find(|item| item.kind == "mutation_calibration_malformed")
+        .ok_or("expected malformed calibration blocker")?;
+    assert_eq!(blocker.target_modes, ["calibrated-gate"]);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|notice| notice.kind == "mutation_calibration_malformed"
+                && notice.message.contains("supported schemas"))
+    );
+    assert!(
+        report
+            .safe_to_promote_to
+            .iter()
+            .any(|assessment| assessment.mode == "baseline-check")
+    );
+    assert!(
+        report
+            .safe_to_promote_to
+            .iter()
+            .all(|assessment| !assessment.source_artifacts.contains(&path))
+    );
+    Ok(())
 }
 
 #[test]
@@ -466,4 +511,21 @@ fn policy_operations_json_and_markdown_are_structured() -> Result<(), String> {
     assert!(markdown.contains("Current ceiling: ready_for_baseline_check"));
     assert!(markdown.contains("## Input Artifacts"));
     Ok(())
+}
+
+#[test]
+fn notice_lines_render_repository_text_literally() {
+    // #17514: notice messages embed supplied paths and input values.
+    let mut fixture = input(Some(Ok(readiness("ready_for_baseline_check"))));
+    fixture.waiver_aging_path = Some("[pwn](https://evil.example).json".to_string());
+    let report = build_policy_operations_report(fixture);
+    let markdown = render_policy_operations_markdown(&report);
+    let notice = markdown
+        .lines()
+        .find(|line| line.starts_with("- ") && line.contains("was supplied"))
+        .unwrap_or_default();
+    assert!(
+        notice.contains("\\[pwn\\](https://evil.example).json"),
+        "the notice must render the path literally:\n{markdown}"
+    );
 }

@@ -30,7 +30,7 @@ pub(super) fn setup_side_owner_channel(
             return Some(format!(
                 "`{}` in {} requests a fixture that calls `{}`",
                 test.name,
-                test.file.display(),
+                display_path(&test.file),
                 owner.name
             ));
         }
@@ -47,12 +47,18 @@ pub(super) fn setup_side_owner_channel(
         if named {
             return Some(format!(
                 "code outside the test functions of {} (module scope, a class body, a setup hook, a fixture or a helper) names `{}`",
-                test.file.display(),
+                display_path(&test.file),
                 owner.name
             ));
         }
     }
     None
+}
+
+/// A test path as the reason shows it, with `/` on every platform so the
+/// text (and the goldens that pin it) does not change with the host.
+fn display_path(path: &std::path::Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 /// The bare names a call to the owner can be spelled with in `test`'s file:

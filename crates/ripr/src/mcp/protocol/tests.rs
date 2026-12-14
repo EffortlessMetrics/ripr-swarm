@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 
 fn json_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {
@@ -1056,8 +1057,10 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // one read; status is not a prerequisite) nets zero: its longer flow
     // sentence is paid for by dropping the INSTRUCTIONS copy of "Refresh
     // after edits" (the refresh description carries it) and the status
-    // description's contradicting "Call this first".
-    assert_eq!(total, 10847);
+    // description's contradicting "Call this first". #18022: the refresh
+    // description's cancellation sentence (was "A cancelled attempt still
+    // commits ...") grew by 14 bytes, inside its 1185 ceiling.
+    assert_eq!(total, 10861);
     Ok(())
 }
 
@@ -1336,7 +1339,7 @@ fn tool_descriptions_state_positive_contracts_and_bounds() -> Result<(), String>
                 // #15983: what an agent must know before a client-side
                 // timeout: status answers, and a repeat is not the fix.
                 "Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status.",
-                "cancelled attempt still commits as a completed snapshot when it finishes",
+                "Cancel or stdin EOF aborts the attempt (failed, nothing committed, last-known-good kept)",
                 "a superseded attempt is never committed",
                 "workspace_unavailable",
                 "unsupported_profile",
@@ -1749,10 +1752,20 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
     // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
     // so only the opt-in full budget moves, from 43,200 to 43,400.
+    // #17007 budget decision: the full listing declares the optional
+    // stale-marker fields (`stale`, `freshness_state`, `retained_from`,
+    // `failed_request_base`) on the refresh and workspace-status scope.
+    // Measured full 43,727 over stdio (slim 12,090, unchanged), so only the
+    // opt-in full budget moves, from 43,400 to 43,900.
+    // #18296 budget decision: the same optional marker is declared on the
+    // success branch of the gap list, gap, limitation, repair card and
+    // prepare schemas (one `with_stale_marker` helper; `const` without a
+    // redundant `type`). Measured full 44,433 over stdio (slim 12,090,
+    // unchanged), so only the opt-in full budget moves, from 43,900 to 44,600.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_400)] {
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 44_600)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?

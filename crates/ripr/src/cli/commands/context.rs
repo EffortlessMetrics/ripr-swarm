@@ -335,7 +335,7 @@ pub(in crate::cli) fn context(args: &[String]) -> Result<(), String> {
     // `--from` artifact path runs no pipeline and wires no sink.
     let progress = (!crate::cli::progress::progress_silenced(quiet, true)).then(|| {
         crate::cli::progress::CliProgressSink::for_stderr(
-            std::io::IsTerminal::is_terminal(&std::io::stderr()),
+            crate::cli::progress::stderr_interactive(),
             crate::cli::progress::ProgressPolicy::STANDARD,
         )
     });
