@@ -139,7 +139,9 @@ suite('Walkthrough Contribution Contract', () => {
 
   test('marketplace README links open the editor walkthrough and PR handoff guides', () => {
     const readme = fs.readFileSync(path.join(extensionRoot, 'README.md'), 'utf8');
-    const links = Array.from(readme.matchAll(/\]\(([^)\s]+)\)/g), ([, href]) => href);
+    // Capture the bare or angle-bracketed destination separately from any optional Markdown title.
+    const inlineLink = /\]\(\s*(?:<([^>\r\n]+)>|([^\s)<>]+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
+    const links = Array.from(readme.matchAll(inlineLink), ([, angled, bare]) => angled ?? bare);
     for (const guide of ['EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md', 'EDITOR_FIRST_PR_BRIDGE_WORKFLOW.md']) {
       const targets = links.filter((href) => href.split(/[?#]/)[0].endsWith('/' + guide));
       assert.ok(targets.length > 0, `README must link to ${guide}`);
