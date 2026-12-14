@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! Near-miss hints for rejected closed-set `ripr.toml` values: a value that is
 //! an accepted spelling in another case, padded, or a small typo names the
 //! value that was meant. Unrelated values keep the plain accepted-values error.

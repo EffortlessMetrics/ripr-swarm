@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/truthiness_swap/attribute_writes.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::operator_namespace_mutations_withhold_only_possible_port_writes",
+]

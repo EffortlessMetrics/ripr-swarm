@@ -20,8 +20,10 @@ import {
   ResolveFailure,
   ResolveFailureKind,
   ResolvedServer,
+  isWindowsBatchShim,
   resolutionFailureRecovery,
-  serverLaunchCommand
+  serverLaunchCommand,
+  windowsBatchShimCommandLine
 } from './serverResolver';
 import { windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
@@ -3763,7 +3765,7 @@ function repairFirstStatusLines(
     lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
     lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
-    lines.push('Next safe command: run ripr: Start Current Repair, or ripr: Copy Current Repair Packet.');
+    lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
     lines.push('Top repair item: not_available');
     lines.push('Related test or target: not_available');
@@ -5883,7 +5885,7 @@ function execRiprProcess(
   cwd: string
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    cp.execFile(command, args, { cwd, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+    const settle = (error: cp.ExecFileException | null, stdout: string, stderr: string): void => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         reject(error);
         return;
@@ -5906,7 +5908,19 @@ function execRiprProcess(
         stdout: typeof stdout === 'string' ? stdout : String(stdout),
         stderr: typeof stderr === 'string' ? stderr : String(stderr),
       });
-    });
+    };
+    // Node refuses a shell-less spawn of a .bat/.cmd shim, so a PATH or
+    // configured shim runs through cmd.exe with the launch's quoting (#17823).
+    if (isWindowsBatchShim(command)) {
+      const shim = windowsBatchShimCommandLine(command, args);
+      if ('refusal' in shim) {
+        reject(new Error(shim.refusal));
+        return;
+      }
+      cp.exec(shim.commandLine, { cwd, maxBuffer: 1024 * 1024 }, settle);
+      return;
+    }
+    cp.execFile(command, args, { cwd, maxBuffer: 1024 * 1024 }, settle);
   });
 }
 

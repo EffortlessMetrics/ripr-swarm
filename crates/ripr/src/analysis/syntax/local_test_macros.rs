@@ -320,7 +320,7 @@ pub(super) fn inner_elements(tree: &SyntaxNode) -> Vec<NodeOrToken<SyntaxNode, S
 /// One invocation argument: its source text and the kinds of its
 /// top-level elements.
 #[derive(Clone)]
-struct Argument {
+pub(super) struct Argument {
     text: String,
     kinds: Vec<SyntaxKind>,
 }
@@ -336,7 +336,7 @@ impl Argument {
 
 /// Splits an invocation's token tree at top-level commas. A trailing comma
 /// is dropped; an empty argument between commas refuses.
-fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>> {
+pub(super) fn top_level_arguments(tree: &ast::TokenTree) -> Option<Vec<Argument>> {
     let elements = inner_elements(tree.syntax());
     let mut arguments = Vec::new();
     let mut current: Vec<NodeOrToken<SyntaxNode, SyntaxToken>> = Vec::new();
@@ -376,7 +376,7 @@ fn argument(elements: &[NodeOrToken<SyntaxNode, SyntaxToken>]) -> Option<Argumen
     })
 }
 
-fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
+pub(super) fn invocation_ends_with_comma(invocation: &ast::TokenTree) -> bool {
     inner_elements(invocation.syntax())
         .last()
         .is_some_and(|element| element.kind() == SyntaxKind::COMMA)
@@ -566,7 +566,7 @@ fn closure_callback_bindings(
 
 /// A matcher of comma-separated `$name:fragment` metavariables, as
 /// `(name, fragment)` pairs; `None` for any other matcher.
-fn simple_matcher(matcher: &SyntaxNode) -> Option<Vec<(String, String)>> {
+pub(super) fn simple_matcher(matcher: &SyntaxNode) -> Option<Vec<(String, String)>> {
     let elements = inner_elements(matcher);
     let mut variables = Vec::new();
     let mut index = 0;
@@ -614,7 +614,7 @@ fn element_text(element: &NodeOrToken<SyntaxNode, SyntaxToken>) -> String {
 /// Whether rustc would match `argument` against `fragment`: `Some(false)`
 /// moves on to the next arm, as rustc does; `None` means ripr cannot tell,
 /// and the invocation is refused rather than guessing an arm.
-fn argument_fits(fragment: &str, argument: &Argument) -> Option<bool> {
+pub(super) fn argument_fits(fragment: &str, argument: &Argument) -> Option<bool> {
     match fragment {
         "ident" => match argument.single() {
             Some(SyntaxKind::IDENT) => Some(true),
@@ -836,7 +836,7 @@ pub(super) fn imported_names(root: &SyntaxNode) -> BTreeSet<String> {
 /// Replaces each `$name` in a transcriber's body (its delimiters
 /// stripped) with the argument `lookup` binds it to, with that argument's
 /// fragment kind.
-fn substitute<'a>(
+pub(super) fn substitute<'a>(
     transcriber: &SyntaxNode,
     lookup: impl Fn(&str) -> Option<(&'a str, &'a Argument)>,
 ) -> Option<String> {
@@ -1418,7 +1418,7 @@ fn is_assertion_only_test(row: &str) -> bool {
         .is_none_or(|tail| is_assertion(Some(tail)))
 }
 
-/// Whether one substituted row declares a scope word or more than one `fn`.
+/// Whether the text declares a scope word or more than one `fn`.
 fn text_defines_nested_scope(text: &str) -> bool {
     if text.contains('|') {
         return true;
@@ -1440,7 +1440,33 @@ fn text_defines_nested_scope(text: &str) -> bool {
 
 /// Whether a transcriber body declares a scope word or more than one `fn`.
 fn defines_nested_scope(body: &ast::TokenTree) -> bool {
-    text_defines_nested_scope(&body.syntax().text().to_string())
+    text_defines_nested_scope(&text_without_string_contents(body.syntax()))
+}
+
+/// Whether one substituted arrow row (of a table or of a one-row matcher)
+/// declares a scope word or more than one `fn`. A row that does not parse is
+/// refused.
+fn row_defines_nested_scope(row: &str) -> bool {
+    parse_clean_source_file(row).is_none_or(|parse| {
+        text_defines_nested_scope(&text_without_string_contents(parse.tree().syntax()))
+    })
+}
+
+/// The node's text with every string literal token replaced by `""`. The
+/// scope scan reads words and punctuation, and a string literal's content
+/// (`"ABCD!"`, `"let it be"`, `"a|b"`) is data that can name no macro and
+/// bind no name (#18979). Character literals and comments are kept as
+/// written.
+fn text_without_string_contents(node: &SyntaxNode) -> String {
+    node.descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .map(|token| match token.kind() {
+            SyntaxKind::STRING | SyntaxKind::BYTE_STRING | SyntaxKind::C_STRING => {
+                "\"\"".to_string()
+            }
+            _ => token.text().to_string(),
+        })
+        .collect()
 }
 
 /// The transcriber of a [`single_row_matcher`] arm, substituted once. It
@@ -1463,7 +1489,7 @@ fn expand_single_row(
             .get(name)
             .map(|(fragment, argument)| (fragment.as_str(), argument))
     })?;
-    (!text_defines_nested_scope(&text)
+    (!row_defines_nested_scope(&text)
         && is_assertion_only_test(&text)
         && !text_invokes_local_macro(&text, local_macros)
         && !text_has_conditional_attribute(&text))
@@ -1507,8 +1533,7 @@ fn expand_rows(
         })?;
         // A `tt` row element can supply the `fn`, `mod` or `use` the authored
         // body lacks, so the scope refusal also reads each substituted row.
-        if arrow_rows
-            && (text_defines_nested_scope(&expanded) || !is_assertion_only_test(&expanded))
+        if arrow_rows && (row_defines_nested_scope(&expanded) || !is_assertion_only_test(&expanded))
         {
             return None;
         }
