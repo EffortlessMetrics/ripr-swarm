@@ -361,3 +361,115 @@ fn a_parent_found_only_through_a_link_withholds_the_identity() -> Result<(), Str
     }
     Ok(())
 }
+
+/// #19616: a path that leaves the root brings sources the identity never
+/// hashes, so each such shape withholds it; the same shapes kept inside the
+/// root keep it.
+#[test]
+fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
+    const WITH_DEPENDENCY: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n";
+    for (name, relative, text, kept) in [
+        (
+            "in-root path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"crates/h\" }}\n"),
+            true,
+        ),
+        (
+            "in-root dependency spelled through ..",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"crates/../crates/h\" }}\n"),
+            true,
+        ),
+        (
+            "path dependency outside",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"../helper\" }}\n"),
+            false,
+        ),
+        (
+            "absolute path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"/opt/helper\" }}\n"),
+            false,
+        ),
+        (
+            "target-specific dev-dependency outside",
+            "Cargo.toml",
+            format!(
+                "{ROOT_MANIFEST}\n[target.'cfg(unix)'.dev-dependencies]\nh = {{ path = \"../helper\" }}\n"
+            ),
+            false,
+        ),
+        (
+            "patch outside",
+            "Cargo.toml",
+            format!("{ROOT_MANIFEST}\n[patch.crates-io]\nserde = {{ path = \"../serde\" }}\n"),
+            false,
+        ),
+        (
+            "library target outside",
+            "Cargo.toml",
+            format!("{ROOT_MANIFEST}\n[lib]\npath = \"../shared/lib.rs\"\n"),
+            false,
+        ),
+        (
+            "build script outside",
+            "Cargo.toml",
+            ROOT_MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nbuild = \"../build.rs\"\n",
+            ),
+            false,
+        ),
+        (
+            "nested member climbing out",
+            "crates/m/Cargo.toml",
+            format!("{MANIFEST}\n[dependencies]\nh = {{ path = \"../../../helper\" }}\n"),
+            false,
+        ),
+        (
+            "nested member pointing at a sibling",
+            "crates/m/Cargo.toml",
+            format!("{MANIFEST}\n[dependencies]\nh = {{ path = \"../h\" }}\n"),
+            true,
+        ),
+        (
+            "unparseable nested manifest",
+            "crates/m/Cargo.toml",
+            "[package\n".to_string(),
+            false,
+        ),
+        (
+            "configuration path override outside",
+            ".cargo/config.toml",
+            "paths = [\"../helper\"]\n".to_string(),
+            false,
+        ),
+        (
+            "configuration source directory outside",
+            ".cargo/config.toml",
+            "[source.vendored]\ndirectory = \"../vendor\"\n".to_string(),
+            false,
+        ),
+        (
+            "configuration include outside",
+            ".cargo/config.toml",
+            "include = [\"../../shared.toml\"]\n".to_string(),
+            false,
+        ),
+        (
+            "configuration include inside",
+            ".cargo/config.toml",
+            "include = [\"extra.toml\", \"../shared.toml\"]\n".to_string(),
+            true,
+        ),
+    ] {
+        let root = scratch("outside-path")?;
+        write_tree(&root)?;
+        assert!(identity(&root).is_some(), "{name}: control");
+        write(&root, relative, &text)?;
+        assert_eq!(identity(&root).is_some(), kept, "{name}");
+    }
+    Ok(())
+}

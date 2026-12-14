@@ -5271,7 +5271,9 @@ impl PortableKeyInputs {
     /// the identity while byte-identical trees at different paths otherwise do.
     ///
     /// `None` (the route stays closed) when the tree cannot be described by
-    /// itself: a member outside the root, a symlink that leaves the root or an
+    /// itself: a member outside the root, an in-root manifest or Cargo
+    /// configuration naming a path outside the root (#19616), a symlink that
+    /// leaves the root or an
     /// incomplete symlink listing, an unreadable in-root configuration file, or
     /// a root whose Cargo inputs may come from a parent directory
     /// ([`super::workspace::root_depends_on_ancestor_cargo_inputs`], which
@@ -5286,6 +5288,7 @@ impl PortableKeyInputs {
     fn fold_with(&self, root: &Path, may_select_a_target: bool) -> Option<String> {
         if self.has_out_of_root_members
             || super::workspace::root_depends_on_ancestor_cargo_inputs(root)
+            || names_a_path_outside_root(root)
         {
             return None;
         }
@@ -5305,6 +5308,95 @@ impl PortableKeyInputs {
             self.linked_roots.as_deref().unwrap_or_default(),
         )))
     }
+}
+
+/// #19616: whether an in-root Cargo manifest or in-root Cargo configuration
+/// names a path that resolves outside `root`. Such a path (a `path`
+/// dependency, a `[patch]`/`[replace]` path, a target path, `package.build`,
+/// or a configuration `paths`/`directory`/`include` value) brings sources the
+/// portable identity never hashes, and at another checkout path it can name a
+/// different crate entirely, so the identity is withheld (like an
+/// out-of-root member). The check is lexical and fails closed: an absolute
+/// path, a path that climbs above the root, or a manifest or configuration
+/// file that cannot be read or parsed all count as leaving the root.
+fn names_a_path_outside_root(root: &Path) -> bool {
+    let mut manifests = Vec::new();
+    collect_named_workspace_files(root, root, "Cargo.toml", &mut manifests);
+    let manifest_leaves = manifests.iter().any(|(relative, bytes)| {
+        let Some(table) = parse_toml_bytes(bytes) else {
+            return true;
+        };
+        let directory = relative.parent().unwrap_or_else(|| Path::new(""));
+        let build_leaves = table
+            .get("package")
+            .and_then(|package| package.get("build"))
+            .and_then(toml::Value::as_str)
+            .is_some_and(|build| relative_path_leaves_root(directory, build));
+        build_leaves || toml_paths_leave_root(&table, directory, &["path"])
+    });
+    if manifest_leaves {
+        return true;
+    }
+    // Cargo resolves configuration `paths` and source directories against the
+    // directory that holds `.cargo/` (the root itself) and `include` against
+    // the including file's own directory (`.cargo/`).
+    [".cargo/config", ".cargo/config.toml"].iter().any(|name| {
+        let path = root.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => true,
+            Ok(_) => std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| parse_toml_bytes(&bytes))
+                .is_none_or(|table| {
+                    toml_paths_leave_root(&table, Path::new(""), &["path", "paths", "directory"])
+                        || toml_paths_leave_root(&table, Path::new(".cargo"), &["include"])
+                }),
+        }
+    })
+}
+
+fn parse_toml_bytes(bytes: &[u8]) -> Option<toml::Table> {
+    std::str::from_utf8(bytes).ok()?.parse::<toml::Table>().ok()
+}
+
+/// Any string (or array-of-strings, or `{ path = .. }` table) value under one
+/// of `keys`, at any depth of `table`, that resolves outside the root.
+fn toml_paths_leave_root(table: &toml::Table, directory: &Path, keys: &[&str]) -> bool {
+    fn value_leaves(value: &toml::Value, directory: &Path, keys: &[&str], keyed: bool) -> bool {
+        match value {
+            toml::Value::String(path) => keyed && relative_path_leaves_root(directory, path),
+            toml::Value::Array(items) => items
+                .iter()
+                .any(|item| value_leaves(item, directory, keys, keyed)),
+            toml::Value::Table(table) => table.iter().any(|(key, value)| {
+                value_leaves(value, directory, keys, keys.contains(&key.as_str()))
+            }),
+            _ => false,
+        }
+    }
+    table
+        .iter()
+        .any(|(key, value)| value_leaves(value, directory, keys, keys.contains(&key.as_str())))
+}
+
+/// Lexically: `path`, read from root-relative `directory`, is absolute or
+/// climbs above the root.
+fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
+    use std::path::Component;
+    let mut depth = 0usize;
+    for component in directory.components().chain(Path::new(path).components()) {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return true,
+            },
+            Component::RootDir | Component::Prefix(_) => return true,
+        }
+    }
+    false
 }
 
 /// The identity read standalone, walking the workspace itself: the gate side,
