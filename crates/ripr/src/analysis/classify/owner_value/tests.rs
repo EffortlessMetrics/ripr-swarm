@@ -619,16 +619,22 @@ fn an_overflow_outside_the_parameter_type_is_unread() {
         1,
         "    100 * 101",
     );
+    assert!(widening.is_some(), "both versions are in the subset");
     // The after version returns 10000 as a `u32`: the pin tells the
-    // versions apart and keeps its credit.
-    assert!(widening.is_none_or(|change| !change.provably_unpinned("f", "f(1)", "10000")));
+    // versions apart and keeps its credit (wrapped at `u8` it read 16).
+    assert!(widening.is_some_and(|change| !change.provably_unpinned("f", "f(1)", "10000")));
+    // `100 * 3` is an `i32` here and never equals 44; wrapped at `u8` it
+    // would (300 - 256), sending both versions down the guard and refusing
+    // the discriminating tail pin 3.
     let literal_only = ClosedChange::read(
-        "fn f(a: u8, b: u8) -> u8 {\n    if 200 * 2 > 300 {\n        return a;\n    }\n    a + b\n}\n",
+        "fn f(a: u8, b: u8) -> u8 {\n    if 100 * 3 == 44 {\n        return a;\n    }\n    a + b\n}\n",
         "f",
         4,
         "    a * b",
     );
-    assert!(literal_only.is_none_or(|change| !change.provably_unpinned("f", "f(1, 2)", "77")));
+    assert!(literal_only.is_some(), "both versions are in the subset");
+    assert!(literal_only.is_some_and(|change| !change.provably_unpinned("f", "f(1, 2)", "3")));
+    // `u128` stops at `i128::MAX` here, so its wrap is not read.
     let wide = ClosedChange::read(
         "fn s(a: u128, b: u128) -> u128 {\n    a + b\n}\n",
         "s",
