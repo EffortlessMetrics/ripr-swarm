@@ -1680,6 +1680,25 @@ fn argument_list_activates_boundary(
             &left_literals,
         );
     }
+    // #16114: `p.age >= 18` called as `adult(&P { age: 18, .. })` reaches
+    // the boundary through the record literal's own `age` initializer, when
+    // the owner reads `p` only through named fields (the activation reading
+    // of #17961). Any other operand shape pairs nothing here.
+    if let Some((parameter, field)) = left.split_once('.')
+        && let Some(index) = parameter_index(&parameters, parameter)
+        && !field.is_empty()
+        && field
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        && let Some(argument) = arguments.get(index)
+        && let Some(initializer) =
+            super::activation::record_field_argument(owner, parameter, field, argument)
+    {
+        return values_overlap(
+            &pairing_argument_values(test, &initializer, scope),
+            &extract_literals(&right),
+        );
+    }
     false
 }
 

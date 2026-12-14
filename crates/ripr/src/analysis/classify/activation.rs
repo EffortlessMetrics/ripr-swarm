@@ -299,6 +299,25 @@ fn record_field_parts(
         .unwrap_or_else(|| vec![argument.to_string()])
 }
 
+/// #16114: the initializer a record literal `argument` writes for
+/// `parameter.field`, when `owner` reads `parameter` only through named
+/// fields, `field` is one of them, and the literal writes it explicitly (no
+/// `..base` spread). Fail-closed: any other shape gives `None`.
+pub(in crate::analysis) fn record_field_argument(
+    owner: &FunctionSummary,
+    parameter: &str,
+    field: &str,
+    argument: &str,
+) -> Option<String> {
+    let read = parameter_fields_read(owner, parameter)?;
+    if !read.contains(field) {
+        return None;
+    }
+    let only = std::iter::once(field.to_string()).collect();
+    let mut values = record_argument_fields(argument, &only)?;
+    (values.len() == 1).then(|| values.remove(0))
+}
+
 /// #17961: the fields of `parameter` that `owner`'s body reads, when it
 /// reads the parameter only as `parameter.field`. Any other use (passed on,
 /// matched, borrowed whole, a shorthand `W { p }` field, named inside a
