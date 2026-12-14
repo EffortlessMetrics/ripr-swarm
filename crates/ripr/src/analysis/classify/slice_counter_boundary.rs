@@ -286,7 +286,7 @@ fn asserted_expected(line: &str, owner: &str) -> Option<String> {
 /// Whether every identifier in an expected value names a constant the test
 /// cannot have computed from the owner: a capitalised path segment (a type or
 /// variant such as `Ok`, `ChunkError::TooLong`), any segment after `::`
-/// (`u64::MAX`), a primitive type before `::`, `true`, `false` or `as`. A
+/// (`u64::MAX`), a primitive type name, `true`, `false` or `as`. A
 /// lower-case local, a function call or a free `SCREAMING` constant (which a
 /// `const fn` owner could have computed) is refused.
 fn names_only_constants(text: &str) -> bool {
@@ -320,14 +320,15 @@ fn names_only_constants(text: &str) -> bool {
         let word = &masked[start..stop];
         let after_path = masked[..start].trim_end().ends_with("::");
         let before_path = masked[stop..].trim_start().starts_with("::");
-        let byte_literal = word == "b" && masked[stop..].starts_with('\'');
+        let byte_literal =
+            word == "b" && text.get(stop..).is_some_and(|rest| rest.starts_with('\''));
         let capitalised = word.starts_with(|ch: char| ch.is_uppercase());
         let free_screaming =
             word.len() > 1 && word.chars().all(|ch| !ch.is_lowercase()) && !before_path;
         let allowed = after_path
             || byte_literal
             || matches!(word, "true" | "false" | "as")
-            || (before_path && PRIMITIVES.contains(&word))
+            || PRIMITIVES.contains(&word)
             || (capitalised && !free_screaming);
         if !allowed {
             return false;
