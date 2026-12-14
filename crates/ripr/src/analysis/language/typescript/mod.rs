@@ -233,6 +233,7 @@ mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
 mod related_tests;
@@ -263,6 +264,9 @@ mod spread_override_guard;
 mod static_limit;
 mod static_require_binding;
 mod switch_return_witness;
+mod symbol_key_clone_guard;
+#[cfg(test)]
+mod symbol_key_clone_guard_tests;
 mod table_loop_rows;
 mod table_rows;
 mod ternary_arm_guard;
@@ -373,6 +377,7 @@ pub(crate) use row_miss::*;
 pub(crate) use spread_override_guard::*;
 pub(crate) use static_limit::*;
 use suite_factory::SuiteFactoryExpansion;
+pub(crate) use symbol_key_clone_guard::*;
 
 /// One file's facts waiting for the end-of-phase-1 flush to the fact store.
 struct PendingFactStore {
