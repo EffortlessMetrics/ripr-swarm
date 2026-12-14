@@ -145,6 +145,14 @@ settlement. Library callers retain their own signal policy; only the explicit
 standalone process entry registers handlers. Linux fixture execution does not
 qualify other native platforms, arbitrary descendants or real exporter parity.
 
+On Unix the exporter stays in RIPR's process group, so a terminal interrupt
+reaches it directly and RIPR's own timeout or cancellation kill reaches only
+the exporter process. On Linux that kill first stops and kills the exporter's
+descendants found through their parent chain, so a wrapper's children do not
+outlive the timeout (#19412). A process already re-parented away (a
+double-forked daemon) is not found; other Unix platforms keep the direct kill;
+Windows contains the tree through its Job Object.
+
 
 ### Packet status
 
@@ -824,7 +832,18 @@ Expected RIPR behavior:
 
 ## Test Mapping
 
-Follow-up implementation tests should map as:
+The adapter tests require the opt-in Perl feature.
+
+```bash
+cargo test -p ripr --lib --features lang-perl analysis::language::perl::tests::
+```
+
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_accepts_v1_and_v2_schema_versions`
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_rejects_unknown_schema_version`
+- `crates/ripr/src/analysis/language/perl/tests.rs::perl_fact_packet_adapter_keeps_verify_command_as_fact_not_result`
+- `crates/ripr/src/analysis/language/perl/tests.rs::h1_dynamic_dispatch_limitation_suppresses_concrete_repair_gap`
+
+The original coverage plan grouped these concerns by work item.
 
 - `spec/ripr-perl-facts-v1`: packet parse, schema version, enum validation,
   deterministic sort, and fixture roundtrip.
@@ -845,7 +864,11 @@ Follow-up implementation tests should map as:
 
 ## Implementation Mapping
 
-The next PRs are:
+- `crates/ripr/src/analysis/language/perl/mod.rs` owns the opt-in adapter.
+  It consumes packet facts. A supplied verification command is data until
+  a separate runner executes it.
+
+The original implementation sequence was as follows.
 
 1. Add packet model and parser tests for canned fixtures.
 2. Add fixture-only `PerlAdapter` consuming the packet.

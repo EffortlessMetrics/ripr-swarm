@@ -200,6 +200,15 @@ enum Position {
     /// expression, an operand of `&&` or `||`, a call argument, an array
     /// element, a field value, or a ternary condition or arm.
     Operand,
+    /// #19444: an [`Position::Operand`] that may also open the line, because
+    /// the caller has shown that the line above leaves an operand open.
+    ContinuedOperand,
+}
+
+impl Position {
+    fn reads_operands(self) -> bool {
+        matches!(self, Self::Operand | Self::ContinuedOperand)
+    }
 }
 
 /// Every `param <op> number` comparison of `line` that is code and sits in
@@ -240,7 +249,7 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
             // A ternary condition may open the line. A bare operand may not:
             // the line can continue `base +` from the line above, where the
             // comparison is not the whole operand.
-            None => position == Position::TernaryCondition,
+            None => position != Position::Operand,
             Some('(' | '{' | ',' | ':') => true,
             Some('?') => before >= 2 && !matches!(chars[before - 2], '?' | '.'),
             Some('=') => before < 2 || !matches!(chars[before - 2], '=' | '!' | '<' | '>'),
@@ -253,9 +262,9 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
             }
             // `x && param >= 1`, `x || param >= 1`, `[param >= 1]`: the
             // comparison binds tighter than the operator before it.
-            Some('&') => position == Position::Operand && before >= 2 && chars[before - 2] == '&',
-            Some('|') => position == Position::Operand && before >= 2 && chars[before - 2] == '|',
-            Some('[') => position == Position::Operand,
+            Some('&') => position.reads_operands() && before >= 2 && chars[before - 2] == '&',
+            Some('|') => position.reads_operands() && before >= 2 && chars[before - 2] == '|',
+            Some('[') => position.reads_operands(),
             Some(_) => false,
         };
         if !starts_operand {
@@ -279,14 +288,17 @@ fn conditions(line: &str, position: Position) -> Vec<(usize, usize, Condition<'_
         // binds tighter than it (`+`, `*`, a member read) may follow the
         // number.
         // The end of the line does not end it: the next line may continue
-        // the number with `+ 2`, which would move the boundary.
+        // the number with `+ 2`, which would move the boundary. The
+        // continued reading (#19444) is the exception, because its caller
+        // checks the line below.
         let ends_operand = match chars.get(after) {
             Some(')' | '}' | ']' | ',' | ';' | ':') => true,
             Some('&') => chars.get(after + 1) == Some(&'&'),
             Some('|') => chars.get(after + 1) == Some(&'|'),
-            Some(_) | None => false,
+            None => position == Position::ContinuedOperand,
+            Some(_) => false,
         };
-        if !(ends_condition || position == Position::Operand && ends_operand) {
+        if !(ends_condition || position.reads_operands() && ends_operand) {
             continue;
         }
         if !mask[ident_start..number_end].iter().all(|code| *code) {
@@ -358,8 +370,107 @@ fn comparison_edit_in(
         new_text: text(new_line, *new_start, *new_end),
         old: (before.comparison, before.literal),
         new: (after.comparison, after.literal),
-        operand: position == Position::Operand,
+        operand: position.reads_operands(),
     })
+}
+
+/// The code of `line` with a trailing `//` comment and outer spaces removed.
+fn code_text(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut at = 0;
+    let mut quote = None;
+    while at < chars.len() {
+        match (quote, chars[at]) {
+            (Some(_), '\\') => at += 1,
+            (Some(open), c) if c == open => quote = None,
+            (None, '\'' | '"' | '`') => quote = Some(chars[at]),
+            (None, '/') if chars.get(at + 1) == Some(&'/') => break,
+            _ => {}
+        }
+        at += 1;
+    }
+    chars[..at].iter().collect::<String>().trim().to_string()
+}
+
+/// Whether the line above ends by opening a fresh operand: a trailing `&&`,
+/// `||`, lone `?`, `(`, `[` or `,`. A trailing `+`, `=` or `return` does not:
+/// the next line then is not a whole operand, or never runs.
+fn leaves_operand_open(line_above: &str) -> bool {
+    let code = code_text(line_above);
+    if code.ends_with("&&") || code.ends_with("||") {
+        return true;
+    }
+    match code.strip_suffix('?') {
+        Some(rest) => !rest.ends_with('?'),
+        None => code.ends_with(['(', '[', ',']),
+    }
+}
+
+/// Whether the line below lets a comparison that ends the changed line end
+/// its operand there: it opens with a closer, a separator, `&&`, `||` or a
+/// lone `?`, none of which binds tighter than the comparison.
+fn closes_operand(line_below: &str) -> bool {
+    let code = code_text(line_below);
+    if code.starts_with("&&") || code.starts_with("||") {
+        return true;
+    }
+    match code.strip_prefix('?') {
+        Some(rest) => !rest.starts_with(['?', '.']),
+        None => code.starts_with([')', ']', '}', ',', ';', ':']),
+    }
+}
+
+/// #19444: [`ts_operand_comparison_edit`] for a comparison that opens a
+/// continuation line (`return ready &&` above, `a > 60;` changed). The line
+/// above must leave an operand open, and when the comparison runs to the end
+/// of the changed line the line below must close it; `None` otherwise, which
+/// keeps the ladder verdict.
+pub(crate) fn ts_continued_operand_comparison_edit(
+    line_above: &str,
+    old_line: &str,
+    new_line: &str,
+    line_below: Option<&str>,
+) -> Option<ComparisonEdit> {
+    if !leaves_operand_open(line_above) {
+        return None;
+    }
+    let edit = comparison_edit_in(old_line, new_line, Position::ContinuedOperand)?;
+    let code = code_text(new_line);
+    if code.ends_with(|c: char| c.is_ascii_digit() || c == '.')
+        && !line_below.is_some_and(closes_operand)
+    {
+        return None;
+    }
+    Some(edit)
+}
+
+/// [`ts_continued_operand_comparison_edit`] for the changed `line` of
+/// `owner`, reading the lines around it from the owner's source. `None` when
+/// the changed line opens or closes the owner, the source does not hold the
+/// new line there, or a template literal is open across the line break.
+pub(crate) fn ts_continued_operand_comparison_edit_at(
+    line: usize,
+    old_line: &str,
+    new_line: &str,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<ComparisonEdit> {
+    let lines = owner_source_lines(owner, workspace_root)?;
+    let at = line.checked_sub(owner.start_line)?;
+    let (above, here) = (lines.get(at.checked_sub(1)?)?, lines.get(at)?);
+    if here.trim() != new_line.trim() {
+        return None;
+    }
+    let backticks = |text: &String| text.matches('`').count();
+    if lines[..at].iter().map(backticks).sum::<usize>() % 2 != 0 {
+        return None;
+    }
+    ts_continued_operand_comparison_edit(
+        above,
+        old_line,
+        new_line,
+        lines.get(at + 1).map(String::as_str),
+    )
 }
 
 impl ComparisonEdit {

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for the TypeScript preview adapter.
 
 mod classification_property_tests;
@@ -123,21 +124,36 @@ fn smoke_assertion() -> TypeScriptAssertion {
         oracle_confidence: OracleConfidence::Low,
         rendered_call: None,
         loose_number_expected: false,
+        loose_literal_pin: false,
         expected_object_const: None,
         compares_reference_identity: false,
     }
 }
 
-pub(super) fn weak_direct_test_for(owner_name: &str) -> TypeScriptTest {
+/// A synthetic test can establish recognition from its supplied oracles just
+/// as admission_of does. Only the source scan can establish absence (#6889).
+fn fixture_admission(assertions: &[TypeScriptAssertion]) -> TypeScriptAssertionAdmission {
+    if assertions
+        .iter()
+        .any(|assertion| assertion.oracle_kind != OracleKind::Unknown)
+    {
+        TypeScriptAssertionAdmission::Recognized
+    } else {
+        TypeScriptAssertionAdmission::Unresolved
+    }
+}
+
+fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTest {
     TypeScriptTest {
-        name: format!("{owner_name} smoke"),
-        local_name: format!("{owner_name} smoke"),
-        describe_names: Vec::new(),
-        file: PathBuf::from("tests/lib.test.ts"),
+        name: String::new(),
+        local_name: String::new(),
+        file: PathBuf::new(),
         line: 1,
+        body_text: String::new(),
+        assertion_admission: fixture_admission(&assertions),
+        assertions,
+        describe_names: Vec::new(),
         reach_body_text: None,
-        body_text: format!("const result = {owner_name}(50, 100);\nexpect(result).toBeTruthy();"),
-        assertions: vec![smoke_assertion()],
         type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
@@ -152,10 +168,74 @@ pub(super) fn weak_direct_test_for(owner_name: &str) -> TypeScriptTest {
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
         conditional_registration: None,
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
+        imports_in_file: Default::default(),
+    }
+}
+
+#[test]
+fn synthetic_test_admission_distinguishes_empty_and_mixed_assertions() {
+    assert_eq!(
+        fixture_with_assertions(Vec::new()).assertion_admission,
+        TypeScriptAssertionAdmission::Unresolved,
+    );
+    let unknown = TypeScriptAssertion {
+        matcher: "toBeEven".to_string(),
+        oracle_kind: OracleKind::Unknown,
+        oracle_strength: OracleStrength::Unknown,
+        ..smoke_assertion()
+    };
+    for assertions in [
+        vec![unknown.clone(), smoke_assertion()],
+        vec![smoke_assertion(), unknown],
+    ] {
+        assert_eq!(
+            fixture_with_assertions(assertions).assertion_admission,
+            TypeScriptAssertionAdmission::Recognized,
+        );
+    }
+}
+
+#[test]
+fn synthetic_test_admission_follows_recognized_assertions() {
+    for test in [
+        weak_direct_test_for("discount"),
+        exact_value_test("discount", "discount(4)", "2"),
+        mock_interaction_test_for("discount"),
+        heuristic_name_test_for("discount"),
+    ] {
+        assert_eq!(
+            test.assertion_admission,
+            TypeScriptAssertionAdmission::Recognized,
+            "{}",
+            test.name,
+        );
+    }
+
+    let unknown = direct_test_with_assertion(
+        "custom matcher",
+        "discount",
+        "expect(discount(4)).toBeEven();",
+        "toBeEven",
+        0,
+        OracleKind::Unknown,
+        OracleStrength::Unknown,
+    );
+    assert_eq!(
+        unknown.assertion_admission,
+        TypeScriptAssertionAdmission::Unresolved,
+    );
+}
+
+pub(super) fn weak_direct_test_for(owner_name: &str) -> TypeScriptTest {
+    TypeScriptTest {
+        name: format!("{owner_name} smoke"),
+        local_name: format!("{owner_name} smoke"),
+        file: PathBuf::from("tests/lib.test.ts"),
+        line: 1,
+        body_text: format!("const result = {owner_name}(50, 100);\nexpect(result).toBeTruthy();"),
         imports_in_file: vec![TypeScriptImport {
             source: "../src/lib".to_string(),
             imported: Some(owner_name.to_string()),
@@ -163,6 +243,7 @@ pub(super) fn weak_direct_test_for(owner_name: &str) -> TypeScriptTest {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![smoke_assertion()])
     }
 }
 
@@ -190,14 +271,19 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
     TypeScriptTest {
         name: format!("{owner_name} records status"),
         local_name: format!("{owner_name} records status"),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: format!(
             "const sink = {{ record: vi.fn() }};\n{owner_name}(status, sink);\nexpect(sink.record).toHaveBeenCalledWith(status);"
         ),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/lib".to_string(),
+            imported: Some(owner_name.to_string()),
+            local: owner_name.to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toHaveBeenCalledWith".to_string(),
             argument_count: 1,
             line: 3,
@@ -213,34 +299,10 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/lib".to_string(),
-            imported: Some(owner_name.to_string()),
-            local: owner_name.to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     }
 }
 
@@ -256,12 +318,17 @@ pub(super) fn direct_test_with_assertion(
     TypeScriptTest {
         name: test_name.to_string(),
         local_name: test_name.to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: body_text.into(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/lib".to_string(),
+            imported: Some(owner_name.to_string()),
+            local: owner_name.to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: matcher.to_string(),
             argument_count,
             line: 2,
@@ -277,34 +344,10 @@ pub(super) fn direct_test_with_assertion(
             oracle_confidence: OracleConfidence::Unknown,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/lib".to_string(),
-            imported: Some(owner_name.to_string()),
-            local: owner_name.to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     }
 }
 
@@ -312,14 +355,12 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
     TypeScriptTest {
         name: format!("{owner_name} boundary"),
         local_name: format!("{owner_name} boundary"),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         // References the owner without a recognized call shape: a heuristic
         // link requires a reference (RIPR-SPEC-0027).
-        reach_body_text: None,
         body_text: format!("const subject = {owner_name};\nexpect(90).toBe(90);"),
-        assertions: vec![TypeScriptAssertion {
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 1,
@@ -335,28 +376,10 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        }])
     }
 }
 
@@ -518,14 +541,16 @@ fn bun_cross_language_finding_for_source_with_profile_and_confidence(
         confidence,
         ..profile
     };
-    bun_cross_language_finding_for_changed_rust_line_with_profile(
+    let finding = bun_cross_language_finding_for_changed_rust_line_with_profile(
         Path::new(profile.rust_file),
         rust_line,
         line_text,
         &tests,
         profile,
     )
-    .ok_or_else(|| "expected Bun cross-language finding".to_string())
+    .ok_or_else(|| "expected Bun cross-language finding".to_string())?;
+    assert_bun_preview_row(&finding, &tests);
+    Ok(finding)
 }
 
 fn bun_markdown_bridge_hint_for_source(source: &str) -> Result<TypeScriptBunBridgeHint, String> {
@@ -540,14 +565,34 @@ fn bun_markdown_bridge_hint_for_source(source: &str) -> Result<TypeScriptBunBrid
 
 fn bun_markdown_cross_language_finding_for_source(source: &str) -> Result<Finding, String> {
     let tests = extract_tests(Path::new(BUN_MARKDOWN_RESIZABLE_TS_TEST_FILE), source);
-    bun_cross_language_finding_for_changed_rust_line_with_profile(
+    let finding = bun_cross_language_finding_for_changed_rust_line_with_profile(
         Path::new(BUN_MARKDOWN_RESIZABLE_RUST_FILE),
         60,
         "    if self.0.resizable && !self.0.shared {",
         &tests,
         BUN_MARKDOWN_RESIZABLE_BRIDGE_PROFILE,
     )
-    .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())
+    .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())?;
+    assert_bun_preview_row(&finding, &tests);
+    Ok(finding)
+}
+
+/// #5506: these fixtures each register one actual observer or mention.
+/// A configured bridge can name missing discriminators on the finding.
+/// None proves a missed input or an assertion defect in that test.
+fn assert_bun_preview_row(finding: &Finding, tests: &[TypeScriptTest]) {
+    assert_eq!(tests.len(), 1);
+    assert_eq!(finding.related_tests.len(), 1);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.file, tests[0].file);
+    assert_eq!(row.name, tests[0].name);
+    assert_eq!(row.line, tests[0].line);
+    assert_eq!(row.miss, None, "{row:?}");
+    assert_eq!(row.miss_support, None, "{row:?}");
+    assert_evidence_contains(
+        finding,
+        "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution",
+    );
 }
 
 fn assert_evidence_contains(finding: &Finding, expected_text: &str) {
@@ -790,6 +835,16 @@ test("blob copies resizable buffers", async () => {
     let hint = bun_bridge_hint_for_source(source)?;
 
     assert_eq!(hint.verdict, TypeScriptBunBridgeVerdict::TsMissingShared);
+    let finding = bun_cross_language_finding_for_source(source)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_evidence_contains(
+        &finding,
+        "typescript_bun_ub_bridge_verdict: ts_missing_shared missing_discriminators=shared_array_buffer",
+    );
+    assert_eq!(
+        missing_discriminator_values(&finding),
+        ["shared_array_buffer"]
+    );
     assert_eq!(
         hint.verdict.missing_discriminators(),
         &["shared_array_buffer"]
@@ -827,6 +882,16 @@ test("blob copies scalar view buffers", async () => {
     assert_eq!(
         hint.verdict,
         TypeScriptBunBridgeVerdict::TsMissingSharedAndResizable
+    );
+    let finding = bun_cross_language_finding_for_source(source)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_evidence_contains(
+        &finding,
+        "typescript_bun_ub_bridge_verdict: ts_missing_shared_and_resizable",
+    );
+    assert_eq!(
+        missing_discriminator_values(&finding),
+        ["shared_array_buffer", "resizable_array_buffer"],
     );
     assert_eq!(
         hint.verdict.missing_discriminators(),
@@ -1928,62 +1993,20 @@ fn find_related_tests_matches_by_call_name() {
         TypeScriptTest {
             name: "alpha".to_string(),
             local_name: "alpha".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/lib.test.ts"),
             line: 1,
-            reach_body_text: None,
             body_text: r#"test("alpha", () => { expect(applyDiscount(50, 100)).toBe(50); });"#
                 .to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
-            mocks_in_file: Default::default(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-            imports_in_file: Default::default(),
+            ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
             name: "unrelated".to_string(),
             local_name: "unrelated".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/other.test.ts"),
             line: 1,
-            reach_body_text: None,
             body_text: r#"test("unrelated", () => { expect(otherHelper()).toBe(true); });"#
                 .to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
-            mocks_in_file: Default::default(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-            imports_in_file: Default::default(),
+            ..fixture_with_assertions(Vec::new())
         },
     ];
     let related = find_related_tests(&owner, &tests, None, &ReExportIndex::empty(), None);
@@ -2018,31 +2041,10 @@ fn find_related_tests_ignores_object_method_calls_for_function_owners() {
     let tests = vec![TypeScriptTest {
         name: "method call on another object".to_string(),
         local_name: "method call on another object".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/cart.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     }];
 
     let related = find_related_tests(&owner, &tests, None, &ReExportIndex::empty(), None);
@@ -3828,31 +3830,10 @@ fn find_related_tests_ignores_call_shaped_string_mentions() {
     let tests = vec![TypeScriptTest {
         name: "string mention".to_string(),
         local_name: "string mention".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/docs.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: r#"expect("applyDiscount(").toContain("applyDiscount(");"#.to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     }];
 
     let related = find_related_tests(&owner, &tests, None, &ReExportIndex::empty(), None);
@@ -3888,60 +3869,18 @@ fn find_related_tests_ignores_call_shaped_comment_mentions() {
         TypeScriptTest {
             name: "line comment mention".to_string(),
             local_name: "line comment mention".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/docs.test.ts"),
             line: 1,
-            reach_body_text: None,
             body_text: "// applyDiscount(\nexpect(total).toBe(40);".to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
-            mocks_in_file: Default::default(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-            imports_in_file: Default::default(),
+            ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
             name: "block comment mention".to_string(),
             local_name: "block comment mention".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/docs.test.ts"),
             line: 4,
-            reach_body_text: None,
             body_text: "/* applyDiscount(\n */\nexpect(total).toBe(40);".to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
-            mocks_in_file: Default::default(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-            imports_in_file: Default::default(),
+            ..fixture_with_assertions(Vec::new())
         },
     ];
 
@@ -4175,31 +4114,10 @@ fn classify_change_returns_weakly_exposed_when_related_test_exists() -> Result<(
     let test = TypeScriptTest {
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     };
     let finding = classify_change(
         Path::new("src/lib.ts"),
@@ -4584,31 +4502,10 @@ fn classify_change_labels_javascript_sources_separately() -> Result<(), String> 
     let test = TypeScriptTest {
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.js"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     };
 
     let finding = classify_change(
@@ -4680,60 +4577,18 @@ fn classify_change_matches_owner_file_before_line_range() -> Result<(), String> 
         TypeScriptTest {
             name: "alpha keeps its threshold".to_string(),
             local_name: "alpha keeps its threshold".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/a.test.ts"),
             line: 1,
-            reach_body_text: None,
             body_text: "expect(alphaScore(12)).toBe(13);".to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
-            mocks_in_file: Default::default(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-            imports_in_file: Default::default(),
+            ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
             name: "beta keeps its threshold".to_string(),
             local_name: "beta keeps its threshold".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/b.test.ts"),
             line: 1,
-            reach_body_text: None,
             body_text: "expect(betaScore(12)).toBe(13);".to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
-            mocks_in_file: Default::default(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
-            imports_in_file: Default::default(),
+            ..fixture_with_assertions(Vec::new())
         },
     ];
 
@@ -5531,14 +5386,19 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
     let test = TypeScriptTest {
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         // RIPR-SPEC-0027: the observed call sits at the changed boundary
         // (`amount == threshold`), so the strong oracle witnesses it.
-        reach_body_text: None,
         body_text: "expect(applyDiscount(100, 100)).toBe(90)".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/lib".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -5554,34 +5414,10 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/lib".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/lib.ts"),
@@ -5638,13 +5474,18 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
     let test = TypeScriptTest {
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
         // RIPR-SPEC-0027: the observed call sits at the changed boundary.
-        reach_body_text: None,
         body_text: "t.is(applyDiscount(100, 100), 90);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/lib".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "is".to_string(),
             argument_count: 2,
             line: 2,
@@ -5660,34 +5501,10 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/lib".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/lib.ts"),
@@ -8079,30 +7896,10 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
         TypeScriptTest {
             name: "alpha".to_string(),
             local_name: "alpha".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/lib.test.ts"),
             line: 1,
-            reach_body_text: None,
             body_text: "applyDiscount(1, 2)".to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
             mocks_in_file: vec!["./api".to_string()].into(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -8110,34 +7907,15 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
                 namespace: false,
             }]
             .into(),
+            ..fixture_with_assertions(Vec::new())
         },
         TypeScriptTest {
             name: "beta".to_string(),
             local_name: "beta".to_string(),
-            describe_names: Vec::new(),
             file: PathBuf::from("tests/lib.test.ts"),
             line: 2,
-            reach_body_text: None,
             body_text: "applyDiscount(3, 4)".to_string(),
-            assertions: Vec::new(),
-            type_only_import_locals: Default::default(),
             mocks_in_file: vec!["./api".to_string()].into(),
-            unstable_member_roots_in_file: Default::default(),
-            scope_bindings: Default::default(),
-            identity_helpers_in_file: Default::default(),
-            default_member_only_locals_in_file: Default::default(),
-            barrel_namespace_members_in_file: Default::default(),
-            barrel_reached_modules_in_file: Default::default(),
-            written_locals_in_file: Default::default(),
-            member_replacements_in_file: Default::default(),
-            function_replacements_in_file: Default::default(),
-            dynamic_load_specifiers_in_file: Default::default(),
-            mock_factories_in_file: Default::default(),
-            mock_spread_sources_in_file: Default::default(),
-            assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-            conditional_registration: None,
-            factory_call_line: None,
-            setup_hook_bodies: Vec::new(),
             imports_in_file: vec![TypeScriptImport {
                 source: "../src/lib".to_string(),
                 imported: Some("applyDiscount".to_string()),
@@ -8145,6 +7923,7 @@ fn collect_related_mock_paths_dedups_across_tests_in_same_file() {
                 namespace: false,
             }]
             .into(),
+            ..fixture_with_assertions(Vec::new())
         },
     ];
     let paths = collect_related_mock_paths(
@@ -8323,34 +8102,14 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
     let make = |name: &str, line: usize, mocks: &[&str]| TypeScriptTest {
         name: name.to_string(),
         local_name: name.to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line,
-        reach_body_text: None,
         body_text: "applyDiscount(1, 2)".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
         mocks_in_file: mocks
             .iter()
             .map(|path| path.to_string())
             .collect::<Vec<_>>()
             .into(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "../src/lib".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -8358,6 +8117,7 @@ fn mock_paths_projection_matches_reference_loop_in_order() {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(Vec::new())
     };
     let candidates_of = |tests: &[TypeScriptTest]| {
         related_test_candidates(
@@ -8455,31 +8215,11 @@ fn collect_related_mock_paths_ignores_unrelated_tests() {
     let tests = vec![TypeScriptTest {
         name: "unrelated".to_string(),
         local_name: "unrelated".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/other.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "otherHelper()".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
         &owner,
@@ -8519,31 +8259,11 @@ fn collect_related_mock_paths_ignores_object_method_mentions() {
     let tests = vec![TypeScriptTest {
         name: "unrelated method".to_string(),
         local_name: "unrelated method".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/cart.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(order.applyDiscount(50)).toBe(40);".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     }];
     let paths = collect_related_mock_paths(
         &owner,
@@ -8584,31 +8304,11 @@ fn classify_change_surfaces_mocked_module_static_limit_in_missing_and_evidence()
     let tests = vec![TypeScriptTest {
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./api".to_string()].into(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     }];
     let finding = classify_change(
         Path::new("src/lib.ts"),
@@ -8690,31 +8390,11 @@ fn classify_change_cross_package_mock_does_not_surface_mocked_module_limit() -> 
     let tests = vec![TypeScriptTest {
         name: "cross-package doWork test".to_string(),
         local_name: "cross-package doWork test".to_string(),
-        describe_names: Vec::new(),
         file: pkg_b.join("tests").join("work.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "doWork();".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
         mocks_in_file: vec!["./work".to_string()].into(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     }];
 
     // Live pipeline (workspace_root supplied): the cross-package test is
@@ -8828,12 +8508,11 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
     let tests = vec![TypeScriptTest {
         name: "alpha".to_string(),
         local_name: "alpha".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(50, 100)".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        mocks_in_file: vec!["./api".to_string()].into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -8849,28 +8528,10 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: vec!["./api".to_string()].into(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        }])
     }];
     let finding = classify_change(
         Path::new("src/lib.ts"),
@@ -8948,12 +8609,10 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
     let tests = vec![TypeScriptTest {
         name: "LabelView smoke".to_string(),
         local_name: "LabelView smoke".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/label.test.jsx"),
         line: 1,
-        reach_body_text: None,
         body_text: "LabelView({ label: ' Ready ' });".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBeTruthy".to_string(),
             argument_count: 0,
             line: 2,
@@ -8969,28 +8628,10 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             oracle_confidence: OracleConfidence::Low,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        }])
     }];
     let finding = classify_change(
         Path::new("src/label.jsx"),
@@ -9222,13 +8863,11 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
     let test = TypeScriptTest {
         name: "renderSummary snapshot".to_string(), // name match only
         local_name: "renderSummary snapshot".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/signals.test.ts"),
         line: 1,
         // No call to renderSummary( in body_text → heuristic-only name relation
-        reach_body_text: None,
         body_text: "expect(getOutput()).toMatchSnapshot();".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toMatchSnapshot".to_string(),
             argument_count: 0,
             line: 2,
@@ -9244,28 +8883,10 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/signals.ts"),
@@ -9875,12 +9496,16 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
     let test = TypeScriptTest {
         name: "clamps below minimum".to_string(),
         local_name: "clamps below minimum".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/clamp.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const expected = computeExpected(0);\nclamp(-5, 0, 10);\nexpect(clamp(-5, 0, 10)).toBe(expected);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/clamp".to_string(),
+            imported: Some("clamp".to_string()),
+            local: "clamp".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 3,
@@ -9896,33 +9521,10 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/clamp".to_string(),
-            imported: Some("clamp".to_string()),
-            local: "clamp".to_string(),
-            namespace: false,
-        }].into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/clamp.ts"),
@@ -9970,12 +9572,16 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
     let test = TypeScriptTest {
         name: "clamps below minimum".to_string(),
         local_name: "clamps below minimum".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/clamp.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const expected = computeExpected(0);\nclamp(-5, 0, 10);\nexpect(clamp(-5, 0, 10)).toBe(expected);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/clamp".to_string(),
+            imported: Some("clamp".to_string()),
+            local: "clamp".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "throwsAsync".to_string(),
             argument_count: 1,
             line: 3,
@@ -9991,33 +9597,10 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/clamp".to_string(),
-            imported: Some("clamp".to_string()),
-            local: "clamp".to_string(),
-            namespace: false,
-        }].into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/clamp.ts"),
@@ -10049,12 +9632,16 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
     let test = TypeScriptTest {
         name: "clamps below minimum".to_string(),
         local_name: "clamps below minimum".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/clamp.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const expected = computeExpected(0);\nclamp(-5, 0, 10);\nexpect(clamp(-5, 0, 10)).toBe(expected);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/clamp".to_string(),
+            imported: Some("clamp".to_string()),
+            local: "clamp".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toThrow".to_string(),
             argument_count: 1,
             line: 3,
@@ -10070,33 +9657,10 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/clamp".to_string(),
-            imported: Some("clamp".to_string()),
-            local: "clamp".to_string(),
-            namespace: false,
-        }].into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/clamp.ts"),
@@ -10125,12 +9689,16 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
     let test = TypeScriptTest {
         name: "clamps table %#".to_string(),
         local_name: "clamps table %#".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/clamp.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "test.each([[ -5, 0 ]])(\"clamps table %#\", (value, expected) => {\nclamp(value, 0, 10);\nexpect(clamp(value, 0, 10)).toBe(expected);\n});".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/clamp".to_string(),
+            imported: Some("clamp".to_string()),
+            local: "clamp".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 3,
@@ -10146,33 +9714,10 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/clamp".to_string(),
-            imported: Some("clamp".to_string()),
-            local: "clamp".to_string(),
-            namespace: false,
-        }].into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/clamp.ts"),
@@ -10216,13 +9761,11 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
     let test = TypeScriptTest {
         name: "clamp boundary".to_string(),
         local_name: "clamp boundary".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/clamp.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const expected = computeExpected(0);\nexpect(result).toBe(expected);"
             .to_string(),
-        assertions: vec![TypeScriptAssertion {
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -10238,28 +9781,10 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/clamp.ts"),
@@ -10432,30 +9957,9 @@ fn package_local_filter_selects_same_package_test() {
     let test = TypeScriptTest {
         name: "do work test".to_string(),
         local_name: "do work test".to_string(),
-        describe_names: Vec::new(),
         file: pkg_a.join("tests").join("work.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "doWork();".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "../src/work".to_string(),
             imported: Some("doWork".to_string()),
@@ -10463,6 +9967,7 @@ fn package_local_filter_selects_same_package_test() {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(Vec::new())
     };
 
     let tests_slice = [test.clone()];
@@ -10536,31 +10041,10 @@ fn package_local_filter_rejects_cross_package_test() {
     let test = TypeScriptTest {
         name: "cross-package doWork test".to_string(),
         local_name: "cross-package doWork test".to_string(),
-        describe_names: Vec::new(),
         file: pkg_b.join("tests").join("work.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "doWork();".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     };
 
     let tests_slice = [test.clone()];
@@ -10594,30 +10078,9 @@ fn package_local_filter_admits_cross_package_test_importing_owner_file() -> Resu
     let test = TypeScriptTest {
         name: "probe".into(),
         local_name: "probe".into(),
-        describe_names: Vec::new(),
         file: "test/unit/test/utils.spec.ts".into(),
         line: 4,
-        reach_body_text: None,
         body_text: "expect(toArray(1)).toEqual([1])".into(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "../../../packages/utils/src/helpers".into(),
             imported: Some("toArray".into()),
@@ -10625,6 +10088,7 @@ fn package_local_filter_admits_cross_package_test_importing_owner_file() -> Resu
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(Vec::new())
     };
 
     let candidates = related_test_candidates(
@@ -10673,30 +10137,9 @@ fn cross_package_constructor_requires_owner_class_import() -> Result<(), String>
     let rival = TypeScriptTest {
         name: "total".into(),
         local_name: "total".into(),
-        describe_names: Vec::new(),
         file: "packages/b/tests/cart.test.ts".into(),
         line: 4,
-        reach_body_text: None,
         body_text: "expect(new Cart(1).total).toBe(1)".into(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "../src/cart".into(),
             imported: Some("Cart".into()),
@@ -10704,6 +10147,7 @@ fn cross_package_constructor_requires_owner_class_import() -> Result<(), String>
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(Vec::new())
     };
     let candidates = related_test_candidates(
         &owner,
@@ -10897,12 +10341,10 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
     let cross_pkg_test = TypeScriptTest {
         name: "cross-pkg discount test".to_string(),
         local_name: "cross-pkg discount test".to_string(),
-        describe_names: Vec::new(),
         file: pkg_b.join("tests").join("pricing.test.ts"),
         line: 5,
-        reach_body_text: None,
         body_text: "const result = applyDiscount(100, 20);\nexpect(result).toBe(80);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 6,
@@ -10918,57 +10360,18 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        }])
     };
     // Same-package test that correctly imports
     let same_pkg_test = TypeScriptTest {
         name: "same-pkg discount test".to_string(),
         local_name: "same-pkg discount test".to_string(),
-        describe_names: Vec::new(),
         file: pkg_a.join("tests").join("discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 20);".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "../src/discount".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -10976,6 +10379,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(Vec::new())
     };
 
     let all_owners = vec![owner.clone()];
@@ -11033,31 +10437,11 @@ fn unresolved_ownership_import_branch_with_relative_paths() -> Result<(), String
     let test = TypeScriptTest {
         name: "cart through alias".into(),
         local_name: "cart through alias".into(),
-        describe_names: Vec::new(),
         file: "packages/b/tests/cart.test.ts".into(),
         line: 3,
-        reach_body_text: None,
         body_text: "renamed();".into(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![import].into(),
+        ..fixture_with_assertions(Vec::new())
     };
 
     let admitted = related_test_candidates(
@@ -11180,31 +10564,10 @@ fn named_limitation_target_unresolved_not_emitted_for_same_package() -> Result<(
     let test = TypeScriptTest {
         name: "discount applies".to_string(),
         local_name: "discount applies".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 20);".to_string(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: Default::default(),
+        ..fixture_with_assertions(Vec::new())
     };
     // No workspace_root → no package-local filter → no typescript_target_unresolved
     let finding = classify_change(
@@ -11264,12 +10627,16 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "applies discount correctly".to_string(),
         local_name: "applies discount correctly".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 10);\nexpect(applyDiscount(100, 10)).toBe(90);\nexpect(applyDiscount(50, 10)).toBe(45);".to_string(),
-        assertions: vec![
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![
             TypeScriptAssertion {
                 matcher: "toBe".to_string(),
                 argument_count: 1,
@@ -11287,6 +10654,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
@@ -11306,34 +10674,11 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
-        ],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }].into(),
+        ])
     };
     // Changed line: SideEffect (console.log call) — the `amount` and `audit`
     // tokens are not in any assertion's observed_expression.
@@ -11406,12 +10751,17 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "applies discount".to_string(),
         local_name: "applies discount".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(applyDiscount(100, 100)).toBe(90);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -11428,34 +10778,10 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -11519,13 +10845,18 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
     let test = TypeScriptTest {
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 10);\nexpect(formatDate(now)).toBe('2024-01-01');"
             .to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -11542,34 +10873,10 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -11634,12 +10941,17 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "applies discount".to_string(),
         local_name: "applies discount".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(applyDiscount(100, 10)).toBe(88);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -11656,34 +10968,10 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -11745,12 +11033,17 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
     let test = TypeScriptTest {
         name: "applies discount".to_string(),
         local_name: "applies discount".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount(100, 10);\nexpect(result).toBe(88);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -11768,34 +11061,10 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -11856,13 +11125,17 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
     let test = TypeScriptTest {
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 10);\nconst other = formatDate(now);\nexpect(other).toBe('2024-01-01');"
             .to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -11880,33 +11153,10 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }].into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -11970,12 +11220,16 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "side-effect is visible and return value correct".to_string(),
         local_name: "side-effect is visible and return value correct".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const discount = applyDiscount(100, 10);\nconsole.log(discount);\nexpect(applyDiscount(100, 10)).toBe(90);\nexpect(sideEffectLog).toBe(true);".to_string(),
-        assertions: vec![
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }].into(),
+        ..fixture_with_assertions(vec![
             TypeScriptAssertion {
                 matcher: "toBe".to_string(),
                 argument_count: 1,
@@ -11993,6 +11247,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
@@ -12013,34 +11268,11 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
-        ],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }].into(),
+        ])
     };
     // Changed line: SideEffect (console.log call)
     let finding = classify_change(
@@ -12104,12 +11336,25 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
     let test = TypeScriptTest {
         name: "audit contract".to_string(),
         local_name: "audit contract".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/receipt.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "emitReceipt(100);\nexpect(discount()).toBe(900);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![
+            TypeScriptImport {
+                source: "../src/receipt".to_string(),
+                imported: Some("emitReceipt".to_string()),
+                local: "emitReceipt".to_string(),
+                namespace: false,
+            },
+            TypeScriptImport {
+                source: "../src/support".to_string(),
+                imported: Some("emitReceipt".to_string()),
+                local: "discount".to_string(),
+                namespace: false,
+            },
+        ]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -12127,42 +11372,10 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![
-            TypeScriptImport {
-                source: "../src/receipt".to_string(),
-                imported: Some("emitReceipt".to_string()),
-                local: "emitReceipt".to_string(),
-                namespace: false,
-            },
-            TypeScriptImport {
-                source: "../src/support".to_string(),
-                imported: Some("emitReceipt".to_string()),
-                local: "discount".to_string(),
-                namespace: false,
-            },
-        ]
-        .into(),
+        }])
     };
     // Changed line: SideEffect (console.log call)
     let finding = classify_change(
@@ -12225,13 +11438,18 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
     let test = TypeScriptTest {
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 10);\nexpect(formatDate(now) && sideEffectLog).toBe(true);"
             .to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -12248,34 +11466,10 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     // Changed line: SideEffect (console.log call)
     let finding = classify_change(
@@ -12340,13 +11534,18 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "discount side checks".to_string(),
         local_name: "discount side checks".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 10);\nexpect(formatDate(now)).toBe('2024-01-01');"
             .to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -12363,34 +11562,10 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     // Changed line: SideEffect (console.log call)
     let finding = classify_change(
@@ -12456,12 +11631,17 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "builds config with timeout".to_string(),
         local_name: "builds config with timeout".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/config.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(buildConfig()).toEqual({ timeout: 5000 });".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/config".to_string(),
+            imported: Some("buildConfig".to_string()),
+            local: "buildConfig".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toEqual".to_string(),
             argument_count: 1,
             line: 2,
@@ -12478,34 +11658,10 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/config".to_string(),
-            imported: Some("buildConfig".to_string()),
-            local: "buildConfig".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     // Changed line: a field value assignment (FieldConstruction)
     let finding = classify_change(
@@ -12569,12 +11725,17 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
     let test = TypeScriptTest {
         name: "config side checks".to_string(),
         local_name: "config side checks".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/config.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "buildConfig();\nexpect(formatDate(now)).toBe('2024-01-01');".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/config".to_string(),
+            imported: Some("buildConfig".to_string()),
+            local: "buildConfig".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -12591,34 +11752,10 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/config".to_string(),
-            imported: Some("buildConfig".to_string()),
-            local: "buildConfig".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     // Changed line: a field value assignment (FieldConstruction).
     let finding = classify_change(
@@ -13102,7 +12239,8 @@ fn ts_fieldconstruction_multi_value_change_untouched_field_through_plain_chain_d
 
 /// #14928 controls: the same plain-chain shapes that read EITHER changed
 /// field, or receive the whole object, keep `exposed`; a compound base
-/// (`??`, a comparison, a ternary) is not a projection and keeps its credit.
+/// (`??`, a ternary arm) is not a projection and keeps its credit. A
+/// comparison base reads weak (#18871, #18185).
 #[test]
 fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays_exposed()
 -> Result<(), String> {
@@ -13971,13 +13109,18 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
     let test = TypeScriptTest {
         name: "logs audit with discounted amount".to_string(),
         local_name: "logs audit with discounted amount".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "applyDiscount(100, 10);\nexpect(logSpy).toHaveBeenCalledWith(\"audit\", 900);"
             .to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toHaveBeenCalledWith".to_string(),
             argument_count: 2,
             line: 2,
@@ -13993,34 +13136,10 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -14086,12 +13205,17 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
     let test = TypeScriptTest {
         name: "tracks login and checks the label".to_string(),
         local_name: "tracks login and checks the label".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/tracker.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(trackLogin(\"login\").includes(payload)).toBe(true);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/tracker".to_string(),
+            imported: Some("trackLogin".to_string()),
+            local: "trackLogin".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -14107,34 +13231,10 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/tracker".to_string(),
-            imported: Some("trackLogin".to_string()),
-            local: "trackLogin".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     // Changed line: SideEffect member call — the effect never escapes.
     let finding = classify_change(
@@ -14189,6 +13289,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         oracle_confidence: OracleConfidence::High,
         rendered_call: None,
         loose_number_expected: false,
+        loose_literal_pin: false,
         expected_object_const: None,
         compares_reference_identity: false,
     }
@@ -14248,31 +13349,10 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
     let test = TypeScriptTest {
         name: "applyDiscount returns correct value".to_string(),
         local_name: "applyDiscount returns correct value".to_string(),
-        describe_names: Vec::new(),
         // Use a relative path so import_source_matches_owner's relative walk works.
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -14280,6 +13360,7 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -14346,30 +13427,9 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     let test = TypeScriptTest {
         name: "applyDiscount returns correct value".to_string(),
         local_name: "applyDiscount returns correct value".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -14377,6 +13437,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -14445,30 +13506,9 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
     let test_importing = |source: &str, imported: &str, body: &str| TypeScriptTest {
         name: "discounts".to_string(),
         local_name: "discounts".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: body.to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: source.to_string(),
             imported: Some(imported.to_string()),
@@ -14476,6 +13516,7 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let classify = |tests: &[TypeScriptTest]| {
@@ -14881,30 +13922,9 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
     let test = TypeScriptTest {
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -14912,6 +13932,7 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -14974,30 +13995,9 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "some unrelated test".to_string(),
         local_name: "some unrelated test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/other.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const _ = cloneDeep({});\nexpect(_.x).toBe(1);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "lodash".to_string(),
             imported: Some("cloneDeep".to_string()),
@@ -15005,6 +14005,7 @@ fn tsconfig_alias_non_owner_import_emits_no_limitation() -> Result<(), String> {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15060,30 +14061,9 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
     let test = TypeScriptTest {
         name: "renders the app".to_string(),
         local_name: "renders the app".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/app.test.tsx"),
         line: 1,
-        reach_body_text: None,
         body_text: "const view = renderApp();\nexpect(view).toBeTruthy();".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "react".to_string(),
             imported: Some("default".to_string()),
@@ -15091,6 +14071,7 @@ fn tsconfig_alias_default_import_local_name_mismatch_emits_no_limitation() -> Re
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15143,30 +14124,9 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
     let test = TypeScriptTest {
         name: "default import test".to_string(),
         local_name: "default import test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount(100);\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("default".to_string()),
@@ -15174,6 +14134,7 @@ fn tsconfig_alias_default_import_local_name_match_emits_limitation() -> Result<(
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15227,30 +14188,9 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -15258,6 +14198,7 @@ fn tsconfig_alias_advice_names_map_unavailable_cause() -> Result<(), String> {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15327,30 +14268,9 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -15358,6 +14278,7 @@ fn tsconfig_alias_advice_names_unmatched_pattern_cause() -> Result<(), String> {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15428,30 +14349,9 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
     let test = TypeScriptTest {
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -15459,6 +14359,7 @@ fn tsconfig_alias_advice_names_unresolved_candidate_cause() -> Result<(), String
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15538,30 +14439,9 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
     let test = TypeScriptTest {
         name: "applyDiscount test".to_string(),
         local_name: "applyDiscount test".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("src/owner.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "const result = applyDiscount();\nexpect(result).toBe(90);".to_string(),
-        assertions: vec![strong_be_assertion()],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "@/owner".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -15569,6 +14449,7 @@ fn tsconfig_alias_advice_names_absolute_base_url_cause() -> Result<(), String> {
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(vec![strong_be_assertion()])
     };
     let all_owners = [owner];
     let all_tests = [test];
@@ -15636,12 +14517,17 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
     let error_test = TypeScriptTest {
         name: "applyDiscount throws on invalid input".to_string(),
         local_name: "applyDiscount throws on invalid input".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 10,
-        reach_body_text: None,
         body_text: "expect(() => applyDiscount(-1, 'gold')).toThrow(DiscountError);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toThrow".to_string(),
             argument_count: 1,
             line: 11,
@@ -15657,27 +14543,19 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
+        }])
+    };
+    // Test B: return-value observer — toBeGreaterThan(0) — Weak, RelationalCheck.
+    // This test DOES match the ReturnValue seam family, but only weakly.
+    let return_test = TypeScriptTest {
+        name: "applyDiscount returns positive amount for gold".to_string(),
+        local_name: "applyDiscount returns positive amount for gold".to_string(),
+        file: PathBuf::from("tests/discount.test.ts"),
+        line: 15,
+        body_text: "expect(applyDiscount(100, 'gold')).toBeGreaterThan(0);".to_string(),
         imports_in_file: vec![TypeScriptImport {
             source: "../src/discount".to_string(),
             imported: Some("applyDiscount".to_string()),
@@ -15685,18 +14563,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             namespace: false,
         }]
         .into(),
-    };
-    // Test B: return-value observer — toBeGreaterThan(0) — Weak, RelationalCheck.
-    // This test DOES match the ReturnValue seam family, but only weakly.
-    let return_test = TypeScriptTest {
-        name: "applyDiscount returns positive amount for gold".to_string(),
-        local_name: "applyDiscount returns positive amount for gold".to_string(),
-        describe_names: Vec::new(),
-        file: PathBuf::from("tests/discount.test.ts"),
-        line: 15,
-        reach_body_text: None,
-        body_text: "expect(applyDiscount(100, 'gold')).toBeGreaterThan(0);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBeGreaterThan".to_string(),
             argument_count: 1,
             line: 16,
@@ -15712,34 +14579,10 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             oracle_confidence: OracleConfidence::Low,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     // Changed line: the gold-tier return value (ReturnValue seam).
     let finding = classify_change(
@@ -15806,12 +14649,17 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
     let exact_value_test = TypeScriptTest {
         name: "applyDiscount gold rate".to_string(),
         local_name: "applyDiscount gold rate".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(applyDiscount(100, 'gold')).toBe(90);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -15827,34 +14675,10 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -15910,12 +14734,17 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
     let throw_test = TypeScriptTest {
         name: "applyDiscount throws on negative amount".to_string(),
         local_name: "applyDiscount throws on negative amount".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: "expect(() => applyDiscount(-1, 'gold')).toThrow('Invalid amount');".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toThrow".to_string(),
             argument_count: 1,
             line: 2,
@@ -15937,34 +14766,10 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     let finding = classify_change(
         Path::new("src/discount.ts"),
@@ -16033,16 +14838,21 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
     let dual_assertion_test = TypeScriptTest {
         name: "applyDiscount gold path and error path".to_string(),
         local_name: "applyDiscount gold path and error path".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/discount.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: concat!(
             "expect(() => applyDiscount(-1, 'gold')).toThrow(DiscountError);\n",
             "expect(applyDiscount(100, 'gold')).toBe(90);"
         )
         .to_string(),
-        assertions: vec![
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/discount".to_string(),
+            imported: Some("applyDiscount".to_string()),
+            local: "applyDiscount".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![
             // Assertion 1: error-path observer (wrong-family for the changed ReturnValue seam).
             TypeScriptAssertion {
                 matcher: "toThrow".to_string(),
@@ -16060,6 +14870,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 oracle_confidence: OracleConfidence::Medium,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
                 expected_object_const: None,
                 compares_reference_identity: false,
             },
@@ -16080,35 +14891,11 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
                 expected_object_const: None,
                 compares_reference_identity: false,
             },
-        ],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/discount".to_string(),
-            imported: Some("applyDiscount".to_string()),
-            local: "applyDiscount".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        ])
     };
     // Changed line: the gold-tier return value (ReturnValue seam).
     let finding = classify_change(
@@ -17120,12 +15907,17 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
     let test = TypeScriptTest {
         name: "parseLimit parses".to_string(),
         local_name: "parseLimit parses".to_string(),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/limiter.test.ts"),
         line: 3,
-        reach_body_text: None,
         body_text: "expect(parseLimit('10')).toBe(10);".to_string(),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/limiter".to_string(),
+            imported: Some("parseLimit".to_string()),
+            local: "parseLimit".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 4,
@@ -17141,34 +15933,10 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/limiter".to_string(),
-            imported: Some("parseLimit".to_string()),
-            local: "parseLimit".to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     };
     (owner, test)
 }
@@ -17242,12 +16010,17 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
     TypeScriptTest {
         name: format!("{owner_name} {observed}"),
         local_name: format!("{owner_name} {observed}"),
-        describe_names: Vec::new(),
         file: PathBuf::from("tests/lib.test.ts"),
         line: 1,
-        reach_body_text: None,
         body_text: format!("expect({observed}).toBe({expected});"),
-        assertions: vec![TypeScriptAssertion {
+        imports_in_file: vec![TypeScriptImport {
+            source: "../src/lib".to_string(),
+            imported: Some(owner_name.to_string()),
+            local: owner_name.to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![TypeScriptAssertion {
             matcher: "toBe".to_string(),
             argument_count: 1,
             line: 2,
@@ -17263,34 +16036,10 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
-        }],
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
-        imports_in_file: vec![TypeScriptImport {
-            source: "../src/lib".to_string(),
-            imported: Some(owner_name.to_string()),
-            local: owner_name.to_string(),
-            namespace: false,
-        }]
-        .into(),
+        }])
     }
 }
 
@@ -19993,6 +18742,7 @@ fn wrong_family_dynamic_assertion_with_pinned_literal_keeps_class() -> Result<()
     dynamic_wrong_family.expected_value_or_variant = None;
     dynamic_wrong_family.has_dynamic_matcher_arg = true;
     test.assertions.push(dynamic_wrong_family);
+    test.assertion_admission = fixture_admission(&test.assertions);
     let finding = classify_change(
         Path::new("src/clamp.ts"),
         2,
@@ -20094,6 +18844,7 @@ fn literal_array_to_equal_removes_the_dynamic_limit_and_identifier_array_keeps_i
                 assertion
             })
             .collect();
+        test.assertion_admission = fixture_admission(&test.assertions);
         let finding = classify_change(
             Path::new("src/clamp.ts"),
             2,
@@ -21280,7 +20031,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         single.path.as_deref(),
         Some("tests/tmpltitle_many_1.test.ts")
     );
-    assert_eq!(single.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        single.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         single.bounded_detail.as_deref(),
         Some(
@@ -21292,7 +20046,10 @@ fn analyze_diff_collapses_test_extraction_partial_into_one_summary() -> Result<(
         .ok_or("five gaps must collapse into one summary")?;
     assert_eq!(summary.affected_items, Some(5));
     assert_eq!(summary.path, None);
-    assert_eq!(summary.recovery.kind, AnalysisRecoveryKind::InspectFailure);
+    assert_eq!(
+        summary.recovery.kind,
+        AnalysisRecoveryKind::InspectUnindexedTests
+    );
     assert_eq!(
         summary.bounded_detail.as_deref(),
         Some(
@@ -23424,6 +22181,7 @@ fn undercredit_4103_owner_extraction_records_default_export_fact() {
 }
 
 mod anonymous_default_class_tests;
+mod assigned_field_return_tests;
 mod async_matcher_completion_tests;
 mod ava_throws_message_tests;
 mod barrel_import_forward_tests;
@@ -23476,6 +22234,7 @@ mod function_replacement_tests;
 mod gap_reach_config_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod hook_require_tests;
 mod implementation_table_tests;
 mod import_equals_runner_tests;
 mod infection_tests;
@@ -23503,8 +22262,10 @@ mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
 mod module_entry_tests;
+mod module_load_reach_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
+mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
@@ -23513,6 +22274,7 @@ mod object_row_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_method_tests;
+mod passed_closure_tests;
 mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
@@ -23532,10 +22294,12 @@ mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
+mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
+mod throws_payload_form_tests;
 mod tool_config_tests;
 mod typed_loose_equality_tests;
 mod unemitted_stage_unknown_tests;
@@ -23565,30 +22329,9 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
     let test = TypeScriptTest {
         name: "builds".into(),
         local_name: "builds".into(),
-        describe_names: Vec::new(),
         file: "tests/build.test.ts".into(),
         line: 3,
-        reach_body_text: None,
         body_text: "expect(build()).toBe(1)".into(),
-        assertions: Vec::new(),
-        type_only_import_locals: Default::default(),
-        mocks_in_file: Default::default(),
-        unstable_member_roots_in_file: Default::default(),
-        scope_bindings: Default::default(),
-        identity_helpers_in_file: Default::default(),
-        default_member_only_locals_in_file: Default::default(),
-        barrel_namespace_members_in_file: Default::default(),
-        barrel_reached_modules_in_file: Default::default(),
-        written_locals_in_file: Default::default(),
-        member_replacements_in_file: Default::default(),
-        function_replacements_in_file: Default::default(),
-        dynamic_load_specifiers_in_file: Default::default(),
-        mock_factories_in_file: Default::default(),
-        mock_spread_sources_in_file: Default::default(),
-        assertion_admission: TypeScriptAssertionAdmission::Unresolved,
-        conditional_registration: None,
-        factory_call_line: None,
-        setup_hook_bodies: Vec::new(),
         imports_in_file: vec![TypeScriptImport {
             source: "bundle".into(),
             imported: Some("build".into()),
@@ -23596,6 +22339,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
             namespace: false,
         }]
         .into(),
+        ..fixture_with_assertions(Vec::new())
     };
     let Some(gap) = super::static_limit::alias_gap_for_unresolved_import(
         &owner,

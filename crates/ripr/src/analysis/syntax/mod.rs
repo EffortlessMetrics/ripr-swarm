@@ -5,6 +5,7 @@ mod constant_return;
 pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
+mod generated_owner_macros;
 pub(crate) mod lexical;
 mod library_modules;
 mod local_assertion_macros;
@@ -15,19 +16,23 @@ mod module_ancestors;
 mod module_tree;
 mod mut_parameter;
 mod name_scope;
+pub(crate) mod native_host_items;
 mod nesting;
 mod owner_pin;
 mod parent_module_cfg_gate;
 mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
+pub(crate) mod renamed_import;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
 pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
 pub(crate) use fn_cfg_gates::unestablished_cfg_gates_of_fn;
-pub(crate) use module_ancestors::{declares_module_named, enclosing_module_files};
+pub(crate) use module_ancestors::{
+    declares_module_named, enclosing_module_files, enclosing_module_files_where,
+};
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 #[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
@@ -36,6 +41,7 @@ pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
+pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 #[cfg(test)]
@@ -65,6 +71,9 @@ pub(crate) mod ra;
 
 pub use adapter::{
     LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange,
+};
+pub(crate) use generated_owner_macros::{
+    ExpandedOwnerMacro, expand_owner_macro_at, expand_owner_macro_with_invocation,
 };
 pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{

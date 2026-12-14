@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/typescript_probe_facts/input",
   "config_path": "<cwd>/fixtures/typescript_probe_facts/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":10,"findings":10,"exposed":0,"weakly_exposed":10,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"javascript","files":2},{"language":"rust","files":0},{"language":"typescript","files":5}]},
+  "summary": {"changed_rust_files":0,"probes":10,"findings":10,"exposed":0,"weakly_exposed":9,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"javascript","files":2},{"language":"rust","files":0},{"language":"typescript","files":5}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:4fbb9720aa6abe91","base_revision":null,"input_identity":"sha256:abe060f9478612e0bff8756ef1ea9f959aa117f228d89257a1654135504dcca8","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":7,"changed_line_count":20,"candidate_line_count":10,"probe_count":10,"finding_count":10},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -284,15 +284,15 @@
     {
       "id": "probe:src_errors.ts:typescript_preview:491cf8da",
       "canonical_gap_id": "gap:typescript:typescript_preview:491cf8da",
-      "classification": "weakly_exposed",
+      "classification": "no_static_path",
       "severity": "warning",
       "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
+        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_errors.ts:typescript_preview:491cf8da",
         "family": "error_path",
@@ -303,57 +303,39 @@
         "owner": "typescript:src/errors.ts::parseToken"
        },
       "ripr": {
-        "reach": {"state":"weak","confidence":"low","summary":"1 related test(s) found for owner `parseToken`"},
+        "reach": {"state":"no","confidence":"low","summary":"0 related test(s) found for owner `parseToken`"},
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `smoke_only` (rank 2)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; missing proof: `throws RangeError matching \"missing token\"`."}
+        "observe": {"state":"no","confidence":"low","summary":"Strongest extracted oracle kind: `unknown` (rank 0)"},
+        "discriminate": {"state":"no","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
+        {"stage":"reach","state":"no","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
-        {"stage":"discriminate","state":"weak","confidence":"low"}
+        {"stage":"observe","state":"no","confidence":"low"},
+        {"stage":"discriminate","state":"no","confidence":"low"}
       ],
-      "evidence_path": ["reach weak: 1 related test(s) found for owner `parseToken`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `smoke_only` (rank 2)", "discriminator weak: TypeScript preview adapter found no strong discriminator; missing proof: `throws RangeError matching \"missing token\"`.", "local flow reaches error variant: throw new RangeError(\"missing token\"); (line 3)", "related test tests/errors.test.ts:1 parseToken smoke uses smoke only oracle: expect(...).toBeTruthy(...)", "missing discriminator throws RangeError matching \"missing token\": changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach no: 0 related test(s) found for owner `parseToken`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation no: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator no: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "local flow reaches error variant: throw new RangeError(\"missing token\"); (line 3)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"missing token\");","line":3}
       ],
-      "evidence": ["owner: parseToken", "missing_discriminator: throws RangeError matching \"missing token\"", "typescript_oracle_observed: () => parseToken(\"ok\")", "typescript_oracle_confidence: low", "typescript_oracle_evidence_ref: tests/errors.test.ts:2", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/errors.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_errors.ts:typescript_preview:491cf8da;owner=parseToken", "related_test_relation: same_file_proximity (parseToken smoke)", "related_test_uncertain: same_file_proximity (parseToken smoke)", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["Only heuristic TypeScript test links were found for `parseToken`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
+      "evidence": ["owner: parseToken", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/errors.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_errors.ts:typescript_preview:491cf8da;owner=parseToken", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `parseToken(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "throws RangeError matching \"missing token\"",
-            "reason": "changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator",
-            "flow_sink": {"kind":"error_variant","text":"throw new RangeError(\"missing token\");","line":3}
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "throws RangeError matching \"missing token\"",
-          "reason": "changed TypeScript thrown or rejected error at line 3 lacks a concrete preview discriminator",
-          "flow_sink": {"kind":"error_variant","text":"throw new RangeError(\"missing token\");","line":3}
-        }
       ],
-      "related_tests_total": 1,
+      "related_tests_total": 0,
       "related_tests": [
-        {
-          "name": "parseToken smoke",
-          "file": "tests/errors.test.ts",
-          "line": 1,
-          "oracle_strength": "smoke",
-          "oracle_kind": "smoke_only",
-          "oracle": "expect(...).toBeTruthy(...)"
-        }
       ],
       "typescript_preview_card": {
         "authority_boundary": "preview_advisory_only",
@@ -367,37 +349,31 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "throws RangeError matching \"missing token\"",
-        "oracle_kind": "smoke_only",
-        "oracle_strength": "smoke",
+        "missing_discriminator": null,
+        "oracle_kind": "unknown",
+        "oracle_strength": "none",
         "owner": "parseToken",
         "owner_kind": "function",
         "probe_family": "error_path",
-        "related_test": {
-          "file": "tests/errors.test.ts",
-          "line": 1,
-          "name": "parseToken smoke"
-        },
+        "related_test": null,
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Replace or augment the truthiness check with an exact-value toBe/toEqual/toStrictEqual assertion.",
+        "suggested_assertion_shape": "Add an exact error payload or variant assertion for the changed error path.",
         "verify": {
           "command": null
         },
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
-        "actionability_category": "incomplete_repair_packet",
+        "actionability_category": "missing_context",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "evidence_needed_to_promote": "trusted related test or observer, target shape, verify command, receipt command, and edit boundaries",
         "gap_state": "unknown",
         "missing_actionability_fields": [
-          "canonical_gap_id",
-          "repair_kind",
-          "target_test_shape",
           "related_test_or_observer",
+          "target_test_shape",
           "verify_command",
           "receipt_command",
           "must_not_change",
@@ -418,15 +394,15 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
+        "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
+        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "TypeScript preview advisory: replace or augment the smoke-only assertion with an exact-value assertion for the missing check `throws RangeError matching \"missing token\"`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
-      "suggested_next_action": "TypeScript preview advisory: replace or augment the smoke-only assertion with an exact-value assertion for the missing check `throws RangeError matching \"missing token\"`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "recommended_next_step": "TypeScript preview advisory: no statically linked test calls `parseToken(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+      "suggested_next_action": "TypeScript preview advisory: no statically linked test calls `parseToken(`; inspect existing test calls and their import/export paths; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",

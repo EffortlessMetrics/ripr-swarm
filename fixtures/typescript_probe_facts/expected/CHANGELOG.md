@@ -1071,3 +1071,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_probe_facts (53)
+
+Reason:
+RIPR-SPEC-0243: the fixture's only link was expect(() => owner(...)).toBeTruthy(), which inspects the arrow and never calls the owner (#19280), so the findings lose that test link
+
+Command:
+`cargo xtask goldens bless typescript_probe_facts --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
