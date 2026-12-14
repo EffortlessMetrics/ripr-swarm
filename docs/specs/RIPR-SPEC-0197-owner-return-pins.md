@@ -2063,8 +2063,11 @@ change.
    check of item 3 applies to the same lowered call (#19592): when the pin is
    a plain decimal integer, bare behind a `.0` projection or inside the
    struct's own constructor (`T(99)`), and both versions return another
-   integer for those operands, the pin does not credit. A computed, bound or
-   suffixed pinned value keeps its current result.
+   integer for those operands, the pin does not credit. The constructor form
+   compares with the struct's `==`, so it is read only when that is the
+   derived `PartialEq` (one declaration, no hand-written impl). A computed,
+   bound or suffixed pinned value keeps its current result. The rule covers
+   the owners rule 6 lowers; a free-function owner's pin is not read here.
 
 ### Bool-owner pins
 

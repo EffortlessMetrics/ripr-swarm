@@ -251,6 +251,35 @@ fn a_pinned_integer_neither_version_returns_is_not_a_pin() -> Result<(), String>
     Ok(())
 }
 
+/// #19592 review: a hand-written `PartialEq` may match a value neither version
+/// returns, so the whole-value form keeps its pin there; the `.0` projection
+/// compares integers and is still read.
+#[test]
+fn a_whole_value_pin_under_a_hand_written_equality_keeps_the_pin() -> Result<(), String> {
+    let lib = ADD_LIB.replace(
+        "#[derive(Debug, Clone, Copy, PartialEq)]",
+        "#[derive(Debug, Clone, Copy)]",
+    ) + "\nimpl PartialEq for Money {\n    fn eq(&self, other: &Money) -> bool {\n        self.0 % 10 == other.0 % 10\n    }\n}\n";
+    let std_add = "use std::ops::Add;\n";
+    for (label, body, expected) in [
+        (
+            "whole value",
+            "    assert_eq!(Money(2).add(Money(3)), Money(15));",
+            1,
+        ),
+        (
+            "projection",
+            "    assert_eq!(Money(2).add(Money(3)).0, 15);",
+            0,
+        ),
+    ] {
+        let tests = test_file(std_add, body);
+        let admitted = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
     let std_add = "use std::ops::Add;\n";

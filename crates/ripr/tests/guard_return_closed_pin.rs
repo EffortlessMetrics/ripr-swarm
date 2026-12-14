@@ -282,6 +282,33 @@ impl Add for Money {
     ] {
         assert_eq!(class(assertions)?, ExposureClass::Exposed, "{assertions}");
     }
+    // A hand-written `==` (equal modulo 10) matches 15 on the new version
+    // only, so the whole-value pin tells the versions apart and keeps credit.
+    let modular = after
+        .replace(
+            "#[derive(Debug, Clone, Copy, PartialEq)]",
+            "#[derive(Debug, Clone, Copy)]",
+        )
+        .replace(
+            "impl Add for Money {",
+            "impl PartialEq for Money {
+    fn eq(&self, other: &Money) -> bool {
+        self.0 % 10 == other.0 % 10
+    }
+}
+
+impl Add for Money {",
+        );
+    let modular_before = modular.replace("other.0 + self.0", "other.0 - self.0");
+    let findings = TempRepo::create(
+        &lib(&modular, "assert_eq!(Money(2).add(Money(3)), Money(15));"),
+        &fn_diff(&modular_before, &modular),
+    )?
+    .findings()?;
+    assert_eq!(
+        finding_on_line(&findings, 15, "other.0 + self.0")?.class,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 

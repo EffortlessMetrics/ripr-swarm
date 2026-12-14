@@ -6840,12 +6840,19 @@ impl OwnerReturnPin {
         }
         // The pinned literal, with the struct's own constructor dropped as
         // the lowered owner drops it. Only a plain decimal integer is read.
+        // A whole-value pin compares with the struct's `==`, which equals
+        // integer equality only when it is the derived one: a hand-written
+        // `PartialEq` may match a value neither version returns.
         let expected = expected.trim();
-        let pinned = expected
+        let whole_value = expected
             .strip_prefix(type_name)
             .map(str::trim_start)
             .and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'))
-            .map_or(expected, str::trim);
+            .map(str::trim);
+        if whole_value.is_some() && derived_equality(type_name, index).is_none() {
+            return false;
+        }
+        let pinned = whole_value.unwrap_or(expected);
         let digits = pinned.strip_prefix('-').unwrap_or(pinned);
         !digits.is_empty()
             && digits.bytes().all(|byte| byte.is_ascii_digit())
