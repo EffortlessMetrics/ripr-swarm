@@ -12,10 +12,16 @@
 //! nowhere else in the function. That class's single, undecorated `__init__`
 //! assigns the attribute directly, `self.<attr> = <Class>(...)`, and nothing
 //! in the module stores an attribute of that name again, on any receiver.
+//! Both classes are written without bases, keywords, decorators or an
+//! attribute hook (`__new__`, `__getattr__`, `__getattribute__`,
+//! `__setattr__`), and no class of the module names the receiver's class as
+//! a base. A lambda parameter or comprehension target that reuses the
+//! receiver's name drops it.
 //! The constructed class defines the method once, undecorated, in its own
 //! body, and nothing in the module stores an attribute of the method's name.
 //! A module whose bindings cannot be enumerated, or that names `setattr`,
-//! `delattr` or `__dict__`, yields nothing.
+//! `delattr`, `vars`, `__setattr__`, `__delattr__` or `__dict__`, yields
+//! nothing.
 //!
 //! Not seen: a subclass in another module that replaces the attribute, and
 //! an attribute store another module makes.
@@ -25,7 +31,9 @@ use std::collections::HashMap;
 use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
 
 use super::module_callees::{own_scope_binds, own_scope_expressions};
-use super::module_constants::{nested_scope_may_bind, visit_exprs_in_statements};
+use super::module_constants::{
+    nested_scope_may_bind, visit_exprs_in_statements, visit_statements, walk_expr,
+};
 
 /// For each function (`name`) or method (`Class.name`) of the module, the
 /// `Class.method` names it calls through an attribute of a typed receiver.
@@ -43,7 +51,13 @@ pub(super) fn receiver_method_callees(
         .iter()
         .filter_map(|stmt| match stmt {
             Stmt::ClassDef(class)
-                if class.decorator_list.is_empty() && bound_once(class.name.as_str()) =>
+                if class.decorator_list.is_empty()
+                    && class.bases.is_empty()
+                    && class.keywords.is_empty()
+                    && bound_once(class.name.as_str())
+                    && !["__new__", "__getattribute__", "__getattr__", "__setattr__"]
+                        .iter()
+                        .any(|hook| own_scope_binds(&class.body, hook)) =>
             {
                 Some((class.name.as_str(), class))
             }
@@ -63,7 +77,10 @@ pub(super) fn receiver_method_callees(
             if attribute.ctx != ExprContext::Load {
                 *stores.entry(attribute.attr.to_string()).or_default() += 1;
             }
-            dynamic |= attribute.attr.as_str() == "__dict__";
+            dynamic |= matches!(
+                attribute.attr.as_str(),
+                "__dict__" | "__setattr__" | "__delattr__" | "setattr" | "delattr"
+            );
         }
         Expr::Name(name) => {
             dynamic |= matches!(name.id.as_str(), "setattr" | "delattr" | "vars");
@@ -73,6 +90,20 @@ pub(super) fn receiver_method_callees(
     if dynamic {
         return found;
     }
+    // A class of the module that some class names as a base: a parameter
+    // annotated with it may hold a subclass that replaces the attribute.
+    let mut subclassed: Vec<String> = Vec::new();
+    visit_statements(module, &mut |stmt| {
+        if let Stmt::ClassDef(class) = stmt {
+            for base in &class.bases {
+                walk_expr(base, &mut |expr| match expr {
+                    Expr::Name(name) => subclassed.push(name.id.to_string()),
+                    Expr::Attribute(attribute) => subclassed.push(attribute.attr.to_string()),
+                    _ => {}
+                });
+            }
+        }
+    });
 
     // (class, attribute) -> the class its `__init__` constructs there.
     let mut attribute_class: HashMap<(&str, &str), &str> = HashMap::new();
@@ -102,6 +133,7 @@ pub(super) fn receiver_method_callees(
             };
             let attribute = target.attr.as_str();
             if target_receiver.id.as_str() == receiver
+                && !subclassed.iter().any(|base| base == class_name)
                 && stores.get(attribute) == Some(&1)
                 && classes.contains_key(constructed.id.as_str())
                 && !own_scope_binds(&class.body, attribute)
@@ -122,10 +154,7 @@ pub(super) fn receiver_method_callees(
 
     let callable_method = |class: &str, method: &str| {
         classes.get(class).is_some_and(|class| {
-            single_method(class, method).is_some()
-                && !stores.contains_key(method)
-                && single_method(class, "__getattribute__").is_none()
-                && !class_body_defines(class, "__getattribute__")
+            single_method(class, method).is_some() && !stores.contains_key(method)
         })
     };
     let mut scan =
@@ -159,6 +188,40 @@ pub(super) fn receiver_method_callees(
                 receivers.push((receiver, class));
             }
             receivers.retain(|(name, _)| !rebinds(body, name));
+            // A lambda parameter or a comprehension target of the same name is
+            // another object where it is read.
+            own_scope_expressions(body, &mut |expr| {
+                let mut shadow = |name: &str| receivers.retain(|(receiver, _)| *receiver != name);
+                match expr {
+                    Expr::Lambda(lambda) => {
+                        for arg in lambda
+                            .args
+                            .posonlyargs
+                            .iter()
+                            .chain(&lambda.args.args)
+                            .chain(&lambda.args.kwonlyargs)
+                        {
+                            shadow(arg.def.arg.as_str());
+                        }
+                        for arg in lambda.args.vararg.iter().chain(lambda.args.kwarg.iter()) {
+                            shadow(arg.arg.as_str());
+                        }
+                    }
+                    Expr::ListComp(ast::ExprListComp { generators, .. })
+                    | Expr::SetComp(ast::ExprSetComp { generators, .. })
+                    | Expr::DictComp(ast::ExprDictComp { generators, .. })
+                    | Expr::GeneratorExp(ast::ExprGeneratorExp { generators, .. }) => {
+                        for generator in generators {
+                            walk_expr(&generator.target, &mut |target| {
+                                if let Expr::Name(name) = target {
+                                    shadow(name.id.as_str());
+                                }
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            });
             if receivers.is_empty() {
                 return;
             }
@@ -248,10 +311,6 @@ fn single_method<'a>(class: &'a ast::StmtClassDef, name: &str) -> Option<&'a ast
     }
     (methods.next().is_none() && bindings == 1 && method.decorator_list.is_empty())
         .then_some(method)
-}
-
-fn class_body_defines(class: &ast::StmtClassDef, name: &str) -> bool {
-    own_scope_binds(&class.body, name)
 }
 
 fn first_parameter(args: &ast::Arguments) -> Option<&str> {

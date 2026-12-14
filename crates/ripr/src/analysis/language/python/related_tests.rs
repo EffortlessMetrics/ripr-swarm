@@ -751,14 +751,19 @@ fn receiver_attribute_caller_chain<'o>(
     if namesakes != 1 {
         return chain;
     }
+    // Only a top-level function is a caller here. A method that makes the
+    // call is matched by tests on its bare method name, which this relation
+    // has no receiver check for, and its own callers are not walked; it is
+    // left unfollowed, so the walk is not complete (review of #19633).
+    let (direct, methods): (Vec<&'o PythonOwner>, Vec<&'o PythonOwner>) = direct
+        .into_iter()
+        .partition(|caller| top_level_function(caller));
+    chain.rebound_unfollowed = !methods.is_empty();
     let mut callers: Vec<HelperCaller<'o>> = direct
         .iter()
         .map(|caller| (*caller, false, Vec::new()))
         .collect();
     for caller in direct {
-        if !top_level_function(caller) {
-            continue;
-        }
         if !helper_owner_is_unique_top_level_function(caller, owners) {
             // Which binding of the name a caller further up runs is not read.
             chain.rebound_unfollowed = true;
@@ -947,7 +952,9 @@ struct CallerChain<'o> {
     cut: bool,
     /// A caller the walk did not follow because its name is bound more than
     /// once in its module. Which binding a caller of that name runs is not
-    /// read, so a test further up may still reach the owner.
+    /// read, so a test further up may still reach the owner. Also set for a
+    /// method that calls the owner through a typed receiver's attribute,
+    /// which that walk does not follow (#19633).
     rebound_unfollowed: bool,
 }
 
