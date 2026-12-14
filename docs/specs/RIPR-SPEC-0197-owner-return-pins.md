@@ -825,7 +825,10 @@ wrong credits.
      inner attribute below the file root and no non-inert one at the root,
      and holds no `macro_use` or `extern crate`. `crate::` is read only in a
      test crate root (`tests/x.rs`, `tests/x/main.rs` or a declared
-     `[[test]]` entry), not in a module file such as `tests/common/mod.rs`.
+     `[[test]]` entry) that no other file of the test directory may mount
+     (`mod x;`, any `#[path]`), not in a module file such as
+     `tests/common/mod.rs`. The rival method is plainly `pub`, because method
+     resolution skips a method the test cannot see for a trait method.
      Any other shape keeps its earlier reading: a body with an operator on a
      crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
      or a cast; a test that also reaches the crate by a helper, a fn item

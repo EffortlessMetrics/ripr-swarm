@@ -565,6 +565,11 @@ fn a_rival_the_compiler_may_not_see_keeps_the_credit() -> Result<(), String> {
                 .to_string(),
         ),
         (
+            "a private rival method is skipped for a trait default that forwards",
+            "mod a {\n    pub struct C;\n\n    impl C {\n        fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\nuse a::C;\n\npub trait Tr {\n    fn check(q: u32) -> bool {\n        demo::C::check(q)\n    }\n}\n\nimpl Tr for C {}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
             "an imported `derive` attribute may rewrite the rival module",
             "use other::derive;\n\n#[derive(Debug)]\nmod inner {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\nuse inner::C;\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
                 .to_string(),
@@ -585,12 +590,35 @@ fn crate_paths_in_a_module_file_under_tests_name_another_root() -> Result<(), St
     let class = predicate_class_files(
         LIB,
         &[
-            ("tests/t.rs", "mod common;\n\nmod other {\n    pub use demo::C;\n}\n"),
+            (
+                "tests/t.rs",
+                "mod common;\n\nmod other {\n    pub use demo::C;\n}\n",
+            ),
             ("tests/common/mod.rs", common),
         ],
     )?;
     if class != ExposureClass::Exposed {
-        return Err(format!("a real call from tests/common lost its credit ({class:?})"));
+        return Err(format!(
+            "a real call from tests/common lost its credit ({class:?})"
+        ));
+    }
+    // A root that another test file mounts with `mod t;` is compiled again
+    // there, with `crate::other` naming that file's re-export.
+    let root_test = common.replace("true", "false");
+    let class = predicate_class_files(
+        LIB,
+        &[
+            ("tests/t.rs", &root_test),
+            (
+                "tests/y.rs",
+                "mod t;\n\nmod other {\n    pub use demo::C;\n}\n",
+            ),
+        ],
+    )?;
+    if class != ExposureClass::Exposed {
+        return Err(format!(
+            "a root mounted by another test lost its credit ({class:?})"
+        ));
     }
     // The same module file as its own test crate root does read `crate::`.
     let class = predicate_class_files(LIB, &[("tests/t.rs", common)])?;

@@ -29,7 +29,7 @@
 //!   blocks of the name all stand down;
 //! - the file holds exactly one inherent method of the owner's name for that
 //!   type (no trait impl of the type defining the name, no generic or
-//!   out-of-line impl), and that method is closed: no generics, `self`
+//!   out-of-line impl), and that method is closed: plainly `pub`, no generics, `self`
 //!   receiver, `where`, attribute other than a doc comment, `async`, `unsafe`
 //!   or `extern`; every parameter type and the return type is a plainly
 //!   spelled built-in primitive (`bool`, `char`, `u8`..`u128`, `i8`..`i128`,
@@ -46,8 +46,12 @@
 //!   and no `extern crate`, so the assertion macros and attributes are the
 //!   standard ones;
 //! - `crate::` is read only in a test crate root (`tests/x.rs`,
-//!   `tests/x/main.rs` or a declared `[[test]]` entry); in a module file such
-//!   as `tests/common/mod.rs` it names another file's root and stands down.
+//!   `tests/x/main.rs` or a declared `[[test]]` entry) that no other file of
+//!   the test directory may mount (`mod x;`, any `#[path]`); in a module file
+//!   such as `tests/common/mod.rs`, or a root mounted again, it names another
+//!   file's root and stands down;
+//! - the rival method is plainly `pub`: method resolution skips a method the
+//!   test cannot see and picks a trait method of the name instead.
 //!
 //! The form checks what it names. A body that is not closed (a call, an
 //! operator on a crate type, a `Drop`, a `Deref`, a const or static read), a
@@ -468,7 +472,15 @@ fn names_a_primitive(node: &SyntaxNode) -> bool {
 /// and whose punctuation is operators, parentheses and braces only.
 fn method_is_closed(function: &ast::Fn, masked: &str) -> bool {
     use ast::HasAttrs;
-    if function.attrs().next().is_some()
+    // A method the test cannot see is skipped by method resolution, which
+    // then picks a trait method of the name (`impl Tr for C {}` whose default
+    // may call the crate, from any file of the test crate). Only a plain
+    // `pub` method is visible wherever the type is.
+    let plain_pub = function
+        .visibility()
+        .is_some_and(|visibility| visibility.syntax().text() == "pub");
+    if !plain_pub
+        || function.attrs().next().is_some()
         || function.generic_param_list().is_some()
         || function.where_clause().is_some()
         || function.async_token().is_some()
@@ -861,7 +873,7 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     }
     let context = Context {
         root: tree.syntax().clone(),
-        crate_is_file_root: test_crate_root(index, &test.file),
+        crate_is_file_root: masked.contains("crate") && test_crate_root(index, &test.file),
         facts: &facts,
     };
     // The body holds no `let`, `use` or item, so the name is read at the
@@ -882,7 +894,10 @@ fn test_crate_root(index: &RustIndex, file: &std::path::Path) -> bool {
     if !integration_test_root(index, file) {
         return false;
     }
-    if index.member_crates.is_declared_test_target_entry(file, true) {
+    if index
+        .member_crates
+        .is_declared_test_target_entry(file, true)
+    {
         return true;
     }
     let normalized = super::super::related_tests::normalize_path(file);
@@ -890,8 +905,33 @@ fn test_crate_root(index: &RustIndex, file: &std::path::Path) -> bool {
     let (Some(name), Some(parent)) = (parts.next(), parts.next()) else {
         return false;
     };
-    (parent == "tests" && name.ends_with(".rs"))
-        || (name == "main.rs" && parts.next() == Some("tests"))
+    let shaped_root = (parent == "tests" && name.ends_with(".rs"))
+        || (name == "main.rs" && parts.next() == Some("tests"));
+    shaped_root && !may_be_mounted_elsewhere(index, &normalized, name, parent)
+}
+
+/// Whether another file of the test directory may mount `file` as a module
+/// (`mod x;` in `tests/y.rs`, or any `#[path]`): there the same text is
+/// compiled again with `crate::` naming the other root.
+fn may_be_mounted_elsewhere(index: &RustIndex, normalized: &str, name: &str, parent: &str) -> bool {
+    let stem = if name == "main.rs" {
+        parent
+    } else {
+        name.trim_end_matches(".rs")
+    };
+    let Some(tests_dir) = normalized
+        .rfind("tests/")
+        .and_then(|at| normalized.get(..at + "tests/".len()))
+    else {
+        return true;
+    };
+    index.files().iter().any(|(path, other)| {
+        let other_path = super::super::related_tests::normalize_path(path);
+        other_path != normalized
+            && other_path.starts_with(tests_dir)
+            && (has_path_attribute(&other.source)
+                || count_declaration_words(&other.source, stem) > 0)
+    })
 }
 
 /// The scopes around a position, innermost first, ending at the enclosing
