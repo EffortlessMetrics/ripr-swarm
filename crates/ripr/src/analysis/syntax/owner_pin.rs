@@ -1882,7 +1882,7 @@ fn macro_binding_sites_in_tree(
                 .syntax()
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
-                .filter(|token| macro_argument_content_token(token))
+                .filter(macro_argument_content_token)
                 .collect();
             // An attribute in the arguments is only tokens to the parser,
             // but the expansion may apply it to an item (`wrap! {
@@ -2401,7 +2401,7 @@ fn macro_binding_sites_in_tree(
                 tree.syntax()
                     .descendants_with_tokens()
                     .filter_map(|element| element.into_token())
-                    .filter(|token| macro_argument_content_token(token))
+                    .filter(macro_argument_content_token)
                     .collect()
             };
             // A wrapper exempted because its body calls only trusted names
