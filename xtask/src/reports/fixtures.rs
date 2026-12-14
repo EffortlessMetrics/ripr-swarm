@@ -1993,10 +1993,10 @@ fn compare_golden_with(
     shared_lines_by_class: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
-    let expected_text = if surface != "check.json" {
-        project_windows_python_verify_expected(fixture, &expected_text, windows)
+    let expected_text = if surface == "check.json" {
+        project_windows_python_verify_expected_check_json(&expected_text, windows)
     } else {
-        expected_text
+        project_windows_python_verify_expected(fixture, &expected_text, windows)
     };
     let actual_text = read_text_lossy(actual)?;
     let (expected_text, actual_text) = if surface == "check.json" {
@@ -2072,20 +2072,176 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
             let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
                 return line.to_string();
             };
-            let Some(selector) = selector.strip_suffix(") (high)") else {
+            // The Bash action carries the producer's verify confidence; the
+            // Windows manual-guidance form carries none. Accept every
+            // confidence label the producer emits, not only `high`.
+            let selector = selector
+                .strip_suffix(") (high)")
+                .or_else(|| selector.strip_suffix(") (medium)"))
+                .or_else(|| selector.strip_suffix(") (low)"));
+            let Some(selector) = selector else {
                 return line.to_string();
             };
-            if declared_root != root
-                || selector.is_empty()
+            let subdir = if declared_root == root {
+                ""
+            } else if let Some(rest) = declared_root.strip_prefix(&format!("{root}/")) {
+                rest
+            } else {
+                return line.to_string();
+            };
+            if selector.is_empty()
                 || !selector
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+                || (!subdir.is_empty()
+                    && (subdir
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | ".."))
+                        || !subdir.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-')
+                        })))
             {
                 return line.to_string();
             }
+            let selector = if subdir.is_empty() {
+                selector.to_string()
+            } else {
+                format!("{subdir}/{selector}")
+            };
             format!("{replacement}python -m pytest {selector}{newline}")
         })
         .collect()
+}
+
+/// On Windows the Python producer keeps the root-relative route and emits no
+/// nested-project cwd (#15302 is POSIX-only), so project a canonical
+/// check.json golden to that Windows form. Only exact pytest routes named by
+/// a collected cwd are rewritten; anything else is left unchanged so the
+/// comparison still fails loudly.
+fn project_windows_python_verify_expected_check_json(text: &str, windows: bool) -> String {
+    if !windows {
+        return text.to_string();
+    }
+    let Ok(document) = serde_json::from_str::<serde_json::Value>(text) else {
+        return text.to_string();
+    };
+    fn collect(value: &serde_json::Value, pairs: &mut Vec<(String, String)>) {
+        match value {
+            serde_json::Value::Object(object) => {
+                for (cwd_key, command_key) in [("verify_cwd", "verify_command"), ("cwd", "command")]
+                {
+                    if let (Some(cwd), Some(command)) = (
+                        object.get(cwd_key).and_then(serde_json::Value::as_str),
+                        object.get(command_key).and_then(serde_json::Value::as_str),
+                    ) {
+                        let pair = (cwd.to_string(), command.to_string());
+                        if !pairs.contains(&pair) {
+                            pairs.push(pair);
+                        }
+                    }
+                }
+                object.values().for_each(|value| collect(value, pairs));
+            }
+            serde_json::Value::Array(items) => {
+                let cwd = items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .find_map(|line| line.strip_prefix("suggested_verify_cwd: "));
+                if let Some(cwd) = cwd {
+                    for line in items.iter().filter_map(serde_json::Value::as_str) {
+                        for prefix in ["suggested_verify_command: ", "test_verify_command: "] {
+                            if let Some(command) = line.strip_prefix(prefix) {
+                                let command = if prefix.starts_with("test_") {
+                                    command
+                                        .rsplit_once(" (")
+                                        .map_or(command, |(command, _)| command)
+                                } else {
+                                    command
+                                };
+                                let pair = (cwd.to_string(), command.to_string());
+                                if !pairs.contains(&pair) {
+                                    pairs.push(pair);
+                                }
+                            }
+                        }
+                    }
+                }
+                items.iter().for_each(|value| collect(value, pairs));
+            }
+            _ => {}
+        }
+    }
+    let mut pairs = Vec::new();
+    collect(&document, &mut pairs);
+    if pairs.is_empty() {
+        return text.to_string();
+    }
+    let mut cwds = Vec::new();
+    let mut projected = text.to_string();
+    for (cwd, command) in &pairs {
+        if !cwds.contains(cwd) {
+            cwds.push(cwd.clone());
+        }
+        let Some(selector) = command.strip_prefix("python -m pytest ") else {
+            return text.to_string();
+        };
+        if selector.is_empty()
+            || selector.starts_with(&format!("{cwd}/"))
+            || !selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+            || cwd.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || !cwd
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
+        {
+            return text.to_string();
+        }
+        let rooted = format!("python -m pytest {cwd}/{selector}");
+        projected = projected
+            .replace(
+                &format!("suggested_verify_command: {command}"),
+                &format!("suggested_verify_command: {rooted}"),
+            )
+            .replace(
+                &format!("test_verify_command: {command}"),
+                &format!("test_verify_command: {rooted}"),
+            )
+            .replace(
+                &format!("\"verify_command\": \"{command}\""),
+                &format!("\"verify_command\": \"{rooted}\""),
+            )
+            .replace(
+                &format!("\"command\": \"{command}\""),
+                &format!("\"command\": \"{rooted}\""),
+            );
+    }
+    for cwd in &cwds {
+        projected = projected
+            .replace(&format!(", \"suggested_verify_cwd: {cwd}\""), "")
+            .replace(&format!("\"suggested_verify_cwd: {cwd}\", "), "");
+    }
+    let mut retained: Vec<String> = Vec::new();
+    for line in projected.lines() {
+        let trimmed = line.trim();
+        let is_cwd_line = cwds.iter().any(|cwd| {
+            trimmed == format!("\"verify_cwd\": \"{cwd}\",")
+                || trimmed == format!("\"verify_cwd\": \"{cwd}\"")
+                || trimmed == format!("\"cwd\": \"{cwd}\",")
+                || trimmed == format!("\"cwd\": \"{cwd}\"")
+        });
+        if is_cwd_line {
+            continue;
+        }
+        retained.push(line.to_string());
+    }
+    for index in 0..retained.len().saturating_sub(1) {
+        let next_is_close = retained[index + 1].trim().starts_with(['}', ']']);
+        if next_is_close && retained[index].trim_end().ends_with(',') {
+            retained[index].pop();
+        }
+    }
+    retained.join("\n")
 }
 
 pub(crate) fn normalize_golden_text(value: &str) -> String {
@@ -4046,6 +4202,40 @@ mod tests {
         assert_eq!(
             super::project_windows_python_verify_expected("py", &full, true),
             manual.replace("Suggested command", "suggested command")
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_handles_nested_project_root() {
+        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input/svc/a && python -m pytest tests/unit/test_x.py::test_price) (high)\n";
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest svc/a/tests/unit/test_x.py::test_price\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let escaping = bash.replace("svc/a", "../a");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &escaping, true),
+            escaping
+        );
+    }
+
+    #[test]
+    fn windows_check_json_projection_roots_nested_pytest_route() {
+        let expected = "{\n  \"findings\": [{\n    \"evidence\": [\"suggested_verify_command: python -m pytest tests/unit/test_x.py::test_price\", \"suggested_verify_cwd: svc/a\", \"test_verify_command: python -m pytest tests/unit/test_x.py::test_price (test_price)\"],\n    \"repair_placement\": {\n      \"verify_command\": \"python -m pytest tests/unit/test_x.py::test_price\",\n      \"verify_cwd\": \"svc/a\"\n    },\n    \"python_repair_card\": {\"verify\": {\n      \"command\": \"python -m pytest tests/unit/test_x.py::test_price\",\n      \"cwd\": \"svc/a\"\n    }}\n  }]\n}";
+        let windows = "{\n  \"findings\": [{\n    \"evidence\": [\"suggested_verify_command: python -m pytest svc/a/tests/unit/test_x.py::test_price\", \"test_verify_command: python -m pytest svc/a/tests/unit/test_x.py::test_price (test_price)\"],\n    \"repair_placement\": {\n      \"verify_command\": \"python -m pytest svc/a/tests/unit/test_x.py::test_price\"\n    },\n    \"python_repair_card\": {\"verify\": {\n      \"command\": \"python -m pytest svc/a/tests/unit/test_x.py::test_price\"\n    }}\n  }]\n}";
+        assert_eq!(
+            super::project_windows_python_verify_expected_check_json(expected, true),
+            windows
+        );
+        assert_eq!(
+            super::project_windows_python_verify_expected_check_json(expected, false),
+            expected
+        );
+        // A different selector in the actual output must still not match.
+        assert_ne!(
+            super::project_windows_python_verify_expected_check_json(expected, true),
+            windows.replace("test_price", "test_other")
         );
     }
 
