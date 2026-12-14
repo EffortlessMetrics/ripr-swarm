@@ -244,11 +244,15 @@ impl Cut {
 
     /// Write a check-runs response beside the repository, outside its tree.
     fn hosted(&self, runs: &[Value]) -> Result<PathBuf, String> {
+        self.hosted_text(&json!({ "check_runs": runs }).to_string())
+    }
+
+    /// Write an exact hosted-check capture, which may hold several pages.
+    fn hosted_text(&self, body: &str) -> Result<PathBuf, String> {
         let suffix = crate::tests::unique_temp_suffix();
         let aux = self.repo.aux()?;
         let path = aux.join(format!("checks-{suffix}.json"));
-        fs::write(&path, json!({ "check_runs": runs }).to_string())
-            .map_err(|error| error.to_string())?;
+        fs::write(&path, body).map_err(|error| error.to_string())?;
         Ok(path)
     }
 
@@ -817,6 +821,62 @@ fn cargo_deny_may_run_on_a_packet_only_control_tip() -> Result<(), String> {
         &evaluate(&request)?,
         &[(6, State::NotEstablished), (8, State::Failed)],
     );
+    Ok(())
+}
+
+/// `gh api --paginate` concatenates one JSON document per page with no
+/// separator. A capture over 100 runs must read every page, not only the first.
+#[test]
+fn every_paginated_check_run_page_is_read() -> Result<(), String> {
+    let cut = Cut::ready("paginated")?;
+    let first: Vec<Value> = (1000..1100)
+        .map(|id| check_run(id, "unrelated", &cut.candidate, "success", TODAY))
+        .collect();
+    let mut second = deny_runs(&cut.candidate, "success", TODAY);
+    second.push(check_run(2, WATCH_CHECK, &cut.tip, "success", TODAY));
+    let pages = vec![
+        json!({ "total_count": 103, "check_runs": first }),
+        json!({ "total_count": 103, "check_runs": second }),
+    ];
+
+    // The runs the predicates need are on the second page.
+    let concatenated: String = pages.iter().map(Value::to_string).collect();
+    let file = cut.hosted_text(&concatenated)?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(&evaluate(&request)?, &[]);
+
+    // The same pages saved as one JSON array are read the same way.
+    let file = cut.hosted_text(&Value::Array(pages).to_string())?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(&evaluate(&request)?, &[]);
+    Ok(())
+}
+
+#[test]
+fn malformed_hosted_checks_are_still_refused() -> Result<(), String> {
+    let cut = Cut::ready("malformed")?;
+    for body in [
+        "",
+        "not json",
+        "{\"check_runs\": [",
+        "{\"check_runs\": {}}",
+        "{\"check_runs\": [{\"id\": 1}]}",
+        "[] 12",
+    ] {
+        let file = cut.hosted_text(body)?;
+        let request = Request {
+            hosted_checks: std::slice::from_ref(&file),
+            ..cut.request()
+        };
+        let error = evaluate(&request).err().unwrap_or_default();
+        assert!(error.contains("--hosted-checks"), "{body:?}: {error}");
+    }
     Ok(())
 }
 

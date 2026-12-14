@@ -318,23 +318,59 @@ fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
+/// Flatten one captured JSON document into check-run records. `gh api` writes
+/// one `check-runs` page per document, but `--paginate` concatenates the pages
+/// with no separator and a caller may also save them as one array. Accept a
+/// page, an array of check runs or pages, a single check run, and any
+/// concatenation of those documents; the caller refuses a record without the
+/// fields a predicate reads.
+fn check_run_records<'a>(value: &'a Value, records: &mut Vec<&'a Value>) -> Result<(), String> {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                check_run_records(item, records)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => match map.get("check_runs") {
+            Some(Value::Array(runs)) => {
+                records.extend(runs);
+                Ok(())
+            }
+            Some(_) => Err("`check_runs` is not an array".to_string()),
+            None => {
+                records.push(value);
+                Ok(())
+            }
+        },
+        _ => Err("expected an object or an array of objects".to_string()),
+    }
+}
+
 fn load_check_runs(paths: &[PathBuf], inputs: &mut Vec<Input>) -> Result<Vec<CheckRun>, String> {
     let mut runs = Vec::new();
     for path in paths {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?;
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?;
-        let records = value
-            .get("check_runs")
-            .unwrap_or(&value)
-            .as_array()
-            .ok_or_else(|| {
-                format!(
-                    "--hosted-checks {}: expected the `check-runs` API response or an array of check runs",
-                    path.display()
-                )
-            })?;
+        // `gh api --paginate` emits one document per page with no separator, so
+        // parse the stream document by document instead of demanding one value.
+        let mut documents = Vec::new();
+        for document in serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>() {
+            documents.push(
+                document.map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?,
+            );
+        }
+        if documents.is_empty() {
+            return Err(format!(
+                "--hosted-checks {}: expected the `check-runs` API response, an array of check runs or pages, or concatenated pages",
+                path.display()
+            ));
+        }
+        let mut records = Vec::new();
+        for document in &documents {
+            check_run_records(document, &mut records)
+                .map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?;
+        }
         for record in records {
             let field = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_string);
             let (Some(id), Some(name), Some(head_sha), Some(status)) = (
@@ -392,7 +428,7 @@ fn judge_newest_run<'a>(
         predicate.lower(
             State::NotEstablished,
             format!(
-                "no `{name}` check run for {} was supplied; capture `gh api \"repos/<owner>/<repo>/commits/{sha}/check-runs?filter=all&per_page=100\"` (every page) and pass it with --hosted-checks",
+                "no `{name}` check run for {} was supplied; capture `gh api --paginate \"repos/<owner>/<repo>/commits/{sha}/check-runs?filter=all&per_page=100\"` (every page) and pass it with --hosted-checks",
                 short(sha)
             ),
         );
