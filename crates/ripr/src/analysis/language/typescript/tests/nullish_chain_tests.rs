@@ -140,6 +140,113 @@ fn finding_for(
 }
 
 #[test]
+fn a_direct_comparison_must_observe_the_returned_option_value() -> Result<(), String> {
+    let direct = "assert.equal(slugify('Hello World'), 'hello-world');";
+    for (label, declaration, tail, assertion, expected) in [
+        (
+            "plain",
+            "function",
+            "",
+            "assert.equal(slugify('Hello World'), true);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "promise",
+            "async function",
+            "",
+            direct,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "iterator",
+            "function*",
+            "",
+            direct,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "async-iterator",
+            "async function*",
+            "",
+            direct,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "trailing",
+            "function",
+            " + 'x'",
+            direct,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "transformed-pin",
+            "function",
+            " + 'x'",
+            "assert.equal(slugify('Hello World'), 'truex');",
+            ExposureClass::Exposed,
+        ),
+        (
+            "awaited",
+            "async function",
+            "",
+            "assert.equal(await slugify('Hello World'), true);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "advanced",
+            "function*",
+            "",
+            "assert.equal(slugify('Hello World').next().value, true);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "second-use",
+            "async function",
+            "",
+            "assert.equal(slugify('Hello World'), 'x'); assert.equal(await slugify('Hello World'), true);",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let line = format!("  return options.lowercase ?? true{tail};");
+        let source = format!(
+            "export {declaration} slugify(text: string, options: Options = {{}}) {{\n{line}\n}}\n"
+        );
+        let test = format!(
+            "import assert from 'node:assert/strict';\nimport {{ test }} from 'node:test';\nimport {{ slugify }} from '../src/settings';\ntest('slug', async () => {{\n  {assertion}\n}});\n"
+        );
+        let found = nested_callback_tests::settings_finding_in(
+            label,
+            &source,
+            (2, &line),
+            &test,
+            &line.replace("?? true", "?? false"),
+        )?;
+        assert_eq!(found.class, expected, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_literal_pin_on_the_computed_option_result_keeps_credit() -> Result<(), String> {
+    let line = "  return options.count ?? 2 + 3;";
+    let owner = format!("export function displayName(options = {{}}) {{\n{line}\n}}\n");
+    for (expected, class) in [
+        (5, ExposureClass::Exposed),
+        (9, ExposureClass::WeaklyExposed),
+    ] {
+        let finding = finding_for(
+            "computed-option-result",
+            &owner,
+            line,
+            "  return options.count ?? 1 + 3;",
+            &format!("expect(displayName()).toBe({expected});"),
+        )?;
+        assert_eq!(finding.class, class, "pin {expected}");
+    }
+    Ok(())
+}
+
+#[test]
 fn null_argument_reads_as_nullish() -> Result<(), String> {
     let finding = finding(
         "nullish-null-argument",

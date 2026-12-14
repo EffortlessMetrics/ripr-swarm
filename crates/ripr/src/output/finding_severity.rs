@@ -1,6 +1,6 @@
 //! The severity a finding is shown at, shared by every surface that turns a
 //! configured severity into a reader-facing level: the human report, GitHub
-//! annotations and SARIF results (#17756).
+//! annotations, SARIF results (#17756) and LSP finding diagnostics.
 //!
 //! A configured `warning` reads as "you have a test gap". Two kinds of
 //! finding cannot support that claim, so they are shown at `note` instead:
@@ -42,9 +42,21 @@ pub(crate) fn reach_claim_is_unsupported(class: &ExposureClass, ripr: &RiprEvide
 /// configured `warning` lowered to `note` for base-side evidence and for an
 /// unsupported reach claim. Never raises a severity.
 pub(crate) fn effective_finding_severity(finding: &Finding, config: &RiprConfig) -> ConfigSeverity {
-    let configured = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
+    lower_unsupported_warning(
+        config
+            .severity_for_file(&finding.probe.location.file)
+            .for_exposure(&finding.class),
+        finding,
+    )
+}
+
+/// The lowering rule alone, for a surface that already resolved the
+/// configured severity for the finding's file and class (the LSP diagnostic
+/// receives a per-file `SeverityConfig`, not a `RiprConfig`).
+pub(crate) fn lower_unsupported_warning(
+    configured: ConfigSeverity,
+    finding: &Finding,
+) -> ConfigSeverity {
     if configured == ConfigSeverity::Warning
         && (finding.source_currentness.is_base_side()
             || reach_claim_is_unsupported(&finding.class, &finding.ripr))

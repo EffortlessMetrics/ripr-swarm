@@ -58,7 +58,8 @@ ripr init --agents codex --mcp
 # or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
-# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
+# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers;
+# it also writes ripr.toml, .mcp.json and the .cursor/rules/ripr.mdc rule file
 ripr init --agents cursor --mcp
 ```
 
@@ -88,8 +89,9 @@ starting a fresh session in the target repository.
 
 Every `ripr_refresh` result carries a top-level `fresh_for_working_tree`
 (`true` for a saved-worktree snapshot or a committed one with no uncommitted
-edits outside the analysis; `false` after a failed attempt or with edits the
-analysis cannot see; `null` with no snapshot) and a `verify` block naming
+edits outside the analysis; `false` after a failed attempt, with edits the
+analysis cannot see, or when saved source moved while the refresh ran; `null`
+with no snapshot) and a `verify` block naming
 `ripr_refresh {"source": "worktree"}` as the re-check after editing tests,
 except a failed refresh with no snapshot, which analyzed nothing and so
 omits `verify`; its failure `recovery` is the next step (#17486). ripr
@@ -116,8 +118,12 @@ usual per-item gates, and the producer commitment is part of the snapshot
 identity. When a saved file or `HEAD` moved between the two producers, or any
 input was not observed (`not_established`, `withheld`), every item is
 `repair_packet_ready: false` with `worktree_source_not_committed` naming the
-cause and `ripr_get_repair_card` refuses with `incomplete_inventory`: refresh
-again once the edit settles. Untracked files stay excluded
+cause. When the cause is a saved file or `HEAD` that moved while the refresh
+ran, the snapshot describes no single saved state: `fresh_for_working_tree` is
+`false`, and `ripr_get_repair_card` and `ripr_prepare_repair` refuse with
+`stale_snapshot` and a `ripr_refresh` recovery (#17764); refresh again once
+the edit settles. Any other unobserved input refuses the card with
+`incomplete_inventory`. Untracked files stay excluded
 until `git add -N <paths>`. The server does not watch the worktree, so
 refresh again after edits.
 
@@ -439,11 +445,14 @@ catalog. A refresh that omits `source` is already in flight while Git checks
 for saved tracked edits. A `ripr_refresh` written while another runs is refused with
 `analysis_in_flight` and starts no second analysis, even when the first
 attempt ends before the repeat is dispatched. Every other request (a snapshot
-or repair read) is held, with nothing read behind it, until the refresh reply
-is flushed, so a request written straight after `ripr_refresh` reads the
-state that refresh leaves: its snapshot on success. Nothing written behind a
-held request is answered early, a status call included, so poll status before
-sending evidence reads. A client-side timeout stops nothing: the attempt
+or repair read) is held until the refresh reply is flushed, so a request
+written straight after `ripr_refresh` reads the state that refresh leaves: its
+snapshot on success. Input is still read behind one held request: a status
+call, `ping` or a `notifications/cancelled` written after it is answered (or
+applied) beside the refresh, a repeated refresh is refused in flight while the
+attempt runs (and held in order once it has ended), and a cancelled held read
+gets no reply (#17790). A second held request stops reading until the refresh
+ends, so poll status rather than queueing evidence reads. A client-side timeout stops nothing: the attempt
 still runs to its end. Do not re-send `ripr_refresh` while it runs; poll
 `ripr_workspace_status` until `attempt_state` leaves `in_flight`. It then
 reports that attempt's outcome: the committed snapshot, or the typed failure
@@ -463,9 +472,10 @@ the reply of a request the client cancelled. A cancellation or end of input
 that the transport reads after it admitted the refresh but before the
 handler started is kept under that request's id and applies as soon as its
 attempt begins; it never carries over to a later refresh. A cancellation that names another request,
-or that arrives after the attempt finished, stops nothing. A request held behind the refresh is not
-read past, so end of input behind a held request is observed only once the
-refresh reply is flushed.
+or that arrives after the attempt finished, stops nothing. Input is still
+read past one held request, so end of input written behind it aborts the
+refresh the same way; behind a second held request, end of input is observed
+only once the refresh reply is flushed.
 For large repositories raise the client's
 per-tool timeout (for example `tool_timeout_sec` for the server entry in
 Codex's `config.toml`, or `MCP_TOOL_TIMEOUT` for Claude Code).
@@ -1048,10 +1058,15 @@ to those tools (they do not accept the seam-side hash); that hash rides additive
 For a card whose `readiness.repair_ready` is not true, the result also carries
 `finding_guidance` (#11213): the item's `missing` and `recommended_next_step`,
 read from the same evidence `ripr_get_gap` serves, plus the `ripr_get_gap`
-route. `ripr_prepare_repair` refusals carry the same `finding_guidance`. When
+route. `ripr_prepare_repair` refusals carry the same `finding_guidance`. A card whose
+`readiness.repair_ready` is exactly `true` instead carries `repair_route`:
+`ripr_prepare_repair` with the item's `canonical_id`, the one MCP step that
+starts the repair (the card's own next action is a CLI command). When
 the card names CLI routes (`ripr agent packet`, `ripr explain`, `ripr check`),
-`mcp_detail_routes` pairs each unchanged CLI string with `ripr_get_gap` and the
-`canonical_id`, which carries finding-level evidence over MCP (not the
+`mcp_detail_routes` holds one entry naming `mcp_tool: ripr_get_gap` and the
+`canonical_id` once, with the unchanged CLI strings in `cli_routes` (#17485;
+before, each route repeated the tool and the id in its own entry). That one
+call carries finding-level evidence over MCP for every listed route (not the
 unbounded CLI packet). None of these fields changes readiness or any verdict.
 When the snapshot was refreshed with an explicit `base`, the `ripr explain`
 and `ripr check` routes carry it (`ripr explain --base <base> <finding>`,

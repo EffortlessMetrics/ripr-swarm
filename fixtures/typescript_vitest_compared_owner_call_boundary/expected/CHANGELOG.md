@@ -72,3 +72,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_vitest_compared_owner_call_boundary (7)
+
+Reason:
+RIPR-SPEC-0243: a boolean projection compared with true/false is not an exact check on the owner value (#18871)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_compared_owner_call_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

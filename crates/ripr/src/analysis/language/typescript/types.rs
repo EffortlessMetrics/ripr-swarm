@@ -52,13 +52,9 @@ pub(crate) struct TypeScriptOwner {
     /// export. Constructor matching uses it to credit
     /// `new <default-import local>(...)` (#4104-B, review #4138).
     pub(crate) class_default_export: bool,
-    /// `true` when the module's `export default { name }` (or `{ name: name
-    /// }`) object holds this top-level function under its own name, so a
-    /// default import `utils` calls it as `utils.name(...)`. Set only for a
-    /// literal made of plain same-name entries (no spread, computed key,
-    /// method, getter or duplicate), which keeps the member from being
-    /// replaced inside the object. RIPR-SPEC-0243 rule 5.
-    pub(crate) default_object_member: bool,
+    /// Statically bound property names through which a default import can call this owner
+    /// (RIPR-SPEC-0243 rule 5). Empty when the export object or binding is unresolved.
+    pub(crate) default_object_keys: Vec<String>,
     /// Other members of the same default object whose declaration could
     /// replace this owner before the test calls it (uses `this`, `require`,
     /// `exports`, a relative import, ...). A test that calls any of them as
@@ -211,7 +207,7 @@ pub(crate) struct TypeScriptTest {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) body_text: String,
-    /// Reach-only source with unreferenced local function values masked.
+    /// Execution view with unused functions masked and direct callees normalized.
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
@@ -379,6 +375,12 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// Use the same call spelling for relation discovery and for confirming
+    /// an imported alias or reading call arguments after that discovery.
+    pub(crate) fn execution_body(&self) -> &str {
+        self.reach_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Relation decisions use the admitted execution surface without changing
     /// the source/oracle object retained in a related-test candidate.
     pub(crate) fn reach_view(&self) -> Option<Self> {
@@ -401,10 +403,9 @@ pub(crate) struct TypeScriptScopeBinding {
     /// tests), is only declared, or anything else in the file could rebind
     /// the name or the class.
     pub(crate) constructed_by: Option<String>,
-    /// The namespace import locals whose same-named member `name` holds on
-    /// each iteration, when `name` is a loop header's shorthand destructure
-    /// from a file-level table of namespace imports (#13592, unjs/ohash):
-    /// `for (const [, { digest }] of Object.entries({ js: cryptoJS }))`.
+    /// The namespace imports supplying this same-named destructured binding:
+    /// a direct ES namespace pick, an enumerated string tag selecting between
+    /// two imports (#18985), or a namespace implementation table (#13592).
     /// Empty for every other binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) namespace_member_of: Vec<String>,
@@ -885,6 +886,9 @@ pub(crate) enum TypeScriptRelationKind {
     /// Direct call through the manifest source of an unread package build.
     /// The runtime bundle may be stale, so this never lends oracle credit.
     PackageBuildSource,
+    /// The test calls a known exported key, but other uses of the object leave
+    /// the runtime member unverified. Its assertions supply no oracle evidence.
+    UnresolvedDefaultObjectCall,
     SameFileProximity,
     DescribeName,
     TestName,
@@ -904,7 +908,9 @@ impl TypeScriptRelationKind {
             // Below every relation that calls the owner itself.
             Self::ModuleEntryCall | Self::DecoratedMethodCall => 3,
             Self::SameFileProximity => 3,
-            Self::ModuleValueUse | Self::PackageBuildSource => 2,
+            Self::ModuleValueUse | Self::PackageBuildSource | Self::UnresolvedDefaultObjectCall => {
+                2
+            }
             Self::DescribeName => 2,
             Self::TestName => 1,
         }
@@ -942,6 +948,7 @@ impl TypeScriptRelationKind {
             Self::DecoratedMethodCall => "decorated_method_call",
             Self::ModuleValueUse => "module_value_use",
             Self::PackageBuildSource => "package_build_source",
+            Self::UnresolvedDefaultObjectCall => "unresolved_default_object_call",
             Self::SameFileProximity => "same_file_proximity",
             Self::DescribeName => "describe_name",
             Self::TestName => "test_name",

@@ -1,6 +1,7 @@
 pub(super) const EVIDENCE_HEALTH_HELP: &str = r#"Summarize how strong the current static evidence looks across the workspace.
 
-Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH] [--mutation-calibration PATH] [--quiet]
+Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH]
+                            [--mutation-calibration PATH] [--quiet]
 
 Options:
   --root PATH                    Workspace root to summarize. Defaults to the current
@@ -27,7 +28,10 @@ testing, edit source files, configure CI policy, or make gate decisions.
 "#;
 pub(super) const REVIEW_COMMENTS_HELP: &str = r#"Write advisory PR test guidance on changed lines (does not post to GitHub).
 
-Usage: ripr review-comments [--root PATH] --base SHA --head SHA [--gap-ledger PATH | --check-output PATH] [--suppression-policy PATH] [--out PATH] [--timeout-ms MS]
+Usage: ripr review-comments [--root PATH] --base SHA --head SHA
+                            [--gap-ledger PATH | --check-output PATH]
+                            [--suppression-policy PATH] [--out PATH]
+                            [--timeout-ms MS]
 
 Options:
   --root PATH    Workspace root. Defaults to current directory.
@@ -86,8 +90,11 @@ CI blocking by default.
 "#;
 pub(super) const GATE_HELP: &str = r#"Evaluate the optional pass/fail gate against existing PR guidance (advisory unless explicitly enabled).
 
-Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE] [--out PATH] [--out-md PATH] [further inputs: see Options below]
-       ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]... [--labels-json PATH] [check options: see below]
+Usage: ripr gate evaluate [--pr-guidance PATH | --gap-ledger PATH] [--mode MODE]
+                          [--out PATH] [--out-md PATH]
+                          [further inputs: see Options below]
+       ripr gate check --base REV [--head REV] [--mode MODE] [--label LABEL]...
+                       [--labels-json PATH] [check options: see below]
 
 `gate check` is the one-command CI gate: it runs `ripr review-comments` for
 --base..--head, then `gate evaluate` over the guidance it wrote, and exits like
@@ -167,14 +174,27 @@ when that is the case. `pass` is reachable only in an enforcing mode
 (acknowledgeable, baseline-check, calibrated-gate). In visible-only, read the
 `summary` counts and `warnings`, not `status`, to tell whether anything was
 found.
+
+Examples:
+  # reproduce the CI gate locally; commit first, it reads committed history only
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # same run once the PR carries the waiver label (default ripr-waive; acknowledgeable mode)
+  ripr gate check --base origin/main --label ripr-waive
+  # record a decision without blocking, as the input for `ripr baseline create`
+  ripr gate check --base origin/main --mode visible-only
+  # evaluate guidance you already have
+  ripr gate evaluate --pr-guidance target/ripr/review/comments.json --mode visible-only
 "#;
 pub(super) const BASELINE_HELP: &str = r#"Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
+  ripr baseline create (--from PATH | --from-check PATH) [--out PATH]
+                       [--dry-run] [--force]
   ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr baseline update --baseline PATH --current PATH --migrate-legacy-identities [--out PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved
+                       [--migrate-legacy-identities] [--out PATH]
+  ripr baseline update --baseline PATH --current PATH
+                       --migrate-legacy-identities [--out PATH]
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate` or `ripr gate
@@ -199,6 +219,7 @@ Diff options:
 Update options:
   --baseline PATH               Reviewed baseline ledger to refresh.
   --current PATH                Current gate-decision JSON from `ripr gate evaluate`.
+                                A decision with status config_error is refused.
   --remove-resolved             Shrink-only mode; remove identities absent from current evidence.
   --migrate-legacy-identities   Replace reviewed legacy fallback identities with the
                                 unambiguously joined current canonical gap id. One of
@@ -237,10 +258,31 @@ Output discipline: report-producing subcommands write their JSON or Markdown
 files and print human `Wrote ...` status lines to stdout. `baseline create
 --dry-run` is the exception: it prints the candidate JSON to stdout without
 writing a file.
+
+Examples:
+  # 1. record a decision, then checkpoint it (review the file before committing)
+  ripr gate check --base origin/main --mode visible-only
+  ripr baseline create --from target/ripr/reports/gate-decision.json --out .ripr/gate-baseline.json
+  # 2. enforce it: only new policy-eligible gaps block
+  ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+  # 3. track debt movement, then summarize progress toward RIPR Zero
+  ripr baseline diff --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json
+  ripr zero status --delta target/ripr/reports/baseline-debt-delta.json --baseline .ripr/gate-baseline.json --gate target/ripr/reports/gate-decision.json
+  # 4. drop resolved entries after a burn-down PR
+  ripr baseline update --baseline .ripr/gate-baseline.json --current target/ripr/reports/gate-decision.json --remove-resolved
+
+`create` writes `reviewed: false`, `owner: null` and `review_after: null` on each
+entry, and `ripr zero status` then warns about missing review metadata. No
+command sets them: edit .ripr/gate-baseline.json and set `owner` and
+`review_after` (YYYY-MM-DD) under each entry's `review` object
+(docs/BASELINE_LEDGER_WORKFLOW.md#review-metadata).
 "#;
 pub(super) const ZERO_HELP: &str = r#"Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
-Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH]
+                        [--gate PATH] [--pr-guidance PATH]
+                        [--recommendation-calibration PATH] [--out PATH]
+                        [--out-md PATH]
 
 Status options:
   --baseline PATH                       Optional reviewed gate baseline ledger.
@@ -265,13 +307,32 @@ status lines rather than the JSON report.
 "#;
 pub(super) const POLICY_HELP: &str = r#"Summarize which RIPR policy posture is safe for the current repo.
 
-Usage: ripr policy readiness [--root PATH] [--gate-decision PATH] [--baseline-delta PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--waiver-aging PATH] [--suppression-health PATH] [--repo-config PATH] [--previous-readiness PATH] [--out PATH] [--out-md PATH]
-       ripr policy operations [--root PATH] --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--baseline-delta PATH] [--gate-decision PATH] [--recommendation-calibration PATH] [--mutation-calibration PATH] [--preview-boundary PATH] [--out PATH] [--out-md PATH]
-       ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number NUMBER] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
-       ripr policy promote [--root PATH] --to MODE --operations PATH [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy preview-promote [--root PATH] --language LANGUAGE --class CLASS [--evidence PATH] [--out PATH] [--out-md PATH]
-       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH] [--out PATH] [--out-md PATH]
-       ripr policy suppression-health [--root PATH] [--manifest PATH] [--out PATH] [--out-md PATH]
+Usage: ripr policy readiness [--root PATH] [--gate-decision PATH]
+                             [--baseline-delta PATH]
+                             [--recommendation-calibration PATH]
+                             [--mutation-calibration PATH] [--waiver-aging PATH]
+                             [--suppression-health PATH] [--repo-config PATH]
+                             [--previous-readiness PATH] [--out PATH]
+                             [--out-md PATH]
+       ripr policy operations [--root PATH] --policy-readiness PATH
+                              [--waiver-aging PATH] [--suppression-health PATH]
+                              [--baseline-delta PATH] [--gate-decision PATH]
+                              [--recommendation-calibration PATH]
+                              [--mutation-calibration PATH]
+                              [--preview-boundary PATH] [--out PATH]
+                              [--out-md PATH]
+       ripr policy history [--root PATH] --current PATH [--history PATH]
+                           [--commit REV] [--pr-number NUMBER] [--out PATH]
+                           [--out-md PATH] [--out-jsonl PATH]
+       ripr policy promote [--root PATH] --to MODE --operations PATH
+                           [--history PATH] [--out PATH] [--out-md PATH]
+       ripr policy preview-promote [--root PATH] --language LANGUAGE
+                                   --class CLASS [--evidence PATH] [--out PATH]
+                                   [--out-md PATH]
+       ripr policy waiver-aging [--root PATH] [--ledger PATH] [--history PATH]
+                                [--out PATH] [--out-md PATH]
+       ripr policy suppression-health [--root PATH] [--manifest PATH]
+                                      [--out PATH] [--out-md PATH]
 
 Readiness options:
   --root PATH                           Workspace root: shown in the report and the base of the

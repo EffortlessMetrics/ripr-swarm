@@ -192,7 +192,10 @@ no longer has them. Re-run where Git can reach that remote, or
 analyze a full clone (in GitHub Actions, remove `filter:` from
 actions/checkout). ripr's Git calls never prompt on the terminal or open a
 Git Credential Manager window, so an unreachable or unauthenticated remote
-fails at once (a `GIT_ASKPASS` helper you configured still runs).
+fails at once (a `GIT_ASKPASS` helper you configured still runs). Only the
+`https`, `http` and `ssh` transports may fetch during ripr's Git calls, so a
+clone whose promisor remote is a local `file://` path gets this message too:
+analyze a full clone instead.
 
 ### The directory is not a Git repository
 
@@ -382,7 +385,7 @@ so use the variable when another tool reads stdout.
 
 ```text
 ripr: verbose mode enabled
-ripr: analyzing 1 language(s): rust
+ripr: analyzing 1 language(s): rust (default)
 ripr: mode = draft; scope = worktree
 ```
 
@@ -395,7 +398,7 @@ your own):
 
 ```console
 ripr: verbose mode enabled
-ripr: analyzing 1 language(s): rust
+ripr: analyzing 1 language(s): rust (default)
 ripr: mode = draft; scope = worktree
 ripr: timing [worktree] loading_input took 0 ms
 ripr: analysis complete — 1 probe, 1 finding
@@ -407,7 +410,10 @@ ripr: timing [worktree] completed after 74 ms total
 
 When the run reads or stores Rust file facts, a
 `ripr: rust file facts: <N> reused, <N> recomputed, <N> stored` line follows
-the `analysis complete` line. The log names the analyzed languages, the mode and diff scope, how long each phase
+the `analysis complete` line. The log names the analyzed languages, each with why it is in the run
+(`default` for Rust without a `[languages] enabled` list, `detected` for
+Python or TypeScript found by project markers, `set in ripr.toml` for an
+explicit list, `Perl facts` for a supplied Perl packet or producer), the mode and diff scope, how long each phase
 took, and one `ripr: verdict` line per reported finding (at most 50) with its
 class, the five stage states and the first stage that is not `yes`, with the
 reason ripr recorded for it. The log carries file paths and short source excerpts
