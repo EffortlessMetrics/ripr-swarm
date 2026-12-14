@@ -1,4 +1,4 @@
-//! Freeze the 123 old-layout cases observed on Linux in run 46574452185/1.
+//! Retain the 123 old-layout cases from Linux run 46574452185/1 and six later main cases.
 //! Baseline: 140146205b60355a20a6d9ee269c0bcedf48871b; the group was accepted.
 //! Each `return_value_contracts::<module>::<name>` entry maps old binary
 //! `ripr::<module>`, test `<name>`, to binary `ripr::return_value_contracts`.
@@ -6,7 +6,7 @@
 
 use std::process::Command;
 
-const ORIGINAL_CASES: &[&str] = &[
+const EXPECTED_CASES: &[&str] = &[
     "return_value_contracts::awaited_matches_pin::a_bare_call_of_an_async_owner_in_matches_is_no_pin",
     "return_value_contracts::awaited_matches_pin::an_awaited_literal_matches_pin_on_an_async_owner_is_credited",
     "return_value_contracts::awaited_matches_pin::an_awaited_pin_on_a_literal_neither_version_returns_is_not_credited",
@@ -16,6 +16,7 @@ const ORIGINAL_CASES: &[&str] = &[
     "return_value_contracts::bitwise_or_return_pin::an_exact_pin_on_the_owner_call_exposes_a_returned_bitwise_or",
     "return_value_contracts::concat_literal_return::literal_concat_return_and_forwarding",
     "return_value_contracts::concat_literal_return::opaque_and_shadowed_concat_remain_uncredited",
+    "return_value_contracts::constant_tail_cfg_twin::a_cfg_attr_of_only_an_inline_hint_keeps_the_credit",
     "return_value_contracts::constant_tail_cfg_twin::a_cfg_attr_on_the_owner_is_not_credited",
     "return_value_contracts::constant_tail_cfg_twin::a_cfg_module_twin_is_not_credited",
     "return_value_contracts::constant_tail_cfg_twin::a_function_level_cfg_twin_is_not_credited",
@@ -23,6 +24,7 @@ const ORIGINAL_CASES: &[&str] = &[
     "return_value_contracts::constant_tail_cfg_twin::a_same_named_function_on_another_path_keeps_the_credit",
     "return_value_contracts::constant_tail_cfg_twin::an_unparseable_declaring_file_withholds_the_credit",
     "return_value_contracts::constant_tail_cfg_twin::an_unrelated_cfg_test_module_keeps_the_credit",
+    "return_value_contracts::constant_tail_cfg_twin::cfg_twin_gap_ids_survive_an_edit_above_and_stay_distinct",
     "return_value_contracts::constant_tail_cfg_twin::the_second_platform_twin_changing_is_not_credited",
     "return_value_contracts::constant_tail_propagation::exact_pin_on_a_constant_owner_tail_is_exposed",
     "return_value_contracts::constant_tail_propagation::weak_oracle_on_a_constant_owner_tail_keeps_its_gap",
@@ -38,9 +40,13 @@ const ORIGINAL_CASES: &[&str] = &[
     "return_value_contracts::guard_return_closed_pin::a_diff_that_also_changes_the_guard_keeps_the_pin_unproven",
     "return_value_contracts::guard_return_closed_pin::a_file_that_may_rebind_an_integer_type_keeps_the_pin_unproven",
     "return_value_contracts::guard_return_closed_pin::a_file_that_rebinds_a_prelude_variant_keeps_the_pin_unproven",
+    "return_value_contracts::guard_return_closed_pin::a_one_line_condition_and_arm_edit_credits_only_the_arm_pin",
     "return_value_contracts::guard_return_closed_pin::a_pin_that_cannot_tell_the_versions_apart_stays_below_exposed",
+    "return_value_contracts::guard_return_closed_pin::a_single_line_owner_credits_only_a_reached_arm",
     "return_value_contracts::guard_return_closed_pin::an_exact_pin_on_a_changed_tail_branch_value_is_exposed_only_where_it_runs",
     "return_value_contracts::guard_return_closed_pin::an_exact_pin_whose_literal_takes_the_changed_guard_is_exposed",
+    "return_value_contracts::guard_return_closed_pin::one_line_condition_and_arm_controls_keep_each_edit_and_other_arm_distinct",
+    "return_value_contracts::guard_return_closed_pin::switching_arms_cannot_credit_the_arm_value_edit",
     "return_value_contracts::helper_computed_expected_owner_pin::helper_computed_expected_values_do_not_credit_the_owner_pin",
     "return_value_contracts::let_bound_lone_equality_pin::a_binding_named_again_in_the_message_arguments_still_pins",
     "return_value_contracts::let_bound_lone_equality_pin::a_let_bound_result_compared_by_a_lone_equality_pins_the_owner",
@@ -157,7 +163,7 @@ fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::E
 
 #[test]
 fn native_inventory_matches_baseline() -> Result<(), Box<dyn std::error::Error>> {
-    let mut expected = ORIGINAL_CASES.to_vec();
+    let mut expected = EXPECTED_CASES.to_vec();
     expected.push("return_value_contracts::inventory::native_inventory_matches_baseline");
     expected.sort_unstable();
     assert_eq!(native_cases(false)?, expected);

@@ -1,4 +1,4 @@
-//! Freeze the 123 old-layout cases observed on Linux in run 46574452185/1.
+//! Retain the 123 old-layout cases from Linux run 46574452185/1 and six later main cases.
 //! Baseline: 140146205b60355a20a6d9ee269c0bcedf48871b; the group was accepted.
 //! Each `assertion_contracts::<module>::<name>` entry maps old binary
 //! `ripr::<module>`, test `<name>`, to binary `ripr::assertion_contracts`.
@@ -6,7 +6,7 @@
 
 use std::process::Command;
 
-const ORIGINAL_CASES: &[&str] = &[
+const EXPECTED_CASES: &[&str] = &[
     "assertion_contracts::assertion_helper_credit::cloned_callbacks_keep_repo_audit_oracles_on_repeated_analysis",
     "assertion_contracts::assertion_helper_credit::cloned_unused_callbacks_have_no_public_observation_or_oracle",
     "assertion_contracts::assertion_helper_credit::declared_integration_helper_with_autotests_false_still_exposes",
@@ -17,6 +17,8 @@ const ORIGINAL_CASES: &[&str] = &[
     "assertion_contracts::assertion_helper_credit::helper_ignoring_its_arguments_does_not_take_the_callers_boundary",
     "assertion_contracts::assertion_helper_credit::integration_assert_macro_helper_does_not_expose",
     "assertion_contracts::assertion_helper_credit::integration_contains_helper_does_not_expose",
+    "assertion_contracts::assertion_helper_credit::integration_file_shadowed_by_an_explicit_test_target_does_not_expose",
+    "assertion_contracts::assertion_helper_credit::integration_file_that_no_explicit_test_target_shadows_still_exposes",
     "assertion_contracts::assertion_helper_credit::integration_helper_path_qualified_owner_does_not_expose",
     "assertion_contracts::assertion_helper_credit::integration_helper_that_names_the_owner_twice_does_not_expose",
     "assertion_contracts::assertion_helper_credit::integration_target_check_helper_exposes_the_changed_predicate",
@@ -43,7 +45,10 @@ const ORIGINAL_CASES: &[&str] = &[
     "assertion_contracts::check_helper_argument_pins::a_direct_template_rendering_pins_a_scalar_owner",
     "assertion_contracts::check_helper_argument_pins::a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes",
     "assertion_contracts::check_helper_argument_pins::a_later_genuine_pin_counts_after_a_wrong_owner_call",
+    "assertion_contracts::check_helper_argument_pins::a_propagated_fallible_helper_call_pins_the_arguments_the_test_passes",
+    "assertion_contracts::check_helper_argument_pins::a_propagated_fallible_helper_call_reads_a_boolean_literal_expected_value",
     "assertion_contracts::check_helper_argument_pins::decoy_helper_arguments_lend_no_pin",
+    "assertion_contracts::check_helper_argument_pins::discarded_nonpropagated_and_wrong_fallible_helper_calls_do_not_pin_the_owner",
     "assertion_contracts::dead_context_assertion_admission::boolean_assert_with_nested_macro_operand_credits_only_when_it_runs_and_cannot_exit",
     "assertion_contracts::dead_context_assertion_admission::dead_context_assertions_never_credit_and_live_ones_keep_credit",
     "assertion_contracts::dead_context_assertion_admission::helper_borne_assertions_keep_credit_for_every_admitted_macro",
@@ -129,6 +134,7 @@ const ORIGINAL_CASES: &[&str] = &[
     "assertion_contracts::try_operand_in_test_assertion::a_try_whose_error_may_be_discarded_keeps_the_assertion_uncredited",
     "assertion_contracts::unread_assertion_macro_row::an_invoked_local_wrapper_names_the_macro_it_wraps",
     "assertion_contracts::unread_assertion_macro_row::an_unread_assertion_macro_is_not_read_as_missing_an_assertion",
+    "assertion_contracts::unread_assertion_macro_row::bindings_before_a_standard_assertion_name_only_the_unread_wrapper",
     "assertion_contracts::unread_assertion_macro_row::other_shapes_keep_the_absence_claim",
 ];
 
@@ -157,7 +163,7 @@ fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::E
 
 #[test]
 fn native_inventory_matches_baseline() -> Result<(), Box<dyn std::error::Error>> {
-    let mut expected = ORIGINAL_CASES.to_vec();
+    let mut expected = EXPECTED_CASES.to_vec();
     expected.push("assertion_contracts::inventory::native_inventory_matches_baseline");
     expected.sort_unstable();
     assert_eq!(native_cases(false)?, expected);
