@@ -878,6 +878,79 @@ fn an_extra_discarded_owner_call_still_withholds() -> Result<(), String> {
 }
 
 #[test]
+fn a_drop_path_discard_keeps_the_return_exposed() -> Result<(), String> {
+    // #19481 re-review: discarding a path value can run its user-defined
+    // `Drop`, which here calls the owner at the separating input 100.
+    let exact = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\nstruct Boom;\nimpl Drop for Boom {\n    fn drop(&mut self) {\n        if !thr(100) { panic!(\"old\"); }\n    }\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    let _ = Boom;\n}\n",
+    )?;
+    let returned = return_value(&exact)?;
+    assert_eq!(
+        returned.ripr.reveal.discriminate.state,
+        StageState::Yes,
+        "{returned:?}"
+    );
+    assert_not_withheld(&exact)?;
+    // With a related boundary feed so infection is observed, the untouched
+    // reading stays exposed rather than being withheld by the pin rule.
+    let with_boundary = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use thr::thr;\n\nstruct Boom;\nimpl Drop for Boom {\n    fn drop(&mut self) {\n        if !thr(100) { panic!(\"old\"); }\n    }\n}\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    let _ = Boom;\n}\n",
+    )?;
+    let returned = return_value(&with_boundary)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&with_boundary)
+}
+
+#[test]
+fn a_prefix_operator_discard_keeps_the_return_exposed() -> Result<(), String> {
+    // #19481 re-review: a prefix operator can run a user-defined `Not`/`Neg`,
+    // which here calls the owner at the separating input 100.
+    let exact = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use std::ops::Not;\nuse thr::thr;\n\nstruct Probe;\nimpl Not for Probe {\n    type Output = bool;\n    fn not(self) -> bool {\n        if !thr(100) { panic!(\"old\"); }\n        true\n    }\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    let _ = !Probe;\n}\n",
+    )?;
+    let returned = return_value(&exact)?;
+    assert_eq!(
+        returned.ripr.reveal.discriminate.state,
+        StageState::Yes,
+        "{returned:?}"
+    );
+    assert_not_withheld(&exact)?;
+    let with_boundary = findings(
+        "    x >= 100",
+        "    x > 100",
+        "use std::ops::Not;\nuse thr::thr;\n\nstruct Probe;\nimpl Not for Probe {\n    type Output = bool;\n    fn not(self) -> bool {\n        if !thr(100) { panic!(\"old\"); }\n        true\n    }\n}\n\n#[test]\nfn boundary() {\n    let _ = thr(100);\n    let _ = thr(90);\n}\n\n#[test]\nfn far() {\n    assert_eq!(thr(500), true);\n    let _ = !Probe;\n}\n",
+    )?;
+    let returned = return_value(&with_boundary)?;
+    assert_eq!(returned.class, ExposureClass::Exposed, "{returned:?}");
+    assert_not_withheld(&with_boundary)
+}
+
+#[test]
+fn literal_value_discards_still_withhold() -> Result<(), String> {
+    // Controls: literal and literal-container discards cannot run user code,
+    // so the non-separating pin still withholds.
+    for discard in [
+        "let _ = 5;",
+        "let _ = (1, 2);",
+        "let _ = [1, 2, 3];",
+        "let _ = (1, (2, [3, 4]));",
+    ] {
+        let test = format!(
+            "use thr::thr;\n\n#[test]\nfn boundary() {{\n    let _ = thr(100);\n    let _ = thr(90);\n}}\n\n#[test]\nfn far() {{\n    assert_eq!(thr(500), true);\n    {discard}\n}}\n"
+        );
+        let findings = findings("    x >= 100", "    x > 100", &test)?;
+        assert_withheld(&findings).map_err(|error| format!("{discard}: {error}"))?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_non_discard_statement_beside_a_non_separating_pin_keeps_the_return_exposed()
 -> Result<(), String> {
     // #19481 review finding 1: a binding local or a method call beside the

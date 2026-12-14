@@ -3300,9 +3300,13 @@ files whose stored binding candidates rule out every trusted name.
   wrapper pin spelling another function, a further assertion this reader
   cannot admit as a whole-return pin, a failure path (`if`-panic, helper
   assertion, non-discard statement) beside or instead of the pin, and
-  bracket/string/comment/non-ASCII argument text. Every related test must agree
-  and contain only admitted assertions or provably inert discarded values
-  before the returned comparison is withheld.
+  bracket/string/comment/non-ASCII argument text, a `Drop` path discard and a
+  prefix operator discard. Every related test must agree and contain only
+  admitted assertions or inert literal-only discards (or a direct owner call
+  with literal-only arguments) before the returned comparison is withheld.
+  `crates/ripr/src/analysis/classify/discarded_owner_value.rs` unit tests pin
+  the inert-discard predicate accepting literal containers and rejecting paths,
+  prefixes, nested paths and non-owner calls.
   `crates/ripr/src/analysis/syntax/fn_signature/tests.rs` pins the syntax-tree
   argument splitter over bracket, brace, string, comment and non-ASCII forms.
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
@@ -4938,11 +4942,17 @@ assertion or argument text the parser cannot read, and any other shape the
 shared returned-comparison view cannot read all keep their existing reading:
 an assertion or shape the rule cannot read is never treated as agreeing. A
 related test body must contain only its extracted admitted assertions and
-provably inert discarded values: any other assertion (including a helper
-assertion), `panic!`/`if`-panic, `.unwrap()`/`.expect()`, binding local,
-nested item or other non-discard or failure-capable statement keeps the credit.
-A zero-assertion related test is treated as vacuous agreement only when its
-body is established discard-only (for example `let _ = gate(10);`).
+provably inert discarded values: literals, tuples/arrays/parentheses over
+literals, or a direct call to the owner under analysis with literal-only
+arguments (the split fixture's discarded boundary probes). Any other assertion
+(including a helper assertion), `panic!`/`if`-panic, `.unwrap()`/`.expect()`,
+binding local, path value, prefix (`!`/`-`) or operator expression, field,
+index, method call, block, closure, macro, nested item, or other non-discard or
+failure-capable statement keeps the credit. Paths and prefix operators are not
+inert because dropping a value with a user-defined `Drop`, or applying a
+user-defined `Not`/`Neg`, can run user code; a zero-assertion related test is
+treated as vacuous agreement only when every statement is one of those inert
+discards (for example `let _ = gate(10);`).
 
 ### A deleted early return that gives the remaining tail's value (#14936)
 
