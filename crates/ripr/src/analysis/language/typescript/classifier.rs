@@ -1748,7 +1748,7 @@ fn ts_spied_method_of_local(test: &TypeScriptTest, local: &str) -> Option<(Strin
         return None;
     }
     let declaration = single_local_initializer(test, local)?;
-    if declaration.is_mutable {
+    if ts_test_local_is_mutated(test, local) {
         return None;
     }
     let raw = declaration.initializer.trim();
