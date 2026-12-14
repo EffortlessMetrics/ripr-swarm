@@ -100,44 +100,127 @@ impl SuppressBindings {
             }
             return;
         }
-        for keyword in [
-            "def ",
-            "async def ",
-            "class ",
-            "for ",
-            "global ",
-            "nonlocal ",
-        ] {
-            if let Some(rest) = line.strip_prefix(keyword) {
-                if let Some(name) = leading_identifier(rest) {
-                    self.other.insert(name.to_string());
-                }
-            }
-        }
-        if let Some(name) = leading_identifier(line) {
-            let after = line[name.len()..].trim_start();
-            let annotated = after.starts_with(':') && !after.starts_with(":=");
-            let assigned = after.starts_with('=') && !after.starts_with("==");
-            if annotated || assigned || after.starts_with(',') {
+        for keyword in ["def ", "async def ", "class ", "global ", "nonlocal "] {
+            if let Some(name) = line.strip_prefix(keyword).and_then(leading_identifier) {
                 self.other.insert(name.to_string());
             }
         }
+        // `for a, suppress in ...` and `del a, suppress` bind or unbind every
+        // listed name.
+        for keyword in ["for ", "async for ", "del "] {
+            if let Some(rest) = line.strip_prefix(keyword) {
+                let targets = rest.split(" in ").next().unwrap_or_default();
+                self.other.extend(identifiers(targets));
+            }
+        }
+        if let Some((targets, value)) = assignment_split(line) {
+            let names = identifiers(targets);
+            // `quiet = suppress` or `ignore = contextlib.suppress` binds a
+            // swallowing manager under a name no import shows: unresolved.
+            if value.contains("suppress") {
+                self.names.extend(names.iter().cloned());
+            }
+            self.other.extend(names);
+        }
         // `with ... as NAME`, `except ... as NAME`, and `NAME := ...`.
         for (index, _) in line.match_indices(" as ") {
-            if let Some(name) = leading_identifier(&line[index + 4..]) {
+            if let Some(name) = line.get(index + 4..).and_then(leading_identifier) {
                 self.other.insert(name.to_string());
             }
         }
         for (index, _) in line.match_indices(":=") {
-            let before = line[..index].trim_end();
+            let before = line.get(..index).unwrap_or_default().trim_end();
             let start = before
-                .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                .map_or(0, |at| at + 1);
-            if start < before.len() {
-                self.other.insert(before[start..].to_string());
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+                .map_or(0, |(at, ch)| at + ch.len_utf8());
+            if let Some(name) = before.get(start..).filter(|name| !name.is_empty()) {
+                self.other.insert(name.to_string());
             }
         }
     }
+}
+
+/// `targets = value` (also `targets: T = value`, `targets += value` and a bare
+/// annotation `targets: T`) at statement start. `None` for a comparison, a
+/// keyword argument inside a call, a quoted or commented line, or a
+/// compound-statement header.
+fn assignment_split(line: &str) -> Option<(&str, &str)> {
+    let first = leading_identifier(line)?;
+    if matches!(
+        first,
+        "if" | "elif"
+            | "else"
+            | "while"
+            | "return"
+            | "assert"
+            | "with"
+            | "lambda"
+            | "yield"
+            | "try"
+            | "except"
+            | "finally"
+            | "match"
+            | "case"
+    ) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (index, ch) in line.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '\'' | '"' | '#' => return None,
+            ':' if depth == 0 => {
+                let rest = line.get(index + 1..).unwrap_or_default();
+                if rest.starts_with('=') {
+                    return None;
+                }
+                let value = rest.split_once('=').map_or("", |(_, value)| value);
+                return Some((line.get(..index).unwrap_or_default(), value));
+            }
+            '=' if depth == 0 => {
+                let next = line.get(index + 1..).unwrap_or_default();
+                let previous = line.get(..index).unwrap_or_default();
+                if next.starts_with('=') || previous.ends_with(['=', '!', '<', '>']) {
+                    return None;
+                }
+                let targets = previous.trim_end_matches(|ch: char| "+-*/%&|^@".contains(ch));
+                return Some((targets, next));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Every plain name in a target list such as `a, (b, *suppress)`. Attribute
+/// and subscript targets (`obj.x`, `d[k]`) bind no plain name.
+fn identifiers(targets: &str) -> Vec<String> {
+    targets
+        .split([',', '(', ')', '[', ']'])
+        .map(|part| part.trim().trim_start_matches('*'))
+        .filter_map(|part| {
+            let name = leading_identifier(part)?;
+            (name.len() == part.len()).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// The line before an unquoted `#`. A `#` inside a quoted string on the line
+/// is kept, so `x = "#"` reads whole.
+fn strip_comment(line: &str) -> &str {
+    let mut quote: Option<char> = None;
+    for (index, ch) in line.char_indices() {
+        match (quote, ch) {
+            (None, '#') => return line.get(..index).unwrap_or(line),
+            (None, '\'' | '"') => quote = Some(ch),
+            (Some(open), _) if ch == open => quote = None,
+            _ => {}
+        }
+    }
+    line
 }
 
 /// `a, b as c, (d)` -> `[(a, a), (b, c), (d, d)]`.
@@ -148,7 +231,7 @@ fn import_items(items: &str) -> Vec<(&str, &str)> {
         .trim_end_matches(')')
         .split(',')
         .filter_map(|item| {
-            let item = item.split('#').next().unwrap_or_default().trim();
+            let item = item.trim();
             if item.is_empty() {
                 return None;
             }
@@ -175,7 +258,7 @@ fn logical_lines(text: &str) -> Vec<String> {
     let mut current = String::new();
     let mut open_import = false;
     for raw in text.lines() {
-        let line = raw.trim_end();
+        let line = strip_comment(raw).trim_end();
         if open_import {
             current.push(' ');
             current.push_str(line.trim());

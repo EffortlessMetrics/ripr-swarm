@@ -1797,7 +1797,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     import binding, not its spelling: `from contextlib import suppress as quiet`
     and `import contextlib as cl` count, while a `suppress` name bound to
     anything else, or bound more than once in the file, keeps the body's
-    assertions as unresolved oracles. Other context managers (`open`, `patch`) are read
+    assertions as unresolved oracles, as does a name assigned from an expression
+    that mentions `suppress`. The binding scan is file-wide text: an import
+    inside one function counts for the whole file. Other context managers (`open`, `patch`) are read
     in full. The `else` and `finally` blocks
     are still read. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,

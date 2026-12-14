@@ -66,3 +66,83 @@ fn a_comparison_is_not_a_binding() {
     let source = "from contextlib import suppress\nif suppress == other:\n    pass\n";
     assert_eq!(resolve(source, "suppress"), SuppressSpelling::Suppress);
 }
+
+#[test]
+fn review_forms_resolve_fail_closed() {
+    use SuppressSpelling::{NotSuppress, Suppress, Unresolved};
+    for (source, spelling, expected) in [
+        // A comment inside a parenthesized import does not hide later names.
+        (
+            "from contextlib import (  # noqa: F401\n    nullcontext,  # why\n    suppress,\n)\n",
+            "suppress",
+            Suppress,
+        ),
+        (
+            "from contextlib import (suppress)  # c\n",
+            "suppress",
+            Suppress,
+        ),
+        // An alias by assignment is a swallow no import shows.
+        (
+            "import contextlib\nignore = contextlib.suppress\n",
+            "ignore",
+            Unresolved,
+        ),
+        (
+            "from contextlib import suppress\nquiet = suppress\n",
+            "quiet",
+            Unresolved,
+        ),
+        // Rebinding forms the first scan missed.
+        (
+            "from contextlib import suppress\na, suppress = f()\n",
+            "suppress",
+            Unresolved,
+        ),
+        (
+            "from contextlib import suppress\ndel suppress\n",
+            "suppress",
+            Unresolved,
+        ),
+        (
+            "from contextlib import suppress\nfor a, suppress in rows:\n    pass\n",
+            "suppress",
+            Unresolved,
+        ),
+        (
+            "from contextlib import suppress\nsuppress += 1\n",
+            "suppress",
+            Unresolved,
+        ),
+        // Comparisons and keyword arguments inside a call bind nothing.
+        (
+            "from contextlib import suppress\nok = f(suppress=True)\n",
+            "suppress",
+            Suppress,
+        ),
+        (
+            "from contextlib import suppress\nif suppress != other:\n    pass\n",
+            "suppress",
+            Suppress,
+        ),
+        ("import contextlib\nx = 1\n", "x", NotSuppress),
+    ] {
+        assert_eq!(
+            resolve(source, spelling),
+            expected,
+            "{spelling} in {source:?}"
+        );
+    }
+}
+
+#[test]
+fn non_ascii_text_before_a_walrus_does_not_panic() {
+    for source in [
+        "# the “walrus” := form\nfrom contextlib import suppress\n",
+        "x = \"→y := 1\"\n",
+        "é:=1\n",
+    ] {
+        let _ = resolve(source, "suppress");
+    }
+    assert_eq!(resolve("(é := 1)\n", "é"), SuppressSpelling::NotSuppress);
+}
