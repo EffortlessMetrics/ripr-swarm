@@ -3111,7 +3111,15 @@ suite('Extension Smoke', () => {
         snapshot_id: 'snapshot:save-1'
       });
 
-      assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
+      // Interactive saves always defer the spot inventory, so this is the
+      // steady state after a save: disclosed by its own icon and text, but
+      // not in warning colours (#17414 finding 7).
+      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(
+        (context.status.backgroundColor as { id?: string } | undefined)?.id,
+        undefined,
+        'deferred spot inventory must not use statusBarItem.warningBackground'
+      );
       assert.ok(!context.status.text.includes('ripr: diagnostics'), context.status.text);
       const tooltip = String(context.status.tooltip);
       assert.ok(tooltip.includes('ripr analysis completed; spot and gap evidence is deferred.'), tooltip);
@@ -5121,6 +5129,7 @@ suite('Extension Smoke', () => {
       analysisReady: true,
       analysisFiltered: true,
       analysisLimited: true,
+      analysisDeferred: true,
       languageNotEnabled: true,
       gapActionable: true,
       gapNoAction: true,
@@ -5967,7 +5976,7 @@ suite('Extension Smoke', () => {
       '- src/pricing.rs:88',
       '',
       'Add a targeted test:',
-      '- Suggested name: discounted_total_boundary_discriminator'
+      '- Suggested name: discounted_total_boundary_test'
     ].join('\n');
 
     const context = createControllerTestContext({});

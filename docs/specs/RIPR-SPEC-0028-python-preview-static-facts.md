@@ -345,8 +345,16 @@ Test discovery:
   section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
   `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
   comment does not count, and a file above the project directory is not
-  read. Files are read with the Python lexer; nothing is imported or
-  run. A settings module exported in the user's shell, a project runner
+  read. A settings write, `settings.configure(` call or `django.setup()`
+  call counts only where loading the file runs it (#18643): at module level
+  or in a class body, or in a module-level function that such code calls by
+  its bare name (followed through further bare-name calls); in a
+  `conftest.py`, a module-level `pytest_*` hook function also counts,
+  because pytest calls it. A function nothing calls on import, a method,
+  and the suite of `if __name__ == "__main__":` configure nothing for an
+  imported module. A function reached only through an attribute, a
+  decorator or a fixture is not followed. Files are read with the Python
+  lexer; nothing is imported or run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
@@ -354,7 +362,9 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above)
+  where running the file as the script reaches it (module level, the
+  `__main__` guard, or a function either calls, #18643),
   the command becomes `python manage.py test <label>` with the same
   shell-quoted label, as do the per-test lines for the same module. A test
   module that already runs under unittest (its modules name the settings
@@ -472,6 +482,19 @@ mock expectations, and custom `assert_*` helpers.
   file does not patch or rebind `f`, and, for the unittest forms, the file
   defines none of `assertTrue`/`assertFalse`/`assertIs`/`assertEqual` and every
   class base is `unittest.TestCase` or `TestCase` imported from `unittest`.
+  The file must also not hand the class, or a same-file base, on as a value
+  (#17880): `helpers.soften(AgeChecks)` or `patched = [AgeChecks]` gives code
+  this scan cannot see the class object, which may install its own
+  `assertTrue`. Any mention outside comments and strings other than the
+  `class` statement, a class base, a call of the class, a plain (non-dunder)
+  attribute read or the first argument of `super(` counts as handing it on.
+  A class decorator other than `unittest.skip`, `skipIf`, `skipUnless` or
+  `expectedFailure` (spelled through `unittest`), `type(self` or `__class__`
+  anywhere in the file, and text the lexer cannot follow to the end refuse
+  the same way. An instance handed on (`soften(AgeChecks("test_x"))`), `cls`
+  handed on from a classmethod such as `setUpClass`, the module handed on
+  (`sys.modules[__name__]`, `globals()`) and a class patched from another
+  file are not detected.
   `is not`, `is None`, `isinstance`, `assertIsNot`, `assertIsNotNone`, bare
   truthiness on a non-bool owner and non-literal arguments stay uncredited
   (the pytest `is True` / `is False` forms take the #15310 parametrize-argname
@@ -674,6 +697,13 @@ string text make no edge, nor does a caller wrapped by any decorator
 `click.argument`, with `import click` in its module) is a caller as well, since
 its decorators build a command that runs the body; an `async def` caller is
 allowed (#4568, #9226).
+A method of the helper's file that calls it is also reached through the
+protocol dunders of its own class that call the method through `self.`
+(`Version(1) < Version(2)` runs `__lt__`, which calls `self.compare`, which
+calls `_cmp`; #17472). Whether a test exercises such a dunder follows the
+module-helper dunder rule (RIPR-SPEC-0201 example 7), these callers are
+scanned after every direct caller, and the relation stays the weak, uncertain
+`helper_owner_call` with no oracle.
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
 direct-call rules, read with the helper's module imports, where a
@@ -1444,7 +1474,30 @@ values defined in RIPR-SPEC-0026:
   inlining amendment below)
 - `property_based_test` (e.g., a related test uses Hypothesis `@given(...)`
   generated inputs whose concrete discriminator coverage is not statically
-  known)
+  known). It is also the limit for a registered generated Hypothesis
+  state-machine test (#10761): a changed owner with no related test that the
+  class of a module-level `Name = Machine.TestCase` registration calls (a call
+  the related-test matching accepts, in a test file whose imports reach the
+  owner module) reads `static_unknown`, and the limit names the registration,
+  the machine class and the test file. `Machine` must be a top-level class
+  whose only base is `RuleBasedStateMachine` resolved through a top-level
+  import of `hypothesis.stateful` (`from hypothesis.stateful import ...`, an
+  `as` alias, `import hypothesis.stateful as m` or `from hypothesis import
+  stateful`), with no decorator, keyword or class-body `TestCase`; the
+  registration, machine and import names are each bound once at module level.
+  The registration name starts with `Test` (pytest's default class pattern;
+  another name keeps the prior reading even where a unittest runner would
+  collect it), and no top-level statement or the class body writes
+  `__test__` on the registration or the machine. The owner is matched by the
+  name the machine class spells, so a renamed import (`import increment as
+  inc`) keeps the prior reading. Collection settings (`collect_ignore`,
+  `python_files`, `python_classes`) are not read (accepted: the limit only
+  withdraws a confident claim).
+  The generated test runs rules ripr does not analyze, so the limit grants no
+  relation, oracle credit or repair card and names no rule, invariant, input
+  or pytest node id. Any other shape, a comment or string mention, a machine
+  that does not name the owner, `run_state_machine_as_test(...)` in a plain
+  test, and an owner with an ordinary related test keep their prior reading.
 - `unresolved_pytest_fixture` (e.g., a related pytest test uses fixture-sourced
   input or expected values whose concrete discriminator coverage is not
   statically known)
@@ -1541,7 +1594,10 @@ namespace writer in code (`exec`, `eval`, `globals`, `vars`, `locals`,
 `setattr`, `__setattr__`, `delattr`, `reload`, `patch`, `sys.modules`,
 `__dict__`), whether called, named in an f-string, or named as a
 whitespace-free string such as `getattr(m, "exec")` (a word in a comment or in
-prose, like a docstring saying "env vars", is not a writer, #10979; a module
+prose, like a docstring saying "env vars", is not a writer, #10979; nor is
+`__dict__` or `vars(name)` as the whole operand of a `**` unpacking, such as
+`f(**ops.__dict__)` or `{**vars(ops)}`, which copies the attributes into a new
+mapping and binds nothing, #17645; a module
 the lexer rejects falls back to the whole-text scan; for the names a
 `parametrize` decorator reads at import, that is the `pytest` root, a `@cases` name and
 argnames, a writer inside the body of a `test*` function or a `test*` method of a
@@ -1589,10 +1645,18 @@ not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
 (#15287). When the calls the reader recognizes pass only expressions it does
-not evaluate (a list of objects, a constructor call, a dict display), or no
-strong related test makes a recognized owner call at all (an implicit dunder
-such as `__bool__`, a construct-call `Owner()(...)`), the oracle verdict stands and an `exposed` finding carries a
-`boundary_activation_unresolved` evidence line naming that limitation; an
+not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
+a dict display), no input is placed at the boundary either: the finding fails
+closed the same way, and its reason quotes one such call (#18095; a related
+test whose input could not be read was credited `exposed` on a real Django
+app although its suite passed on the edit). The oracle verdict stands, with a
+`boundary_activation_unresolved` evidence line naming the limitation, when a
+recognized call did give the reader something to judge (a list display with
+readable elements, which the loop-selector and identity rules weigh, when no
+compared parameter of that call is left unread, or comparison operands that
+all resolve, such as a parameter's literal default),
+and when no strong related test makes a recognized owner call at all (an
+implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
 operand the owner rebinds keeps the same limitation. One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
@@ -2901,3 +2965,40 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 132 of 143 (cosmic-ray) and 1043 of 1219 (mutmut) mutants that ripr read as
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
+
+## Module-Level Table Reader Reach (2026-12-09, #16975)
+
+An edit inside the one module-scope `NAME = <list, tuple, set or dict literal>`
+statement (annotated or not) relates tests through the functions that read the
+table. `NAME` must be bound once at module scope, with no `global`, walrus,
+attribute write, star import or dynamic namespace writer. A reader is a unique
+top-level function of the same file whose own scope loads the bare name `NAME`
+and does not bind it (parameter, local, loop, `with`, `except`, comprehension
+target) or nest a `def`, `class` or `lambda`. A test that calls a reader by the
+direct-call rules, or calls a same-module caller of one through the bounded
+helper-caller walk, relates as `helper_owner_call`: reach evidence only, never
+an oracle. The finding is at most `weakly_exposed`; the name-proximity
+abstention for `<module>` owners does not apply while such a row exists. Which
+row a test input selects is not read, so an edit to a row no tested input
+selects is reached, not credited, and exact-value credit stays with the
+module-value evaluator. A reader may iterate the table or test membership (`for row in NAME`,
+`x in NAME`) and may add rows (`NAME.insert`, `append`, `extend`); an alias,
+`pop`, `remove`, `clear`, item store or other use of the bare name withdraws
+the reach. A foreign file that rebinds, writes or names the table, any workspace
+file whose code (not comments or strings) spells a name-writing reflective
+construct (`getattr`, `setattr`, `exec`, `importlib`, ...), a test that
+replaces a reader's code, and a reflective spelling in the table's own file
+withdraw it too. A `sys.path` edit alone (a Sphinx `conf.py`) does not. A test
+that calls a reader with a number, bool, `None` or container literal argument
+is not followed, since the key it selects is not a string row key. Matching
+the 2026-12 independent corpus, the reflective, bool-key and scalar-receiver
+table fixtures keep `static_unknown`.
+The reader link is a heuristic: it does not model package-init shadowing (an
+`__init__` or sibling module that rebinds the name a reader resolves), so the
+reach is a weak relation only. The table facts and reader scan are computed
+once per file and table per run, shared by every changed row of that table.
+A table no function reads, a reader no test reaches, a
+shadowing reader, a rebound table and a method reader keep their earlier
+result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
+"no related test reaches this change" though `pluralize` is called by ten
+tests and the mutant fails one.

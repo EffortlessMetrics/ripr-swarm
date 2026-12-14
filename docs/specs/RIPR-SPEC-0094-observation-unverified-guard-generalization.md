@@ -217,6 +217,22 @@ subject** to be that same receiver, and to end there:
 - `assert_eq!(items, expected)` observes the collection passed to the owner.
   If the test rebinds or reassigns `items` between the call and the assertion,
   the assertion reads the replacement and the push stays unverified (#18410).
+  The same holds when the test keeps the name but may discard or overwrite the
+  owner's write first: a later `&mut items` lent to a std, type-associated or
+  method-call callee (`mem::take`, `mem::swap`, `Vec::clear`, `w.append`), a
+  borrow of part of it, a method other than a read, `reserve` or a sort
+  (`clear`, `truncate`, `retain`, `fill`, `pop`, `iter_mut`, a push), an index
+  write, or an unknown macro naming `items` (#18524). This is fail closed: a
+  harmless push or `dedup` also withholds credit. A later whole `&mut items`
+  loan keeps credit only when the callee is shown to call the owner: an
+  import of the owner under another name, a free function every same-named
+  definition of which calls the owner, an associated function
+  (`Bag::f(&mut items)`) every impl definition of which calls it, or a
+  tuple-struct constructor (`Bag(&mut items)`) every impl method of which
+  calls it. Any other callee, including a local helper that
+  overwrites the vector or a name the index cannot resolve, withholds credit
+  (#18565). Forwarding is matched by call name, so a helper that calls the
+  owner and then also clears the vector still keeps credit.
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
@@ -1456,7 +1472,16 @@ classification run, borrowing indexed source bytes. The run memo stores the
 workspace veto and receiver exclusion names; probes and candidate assertions
 reuse those facts. Parse failures, unknown macros/attributes and Drop across
 indexed files conservatively withhold the bounded exception, including when
-they occur outside the receiver file. This is a workspace-wide unknown, not
+they occur outside the receiver file. A `macro_rules!` definition counts as
+unknown only where it can matter (#9407): it expands where it is invoked, and
+every invocation must already be an unqualified allowlisted macro, so a
+definition whose name is not on the allowlist is admitted, and so is
+`#[macro_use]` on a file's top-level `mod` item, which only widens where those
+scanned definitions are visible. A definition named like an allowlisted macro
+may shadow it and still refuses; so do `#[macro_use]` on `extern crate` or a
+nested module, and an invocation of any other macro nested in an allowlisted
+macro's arguments (`assert!(hidden!())`), which the call check reads as
+tokens. This is a workspace-wide unknown, not
 general expansion or alias support. Token confirmation retains its independent
 identity gates even when this kind-only exception refuses an assertion.
 
