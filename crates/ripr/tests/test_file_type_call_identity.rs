@@ -1,6 +1,11 @@
 //! End-to-end witness for #19619: a test that calls `Type::name(..)` on a type
 //! its own file declares (or imports from an inline module of the file) runs
-//! that type, so it is not credited to the changed crate type's `name`.
+//! that type, so it is not credited to the changed crate type's `name`, but
+//! only in the closed form: a plain `#[test]` fn whose body is nothing but
+//! assertion macros over such calls, and a test-file method whose parameters
+//! and return are primitives and whose body is literals, parameters and
+//! operators. Every other shape keeps the reading it had before. The `type`
+//! alias of a test-file type is not read.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -111,29 +116,13 @@ fn t(body: &str) -> String {
 
 #[test]
 fn a_type_the_test_file_brings_into_scope_is_not_the_crate_type() -> Result<(), String> {
-    let call = "    assert_eq!(C::check(10), false);\n";
     let cases: Vec<(&str, String)> = vec![
         ("explicit use", format!("use other::C;\n\n{OTHER}\n{TEST}")),
-        (
-            "use in the test fn under a crate glob",
-            format!("use demo::*;\n\n{OTHER}\n{}", t(&format!("    use other::C;\n{call}"))),
-        ),
-        (
-            "use in a nested block under a crate glob",
-            format!(
-                "use demo::*;\n\n{OTHER}\n{}",
-                t(&format!("    {{\n        use other::C;\n    {call}    }}\n"))
-            ),
-        ),
         (
             "struct at the file root",
             "pub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n".to_string(),
         ),
-        (
-            "type alias of a test-file type",
-            format!("use demo::*;\n\nmod other {{\n    pub struct D;\n\n    impl D {{\n        pub fn check(q: u32) -> bool {{\n            q > 10\n        }}\n    }}\n}}\n\ntype C = other::D;\n\n{TEST}"),
-        ),
-        ("glob of an inline module", format!("use other::*;\n\n{OTHER}\n{TEST}")),
+        ("glob of an inline module (plain pub)", format!("use other::*;\n\n{OTHER}\n{TEST}")),
         ("self path", format!("use self::other::C;\n\n{OTHER}\n{TEST}")),
         ("crate path", format!("use crate::other::C;\n\n{OTHER}\n{TEST}")),
         (
@@ -145,12 +134,15 @@ fn a_type_the_test_file_brings_into_scope_is_not_the_crate_type() -> Result<(), 
             "pub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\nmod tests {\n    use super::*;\n\n    #[test]\n    fn t() {\n        assert_eq!(C::check(10), false);\n    }\n}\n".to_string(),
         ),
         (
-            "block-local struct",
-            format!("use demo::*;\n\n{}", t("    struct C;\n\n    impl C {\n        fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n    assert_eq!(C::check(10), false);\n")),
+            "root type in a cfg(test) module",
+            "pub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn t() {\n        assert_eq!(C::check(10), false);\n    }\n}\n".to_string(),
         ),
         (
-            "inner import of the test-file type over an outer crate import",
-            format!("use demo::C;\n\n{OTHER}\n{}", t(&format!("    use other::C;\n{call}"))),
+            "a boolean assertion and a second call",
+            format!(
+                "use other::C;\n\n{OTHER}\n{}",
+                t("    assert!(!C::check(10));\n    assert_ne!(C::check(3), true);\n")
+            ),
         ),
     ];
     for (name, test) in &cases {
@@ -210,6 +202,12 @@ fn a_call_that_reaches_the_crate_type_keeps_its_credit() -> Result<(), String> {
             format!("type C = demo::C;\n\n{OTHER}\n{TEST}"),
         ),
         (
+            "type alias of a test-file type is not read",
+            format!(
+                "use demo::*;\n\nmod other {{\n    pub struct D;\n\n    impl D {{\n        pub fn check(q: u32) -> bool {{\n            q > 10\n        }}\n    }}\n}}\n\ntype C = other::D;\n\n{TEST}"
+            ),
+        ),
+        (
             "an unrelated sibling declaration",
             format!("use demo::C;\n\nmod sib {{\n    pub struct C;\n}}\n\n{OTHER}\n{TEST}"),
         ),
@@ -224,9 +222,220 @@ fn a_call_that_reaches_the_crate_type_keeps_its_credit() -> Result<(), String> {
             "underscore rename of the rival",
             format!("use demo::C;\nuse other::C as _;\n\n{OTHER}\n{TEST}"),
         ),
+        (
+            "pub(self) rival behind a glob beside a crate glob",
+            format!(
+                "use demo::*;\nuse other::*;\n\nmod other {{\n    pub(self) struct C;\n\n    impl C {{\n        pub fn check(q: u32) -> bool {{\n            q > 10\n        }}\n    }}\n}}\n\n{TEST}"
+            ),
+        ),
+        (
+            "pub(crate) rival behind a glob beside a crate glob",
+            format!(
+                "use demo::*;\nuse other::*;\n\nmod other {{\n    pub(crate) struct C;\n\n    impl C {{\n        pub fn check(q: u32) -> bool {{\n            q > 10\n        }}\n    }}\n}}\n\n{TEST}"
+            ),
+        ),
+        (
+            "more than 32 declarations of the type name",
+            format!(
+                "use other::C;\n\n{OTHER}\n{}\n{TEST}",
+                (0..33)
+                    .map(|n| format!("mod sib{n} {{\n    pub struct C;\n}}\n"))
+                    .collect::<String>()
+            ),
+        ),
     ];
     for (name, test) in &cases {
         kept(name, LIB, test)?;
+    }
+    // The cap row's control: a few sibling declarations still withhold.
+    withheld(
+        "a few sibling declarations",
+        &format!(
+            "use other::C;\n\n{OTHER}\n{}\n{TEST}",
+            (0..3)
+                .map(|n| format!("mod sib{n} {{\n    pub struct C;\n}}\n"))
+                .collect::<String>()
+        ),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_test_outside_the_closed_form_keeps_the_credit() -> Result<(), String> {
+    let call = "    assert_eq!(C::check(10), false);\n";
+    let with_other = |test: String| format!("use other::C;\n\n{OTHER}\n{test}");
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "use in the test fn under a crate glob",
+            format!("use demo::*;\n\n{OTHER}\n{}", t(&format!("    use other::C;\n{call}"))),
+        ),
+        (
+            "use in a nested block under a crate glob",
+            format!(
+                "use demo::*;\n\n{OTHER}\n{}",
+                t(&format!("    {{\n        use other::C;\n    {call}    }}\n"))
+            ),
+        ),
+        (
+            "block-local struct",
+            format!("use demo::*;\n\n{}", t("    struct C;\n\n    impl C {\n        fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n    assert_eq!(C::check(10), false);\n")),
+        ),
+        (
+            "inner import of the test-file type over an outer crate import",
+            format!("use demo::C;\n\n{OTHER}\n{}", t(&format!("    use other::C;\n{call}"))),
+        ),
+        (
+            "a let binding in the test",
+            with_other(t("    let r = C::check(10);\n    assert_eq!(r, false);\n")),
+        ),
+        (
+            "a second assertion through a helper that reaches the crate",
+            with_other(format!(
+                "fn real() -> bool {{\n    demo::C::check(10)\n}}\n\n{}",
+                t(&format!("{call}    assert_eq!(real(), false);\n"))
+            )),
+        ),
+        (
+            "a fn item of the crate used as a value beside the rival call",
+            with_other(t(&format!(
+                "    let f = demo::C::check;\n{call}    assert_eq!(f(10), false);\n"
+            ))),
+        ),
+        (
+            "a call of a crate fn through a qualified path beside the rival call",
+            with_other(t(&format!("{call}    assert_eq!(demo::C::check(10), false);\n"))),
+        ),
+        (
+            "a test returning a result",
+            with_other("#[test]\nfn t() -> Result<(), String> {\n    assert_eq!(C::check(10), false);\n    Ok(())\n}\n".to_string()),
+        ),
+        (
+            "a method call in the assertion",
+            with_other(t("    assert_eq!(C::check(10).clone(), false);\n")),
+        ),
+        (
+            "a format capture in the assertion",
+            with_other(t("    assert_eq!(C::check(10), false, \"{LIMIT}\");\n")),
+        ),
+    ];
+    for (name, test) in &cases {
+        kept(name, LIB, test)?;
+    }
+    Ok(())
+}
+
+/// A lib with items a rival body could reach: `W` (an operator and a `Drop`)
+/// and `LIMIT`, appended below the changed line.
+fn lib_with_reachable_items() -> String {
+    format!(
+        "{LIB}\n#[derive(Clone, Copy)]\npub struct W;\n\nimpl std::ops::Add for W {{\n    type Output = bool;\n\n    fn add(self, _other: W) -> bool {{\n        true\n    }}\n}}\n\nimpl Drop for W {{\n    fn drop(&mut self) {{}}\n}}\n\npub const LIMIT: u32 = 10;\n"
+    )
+}
+
+#[test]
+fn a_rival_body_that_can_run_crate_code_keeps_the_credit() -> Result<(), String> {
+    let lib = lib_with_reachable_items();
+    let rival = |imports: &str, body: &str| {
+        format!(
+            "use other::C;\n\nmod other {{\n{imports}    pub struct C;\n\n    impl C {{\n        pub fn check(q: u32) -> bool {{\n            {body}\n        }}\n    }}\n}}\n\n{TEST}"
+        )
+    };
+    let cases: Vec<(&str, String)> = vec![
+        (
+            "an operator on a crate type",
+            rival("    use demo::W;\n", "W + W"),
+        ),
+        (
+            "a Drop of a crate type",
+            rival("    use demo::W;\n", "let _w = W; false"),
+        ),
+        (
+            "a const read",
+            rival("    use demo::LIMIT;\n", "q > LIMIT"),
+        ),
+        ("a method call", rival("", "q.pow(2) > 10")),
+        ("a cast", rival("", "(q as u64) > 10")),
+        ("a let binding", rival("", "let r = q > 10; r")),
+        (
+            "an attribute on the method",
+            "use other::C;\n\nmod other {\n    pub struct C;\n\n    impl C {\n        #[inline]\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n".to_string(),
+        ),
+        (
+            "a primitive name rebound in the file",
+            format!("use other::C;\n\n{OTHER}\nmod shadow {{\n    pub struct u32;\n}}\n\n{TEST}"),
+        ),
+    ];
+    for (name, test) in &cases {
+        kept(name, &lib, test)?;
+    }
+    // The same shapes with the plain rival body withhold.
+    withheld(
+        "a rival body of parameters and operators",
+        &format!("use other::C;\n\n{OTHER}\n{TEST}"),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_shape_the_reader_stands_down_on_reads_exactly_as_before() -> Result<(), String> {
+    let with_other = |test: &str| format!("use other::C;\n\n{OTHER}\n{test}");
+    // The classes below are the ones the unmodified analyzer gives these
+    // files (the candidate's base): standing down must not move them.
+    let cases: Vec<(&str, String, ExposureClass)> = vec![
+        (
+            "a rival call inside a nested fn",
+            with_other(&t(
+                "    fn k() {\n        assert_eq!(C::check(10), false);\n    }\n    k();\n",
+            )),
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "a cfg_attr on the test",
+            with_other(
+                "#[test]\n#[cfg_attr(test, allow(unused))]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n",
+            ),
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "an extra #[ignore] attribute on the test",
+            with_other(
+                "#[test]\n#[ignore]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n",
+            ),
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "an async test",
+            with_other(
+                "#[test]\nasync fn t() {\n    assert_eq!(C::check(10), false);\n}\n",
+            ),
+            ExposureClass::StaticUnknown,
+        ),
+        (
+            "a generic rival method",
+            "use other::C;\n\nmod other {\n    pub struct C;\n\n    impl C {\n        pub fn check<T>(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check::<u8>(10), false);\n}\n"
+                .to_string(),
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "a rival method with a self receiver",
+            "use other::C;\n\nmod other {\n    pub struct C;\n\n    impl C {\n        pub fn check(&self, q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(&C, 10), false);\n}\n"
+                .to_string(),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "a rival method with a reference parameter",
+            "use other::C;\n\nmod other {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: &u32) -> bool {\n            *q > 10\n        }\n    }\n}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(&10), false);\n}\n"
+                .to_string(),
+            ExposureClass::WeaklyExposed,
+        ),
+    ];
+    for (name, test, expected) in &cases {
+        let class = predicate_class(LIB, test)?;
+        if class != *expected {
+            return Err(format!(
+                "{name}: expected the earlier reading {expected:?}, got {class:?}\n{test}"
+            ));
+        }
     }
     Ok(())
 }

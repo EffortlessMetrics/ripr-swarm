@@ -1,45 +1,59 @@
 //! Whether a test's qualified call `Type::name(..)` runs a type its own file
 //! declares rather than the changed crate type (#19619).
 //!
-//! A test file may declare a type of the owner's type name (`mod other { pub
-//! struct C; impl C { pub fn check(..) } }`) and bring it into the test's
-//! scope (`use other::C;`). Its call `C::check(..)` then runs the test-file
-//! type, so it is no evidence about the crate's `C::check`. The reading is
-//! lexical and withhold-only, mirroring the free-function rival readings in
-//! the parent module (RIPR-SPEC-0197):
+//! The reading is lexical, withhold-only and a closed positive form
+//! (RIPR-SPEC-0197). Anything outside the form keeps its earlier reading.
+//! It withholds the credit only when all of these hold:
 //!
-//! - every spelled call of the owner's name in the test is `Type::name(..)`
-//!   with the owner's bare type name as the whole qualifier (a method call, a
-//!   bare call, a longer path or an unreadable qualifier leaves the credit);
-//! - at each call, the innermost scope that binds the type name settles it:
-//!   the blocks around the call, then the enclosing module. A declaration
-//!   (`struct`, `enum`, `union`, `trait`, or a `type` alias that reads to
-//!   one), an explicit `use` that reads to one, or, when the scope binds the
-//!   name no other way, a glob of an inline module of the file that declares
-//!   it, binds the test-file type. An explicit binding beats a glob, and a
-//!   declaration beats both;
-//! - anything else keeps the credit: a path that leaves the file, an
-//!   out-of-line module, a renaming import, a second binding of the name, a
-//!   glob the reader cannot read, an attribute other than a plain inert one
-//!   on a binding item or on a module it passes through, a macro definition
-//!   or item-position macro in the file, an `include!`, or a `#[path]`;
-//! - the credit is withheld only on positive evidence that the test-file
-//!   type's function cannot run crate code: the file holds exactly one
-//!   inherent `impl <Type>` method of the owner's name for the bound type
-//!   (no trait impl of the type defining the name, no impl of it elsewhere or
-//!   with generics, no impl through an alias or rename, no out-of-line
-//!   module), and that method's body holds no call, method call, macro
-//!   invocation, `?`, `.await` or `::` path. A rival that forwards to the
-//!   crate keeps the credit;
-//! - the test fn's masked text must hold exactly as many `use` keywords and
-//!   declarations of the type name as the syntax walk saw (a `use` inside a
-//!   macro argument is invisible to the walk), or the reader stands down;
-//! - the per-file facts (functions, impls, call-free bodies, module
-//!   readings) are built once per file and run, behind a textual prefilter.
+//! - the test fn is a plain module-level `#[test] fn name() { .. }`: its only
+//!   attribute is exactly `#[test]` (doc comments aside), and it is not
+//!   `async`, `unsafe`, `const` or `extern` and has no parameter, generics,
+//!   return type or `where` clause;
+//! - the test body, masked for comments and strings, holds nothing but
+//!   assertion macros (`assert!`, `assert_eq!`, `assert_ne!`, `debug_assert*`)
+//!   whose arguments hold only calls `Type::name(..)` of the owner's bare type
+//!   name, literals, operators, parentheses and `!`: every identifier is an
+//!   assertion macro name, the type name directly before `::name(`, `true` or
+//!   `false`, and there is no `let`, `use`, nested item, block, other macro
+//!   or `{` `}` in a string;
+//! - the type name read at the test fn's module is a `struct`, `enum` or
+//!   `union` the file declares: by a declaration in that module, an explicit
+//!   `use` that reads to one, or, when the module binds the name no other way,
+//!   a glob of an inline module of the file whose declaration is a plain `pub`
+//!   item (or the glob's own ancestor module). An explicit binding beats a
+//!   glob, and a declaration beats both. A `type` alias, a path that leaves
+//!   the file, an out-of-line module, a renaming import, a second binding of
+//!   the name, a glob the reader cannot read, a non-inert attribute on a
+//!   binding item or module, a macro definition or item-position macro, an
+//!   `include!`, a `#[path]` and more than 32 declarations or 32 `impl`
+//!   blocks of the name all stand down;
+//! - the file holds exactly one inherent method of the owner's name for that
+//!   type (no trait impl of the type defining the name, no generic or
+//!   out-of-line impl), and that method is closed: no generics, `self`
+//!   receiver, `where`, attribute other than a doc comment, `async`, `unsafe`
+//!   or `extern`; every parameter type and the return type is a plainly
+//!   spelled built-in primitive (`bool`, `char`, `u8`..`u128`, `i8`..`i128`,
+//!   `usize`, `isize`, `f32`, `f64`) and the file declares and imports no
+//!   item of such a name; and every identifier in its body is one of its
+//!   parameter names or `if`, `else`, `match`, `true`, `false`, `return`
+//!   (so literals, parameters, operators, parentheses, `if` and `match`).
+//!
+//! The form checks what it names. A body that is not closed (a call, an
+//! operator on a crate type, a `Drop`, a `Deref`, a const or static read), a
+//! test that reaches the crate by another route (a helper, a fn item used as
+//! a value, another crate fn) and a glob of another crate that shadows a
+//! primitive name are not read: they stand down and keep the earlier reading.
+//! Why a withheld test cannot rank above its earlier reading: the form leaves
+//! the test no nested fn, closure, attribute or other wrapper, only top-level
+//! assertions that the earlier reading credited by a direct owner call, so the
+//! name-only relation it falls back to loses that credit and can only lower
+//! the class. A name-only relation that sits beside a wrapped or inert
+//! assertion can rank above a direct call with an inert assertion
+//! (`reachable_unrevealed` to `weakly_exposed`), which is why every wrapper
+//! stands down. This is checked on generated shapes, not proved.
 
-use super::{
-    call_site_offsets, has_path_attribute, integration_test_root, source_may_splice_items,
-};
+use super::{has_path_attribute, integration_test_root, source_may_splice_items};
+use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, TextSize,
@@ -129,10 +143,9 @@ struct FnFact {
 /// One method of an `impl` block.
 struct ImplFn {
     name: String,
-    /// The body holds no call, method call, macro invocation, `?`, `.await`
-    /// or `::` path, so it cannot run code of another crate.
-    call_free: bool,
-    inert: bool,
+    /// The method is closed: primitive parameters and return, and a body of
+    /// literals, its parameters, operators, parentheses, `if` and `match`.
+    closed: bool,
 }
 
 /// One `impl` block of the file.
@@ -149,18 +162,23 @@ struct ImplFact {
     functions: Vec<ImplFn>,
 }
 
+/// More declarations or `impl` blocks of one type name than this stand down.
+const MAX_SAME_NAME_ITEMS: usize = 32;
+
 /// Everything read from one test file, built once per file and run (#19619).
 /// Holds ranges and strings only, so the memo can be shared across workers.
 pub(in crate::analysis::classify) struct FileFacts {
     /// No spliced item, `#[path]`, out-of-line module or unaccounted `impl`
     /// keyword: the reader's picture of the file's items is complete.
     eligible: bool,
+    /// The file declares or imports an item named like a built-in primitive.
+    primitive_name_bound: bool,
     functions: HashMap<String, Vec<FnFact>>,
     impls: Vec<ImplFact>,
-    /// Names a `type` alias or a `use ... as` rename binds.
-    rebound_names: BTreeSet<String>,
+    /// Positions in `impls`, by the last segment of the self type.
+    impls_by_type: HashMap<String, Vec<usize>>,
     readings: Mutex<HashMap<(TextRange, String, usize), Reading>>,
-    declares: Mutex<HashMap<String, bool>>,
+    declarations: Mutex<HashMap<String, usize>>,
     rivals: Mutex<HashMap<RivalKey, bool>>,
 }
 
@@ -168,11 +186,12 @@ impl FileFacts {
     fn ineligible() -> Self {
         Self {
             eligible: false,
+            primitive_name_bound: false,
             functions: HashMap::new(),
             impls: Vec::new(),
-            rebound_names: BTreeSet::new(),
+            impls_by_type: HashMap::new(),
             readings: Mutex::default(),
-            declares: Mutex::default(),
+            declarations: Mutex::default(),
             rivals: Mutex::default(),
         }
     }
@@ -209,36 +228,37 @@ impl FileFacts {
                 out_of_line_module |= module.item_list().is_none();
             } else if let Some(item) = ast::Impl::cast(node.clone()) {
                 impl_like += 1;
-                facts.impls.push(impl_fact(&item));
+                facts.impls.push(impl_fact(&item, masked));
             } else if ast::ImplTraitType::can_cast(node.kind()) {
                 impl_like += 1;
-            } else if let Some(alias) = ast::TypeAlias::cast(node.clone()) {
-                if let Some(name) = alias.name() {
-                    facts
-                        .rebound_names
-                        .insert(name.text().trim_start_matches("r#").to_string());
-                }
-            } else if let Some(rename) = ast::Rename::cast(node.clone())
-                && let Some(name) = rename.name()
-            {
+            }
+            if names_a_primitive(&node) {
+                facts.primitive_name_bound = true;
+            }
+        }
+        for (position, item) in facts.impls.iter().enumerate() {
+            if let Some(last) = &item.self_last {
                 facts
-                    .rebound_names
-                    .insert(name.text().trim_start_matches("r#").to_string());
+                    .impls_by_type
+                    .entry(last.clone())
+                    .or_default()
+                    .push(position);
             }
         }
         facts.eligible = !out_of_line_module && count_words(masked, "impl") == impl_like;
         facts
     }
 
-    /// Whether the file's masked text declares a type word named `name`.
-    fn declares_type(&self, name: &str, compute: impl FnOnce() -> bool) -> bool {
-        if let Ok(cache) = self.declares.lock()
+    /// How many `struct`, `enum`, `union`, `trait`, `type` or `mod` keywords
+    /// in the file's masked text are followed by the word `name`.
+    fn declaration_count(&self, name: &str, compute: impl FnOnce() -> usize) -> usize {
+        if let Ok(cache) = self.declarations.lock()
             && let Some(found) = cache.get(name)
         {
             return *found;
         }
         let answer = compute();
-        if let Ok(mut cache) = self.declares.lock() {
+        if let Ok(mut cache) = self.declarations.lock() {
             cache.insert(name.to_string(), answer);
         }
         answer
@@ -264,15 +284,14 @@ impl FileFacts {
         answer
     }
 
-    /// Positive evidence that `rival.name::owner(..)` runs a method the
-    /// test file defines whose body cannot reach crate code: exactly one
-    /// inherent method named `owner` among the impls of the type, all
-    /// readable, no trait impl of the type defining the name, and a body with
-    /// no call of any kind. An impl of the same spelled name in another scope
-    /// is read to the type it names; one that reads to a different test-file
-    /// type is not the rival's.
-    fn rival_cannot_run_crate_code(&self, context: &Context, rival: &Rival, owner: &str) -> bool {
-        if !rival.adt {
+    /// Positive evidence that `rival.name::owner(..)` runs a method the test
+    /// file defines whose body is closed: exactly one inherent method named
+    /// `owner` among the impls of the type, all readable, no trait impl of
+    /// the type defining the name. An impl of the same spelled name in another
+    /// scope is read to the type it names; one that reads to a different
+    /// test-file type is not the rival's.
+    fn rival_is_closed(&self, context: &Context, rival: &Rival, owner: &str) -> bool {
+        if !rival.adt || self.primitive_name_bound {
             return false;
         }
         let key = (rival.name.clone(), rival.scope, owner.to_string());
@@ -289,22 +308,14 @@ impl FileFacts {
     }
 
     fn compute_rival(&self, context: &Context, rival: &Rival, owner: &str) -> bool {
+        let Some(positions) = self.impls_by_type.get(&rival.name) else {
+            return false;
+        };
+        if positions.len() > MAX_SAME_NAME_ITEMS {
+            return false;
+        }
         let mut methods = Vec::new();
-        for item in &self.impls {
-            let Some(last) = item.self_last.as_deref() else {
-                continue;
-            };
-            if last != rival.name {
-                // An impl of a name that an alias or rename binds may be an
-                // impl of the type under another spelling.
-                if !item.trait_impl && self.rebound_names.contains(last) {
-                    match impl_reading(context, item.range, last) {
-                        Reading::TestFile(other) if other != *rival => {}
-                        _ => return false,
-                    }
-                }
-                continue;
-            }
+        for item in positions.iter().filter_map(|at| self.impls.get(*at)) {
             let defines_owner = item.functions.iter().any(|function| function.name == owner);
             if item.trait_impl && !defines_owner {
                 continue;
@@ -319,10 +330,7 @@ impl FileFacts {
                     Reading::Elsewhere => return false,
                 }
             }
-            if item.trait_impl {
-                return false;
-            }
-            if !item.inert || item.has_macro_item {
+            if item.trait_impl || !item.inert || item.has_macro_item {
                 return false;
             }
             methods.extend(
@@ -331,7 +339,7 @@ impl FileFacts {
                     .filter(|function| function.name == owner),
             );
         }
-        matches!(methods.as_slice(), [only] if only.call_free && only.inert)
+        matches!(methods.as_slice(), [only] if only.closed)
     }
 }
 
@@ -347,7 +355,7 @@ fn impl_reading(context: &Context, range: TextRange, name: &str) -> Reading {
     resolve_name(context, &chain, name, 0)
 }
 
-fn impl_fact(item: &ast::Impl) -> ImplFact {
+fn impl_fact(item: &ast::Impl, masked: &str) -> ImplFact {
     let path = match item.self_ty() {
         Some(ast::Type::PathType(path_type)) => path_type.path(),
         _ => None,
@@ -368,13 +376,12 @@ fn impl_fact(item: &ast::Impl) -> ImplFact {
         for assoc in list.assoc_items() {
             match assoc {
                 ast::AssocItem::Fn(function) => {
-                    let (Some(name), Some(body)) = (function.name(), function.body()) else {
+                    let Some(name) = function.name() else {
                         continue;
                     };
                     functions.push(ImplFn {
                         name: name.text().trim_start_matches("r#").to_string(),
-                        call_free: body_is_call_free(body.syntax()),
-                        inert: attributes_are_inert(function.syntax()),
+                        closed: method_is_closed(&function, masked),
                     });
                 }
                 ast::AssocItem::MacroCall(_) => has_macro_item = true,
@@ -394,23 +401,140 @@ fn impl_fact(item: &ast::Impl) -> ImplFact {
     }
 }
 
-/// A body of literals, parameters, operators and control flow only: no call,
-/// method call, macro invocation, `?`, `.await`, `::` or unparsed syntax.
-fn body_is_call_free(body: &SyntaxNode) -> bool {
-    body.descendants_with_tokens().all(|element| {
-        !matches!(
-            element.kind(),
-            SyntaxKind::CALL_EXPR
-                | SyntaxKind::METHOD_CALL_EXPR
-                | SyntaxKind::MACRO_CALL
-                | SyntaxKind::MACRO_EXPR
-                | SyntaxKind::MACRO_STMTS
-                | SyntaxKind::TRY_EXPR
-                | SyntaxKind::AWAIT_EXPR
-                | SyntaxKind::COLON2
-                | SyntaxKind::ERROR
-        )
+/// The built-in primitive type names a closed method may spell.
+const PRIMITIVES: [&str; 16] = [
+    "bool", "char", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
+    "isize", "f32", "f64",
+];
+
+/// A spelled type that is exactly one plain primitive name (`&str` is not).
+fn is_plain_primitive(ty: Option<ast::Type>) -> bool {
+    let Some(ast::Type::PathType(path_type)) = ty else {
+        return false;
+    };
+    let text = path_type.syntax().text().to_string();
+    PRIMITIVES.contains(&text.as_str())
+}
+
+/// Whether `node` declares, imports or renames to a name of a primitive: a
+/// name token or a `use` path segment spelled like one.
+fn names_a_primitive(node: &SyntaxNode) -> bool {
+    let spelled = |text: String| PRIMITIVES.contains(&text.trim_start_matches("r#"));
+    if let Some(name) = ast::Name::cast(node.clone()) {
+        return spelled(name.text().to_string());
+    }
+    ast::NameRef::cast(node.clone()).is_some_and(|name| {
+        spelled(name.text().to_string()) && node.ancestors().any(|up| ast::Use::can_cast(up.kind()))
     })
+}
+
+/// A method whose body cannot run code of another crate, by its form: no
+/// generics, `where`, `self` receiver, attribute (a doc comment is not one),
+/// `async`, `unsafe` or `extern`; plainly spelled primitive parameter and
+/// return types; and a body whose every identifier is a parameter name or one
+/// of `if else match true false return`, whose every other word is a number
+/// and whose punctuation is operators, parentheses and braces only.
+fn method_is_closed(function: &ast::Fn, masked: &str) -> bool {
+    use ast::HasAttrs;
+    if function.attrs().next().is_some()
+        || function.generic_param_list().is_some()
+        || function.where_clause().is_some()
+        || function.async_token().is_some()
+        || function.unsafe_token().is_some()
+        || function.abi().is_some()
+        || function
+            .syntax()
+            .descendants()
+            .any(|node| node.kind() == SyntaxKind::ERROR)
+    {
+        return false;
+    }
+    let Some(list) = function.param_list() else {
+        return false;
+    };
+    if list.self_param().is_some()
+        || !is_plain_primitive(function.ret_type().and_then(|ret| ret.ty()))
+    {
+        return false;
+    }
+    let mut parameters = BTreeSet::new();
+    for parameter in list.params() {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            return false;
+        };
+        let Some(name) = pattern.name() else {
+            return false;
+        };
+        let text = name.text().to_string();
+        if pattern.ref_token().is_some()
+            || pattern.pat().is_some()
+            || text.starts_with("r#")
+            || !is_plain_primitive(parameter.ty())
+        {
+            return false;
+        }
+        parameters.insert(text);
+    }
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let range = body.syntax().text_range();
+    let Some(text) = masked.get(usize::from(range.start())..usize::from(range.end())) else {
+        return false;
+    };
+    method_body_is_closed(text, &parameters)
+}
+
+/// The closed method body text (comments and strings masked, braces included).
+fn method_body_is_closed(body: &str, parameters: &BTreeSet<String>) -> bool {
+    const KEYWORDS: [&str; 6] = ["if", "else", "match", "true", "false", "return"];
+    let chars: Vec<char> = body.chars().collect();
+    let mut at = 0usize;
+    while let Some(&ch) = chars.get(at) {
+        if is_ident_char(ch) {
+            let start = at;
+            while chars.get(at).copied().is_some_and(is_ident_char) {
+                at += 1;
+            }
+            let word: String = chars.get(start..at).unwrap_or_default().iter().collect();
+            if word.starts_with(|first: char| first.is_ascii_digit()) {
+                continue;
+            }
+            let is_parameter = parameters.contains(&word);
+            if !is_parameter && word != "_" && !KEYWORDS.contains(&word.as_str()) {
+                return false;
+            }
+            let next = chars.get(at..).unwrap_or_default();
+            let following = next.iter().find(|ch| !ch.is_whitespace());
+            let after_that = next.iter().skip_while(|ch| ch.is_whitespace()).nth(1);
+            // A parameter is never called, braced like a struct literal or
+            // followed by a macro bang.
+            if is_parameter
+                && (matches!(following, Some('(' | '{'))
+                    || (matches!(following, Some('!')) && after_that != Some(&'=')))
+            {
+                return false;
+            }
+            continue;
+        }
+        let before = at.checked_sub(1).and_then(|back| chars.get(back)).copied();
+        let after = chars.get(at + 1).copied();
+        let allowed = match ch {
+            c if c.is_whitespace() => true,
+            '(' | ')' | '{' | '}' | '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '!' | '&'
+            | '|' | '^' | ',' | ';' | '"' => true,
+            '.' => {
+                before.is_some_and(|c| c.is_ascii_digit() || c == '.')
+                    || after.is_some_and(|c| c.is_ascii_digit() || c == '.' || c == '=')
+            }
+            _ => false,
+        };
+        if !allowed {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 fn is_ident_char(ch: char) -> bool {
@@ -448,20 +572,192 @@ fn count_declaration_words(text: &str, name: &str) -> usize {
     count
 }
 
-/// Whether `body` spells `type_name::owner` anywhere (a cheap prefilter).
-fn body_names_qualified_owner(body: &str, type_name: &str, owner: &str) -> bool {
-    body.match_indices(owner).any(|(at, _)| {
-        body.get(..at)
-            .and_then(|head| head.strip_suffix("::"))
-            .and_then(|head| head.strip_suffix(type_name))
-            .is_some_and(|before| !before.ends_with(is_ident_char))
-    })
+/// The assertion macros a closed test body is made of.
+const ASSERTION_MACROS: [&str; 6] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// Whether the text of a test fn body (braces included; `raw` is the
+/// unmasked text, `masked` the same with comments and strings erased) is
+/// nothing but assertion macros whose arguments hold only calls
+/// `type_name::owner(..)`, literals, operators, parentheses and `!`. At least
+/// one such call must be there. A textual check, run before any tree work.
+fn test_body_is_closed(raw: &str, masked: &str, type_name: &str, owner: &str) -> bool {
+    // The text between the first `{` and the last `}`; a body held without
+    // its braces is read whole.
+    let (open, close) = match (masked.find('{'), masked.rfind('}')) {
+        (Some(open), Some(close)) if open < close => (open + 1, close),
+        (None, None) => (0, masked.len()),
+        _ => return false,
+    };
+    let (Some(inner), Some(raw_inner)) = (masked.get(open..close), raw.get(open..close)) else {
+        return false;
+    };
+    // A `{` or `}` left in a string is a format capture of a name.
+    if raw_inner.contains(['{', '}']) {
+        return false;
+    }
+    let chars: Vec<char> = inner.chars().collect();
+    let mut at = 0usize;
+    let mut calls = 0usize;
+    loop {
+        while chars.get(at).is_some_and(|ch| ch.is_whitespace()) {
+            at += 1;
+        }
+        if at >= chars.len() {
+            return calls > 0;
+        }
+        let Some(name) = read_word(&chars, &mut at) else {
+            return false;
+        };
+        if !ASSERTION_MACROS.contains(&name.as_str()) {
+            return false;
+        }
+        skip_whitespace(&chars, &mut at);
+        if chars.get(at) != Some(&'!') {
+            return false;
+        }
+        at += 1;
+        skip_whitespace(&chars, &mut at);
+        if chars.get(at) != Some(&'(') {
+            return false;
+        }
+        let Some(found) = read_assertion_arguments(&chars, &mut at, type_name, owner) else {
+            return false;
+        };
+        calls += found;
+        skip_whitespace(&chars, &mut at);
+        if chars.get(at) == Some(&';') {
+            at += 1;
+        }
+    }
 }
 
-/// Whether every call of `owner`'s name in `test` is `impl_type::name(..)`,
-/// each such qualifier reads to a type the test's own file declares, and
-/// that type's method of the name cannot run crate code. `true` withholds
-/// the owner; anything not read keeps the credit.
+fn skip_whitespace(chars: &[char], at: &mut usize) {
+    while chars.get(*at).is_some_and(|ch| ch.is_whitespace()) {
+        *at += 1;
+    }
+}
+
+/// The identifier-like word at `at`, `None` when there is none.
+fn read_word(chars: &[char], at: &mut usize) -> Option<String> {
+    let start = *at;
+    while chars.get(*at).copied().is_some_and(is_ident_char) {
+        *at += 1;
+    }
+    (*at > start).then(|| chars.get(start..*at).unwrap_or_default().iter().collect())
+}
+
+/// Reads a parenthesized assertion argument list that starts at the `(` at
+/// `at` and leaves `at` after its closing `)`; the number of owner calls in it,
+/// `None` when anything else is there.
+fn read_assertion_arguments(
+    chars: &[char],
+    at: &mut usize,
+    type_name: &str,
+    owner: &str,
+) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut calls = 0usize;
+    while let Some(&ch) = chars.get(*at) {
+        if is_ident_char(ch) {
+            let start = *at;
+            let word = read_word(chars, at)?;
+            if word.starts_with(|first: char| first.is_ascii_digit()) {
+                continue;
+            }
+            if matches!(word.as_str(), "true" | "false") {
+                continue;
+            }
+            // `Type::owner(` with nothing before the type but an operator.
+            let before = chars
+                .get(..start)?
+                .iter()
+                .rev()
+                .find(|c| !c.is_whitespace());
+            if word != type_name || before == Some(&':') {
+                return None;
+            }
+            skip_whitespace(chars, at);
+            if chars.get(*at..*at + 2)? != [':', ':'] {
+                return None;
+            }
+            *at += 2;
+            skip_whitespace(chars, at);
+            if read_word(chars, at)? != owner {
+                return None;
+            }
+            skip_whitespace(chars, at);
+            if chars.get(*at) != Some(&'(') {
+                return None;
+            }
+            calls += 1;
+            continue;
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    *at += 1;
+                    return Some(calls);
+                }
+            }
+            c if c.is_whitespace() => {}
+            ',' | '!' | '+' | '-' | '*' | '/' | '%' | '<' | '>' | '=' | '&' | '^' | '"' => {}
+            '.' => {
+                let before = at.checked_sub(1).and_then(|back| chars.get(back));
+                let after = chars.get(*at + 1);
+                if !(before.is_some_and(|c| c.is_ascii_digit() || *c == '.')
+                    || after.is_some_and(|c| c.is_ascii_digit() || *c == '.' || *c == '='))
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        *at += 1;
+    }
+    None
+}
+
+/// Whether the test fn is a plain module-level `#[test] fn name() { .. }`.
+fn test_fn_is_plain(function: &ast::Fn) -> bool {
+    use ast::HasAttrs;
+    let mut attributes = function.attrs();
+    let only_test = attributes.next().is_some_and(|attr| {
+        let text = attr.syntax().text().to_string();
+        text.chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+            == "#[test]"
+    }) && attributes.next().is_none();
+    only_test
+        && function.async_token().is_none()
+        && function.const_token().is_none()
+        && function.unsafe_token().is_none()
+        && function.abi().is_none()
+        && function.generic_param_list().is_none()
+        && function.where_clause().is_none()
+        && function.ret_type().is_none()
+        && function
+            .param_list()
+            .is_some_and(|list| list.self_param().is_none() && list.params().next().is_none())
+        && function
+            .syntax()
+            .parent()
+            .is_some_and(|parent| is_module_scope(&parent))
+}
+
+/// Whether every call of `owner`'s name in `test` is `impl_type::name(..)`
+/// inside a closed test body (see the module docs), the qualifier reads to a
+/// type the test's own file declares, and that type's method of the name is
+/// closed. `true` withholds the owner; anything not read keeps the credit.
 pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     index: &RustIndex,
     test: &TestSummary,
@@ -469,10 +765,12 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     impl_type: &str,
 ) -> bool {
     let type_name = impl_type.trim_start_matches("r#");
-    if test.file == owner.file
-        || test.generated.is_some()
-        || !body_names_qualified_owner(&test.body, type_name, &owner.name)
-    {
+    if test.file == owner.file || test.generated.is_some() {
+        return false;
+    }
+    // The textual form first: a body that is not closed never touches a tree.
+    let body_masked = mask_comments_and_strings(&test.body);
+    if !test_body_is_closed(&test.body, &body_masked, type_name, &owner.name) {
         return false;
     }
     let Some(file) = index.files().get(&test.file) else {
@@ -493,19 +791,12 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
     let facts = index.call_identity_memos.test_file_facts(&test.file, || {
         FileFacts::build(source, masked, &tree, |offset| snapshot.line(offset))
     });
-    if !facts.eligible || !facts.declares_type(type_name, || declares_type_word(masked, type_name))
-    {
+    if !facts.eligible {
         return false;
     }
-    let sites = call_site_offsets(&test.body, &owner.name, true);
-    if sites.is_empty()
-        || sites.iter().any(|(qualifier, is_method, _)| {
-            *is_method
-                || !qualifier.as_deref().is_some_and(|segments| {
-                    matches!(segments, [only] if only.trim_start_matches("r#") == type_name)
-                })
-        })
-    {
+    let declarations =
+        facts.declaration_count(type_name, || count_declaration_words(masked, type_name));
+    if declarations == 0 || declarations > MAX_SAME_NAME_ITEMS {
         return false;
     }
     let test_name = test.name.trim_start_matches("r#");
@@ -522,96 +813,32 @@ pub(in crate::analysis) fn qualified_calls_bind_test_file_type(
         .syntax()
         .covering_element(function.range)
         .into_node()
-        .filter(|node| ast::Fn::cast(node.clone()).is_some())
+        .and_then(ast::Fn::cast)
     else {
         return false;
     };
+    // The tree's fn must be the closed form too, not only the indexed body.
     let range = usize::from(function.range.start())..usize::from(function.range.end());
     let (Some(text), Some(masked_fn)) = (source.get(range.clone()), masked.get(range)) else {
         return false;
     };
-    // A `use` or a declaration of the type name that the syntax-tree walk did
-    // not account for (inside a macro token tree, say) may rebind the name.
-    let uses_seen = function_node
-        .descendants()
-        .filter(|node| ast::Use::can_cast(node.kind()))
-        .count();
-    let declarations_seen = function_node
-        .descendants()
-        .filter(|node| declares_type_named(node, type_name))
-        .count();
-    if count_words(masked_fn, "use") != uses_seen
-        || count_declaration_words(masked_fn, type_name) != declarations_seen
+    if !test_fn_is_plain(&function_node)
+        || !test_body_is_closed(text, masked_fn, type_name, &owner.name)
     {
         return false;
     }
-    let Some(body_at) = text.find(test.body.as_ref() as &str) else {
-        return false;
-    };
-    let Some(base) = TextSize::try_from(body_at)
-        .ok()
-        .map(|at| function.range.start() + at)
-    else {
-        return false;
-    };
     let context = Context {
         root: tree.syntax().clone(),
         crate_is_file_root: integration_test_root(index, &test.file),
         facts: &facts,
     };
-    sites.iter().all(|(_, _, offset)| {
-        let Some(at) = TextSize::try_from(*offset).ok().map(|at| base + at) else {
-            return false;
-        };
-        let Some(token) = tree.syntax().token_at_offset(at).right_biased() else {
-            return false;
-        };
-        if token.text().trim_start_matches("r#") != owner.name {
-            return false;
-        }
-        let chain = scope_chain(token.parent_ancestors());
-        match resolve_name(&context, &chain, type_name, 0) {
-            Reading::TestFile(rival) => {
-                facts.rival_cannot_run_crate_code(&context, &rival, &owner.name)
-            }
-            Reading::Elsewhere => false,
-        }
-    })
-}
-
-/// Whether `node` is an item declaring a type-namespace name `name`.
-fn declares_type_named(node: &SyntaxNode, name: &str) -> bool {
-    let spelled = |named: Option<ast::Name>| {
-        named.is_some_and(|ident| ident.text().trim_start_matches("r#") == name)
-    };
-    match ast::Item::cast(node.clone()) {
-        Some(ast::Item::Struct(it)) => spelled(it.name()),
-        Some(ast::Item::Enum(it)) => spelled(it.name()),
-        Some(ast::Item::Union(it)) => spelled(it.name()),
-        Some(ast::Item::Trait(it)) => spelled(it.name()),
-        Some(ast::Item::TypeAlias(it)) => spelled(it.name()),
-        Some(ast::Item::Module(it)) => spelled(it.name()),
-        _ => false,
+    // The body holds no `let`, `use` or item, so the name is read at the
+    // module the test fn sits in.
+    let chain = scope_chain(function_node.syntax().ancestors().skip(1));
+    match resolve_name(&context, &chain, type_name, 0) {
+        Reading::TestFile(rival) => facts.rival_is_closed(&context, &rival, &owner.name),
+        Reading::Elsewhere => false,
     }
-}
-
-/// Whether masked `text` holds `struct`, `enum`, `union`, `type` or `trait`
-/// followed by `name` as a whole word.
-fn declares_type_word(text: &str, name: &str) -> bool {
-    text.match_indices(name).any(|(at, _)| {
-        let after = text.get(at + name.len()..).unwrap_or_default();
-        if after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
-            return false;
-        }
-        let before = text.get(..at).unwrap_or_default().trim_end();
-        let word_start = before
-            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .map_or(0, |at| at + 1);
-        matches!(
-            before.get(word_start..),
-            Some("struct" | "enum" | "union" | "type" | "trait")
-        )
-    })
 }
 
 /// The scopes around a position, innermost first, ending at the enclosing
@@ -842,7 +1069,7 @@ fn resolve_in_scope(
         _ => return Some(Reading::Elsewhere),
     }
     if let Some(decl) = found.decls.first() {
-        return Some(classify_declaration(context, decl, depth));
+        return Some(classify_declaration(decl));
     }
     if let Some(leaf) = found.imports.first() {
         if leaf.renamed {
@@ -870,7 +1097,7 @@ fn declared_name(item: &ast::Item) -> Option<String> {
 }
 
 /// A declaration node of a type-namespace item.
-fn classify_declaration(context: &Context, decl: &SyntaxNode, depth: usize) -> Reading {
+fn classify_declaration(decl: &SyntaxNode) -> Reading {
     if !attributes_are_inert(decl) {
         return Reading::Elsewhere;
     }
@@ -887,22 +1114,6 @@ fn classify_declaration(context: &Context, decl: &SyntaxNode, depth: usize) -> R
                 scope: decl.parent().map(|parent| parent.text_range()),
                 adt: !matches!(item, ast::Item::Trait(_)),
             })
-        }
-        ast::Item::TypeAlias(alias) => {
-            if alias.syntax().children().any(|child| {
-                ast::GenericParamList::can_cast(child.kind())
-                    || ast::WhereClause::can_cast(child.kind())
-            }) {
-                return Reading::Elsewhere;
-            }
-            let Some(ast::Type::PathType(target)) = alias.ty() else {
-                return Reading::Elsewhere;
-            };
-            let Some(segments) = target.path().and_then(|path| path_segments(&path)) else {
-                return Reading::Elsewhere;
-            };
-            let chain = scope_chain(decl.ancestors().skip(1));
-            resolve_path(context, &chain, &segments, depth + 1)
         }
         _ => Reading::Elsewhere,
     }
@@ -925,14 +1136,14 @@ fn resolve_path(context: &Context, chain: &[SyntaxNode], path: &[String], depth:
     let Some(scope) = resolve_module(context, chain, module) else {
         return Reading::Elsewhere;
     };
-    declared_in(context, &scope, last, depth)
+    declared_in(&scope, last)
 }
 
 /// The reading of `name` as an item of module `scope` itself.
-fn declared_in(context: &Context, scope: &SyntaxNode, name: &str, depth: usize) -> Reading {
+fn declared_in(scope: &SyntaxNode, name: &str) -> Reading {
     let found = binders_in(scope, name);
     match (found.unreadable, found.count(), found.decls.first()) {
-        (false, 1, Some(decl)) => classify_declaration(context, decl, depth),
+        (false, 1, Some(decl)) => classify_declaration(decl),
         _ => Reading::Elsewhere,
     }
 }
@@ -1036,16 +1247,22 @@ fn glob_declared_type(
         return Reading::Elsewhere;
     };
     let sees_everything = importer.ancestors().any(|ancestor| ancestor == module);
-    let visible = sees_everything
-        || ast::Item::cast(decl.clone()).is_some_and(|item| match item {
-            ast::Item::Struct(it) => it.visibility().is_some(),
-            ast::Item::Enum(it) => it.visibility().is_some(),
-            ast::Item::Union(it) => it.visibility().is_some(),
-            ast::Item::Trait(it) => it.visibility().is_some(),
-            _ => false,
-        });
+    // Only a plain `pub` item is visible through a glob from another module;
+    // `pub(crate)`, `pub(self)`, `pub(super)` and `pub(in ..)` are not read,
+    // whichever module the glob sits in.
+    let visibility = ast::Item::cast(decl.clone()).and_then(|item| match item {
+        ast::Item::Struct(it) => Some(it.visibility()),
+        ast::Item::Enum(it) => Some(it.visibility()),
+        ast::Item::Union(it) => Some(it.visibility()),
+        _ => None,
+    });
+    let visible = match visibility {
+        None => false,
+        Some(None) => sees_everything,
+        Some(Some(visibility)) => visibility.syntax().text() == "pub",
+    };
     if visible {
-        classify_declaration(context, decl, 0)
+        classify_declaration(decl)
     } else {
         Reading::Elsewhere
     }

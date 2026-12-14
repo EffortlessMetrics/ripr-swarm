@@ -798,27 +798,37 @@ wrong credits.
      is its enclosing scope beyond its own file, except the parent root
      holding a root-level owner, which is the production scope. A
      qualified call `Type::name(..)` whose type the test's own file
-     declares (a `struct`, `enum`, `union` or a `type` alias that reads to
-     one) and brings into the call's scope by a declaration in the same
-     module or block, an explicit `use`, or a glob of an inline module of
-     that file, runs the test-file type, so it keeps a name-only relation
-     rather than `direct_owner_call` (#19619). The reading withholds only
-     on positive evidence that the test-file function cannot run crate
-     code: the file holds exactly one inherent `impl <Type>` method of the
-     owner's name for the bound type (in the declaration's own module or
-     block, no generics, no trait impl of the type defining the name, no
-     impl through an alias or rename), and that method's body holds no call,
-     method call, macro invocation, `?`, `.await` or `::` path. A rival
-     that forwards to the crate (directly, through a helper, a renamed
-     import or a wrapper) keeps the credit, as do no body found, two
-     candidates and an out-of-line module in the file. The reader also
-     stands down when the test fn's masked text holds more `use` keywords or
-     declarations of the type name than the syntax walk saw (a block-local
-     import inside macro arguments). An explicit import or declaration
-     beats a glob, a longer path or method call keeps the credit, and a path
-     that leaves the file, a `use ... as` rename, a cfg or other rewriting
-     attribute on a binding item, a macro definition or item-position
-     macro in the file, or a `#[path]` leaves the credit as before. A
+     declares runs that type, so it keeps a name-only relation rather than
+     `direct_owner_call` (#19619), in one closed form only. The test fn is a
+     module-level `#[test] fn name() { .. }` (its only attribute exactly
+     `#[test]`, doc comments aside; not `async`, `unsafe`, `const` or
+     `extern`; no parameter, generics or return type) whose body, masked for
+     comments and strings, is nothing but assertion macros (`assert!`,
+     `assert_eq!`, `assert_ne!`, `debug_assert*`) over calls
+     `Type::name(..)`, literals, operators, parentheses and `!` (no `let`,
+     `use`, nested item, block, other macro or format capture). The type name
+     at that module is a `struct`, `enum` or `union` the file declares, by a
+     declaration in the module, an explicit `use`, or a glob of an inline
+     module of the file for a plain `pub` item (a `pub(crate)`, `pub(self)`,
+     `pub(super)` or `pub(in ..)` item is not read); the file holds exactly one
+     inherent `impl <Type>` method of the owner's name for it, and that
+     method is closed: no generics, `self` receiver, `where`, attribute other
+     than a doc comment, `async`, `unsafe` or `extern`; every parameter type
+     and the return type a plainly spelled primitive (`bool`, `char`,
+     `u8`..`u128`, `i8`..`i128`, `usize`, `isize`, `f32`, `f64`) with the file
+     declaring and importing no item of such a name; and every identifier of
+     its body a parameter name or one of `if else match true false return`.
+     Any other shape keeps its earlier reading: a body with an operator on a
+     crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
+     or a cast; a test that also reaches the crate by a helper, a fn item
+     used as a value or another crate fn; a `type` alias; a longer path, a
+     method call, an out-of-line module, a `use ... as` rename, a cfg or
+     other rewriting attribute on a binding item, a macro definition or
+     item-position macro, a `#[path]`, a second candidate method, and more
+     than 32 declarations or `impl` blocks of the name. The form leaves the
+     test no wrapper (nested fn, closure, attribute) around its assertions,
+     because a name-only relation beside an inert assertion can rank above the
+     direct call it replaces; shapes outside the form read as before. A
      root-level `use ... as <name>` rebinds the name to a different type
      and shadows too; a plain root-level `use` may re-export production,
      so only renames refuse. An unresolved chain, an `include!` edge, or
