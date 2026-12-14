@@ -246,6 +246,39 @@ fn a_diff_that_also_changes_the_guard_keeps_the_pin_unproven() -> Result<(), Str
     Ok(())
 }
 
+/// #19590: both versions return the value-carrying variant, so a pin naming
+/// the other variant fails on either one and credits nothing. A pin on the
+/// variant the owner does return keeps its reading.
+#[test]
+fn a_pin_on_the_variant_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    for (returns, wrapper, other) in [
+        ("Option<u32>", "Some", "None"),
+        ("Result<u32, ()>", "Ok", "Err(())"),
+    ] {
+        let after =
+            format!("pub fn part(a: u32, b: u32) -> {returns} {{\n    {wrapper}(a / b)\n}}");
+        let before = after.replace("(a / b)", "(a / b + 1)");
+        let class = |assertions: &str| -> Result<ExposureClass, String> {
+            let findings = TempRepo::create(&lib(&after, assertions), &fn_diff(&before, &after))?
+                .findings()?;
+            Ok(finding_on_line(&findings, 2, "a / b")?.class.clone())
+        };
+        assert_ne!(
+            class(&format!("assert_eq!(part(7, 3), {other});"))?,
+            ExposureClass::Exposed,
+            "{returns}"
+        );
+        for pinned in [2, 3] {
+            assert_eq!(
+                class(&format!("assert_eq!(part(7, 3), {wrapper}({pinned}));"))?,
+                ExposureClass::Exposed,
+                "{returns}: {pinned}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn one_line_shipping_findings(before: &str, assertions: &str) -> Result<Vec<Finding>, String> {
     let after = "pub fn shipping(weight: u32) -> u32 {
     if weight > 25 { 18 } else { 5 }

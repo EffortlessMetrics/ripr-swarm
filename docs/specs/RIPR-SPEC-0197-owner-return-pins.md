@@ -2063,7 +2063,8 @@ change.
 3. Withhold. When both versions, run on those arguments, return a bare
    integer `a`, `Ok(a)` or `Some(a)` and the pin names the same shape with
    another integer, or take an `Err(..)` or `None` exit that the pin names as
-   `Ok(..)` or `Some(..)`, the pin does not credit. This applies to `assert_eq!`, `matches!` and the
+   `Ok(..)` or `Some(..)`, or return `Ok(a)` where the pin names `Err(..)` or
+   `Some(a)` where it names `None` (#19590), the pin does not credit. This applies to `assert_eq!`, `matches!` and the
    claims `assert_ok_eq!` / `assert_some_eq!` alike.
 4. Whole-value field pins (#12394 item 5). For a RIPR-SPEC-0225 whole-value
    field pin the same question is asked of the changed field alone: the text
