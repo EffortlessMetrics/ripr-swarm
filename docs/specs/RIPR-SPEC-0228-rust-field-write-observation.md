@@ -197,7 +197,10 @@ Operands wrapped alike on both sides are judged as the unwrapped operands
 (#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`,
 `format!("{}", X)` against `format!("{}", Y)` and `X.as_slice()` against
 `Y.as_slice()` (the same pure wrapper on equal or co-moving values keeps them
-so, and the forms may nest). Only a refusal is added: a wrapper on one side
+so, and the forms may nest two deep). Only a refusal is added, and only on a
+test's last assertion, because the wrapped operands read as a possible
+rewrite of the binding for any assertion after them, so a later pin earns
+nothing on its own: a wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.len()`, `.first()`) keep the plain

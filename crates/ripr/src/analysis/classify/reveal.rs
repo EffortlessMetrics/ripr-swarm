@@ -982,6 +982,19 @@ fn field_collection_wrapped_side_owner_dependent(
     let Some(text) = unwrap_identically_wrapped_equality(&assertion.text) else {
         return false;
     };
+    // The wrapped operands sit between the owner call and any later
+    // assertion, where `owner_call_reaches_read_unrewritten` reads them as a
+    // possible rewrite of the binding. A later pin that does tell the
+    // versions apart then earns nothing on its own, so withholding this
+    // assertion would lower a test that notices the change. Only the test's
+    // last assertion is withheld.
+    if test
+        .assertions
+        .iter()
+        .any(|other| other.line >= assertion.line && !std::ptr::eq(other, assertion))
+    {
+        return false;
+    }
     // A module-qualified call (`other::make_bag(20)`) may name another
     // function than the same-named helper that runs the owner; ripr cannot
     // show which, so the plain verdict stands.
