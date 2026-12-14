@@ -733,21 +733,25 @@ itself or through the caller walk above it, get the weak `helper_owner_call`
 relation to `Flags.is_`; it carries no graded oracle and never reaches
 `exposed`. The walk above the function is the one a function owner gets,
 unchanged: the same two bounds and limit, a caller in another module read as
-`cross_module_caller_call`, and a same-module method that bare-calls the
-function matched as it is for a function owner.
+`cross_module_caller_call`. A method that bare-calls the function is not
+taken as a caller; it is left unfollowed like the method callers below.
 
 Every condition withholds. The receiver is a positional or keyword-only
 parameter annotated with the class's bare name, quoted or not, and bound
 nowhere else in the function; or a local with exactly one binding in the
 function, a direct statement `out = Output(...)`, where neither a parameter
 nor another binding of the function is named `Output`. A lambda parameter or
-comprehension target of the receiver's name drops it, and so does a `nonlocal`
-or `global` declaration of it anywhere in the function. In a method, an
+comprehension target of the receiver's name drops it, and so does a walrus in
+a lambda's default or a `nonlocal` or `global` declaration of it anywhere in
+the function. A local receiver counts only for calls written after the
+statement that constructs it, and a call written in a lambda body or a
+generator expression is not counted. In a method, an
 annotation whose name the enclosing class body binds is not read, and `self`
 is a receiver of its own class only to find the method callers named below.
 Both classes are top-level, defined once, and written without bases, keywords,
 decorators or an attribute hook (`__new__`, `__getattr__`, `__getattribute__`,
-`__setattr__`); no class of the module names the receiver's class as a base.
+`__setattr__`); no class of the module names the receiver's class as a base,
+and no assignment binds it to a second name.
 `Output` has a single undecorated `__init__` that does not rebind its first
 parameter or bind the name `Flags`, and the assignment is a statement of its
 body, not one under a condition. The class body binds no `flags` of its own,
@@ -763,9 +767,9 @@ A method that makes the call is not taken as a caller, since a test's
 known, so it counts as an unfollowed path for the call-variant and
 constant-arithmetic rules, and a method with no related test reads
 `static_unknown` with `python_transitive_reach_unresolved`, the evidence
-naming the calling method, instead of `no_static_path`. Not seen: a subclass
-or an attribute store in another module, a base named through an alias, and a
-call inside a nested function or an `async` method, which stays a silent
+naming the method, instead of `no_static_path`. Not seen: a subclass or an
+attribute store in another module, a class passed to `type(...)` as a base,
+and a call inside a nested function or an `async` method, which stays a silent
 `no_static_path`.
 
 A test is also related with the weak `helper_owner_call` relation when its

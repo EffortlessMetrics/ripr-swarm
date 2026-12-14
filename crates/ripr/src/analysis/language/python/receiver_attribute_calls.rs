@@ -18,8 +18,11 @@
 //! Both classes are written without bases, keywords, decorators or an
 //! attribute hook (`__new__`, `__getattr__`, `__getattribute__`,
 //! `__setattr__`), and no class of the module names the receiver's class as
-//! a base. A lambda parameter or comprehension target that reuses the
-//! receiver's name drops it.
+//! a base, and none is bound to a second name. A lambda parameter or
+//! comprehension target that reuses the receiver's name drops it, and so does
+//! a walrus in a lambda's default. A call written in a lambda body or a
+//! generator expression is not counted, and a local receiver counts only
+//! after the statement that constructs it.
 //! The constructed class defines the method once, undecorated, in its own
 //! body, and nothing in the module stores an attribute of the method's name.
 //! A module whose bindings cannot be enumerated, or that names `setattr`,
@@ -31,7 +34,8 @@
 
 use std::collections::HashMap;
 
-use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Ranged, Stmt};
+use rustpython_parser::text_size::{TextRange, TextSize};
 
 use super::module_callees::{own_scope_binds, own_scope_expressions};
 use super::module_constants::{
@@ -82,7 +86,13 @@ pub(super) fn receiver_method_callees(
             }
             dynamic |= matches!(
                 attribute.attr.as_str(),
-                "__dict__" | "__class__" | "__setattr__" | "__delattr__" | "setattr" | "delattr"
+                "__dict__"
+                    | "__class__"
+                    | "__setattr__"
+                    | "__delattr__"
+                    | "setattr"
+                    | "delattr"
+                    | "vars"
             );
         }
         Expr::Name(name) => {
@@ -107,6 +117,37 @@ pub(super) fn receiver_method_callees(
             }
         }
     });
+
+    // A class bound to another name (`Base = Output`) can be subclassed
+    // through that name, which the base scan above does not resolve.
+    let mut aliased: Vec<String> = Vec::new();
+    let mut alias_value = |value: &Expr| {
+        let elements = match value {
+            Expr::Tuple(tuple) => tuple.elts.as_slice(),
+            Expr::List(list) => list.elts.as_slice(),
+            single => std::slice::from_ref(single),
+        };
+        for element in elements {
+            if let Expr::Name(name) = element {
+                aliased.push(name.id.to_string());
+            }
+        }
+    };
+    visit_statements(module, &mut |stmt| match stmt {
+        Stmt::Assign(assign) => alias_value(&assign.value),
+        Stmt::AnnAssign(assign) => {
+            if let Some(value) = &assign.value {
+                alias_value(value);
+            }
+        }
+        _ => {}
+    });
+    visit_exprs_in_statements(module, &mut |expr| {
+        if let Expr::NamedExpr(named) = expr {
+            alias_value(&named.value);
+        }
+    });
+    subclassed.extend(aliased);
 
     // (class, attribute) -> the class its `__init__` constructs there.
     let mut attribute_class: HashMap<(&str, &str), &str> = HashMap::new();
@@ -163,8 +204,9 @@ pub(super) fn receiver_method_callees(
                     args: &ast::Arguments,
                     body: &[Stmt],
                     self_class: Option<&ast::StmtClassDef>| {
-        // receiver name -> its class
-        let mut receivers: Vec<(&str, &str)> = Vec::new();
+        // receiver name -> its class, and the offset from which the name
+        // holds it (a local, only once its construction has run).
+        let mut receivers: Vec<(&str, &str, TextSize)> = Vec::new();
         for arg in args
             .posonlyargs
             .iter()
@@ -188,15 +230,15 @@ pub(super) fn receiver_method_callees(
                 classes.get_key_value(name).map(|(class, _)| *class)
             });
             if let Some(class) = annotated {
-                receivers.push((arg.def.arg.as_str(), class));
+                receivers.push((arg.def.arg.as_str(), class, TextSize::default()));
             }
         }
         if let (Some(class), Some(receiver)) = (self_class, first_parameter(args))
-            && !receivers.iter().any(|(name, _)| *name == receiver)
+            && !receivers.iter().any(|(name, _, _)| *name == receiver)
         {
-            receivers.push((receiver, class.name.as_str()));
+            receivers.push((receiver, class.name.as_str(), TextSize::default()));
         }
-        receivers.retain(|(name, _)| !rebinds(body, name, false));
+        receivers.retain(|(name, _, _)| !rebinds(body, name, false));
         // A local the function binds once, in a statement of its own body, to
         // a direct construction of a class of the module (`out = Output()`).
         for stmt in body {
@@ -223,15 +265,21 @@ pub(super) fn receiver_method_callees(
                 && !own_scope_binds(body, constructed.id.as_str())
                 && let Some((class, _)) = classes.get_key_value(constructed.id.as_str())
             {
-                receivers.push((local, class));
+                receivers.push((local, class, assign.range().end()));
             }
         }
         // A lambda parameter or a comprehension target of the same name is
         // another object where it is read.
         own_scope_expressions(body, &mut |expr| {
-            let mut shadow = |name: &str| receivers.retain(|(receiver, _)| *receiver != name);
+            let mut shadow = |name: &str| receivers.retain(|(receiver, _, _)| *receiver != name);
             match expr {
                 Expr::Lambda(lambda) => {
+                    // A walrus in a default runs where the lambda is written.
+                    let mut rebound = Vec::new();
+                    default_walrus_targets(lambda, &mut rebound);
+                    for name in &rebound {
+                        shadow(name);
+                    }
                     for arg in lambda
                         .args
                         .posonlyargs
@@ -263,11 +311,26 @@ pub(super) fn receiver_method_callees(
         if receivers.is_empty() {
             return;
         }
+        // A lambda body or a generator expression runs only if something
+        // calls or consumes it, which is not read: a call written there is
+        // not one the function makes.
+        let mut deferred: Vec<TextRange> = Vec::new();
+        own_scope_expressions(body, &mut |expr| match expr {
+            Expr::Lambda(lambda) => deferred.push(lambda.body.range()),
+            Expr::GeneratorExp(generator) => deferred.push(generator.range()),
+            _ => {}
+        });
         let mut callees: Vec<String> = Vec::new();
         own_scope_expressions(body, &mut |expr| {
             let Expr::Call(call) = expr else {
                 return;
             };
+            if deferred
+                .iter()
+                .any(|range| range.contains_range(call.range()))
+            {
+                return;
+            }
             let Expr::Attribute(method) = call.func.as_ref() else {
                 return;
             };
@@ -277,10 +340,9 @@ pub(super) fn receiver_method_callees(
             let Expr::Name(receiver) = attribute.value.as_ref() else {
                 return;
             };
-            let Some((_, receiver_class)) = receivers
-                .iter()
-                .find(|(name, _)| *name == receiver.id.as_str())
-            else {
+            let Some((_, receiver_class, _)) = receivers.iter().find(|(name, _, from)| {
+                *name == receiver.id.as_str() && call.range().start() >= *from
+            }) else {
                 return;
             };
             let Some(constructed) =
@@ -349,6 +411,32 @@ fn single_method<'a>(class: &'a ast::StmtClassDef, name: &str) -> Option<&'a ast
     }
     (methods.next().is_none() && bindings == 1 && method.decorator_list.is_empty())
         .then_some(method)
+}
+
+/// The names a walrus binds in the lambda's parameter defaults, which run in
+/// the enclosing scope when the lambda is written; a lambda nested in a
+/// default is read the same way.
+fn default_walrus_targets(lambda: &ast::ExprLambda, names: &mut Vec<String>) {
+    for arg in lambda
+        .args
+        .posonlyargs
+        .iter()
+        .chain(&lambda.args.args)
+        .chain(&lambda.args.kwonlyargs)
+    {
+        let Some(default) = &arg.default else {
+            continue;
+        };
+        walk_expr(default, &mut |inner| match inner {
+            Expr::NamedExpr(named) => {
+                if let Expr::Name(name) = named.target.as_ref() {
+                    names.push(name.id.to_string());
+                }
+            }
+            Expr::Lambda(nested) => default_walrus_targets(nested, names),
+            _ => {}
+        });
+    }
 }
 
 fn first_parameter(args: &ast::Arguments) -> Option<&str> {

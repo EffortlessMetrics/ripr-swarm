@@ -199,6 +199,25 @@ fn given_a_shadowed_receiver_or_an_open_class_then_no_edge_is_made() -> Result<(
             "    out = Output()\n",
             "    out = Output()\n    object.__setattr__(out, 'flags', Data())\n",
         ),
+        // The receiver's class is bound to a second name and subclassed
+        // through it.
+        format!("{PARSER_PY}\n\nBase = Output\n\n\nclass Child(Base):\n    flags = None\n"),
+        // The call is written in a lambda the function only returns.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    return lambda: out.flags.is_(key)\n",
+        ),
+        // The call is written in a generator nothing here consumes.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    return (out.flags.is_(item) for item in key)\n",
+        ),
+        // A walrus in a lambda's default rebinds the receiver where the
+        // lambda is written.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):",
+            "    later = lambda unused=(out := make()): None\n    if out.flags.is_(key):",
+        ),
         // The module swaps an object's class.
         PARSER_PY.replace(
             "    out = Output()\n",
@@ -268,6 +287,11 @@ fn given_a_receiver_the_function_constructs_itself_then_the_edge_is_made() -> Re
         source.replace(
             "    return out.flags.other(key)\n",
             "    return (lambda out: out.flags.other(key))\n",
+        ),
+        // The call is written before the statement that constructs the local.
+        source.replace(
+            "    out = Output()\n    return out.flags.other(key)\n",
+            "    try:\n        return out.flags.other(key)\n    except UnboundLocalError:\n        pass\n    out = Output()\n    return 0\n",
         ),
         // A `with` target binds the local a second time.
         source.replace(
@@ -404,6 +428,50 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
     let silent = finding(&static_source, tests_source)?;
     assert_eq!(silent.class, ExposureClass::NoStaticPath);
     assert_eq!(silent.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_a_list_comprehension_makes_the_call_then_the_edge_is_made() -> Result<(), String> {
+    // A list comprehension runs where it is written, unlike a generator.
+    let source = PARSER_PY.replace(
+        "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+        "    return [out.flags.is_(item) for item in key]\n",
+    );
+    assert_ne!(source, PARSER_PY);
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_method_calls_the_calling_function_then_it_is_left_unfollowed() -> Result<(), String> {
+    // `Wrapper.wrap` bare-calls `rule`. A test's `x.wrap(...)` is matched on
+    // the method name alone, on any class, so it is no caller here either.
+    let source = format!(
+        "{PARSER_PY}\n\nclass Wrapper:\n    def wrap(self, key):\n        return rule(key, Output())\n"
+    );
+    let tests_source =
+        "from src.parser import Rival\n\n\ndef test_wrap():\n    assert Rival().wrap(1)\n";
+    assert_eq!(
+        relations(&source, tests_source, "Flags.is_")?,
+        Vec::<String>::new()
+    );
+    let unread = finding(&source, tests_source)?;
+    assert_eq!(unread.class, ExposureClass::StaticUnknown, "{unread:?}");
+    assert_eq!(
+        unread.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    let missing = unread.missing.join("\n");
+    assert!(missing.contains("the method `Wrapper.wrap`"), "{missing}");
+    // The function path beside it is still followed.
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
     Ok(())
 }
 

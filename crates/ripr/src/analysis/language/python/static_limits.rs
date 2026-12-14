@@ -2261,18 +2261,18 @@ pub(super) fn caller_chain_cut_limit(
     if !related_candidates.is_empty() || !chain_cut {
         return None;
     }
-    // #19633: a method of the module calls the owner through a typed
-    // receiver's attribute. The parse shows that call site and ripr does not
-    // walk a method's callers, so this is no bound and names the method.
+    // #19633: a method is on a path to the owner through a typed receiver's
+    // attribute. The parse shows that path and ripr does not walk a method's
+    // callers, so this is no bound and names the method.
     if let Some(method) = method_caller {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::PythonTransitiveReachUnresolved,
             evidence: format!(
-                "static_limit python_transitive_reach_unresolved: the method `{method}` calls `{}` through an attribute of a typed receiver, and ripr does not follow the callers of a method",
+                "static_limit python_transitive_reach_unresolved: a path to `{}` through an attribute of a typed receiver runs through the method `{method}`, and ripr does not follow the callers of a method",
                 owner.name
             ),
             missing: format!(
-                "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but the method `{method}` of the same module calls it through an attribute of a typed receiver and ripr does not follow the callers of a method; a test may reach it through `{method}`, so ripr does not read this edit as having no test path.",
+                "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but a path to it through an attribute of a typed receiver runs through the method `{method}`, and ripr does not follow the callers of a method; a test may reach it through `{method}`, so ripr does not read this edit as having no test path.",
                 owner.name
             ),
         });

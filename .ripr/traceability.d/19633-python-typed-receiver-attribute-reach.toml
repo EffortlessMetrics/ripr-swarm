@@ -11,6 +11,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_methods_annotation_names_a_class_of_its_own_class_scope_then_no_edge_is_made",
   "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_caller_two_calls_up_then_the_evidence_names_the_function_between",
   "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_list_comprehension_makes_the_call_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_method_calls_the_calling_function_then_it_is_left_unfollowed",
   "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_the_calling_function_is_bound_twice_then_no_edge_is_made",
   "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_direct_test_then_a_test_through_a_typed_receiver_changes_nothing",
 ]

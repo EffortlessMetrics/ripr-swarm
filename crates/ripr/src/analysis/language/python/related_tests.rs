@@ -756,7 +756,8 @@ fn receiver_attribute_caller_chain<'o>(
     // the call is matched by tests on its bare method name, which this
     // relation has no receiver check for, and its own callers are not walked;
     // it is left unfollowed, so the walk is not complete (review of #19633).
-    // Above a direct caller the walk is the function owners' one unchanged.
+    // Above a direct caller the walk is the function owners' one, less the
+    // methods it finds.
     let (direct, methods): (Vec<&'o PythonOwner>, Vec<&'o PythonOwner>) = direct
         .into_iter()
         .partition(|caller| top_level_function(caller));
@@ -786,6 +787,17 @@ fn receiver_attribute_caller_chain<'o>(
             {
                 continue;
             }
+            // The function walk takes a method that bare-calls `caller` and
+            // matches tests on its method name. For this owner that is left
+            // unfollowed like a direct method caller (review of #19636).
+            if !top_level_function(further) {
+                chain.rebound_unfollowed = true;
+                let name = further.qualified_name.as_str();
+                if chain.method_caller.is_none_or(|seen| name < seen) {
+                    chain.method_caller = Some(name);
+                }
+                continue;
+            }
             let through = via
                 .into_iter()
                 .chain(std::iter::once(caller.name.clone()))
@@ -793,11 +805,12 @@ fn receiver_attribute_caller_chain<'o>(
             callers.push((further, crossed, through));
         }
     }
+    // Same-module callers first, so the cap drops a cross-module one first.
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
     if callers.len() > MAX_HELPER_CALLERS {
         callers.truncate(MAX_HELPER_CALLERS);
         chain.cut = true;
     }
-    callers.sort_by_key(|(_, crossed, _)| *crossed);
     chain.callers = callers;
     chain
 }
@@ -962,7 +975,8 @@ struct CallerChain<'o> {
     /// method that calls the owner through a typed receiver's attribute,
     /// which that walk does not follow (#19633).
     rebound_unfollowed: bool,
-    /// That method, when there is one: the first by qualified name. Unlike a
+    /// That method, or one that bare-calls a function on the path, when
+    /// there is one: the first by qualified name. Unlike a
     /// rebound name, the parse shows this call site, so an owner with no
     /// related test is not read as having no test path.
     method_caller: Option<&'o str>,
@@ -982,9 +996,9 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
         }
 }
 
-/// The method of the owner's module that calls the method `owner` through an
-/// attribute of a typed receiver and that the caller walk does not follow
-/// (#19633), when there is one. [`helper_caller_chain_cut`] is true then.
+/// The method on a path to the method `owner` through an attribute of a
+/// typed receiver that the caller walk does not follow (#19633), when there
+/// is one: it makes that call itself or calls a function that leads to it. [`helper_caller_chain_cut`] is true then.
 pub(super) fn unfollowed_method_caller<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
