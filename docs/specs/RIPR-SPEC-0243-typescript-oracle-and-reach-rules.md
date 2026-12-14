@@ -2111,7 +2111,9 @@ small: number, string and boolean literals, the owner's parameters,
 selected arm is evaluated), template literals with literal substitutions
 `typeof` of a literal-bound value (its kind string),
 `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
-string (#12296) and
+string (#12296),
+`toLowerCase()` / `toUpperCase()` / `trim()` / `trimStart()` / `trimEnd()` on
+a literal-bound string of printable ASCII characters (#17985) and
 `Math.min` / `max` / `abs` / `floor` / `ceil` / `trunc`. Anything else
 (a free identifier, another call, a non-literal argument, mixed-type
 coercion, a parameter reassigned in the owner, a class pin credit, a lookup
@@ -2165,7 +2167,18 @@ separate them, the probe also tries each number literal the edit added or
 removed (at most three per side) and its neighbours, so a bound edited far from the
 asserted input (`Math.min(100, ...)` to `Math.min(200, ...)`, asserted at 40)
 still reads unexercised (#9436). An operator edit changes no number, so it
-keeps the boundary-witness reading.
+keeps the boundary-witness reading. A boolean argument is also probed at its
+negation, and a printable-ASCII string argument in upper case, in lower case,
+padded with a space on each side and empty (#17985), so `a && b` changed to
+`a || b` with only the `(true, true)` and `(false, false)` rows, and
+`s.toLowerCase()` changed to `s` with only a lower-case input, read
+unexercised, while a row or input on which the versions differ keeps the
+verdict. `crates/ripr/tests/typescript_literal_inputs_agree.rs` holds the
+production-path positives and negatives; the honesty-corpus fixtures
+`typescript_and_to_or_agreeing_rows` and
+`typescript_case_call_dropped_fixed_point` must not promote, and
+`typescript_and_to_or_split_row` and `typescript_case_call_dropped_changed_input`
+must stay `exposed`.
 
 Rule 18 also reads a changed compound assignment to state the owner returns
 (rule 15's `this.total += amount` then `return this.total`; #10850). When the
@@ -3310,6 +3323,21 @@ the masker.
     factory), and a factory-built receiver (`const r =
     okAsync(1); r.andThen(...)`) relates the implementation. A diff that
     touches only a signature line maps to no method owner.
+
+24. **NestJS testing-module receivers (2026-12-09, #18085).** Adopted: a
+    test-scope receiver that a `beforeEach`/`beforeAll` hook writes as
+    `name = <module>.get(X)` or `name = await <module>.resolve(X)` (type
+    arguments allowed, exactly one argument) is a receiver of `X`, like
+    `name = new X()`, when the file imports from `@nestjs/testing`, the same
+    hook declares `const <module> = await Test.createTestingModule({...}).compile()`
+    with nothing chained between the two calls, and `X` is a bare entry of
+    that module's own `providers` or `controllers` array. A chained call
+    (`overrideProvider`, `overrideGuard`, `useMocker`) or a spread entry
+    refuses the module, and a `{ provide: X, ... }` entry refuses `X`, because
+    `useValue`, `useClass` and `useFactory` hand back another object. The
+    receiver then passes the ordinary scope-receiver rebinding and replacement
+    checks. A module and receiver declared inside the test body are not read
+    yet and keep their current reading.
 
 ### Loop-count witness among module siblings (#18313)
 

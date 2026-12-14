@@ -465,3 +465,169 @@ fn excluded_dunders_need_their_name_not_generic_syntax() -> Result<(), String> {
     }
     Ok(())
 }
+
+const DERIVED: &str = "class Base:\n    def label(self):\n        return 'clock'\n\n\n";
+
+fn derived(base_block: &str, header: &str) -> (String, usize) {
+    let source = format!(
+        "{base_block}{}",
+        CLOCK.replace("class Clock:", &format!("class Clock({header}):"))
+    );
+    let line = base_block.lines().count() + 2;
+    (source, line)
+}
+
+#[test]
+fn class_attribute_value_with_a_listable_same_file_base_is_weakly_exposed() -> Result<(), String> {
+    for (base_block, header) in [
+        (DERIVED.to_string(), "Base"),
+        ("class Base(object):\n    pass\n\n\n".to_string(), "Base"),
+        // A chain of plain same-file bases, and two bases.
+        (
+            "class Root:\n    pass\n\n\nclass Base(Root):\n    pass\n\n\n".to_string(),
+            "Base",
+        ),
+        (
+            "class Root:\n    pass\n\n\nclass Base:\n    pass\n\n\n".to_string(),
+            "Root, Base",
+        ),
+    ] {
+        let (source, line) = derived(&base_block, header);
+        let finding = classify(&source, line, DAYS_TEST)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{source}: {finding:?}"
+        );
+    }
+    // A test that calls a reader keeps the verdict under the same base.
+    let (source, line) = derived(DERIVED, "Base");
+    let finding = classify(
+        &source,
+        line,
+        "from clock import Clock\n\n\ndef test_years():\n    assert Clock(48).years(24) == 2\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn class_attribute_value_fails_open_for_a_base_whose_readers_cannot_be_listed() -> Result<(), String>
+{
+    let cases = [
+        // Imported, dotted or computed bases.
+        ("from lib import Base\n\n\n".to_string(), "Base"),
+        ("import lib\n\n\n".to_string(), "lib.Base"),
+        (DERIVED.to_string(), "pick(Base)"),
+        // A base method reads the name or calls a reader.
+        (
+            "class Base:\n    def more(self):\n        return self._PER_YEAR + 1\n\n\n".to_string(),
+            "Base",
+        ),
+        (
+            "class Base:\n    def more(self):\n        return self.years(24)\n\n\n".to_string(),
+            "Base",
+        ),
+        // A reflective base can read a subclass attribute without naming it.
+        (
+            "class Base:\n    def __init_subclass__(cls):\n        cls.seen = True\n\n\n"
+                .to_string(),
+            "Base",
+        ),
+        (
+            "class Base:\n    def dump(self):\n        return vars(type(self))\n\n\n".to_string(),
+            "Base",
+        ),
+        // Decorated, keyword, rebound or twice-defined bases.
+        ("@decorate\nclass Base:\n    pass\n\n\n".to_string(), "Base"),
+        (
+            "class Base(metaclass=Meta):\n    pass\n\n\n".to_string(),
+            "Base",
+        ),
+        (
+            "class Base:\n    pass\n\n\nBase = wrap(Base)\n\n\n".to_string(),
+            "Base",
+        ),
+        (
+            "class Base:\n    pass\n\n\nclass Base:\n    pass\n\n\n".to_string(),
+            "Base",
+        ),
+        (
+            "class Base:\n    pass\n\n\ndef Base():\n    pass\n\n\n".to_string(),
+            "Base",
+        ),
+        // A listable base over one that is not.
+        (
+            "from lib import Root\n\n\nclass Base(Root):\n    pass\n\n\n".to_string(),
+            "Base",
+        ),
+    ];
+    for (base_block, header) in &cases {
+        let (source, line) = derived(base_block, header);
+        let finding = classify(&source, line, DAYS_TEST)?;
+        assert_ne!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{source}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// `Clock` nested in `Outer`, with `outer_body` ahead of it in `Outer`.
+fn nested(outer_body: &str, header: &str) -> (String, usize) {
+    let clock = CLOCK
+        .replace("class Clock:", &format!("class Clock{header}:"))
+        .lines()
+        .map(|text| {
+            if text.is_empty() {
+                String::new()
+            } else {
+                format!("    {text}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!(
+        "from lib import Imported\n\n\nclass Base:\n    pass\n\n\nclass Outer:\n{outer_body}{clock}\n"
+    );
+    let line = 9 + outer_body.lines().count() + 1;
+    (source, line)
+}
+
+#[test]
+fn class_attribute_value_in_a_nested_class_fails_open_for_any_base_but_object() -> Result<(), String>
+{
+    // Base names resolve against module bindings only; the enclosing class
+    // body can rebind `Base` to an imported class whose readers the file
+    // does not show.
+    let rebinding = "    Base = Imported\n\n";
+    let (source, line) = nested(rebinding, "(Base)");
+    let finding = classify_lines(
+        &source,
+        line,
+        "        _PER_YEAR = 12",
+        "        _PER_YEAR = 13",
+        DAYS_TEST,
+    )?;
+    assert_ne!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{source}: {finding:?}"
+    );
+    // The same nested class without a base keeps the gate.
+    let (source, line) = nested("", "");
+    let finding = classify_lines(
+        &source,
+        line,
+        "        _PER_YEAR = 12",
+        "        _PER_YEAR = 13",
+        DAYS_TEST,
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{source}: {finding:?}"
+    );
+    Ok(())
+}
