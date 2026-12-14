@@ -113,6 +113,13 @@ fn a_kwargs_splat_call_does_not_count_as_a_bind() -> Result<(), String> {
 }
 
 #[test]
+fn a_bind_on_another_receivers_same_named_call_does_not_credit_the_owner() -> Result<(), String> {
+    let test = "import io\nimport json\nfrom src.lib import load\n\n\ndef test_load():\n    assert load(io.StringIO('{\"a\": 1}')) == {\"a\": 1}\n    assert json.load(io.StringIO('{\"x\": 1.5}'), parse_float=str) == {\"x\": \"1.5\"}\n";
+    assert_eq!(class_for(test, OLD, NEW)?, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
 fn only_the_forwarding_shape_matches() {
     let owners = extract_owners(Path::new("src/lib.py"), SOURCE);
     let owner = owners.iter().find(|owner| owner.name == "load");

@@ -137,8 +137,12 @@ pub(super) fn forwarded_param_gap(
                 .is_some_and(|assertion| {
                     assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 })
+            // Only free calls and module receivers resolved to the owner count:
+            // a bare `.name(` attribute call can be another library's function
+            // (`json.load(fp, parse_float=str)`) and must not credit the owner.
             && owner_call_spellings(candidate, owner)
                 .iter()
+                .filter(|(_, method_call)| !method_call)
                 .any(|(callee, method_call)| {
                     call_arglists_with_offsets(&candidate.test.body_text, callee, *method_call)
                         .into_iter()
